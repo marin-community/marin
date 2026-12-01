@@ -816,6 +816,20 @@ def test_remote_resources_dispatch_uses_device_extra(tmp_path: Path, fray_client
     _assert_single_submit_extras(_run_step_with_submit_spy(step, fray_client), ["gpu"])
 
 
+@pytest.mark.parametrize("step_resources", [None, ResourceConfig.with_cpu(cpu=2, ram="8g")], ids=["remote", "resources"])
+def test_a_remote_steps_tracking_category_reaches_its_job(tmp_path: Path, fray_client, step_resources):
+    @remote(resources=ResourceConfig.with_cpu(), tracking_category="data-processing")
+    def my_step(output_path: str) -> Artifact:
+        return Artifact(path=output_path)
+
+    step = StepSpec(
+        name="tagged_remote_step", override_output_path=tmp_path.as_posix(), fn=my_step, resources=step_resources
+    )
+
+    (request,) = _run_step_with_submit_spy(step, fray_client).requests
+    assert request.tracking_category == "data-processing"
+
+
 def test_remote_dependency_groups_can_override_device_extra(tmp_path: Path, fray_client):
     resources = ResourceConfig.with_gpu("H100", count=8)
 
