@@ -144,7 +144,7 @@ def _build_coreweave(cluster: str, *, imports: ImportRegistrar) -> None:
         "cluster",
         CoreweaveClusterArgs(
             cluster=coreweave_provisioning.cluster,
-            nodepools=derive_nodepools(iris_config, cpu_scale_group=cpu_scale_group),
+            nodepools=derive_nodepools(iris_config, coreweave_provisioning),
         ),
         k8s_provider=k8s_provider,
         imports=imports,
