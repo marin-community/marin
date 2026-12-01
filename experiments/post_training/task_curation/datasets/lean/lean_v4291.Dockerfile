@@ -29,10 +29,13 @@ RUN curl -fsSL "https://github.com/leanprover/elan/releases/download/v${ELAN_VER
     && /tmp/elan-init -y --default-toolchain none --no-modify-path \
     && rm /tmp/elan.tar.gz /tmp/elan-init
 # The Mathlib cache unpacks object files readable by root only; they are opened up in the same layer,
-# since a later chmod would store a second copy of Mathlib.
+# since a later chmod would store a second copy of Mathlib. The v4.29.1-era `cache` CLI resolves the
+# repository from the `origin` git remote ("No such remote 'origin'" without one, unlike the newer
+# cache in the v4.34.1 lean.Dockerfile), so the fetch pattern must set it.
 RUN git init -q /opt/lean/mathlib \
     && cd /opt/lean/mathlib \
-    && git fetch -q --depth 1 https://github.com/leanprover-community/mathlib4.git "${MATHLIB_COMMIT}" \
+    && git remote add origin https://github.com/leanprover-community/mathlib4.git \
+    && git fetch -q --depth 1 origin "${MATHLIB_COMMIT}" \
     && git checkout -q FETCH_HEAD \
     && test "$(cat lean-toolchain)" = "${LEAN_TOOLCHAIN}" \
     && elan default "${LEAN_TOOLCHAIN}" \

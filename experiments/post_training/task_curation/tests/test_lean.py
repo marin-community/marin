@@ -16,6 +16,7 @@ from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
 from taskforge.sandbox.image_builder import RegistryCredential
 
+from experiments.post_training.task_curation.datasets.environments import LEAN_V4291_GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.lean import (
     check_statements,
     numina,
@@ -464,6 +465,13 @@ def test_the_numina_intake_binding_selects_human_proof_rows_only():
     assert not numina_ingest.INGEST_CONVERTER.select(dict(numina_row(author="autoformalizer")), None)
     assert numina_ingest.INGEST_CONVERTER.grader is numina_ingest.LEAN_KERNEL_GRADER_IMAGE
     assert numina_ingest.INGEST_CONVERTER.controls is numina.NUMINA_CONTROLS
+
+
+def test_the_v4291_mathlib_fetch_sets_the_origin_remote_its_cache_cli_requires():
+    fragment = (LEAN_V4291_GRADER_PACKAGES.dockerfile).read_text()
+    mathlib_block = fragment.split("RUN git init -q /tmp/prime-envs")[0]
+    assert "git remote add origin https://github.com/leanprover-community/mathlib4.git" in mathlib_block
+    assert "git fetch -q --depth 1 origin" in mathlib_block
 
 
 def test_a_dockerfile_grader_environment_builds_through_the_iris_builder(monkeypatch, tmp_path):
