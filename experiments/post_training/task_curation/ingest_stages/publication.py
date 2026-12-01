@@ -51,7 +51,13 @@ from experiments.post_training.task_curation.ingest_registration import IngestAd
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.graph import StageJob, parent_receipt
 from experiments.post_training.task_curation.ingest_stages.improve_binding import reconciliation_declare_record
-from experiments.post_training.task_curation.ingest_stages.improve_diff import improve_declare_record
+from experiments.post_training.task_curation.ingest_stages.improve_diff import (
+    RowChange,
+    RowDiffManifest,
+    ShardRows,
+    improve_declare_record,
+    served_rows,
+)
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     ImprovementChange,
     IngestConfig,
@@ -99,7 +105,7 @@ from experiments.post_training.task_curation.remediation_publish import (
 )
 from experiments.post_training.task_curation.retained_census import census_release
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt, grading_receipt
-from experiments.post_training.task_curation.retention_plan import RetentionPlan
+from experiments.post_training.task_curation.retention_plan import ImproveCounts, RetentionPlan
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
 from experiments.post_training.task_curation.shared_source_notes import TEST_PATH_DETECTION_GAP
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
@@ -464,6 +470,82 @@ def ruled_plan_drop(
     )
 
 
+def improve_ruled_drop(
+    job: StageJob,
+    plan: ReleasePlan,
+    exclusions: tuple[RuledTaskExclusion, ...],
+    served: ShardRows,
+    manifest: RowDiffManifest,
+) -> ReleasePlan:
+    """Carry ruled exclusions into an improve publication's plan (ruling 2026-12-01).
+
+    An improve execution's candidate release drops its ruled rows before the
+    retention selection runs, so the rows are absent from the selection's input
+    and this plan's own counts cannot carry the drop: the ruled records land as
+    ``ruled_applied_at_parent`` — typed, evidence-bound, no count shifts — the
+    same semantics a parent-plan witness produced for a second-order repair,
+    with the sealed improve-diff manifest as the witness. The ruled locator space
+    is the SERVED pin's positions (the space the document binds and the diff
+    translates): a locator the served release lacks is inert at this pin, and
+    each remaining locator's drop must be witnessed by the manifest's
+    ``DROPPED_RULED`` entry — an unwitnessed ruled row that survives refuses, a
+    ruled drop the improve never declared as a change class refuses, and a
+    manifest that drops rows beyond the ruled document refuses.
+    """
+    policy = job.execution.policy
+    improvement = policy.improvement
+    if improvement is None:
+        raise ValueError("the improve ruled drop requires an improve policy with a typed improvement block")
+    dropped_ids = {row.row_locator for row in manifest.rows if row.change is RowChange.DROPPED_RULED}
+    applied: list[RuledTaskExclusion] = []
+    for entry in exclusions:
+        identity = served.locator_identities.get(entry.task_id)
+        if identity is None:
+            # The served release never carried this locator: inert at this pin.
+            continue
+        if identity not in dropped_ids:
+            raise ValueError(
+                f"RULED_EXCLUSION_MISMATCH: the ruled row {entry.task_id} survives in the candidate "
+                "without a DROPPED_RULED entry in the sealed improve-diff manifest"
+            )
+        applied.append(entry)
+    if applied and ImprovementChange.RULED_ROW_EXCLUSION not in improvement.changes:
+        raise ValueError(
+            "CHANGE_CLASS_REFUSED: the candidate release dropped ruled rows but the improvement "
+            "block does not declare the ruled-row-exclusion change class"
+        )
+    if len(applied) != manifest.dropped_count:
+        raise ValueError(
+            f"RULED_EXCLUSION_MISMATCH: the sealed improve-diff manifest records {manifest.dropped_count} "
+            f"dropped rows but the ruled document names {len(applied)} at this pin"
+        )
+    return plan.model_copy(
+        update={
+            "ruled_applied_at_parent": (*plan.ruled_applied_at_parent, *applied),
+            "improve_counts": ImproveCounts(
+                served_count=manifest.served_count,
+                candidate_count=manifest.candidate_count,
+                ruled_dropped_at_candidate=len(applied),
+            ),
+        }
+    )
+
+
+def improve_ruled_witness(job: StageJob) -> tuple[ShardRows, RowDiffManifest] | None:
+    """The improve execution's sealed conservation witnesses, when present.
+
+    The convert stage seals the improve-diff manifest and the host stages the
+    served release as ``initial_artifacts['served-release']``; together they are
+    the proof that the candidate release dropped exactly the ruled rows. A job
+    without either (every non-improve execution) yields ``None``.
+    """
+    served_ref = job.execution.initial_artifacts.get("served-release")
+    diff_ref = job.inputs.artifacts.get("convert/improve-diff")
+    if served_ref is None or diff_ref is None:
+        return None
+    return served_rows(served_ref), RowDiffManifest.model_validate(read_ref(diff_ref))
+
+
 def staged_parent_plan(pin: UpstreamPin) -> RetentionPlan | None:
     """The parent release's own frozen plan, when its published manifest carries one.
 
@@ -510,14 +592,20 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     plan, measurement = retention_plan(job, population, root)
     exclusions = load_ruled_exclusions(job.execution.policy.source_id)
     if exclusions:
-        staged = StagedUpstream.model_validate(read_ref(job.inputs.artifacts["stage-upstream/staged"]))
-        plan = ruled_plan_drop(
-            plan,
-            population,
-            exclusions,
-            staged_parent_plan(job.execution.policy.upstream),
-            staged_parent_locators(staged, job.execution.policy.upstream.path),
-        )
+        improve = improve_ruled_witness(job)
+        if improve is not None:
+            # The improve publication's ruled branch (ruling 2026-12-01): the candidate
+            # release already dropped the ruled rows, witnessed by the sealed diff.
+            plan = improve_ruled_drop(job, plan, exclusions, *improve)
+        else:
+            staged = StagedUpstream.model_validate(read_ref(job.inputs.artifacts["stage-upstream/staged"]))
+            plan = ruled_plan_drop(
+                plan,
+                population,
+                exclusions,
+                staged_parent_plan(job.execution.policy.upstream),
+                staged_parent_locators(staged, job.execution.policy.upstream.path),
+            )
     archive = None
     if plan.lexical_use is LexicalUse.TRAIN and plan.raw_lexical_count:
         archive = raw_archive(job, original, root)
