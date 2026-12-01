@@ -30,7 +30,9 @@ class TopKSae:
         self.k = k
         self.n_latent = n_latent
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        generator = torch.Generator().manual_seed(seed)
+        # generator device must match the parameter device (torch.randn raises
+        # on a cpu generator feeding cuda tensors — the r1 train job died here)
+        generator = torch.Generator(device=self.device).manual_seed(seed)
         self.b_pre = torch.zeros(d_in, device=self.device)
         # decoder init: d_in random unit directions (dec_rows are the atoms)
         w_dec = torch.randn(n_latent, d_in, generator=generator, device=self.device)
@@ -65,7 +67,7 @@ class TopKSae:
             xb = xt[i : i + batch]
             err = self.decode(self.encode_t(xb)) - xb
             total += float(((xb - xb.mean(axis=0)) ** 2).sum())
-            resid += float((err ** 2).sum())
+            resid += float((err**2).sum())
         return resid / max(total, 1e-12)
 
     def dead_rate(self, x: np.ndarray, batch: int = 4096) -> float:
@@ -101,14 +103,12 @@ class TopKSae:
         return {"fvu": self.fvu(x), "dead_rate": self.dead_rate(x)}
 
     def state_numpy(self) -> dict[str, np.ndarray]:
-        return {name: getattr(self, name).cpu().numpy() for name in
-                ("w_dec", "w_enc", "b_pre", "b_latent")}
+        return {name: getattr(self, name).cpu().numpy() for name in ("w_dec", "w_enc", "b_pre", "b_latent")}
 
 
 def main():
     parser = argparse.ArgumentParser(description="TopK SAE training on extracted residuals")
-    parser.add_argument("--residuals", type=Path, required=True,
-                        help="layer_<n>.npz from extract.py")
+    parser.add_argument("--residuals", type=Path, required=True, help="layer_<n>.npz from extract.py")
     parser.add_argument("--latents", type=int, default=16384)
     parser.add_argument("--k", type=int, default=32)
     parser.add_argument("--steps", type=int, default=20000)
@@ -122,21 +122,29 @@ def main():
     x = data["residuals"].astype(np.float32)
     z, mean, std = normalize(x)
     sae = TopKSae(d_in=z.shape[1], n_latent=args.latents, k=args.k, seed=args.seed)
-    print(f"training TopK SAE on {sae.device}: {z.shape[0]} samples, d={z.shape[1]}, "
-          f"{args.latents} latents, k={args.k}", flush=True)
+    print(
+        f"training TopK SAE on {sae.device}: {z.shape[0]} samples, d={z.shape[1]}, "
+        f"{args.latents} latents, k={args.k}",
+        flush=True,
+    )
     metrics = sae.train(z, steps=args.steps, lr=args.lr, batch=args.batch, seed=args.seed)
     print(f"final: fvu {metrics['fvu']:.4f}, dead rate {metrics['dead_rate']:.4f}", flush=True)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     state = sae.state_numpy()
     np.savez_compressed(
         args.out,
-        w_dec=state["w_dec"], w_enc=state["w_enc"], b_pre=state["b_pre"],
+        w_dec=state["w_dec"],
+        w_enc=state["w_enc"],
+        b_pre=state["b_pre"],
         b_latent=state["b_latent"],
-        x_mean=mean, x_std=std, k=np.int64(sae.k),
+        x_mean=mean,
+        x_std=std,
+        k=np.int64(sae.k),
         **{f"metric_{k}": np.float64(v) for k, v in metrics.items()},
     )
-    (args.out.with_suffix(".json")).write_text(json.dumps(
-        {"latents": args.latents, "k": args.k, "steps": args.steps, **metrics}))
+    (args.out.with_suffix(".json")).write_text(
+        json.dumps({"latents": args.latents, "k": args.k, "steps": args.steps, **metrics})
+    )
 
 
 if __name__ == "__main__":

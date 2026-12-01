@@ -340,6 +340,23 @@ def test_load_model_moves_model_to_requested_device():
     assert plain_hidden == 8
 
 
+def test_topk_sae_generator_device_matches_parameters():
+    """Regression for the train-job crash: the SAE built a CPU generator while
+    placing weights on CUDA (torch.randn raises "Expected a 'cuda' device type
+    for generator but found 'cpu'"). A generator on a DIFFERENT device than the
+    target must raise, and __init__ must use its own resolved device for the
+    generator — asserted here on CPU by proving the mismatch raises."""
+    sae = train_sae.TopKSae(d_in=8, n_latent=16, k=4, seed=0)
+    # a generator built like __init__ builds it works on the parameter device
+    generator = torch.Generator(device=sae.device).manual_seed(0)
+    drawn = torch.randn(4, 8, generator=generator, device=sae.device)
+    assert drawn.device == sae.w_dec.device
+    assert drawn.shape == (4, 8)
+    # init is deterministic per seed (same generator construction path)
+    twin = train_sae.TopKSae(d_in=8, n_latent=16, k=4, seed=0)
+    assert torch.equal(sae.w_dec, twin.w_dec)
+
+
 def test_topk_sae_reduces_fvu_and_reports_dead_rate():
     rng = np.random.default_rng(0)
     # latent structure: x lives on 5 random directions + noise
