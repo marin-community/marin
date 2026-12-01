@@ -17,7 +17,7 @@ from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
-from experiments.post_training.sft_mixes import V10_1
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, V10_1
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
@@ -88,7 +88,7 @@ MIXTURE_RESOURCES = replace(
     regions=("US-EAST-02A",),
     target_cluster="cw-us-east-02a",
 )
-MIXTURE_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
+MIXTURE_TOKENIZER = SFT_MIX_TOKENIZER
 MIXTURE_SEQ_LEN = 262_144
 MIXTURE_BATCH_SIZE = 256
 
