@@ -19,8 +19,10 @@ problems; MATH-500 (MIT) uses all 500 problems in the Minerva four-shot format. 
 the curated OlympiadBench entry's bundled subset has none to hint from.
 """
 
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from functools import partial
+from typing import Any
 
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
@@ -72,7 +74,7 @@ HINTED_TOP_K = 1000
 # vLLM reads -1 as "no top-k"; the paper's unhinted runs disable top-k.
 UNHINTED_TOP_K = -1
 GSM8K_TRIALS = {HintMethod.NONE: 64, HintMethod.TRUNCATION: 32, HintMethod.MASKING: 32}
-MATH500_TRIALS = {HintMethod.NONE: 32, HintMethod.TRUNCATION: 16, HintMethod.MASKING: 16}
+MINERVA_TRIALS = {HintMethod.NONE: 32, HintMethod.TRUNCATION: 16, HintMethod.MASKING: 16}
 GSM8K_METRICS = (Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),)
 # math-verify first: it is the primary metric and the reward. lm-eval's Minerva exact match cannot score 28 of
 # the 500 references against themselves, which would read as problems no hint makes solvable.
@@ -173,65 +175,46 @@ def gsm8k_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     ]
 
 
-def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
+def minerva_sources(
+    task: str, source: HfSource, read: Callable[..., Iterator[dict[str, Any]]], population: int
+) -> list[RlDataSource[EvaluationCorpusRecipe]]:
+    """The unhinted, truncation and masking protocols of one task in the hinted Minerva format."""
     return [
         hinted_source(
-            name=f"math500-hinted-{method.value}",
-            source=replace(
-                MATH500_SOURCE,
-                read=partial(
-                    read_hinted_math,
-                    method=method,
-                    source_row_prefix=f"{MATH500_SOURCE.repo}@{MATH500_SOURCE.revision[:8]}",
-                ),
-            ),
+            name=f"{task}-hinted-{method.value}",
+            source=replace(source, read=partial(read, method=method)),
             inputs={},
             scorer=MATH_SCORER,
             grader=MATH_GRADER,
             protocol=hinted_protocol(
-                benchmark=f"math500-hinted-{method.value}",
+                benchmark=f"{task}-hinted-{method.value}",
                 method=method,
                 trials=trials,
                 metrics=MINERVA_METRICS,
                 shots=MINERVA_SHOTS,
-                problems=MATH500_POPULATION,
+                problems=population,
                 stop=MINERVA_STOPS,
                 max_tokens=MATH_MAX_TOKENS,
             ),
         )
-        for method, trials in MATH500_TRIALS.items()
+        for method, trials in MINERVA_TRIALS.items()
     ]
+
+
+def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
+    prefix = f"{MATH500_SOURCE.repo}@{MATH500_SOURCE.revision[:8]}"
+    return minerva_sources(
+        "math500", MATH500_SOURCE, partial(read_hinted_math, source_row_prefix=prefix), MATH500_POPULATION
+    )
 
 
 def olympiad_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
-    return [
-        hinted_source(
-            name=f"olympiadbench-hinted-{method.value}",
-            source=replace(
-                OLYMPIAD_SOURCE,
-                read=partial(
-                    read_hinted_olympiad,
-                    method=method,
-                    max_reference_chars=OLYMPIAD_MAX_REFERENCE_CHARS,
-                    source_row_prefix=f"{OLYMPIAD_SOURCE.repo}@{OLYMPIAD_REVISION[:8]}",
-                ),
-            ),
-            inputs={},
-            scorer=MATH_SCORER,
-            grader=MATH_GRADER,
-            protocol=hinted_protocol(
-                benchmark=f"olympiadbench-hinted-{method.value}",
-                method=method,
-                trials=trials,
-                metrics=MINERVA_METRICS,
-                shots=MINERVA_SHOTS,
-                problems=OLYMPIAD_POPULATION,
-                stop=MINERVA_STOPS,
-                max_tokens=MATH_MAX_TOKENS,
-            ),
-        )
-        for method, trials in MATH500_TRIALS.items()
-    ]
+    read = partial(
+        read_hinted_olympiad,
+        max_reference_chars=OLYMPIAD_MAX_REFERENCE_CHARS,
+        source_row_prefix=f"{OLYMPIAD_SOURCE.repo}@{OLYMPIAD_REVISION[:8]}",
+    )
+    return minerva_sources("olympiadbench", OLYMPIAD_SOURCE, read, OLYMPIAD_POPULATION)
 
 
 def benchmarks() -> list[EvaluationBenchmark]:

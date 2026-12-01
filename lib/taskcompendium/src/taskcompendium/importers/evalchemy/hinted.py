@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted few-shot completion prompts for GSM8K and MATH-500 (Hinted Scaling Laws, arXiv 2611.02270).
+"""Hinted few-shot completion prompts for GSM8K, MATH-500 and OlympiadBench (Hinted Scaling Laws, arXiv 2611.02270).
 
 The hint construction, its placement and the answer redaction follow the paper's released code,
 tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
@@ -17,7 +17,9 @@ tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
   standalone occurrences of the final answer with ``<mask>``. Masking keeps a seeded random
   ``ceil(H * words)`` words, replaces the others with ``<mask>`` and does not redact the answer.
 
-The paper evaluates GSM8K only; MATH-500 applies the same construction to the Minerva prompt.
+The paper evaluates GSM8K only. MATH-500 and OlympiadBench apply the same construction to the Minerva
+prompt: MATH-500 cuts each solution before its boxed answer, and OlympiadBench, whose solutions have no
+box, uses the whole first solution.
 """
 
 import hashlib
@@ -393,29 +395,38 @@ def minerva_exemplars() -> list[HintedExample]:
     return examples
 
 
+def _minerva_rows(
+    document: Document,
+    target: HintedExample,
+    grading: Mapping[str, Any],
+    method: HintMethod,
+    *,
+    source_row_prefix: str,
+) -> Iterator[dict[str, Any]]:
+    """Yield the four-shot Minerva prompts for one problem: the plain prompt at H=0, else one per hint level."""
+    base = {
+        "document": document,
+        "profile": MINERVA_PROFILE,
+        "subject": document["subject"],
+        "num_fewshot": MINERVA_SHOTS,
+        "problem_id": target.problem_id,
+        "reference_id": f"{source_row_prefix}:{target.problem_id}",
+        "reference": target.reference,
+        "grading": grading,
+        "hinted_scaling_laws_revision": HINTED_SCALING_LAWS_REVISION,
+    }
+    if method is HintMethod.NONE:
+        prompt = minerva_plain_prompt(document, pinned_prompts()[MINERVA_PROFILE])
+        yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
+        return
+    yield from hinted_rows(base, target, minerva_exemplars(), method, render=minerva_block, redact=redact_math_answer)
+
+
 def math_rows(documents: Sequence[Document], method: HintMethod, *, source_row_prefix: str) -> Iterator[dict[str, Any]]:
     """Yield four-shot Minerva prompts. H=0 uses the plain prompt."""
-    exemplar_documents = pinned_prompts()[MINERVA_PROFILE]
-    exemplars = minerva_exemplars()
     for document in documents:
-        problem_id = document["unique_id"]
-        target = minerva_example(document, problem_id, document["answer"])
-        base = {
-            "document": document,
-            "profile": MINERVA_PROFILE,
-            "subject": document["subject"],
-            "num_fewshot": MINERVA_SHOTS,
-            "problem_id": problem_id,
-            "reference_id": f"{source_row_prefix}:{problem_id}",
-            "reference": target.reference,
-            "grading": {"document": document},
-            "hinted_scaling_laws_revision": HINTED_SCALING_LAWS_REVISION,
-        }
-        if method is HintMethod.NONE:
-            prompt = minerva_plain_prompt(document, exemplar_documents)
-            yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
-            continue
-        yield from hinted_rows(base, target, exemplars, method, render=minerva_block, redact=redact_math_answer)
+        target = minerva_example(document, document["unique_id"], document["answer"])
+        yield from _minerva_rows(document, target, {"document": document}, method, source_row_prefix=source_row_prefix)
 
 
 def read_hinted_math(
@@ -458,35 +469,18 @@ def olympiad_rows(
     OlympiadBench solutions carry no boxed answer and often state the answer first, so the whole first
     solution is the reference, and truncation hints redact the answer wherever it appears.
     """
-    exemplar_documents = pinned_prompts()[MINERVA_PROFILE]
-    exemplars = minerva_exemplars()
     for document in documents:
-        problem_id = document["unique_id"]
         if len(document["solution"]) > max_reference_chars:
             continue
         target = HintedExample(
-            problem_id=problem_id,
+            problem_id=document["unique_id"],
             question=document["problem"],
             reference=document["solution"],
             answer=document["answer"],
             solution=document["solution"],
         )
-        base = {
-            "document": document,
-            "profile": MINERVA_PROFILE,
-            "subject": document["subject"],
-            "num_fewshot": MINERVA_SHOTS,
-            "problem_id": problem_id,
-            "reference_id": f"{source_row_prefix}:{problem_id}",
-            "reference": target.reference,
-            "grading": {"document": {"solution": f"$\\boxed{{{document['answer']}}}$"}},
-            "hinted_scaling_laws_revision": HINTED_SCALING_LAWS_REVISION,
-        }
-        if method is HintMethod.NONE:
-            prompt = minerva_plain_prompt(document, exemplar_documents)
-            yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
-            continue
-        yield from hinted_rows(base, target, exemplars, method, render=minerva_block, redact=redact_math_answer)
+        grading = {"document": {"solution": f"$\\boxed{{{document['answer']}}}$"}}
+        yield from _minerva_rows(document, target, grading, method, source_row_prefix=source_row_prefix)
 
 
 def read_hinted_olympiad(
