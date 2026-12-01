@@ -919,9 +919,7 @@ class LocalMachine:
                     self._check_disk_report(allocation_file)
                     return code
 
-                session = SubprocessSession(
-                    process, stop=stop, stderr_limit=command.output_limit_bytes, wait=wait, stderr=process.stderr
-                )
+                session = SubprocessSession(process, stop=stop, stderr_limit=command.output_limit_bytes, wait=wait)
                 self._sessions.add(session)
                 resources = resources.pop_all()
                 return session

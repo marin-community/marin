@@ -180,9 +180,7 @@ class DockerMachine:
                     if process.returncode is None:
                         process.kill()
 
-            session = SubprocessSession(
-                process, stop=stop, stderr_limit=command.output_limit_bytes, stderr=process.stderr
-            )
+            session = SubprocessSession(process, stop=stop, stderr_limit=command.output_limit_bytes)
             try:
                 assert process.stdout is not None
                 async with asyncio.timeout(INTERRUPT_TIMEOUT):
