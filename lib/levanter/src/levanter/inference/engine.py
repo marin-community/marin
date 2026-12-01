@@ -867,7 +867,7 @@ class InferenceEngine:
         axis_resources: ResourceMapping | None = None,
     ) -> "InferenceEngine":
         """Build an engine using an EngineConfig for sizing knobs."""
-        cache_resources = model.inference_cache_axis_resources
+        cache_resources = model.inference_cache_axis_resources if isinstance(model, LmHeadModel) else {}
         if cache_resources:
             base_resources = current_thread_local_mapping() if axis_resources is None else axis_resources
             axis_resources = {**(base_resources or {}), **cache_resources}
