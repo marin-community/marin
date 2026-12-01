@@ -39,8 +39,10 @@ without creating a new commit.
 """
 
 import argparse
+import base64
 import hashlib
 import json
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -50,11 +52,29 @@ import pyarrow.parquet as pq
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.identity import canonical_sha256
 
 PROVENANCE_FILENAME = "repair-provenance.json"
 TASKS_FILENAME = "tasks.parquet"
 STAGED_MANIFEST_FILENAME = "contexts-manifest.json"
+
+
+DOCKER_IMAGE_REFERENCE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+
+
+def canonical_image_reference(image: str) -> str:
+    """The canonical ``repo@sha256:digest`` pin a TaskSpec accepts.
+
+    A bindings destination may carry a tag (``repo:tag@repo@sha256:…``);
+    the reference written into rows is the final canonical member. A
+    reference already in canonical form passes through unchanged.
+    """
+    match = DOCKER_IMAGE_REFERENCE.fullmatch(image)
+    if match is not None:
+        return image
+    match = re.fullmatch(r"(?:[^\s@]+@)?([^\s@]+@sha256:[0-9a-f]{64})", image)
+    if match is None:
+        raise ValueError(f"The pinned image is not a canonical repo@sha256:digest reference: {image}")
+    return match.group(1)
 
 
 @dataclass(frozen=True)
@@ -70,15 +90,15 @@ class ImageBinding:
 
         The launch CLI emits the pinned reference as the line's final member,
         ending at the digest (its shape is ``<repo>:<tag>@<repo>@sha256:…``
-        when the destination carries a tag).
+        when the destination carries a tag). The reference the TaskSpec
+        schema accepts is the canonical digest pin — ``<repo>@sha256:<64
+        hex>`` — so a tagged destination reduces to its canonical final
+        ``repo@sha256:digest`` member before use.
         """
         parts = line.split()
         if len(parts) < 2:
             raise ValueError(f"Malformed binding line: {line!r}")
-        image = parts[-1]
-        if "@sha256:" not in image:
-            raise ValueError(f"Binding line carries no digest-pinned image: {line!r}")
-        return cls(source_id=parts[0], image=image)
+        return cls(source_id=parts[0], image=canonical_image_reference(parts[-1]))
 
 
 def read_bindings(path: str) -> tuple[ImageBinding, ...]:
@@ -175,7 +195,7 @@ def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: Image
         provenance = json.loads(Path(path).read_bytes())
         if provenance.get("context_sha256") != entry["context_sha256"]:
             raise ValueError(f"Revision {current[:12]} was rewritten from a different context than the manifest staged")
-        if provenance.get("docker_image") != binding.image:
+        if canonical_image_reference(provenance["docker_image"]) != binding.image:
             raise ValueError(f"Revision {current[:12]} was rewritten onto a different image than the binding pins")
         current = provenance["source_revision"]
     return
@@ -226,11 +246,34 @@ def rewrite_spec(spec: dict, image: str, baked_setup: tuple[str, ...]) -> tuple[
     return spec, sorted(set(changed))
 
 
-def declared_context_digests(records: list[dict]) -> set[str]:
-    """Every distinct declared context digest across the release's rows and environments.
+def context_content_digest(build: dict) -> str:
+    """The content identity of one declared build: what a Docker build would consume.
 
-    The rewritten release must have shared one context: a per-row variety
-    means the single-image binding cannot cover it, and the rewrite refuses.
+    File modification timestamps are archival noise — every row of a converted
+    cohort carries its own — while the bytes, paths and modes a build consumes
+    are identical across those rows. The digest therefore covers exactly the
+    build-relevant material, so a context shared in content counts as one
+    however many distinct mtimes the rows record.
+    """
+    files = sorted(
+        (
+            resource["path"],
+            hashlib.sha256(base64.b64decode(resource["source"]["content_base64"], validate=True)).hexdigest(),
+            resource.get("mode"),
+        )
+        for resource in build.get("files") or ()
+    )
+    directories = sorted((entry["path"], entry["mode"]) for entry in build.get("empty_directories") or ())
+    return hashlib.sha256(json.dumps([files, directories], separators=(",", ":")).encode()).hexdigest()
+
+
+def declared_context_digests(records: list[dict]) -> set[str]:
+    """Every distinct declared context content across the release's rows and environments.
+
+    The rewritten release must have shared one context in content: a per-row
+    variety means the single-image binding cannot cover it, and the rewrite
+    refuses. Timestamps are excluded (see ``context_content_digest``) — only
+    material a Docker build consumes counts.
     """
     digests = set()
     for record in records:
@@ -241,7 +284,7 @@ def declared_context_digests(records: list[dict]) -> set[str]:
         ):
             build = environment.get("docker_build") if environment else None
             if build is not None:
-                digests.add(canonical_sha256(build))
+                digests.add(context_content_digest(build))
     return digests
 
 
@@ -257,6 +300,7 @@ def republish(
     reason: str,
 ) -> dict:
     """Rewrite the release at ``revision`` onto the bound image and commit; idempotent."""
+    binding = ImageBinding(source_id=binding.source_id, image=canonical_image_reference(binding.image))
     verified = verify_binding(
         repo=repo,
         revision=revision,

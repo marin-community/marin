@@ -11,11 +11,14 @@ the declared base and replays the declared setup commands verbatim, with the set
 lock files baked at the paths they install from.
 """
 
+import json
 
+import pytest
 from taskcompendium.models import (
     AnswerType,
     CommandSemantics,
     ConversationInput,
+    DockerBuildContext,
     EnvironmentRequirements,
     ExecutionRequirements,
     PlainText,
@@ -43,6 +46,8 @@ PINNED_BASE = "python:3.10-slim@sha256:" + "7" * 64
 ACTOR_LOCK = "actor-lock-bytes"
 GRADER_LOCK = "grader-lock-bytes"
 BUILT = f"ghcr.io/{ROLLOUT_REPOSITORY}@sha256:{'e' * 64}"
+DECLARED_BASE = "jierun/sweb.eval.x86_64.fixture-1@sha256:" + "3" * 64
+BOOTSTRAP_ARCHIVE = b"zlib-compressed-private-bootstrap-payload"
 
 
 def _credential() -> RegistryCredential:
@@ -106,7 +111,7 @@ def test_write_context_runs_apt_setups_noninteractive(tmp_path):
     )
     dockerfile = write_context(environment, {}, tmp_path)
     assert dockerfile.startswith(f"FROM {PINNED_BASE}\nARG DEBIAN_FRONTEND=noninteractive\n")
-    assert "RUN apt-get update && apt-get install -y python3 python3-pip" in dockerfile
+    assert 'RUN ["sh", "-c", "apt-get update && apt-get install -y python3 python3-pip"]' in dockerfile
     assert "ENV DEBIAN_FRONTEND" not in dockerfile
 
 
@@ -329,3 +334,207 @@ def test_the_bake_context_covers_the_lock_and_the_grader_setup_paths():
         "/tests/test.sh",
         "/tests/locks/grader.lock",
     }
+
+
+def _declared_context_files() -> dict[str, bytes]:
+    """A converted native-cohort row's declared context: the package Dockerfile."""
+    dockerfile = (
+        f"FROM {DECLARED_BASE}\n"
+        "WORKDIR /testbed\n"
+        "\n"
+        "USER 0:0\n"
+        "RUN useradd --create-home --uid 10001 --user-group taskcompendium-agent\n"
+        "COPY taskcompendium-shared/control.py /opt/taskcompendium-shared-bootstrap/control.py\n"
+        "RUN chmod -R go-w /opt/taskcompendium-shared-bootstrap\n"
+    ).encode()
+    return {
+        "Dockerfile": dockerfile,
+        "taskcompendium-shared/control.py": b"# shared controller\n",
+    }
+
+
+def _declared_context() -> DockerBuildContext:
+    return DockerBuildContext(
+        files=tuple(inline_resource(path, data) for path, data in sorted(_declared_context_files().items()))
+    )
+
+
+def _cohort_task() -> TaskSpec:
+    """A converted native-cohort row: both roles declare the package context, the actor
+    carries the task-start setup, and the bootstrap archive rides in verifier resources."""
+    build = _declared_context()
+    return TaskSpec(
+        id="swe-lego-row-0",
+        source=Source(dataset="fixture/swe-lego", revision="b" * 40, row="row-0", importer_revision="b" * 40),
+        context=ConversationInput(events=(TextMessage(role="user", content="Fix the bug."),)),
+        environment_requirements=EnvironmentRequirements(
+            command_semantics=CommandSemantics.LINUX_PROCESS,
+            docker_build=build,
+            working_directory="/testbed",
+            setup_commands=("bash -c 'echo bootstrapping'",),
+        ),
+        answer_type=AnswerType.FILE,
+        answer_format=PlainText(),
+        output_paths=("/testbed/model.patch",),
+        grader=ScriptGrader(
+            argv=("bash", "/tests/test.sh"),
+            cwd="/",
+            answer_path=None,
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_build=build,
+                working_directory="/",
+            ),
+            collect=(VerifierCommand(argv=("true",), cwd="/"),),
+            timeout=600.0,
+        ),
+        resources=ResourceGroups(
+            verifier=(
+                inline_resource("setup_files/taskcompendium-source-input.zlib", BOOTSTRAP_ARCHIVE),
+                inline_resource("tests/test.sh", b"#!/bin/bash\nexit 0\n"),
+            ),
+            oracle=(inline_resource("solution/solve.sh", b"cd /testbed && git apply /tests/solution/gold.patch\n"),),
+        ),
+    )
+
+
+def test_the_actor_bake_context_stages_the_bootstrap_archive_at_its_raw_path():
+    """The task-start setup reads the bootstrap archive at its package-relative path below
+    ``/`` (the native layout the conversion retains), so the actor's staged files carry the
+    verifier-rooted ``setup_files/`` archive — the actor machine stages no verifier
+    resources itself, and the bake is the setup's only execution route."""
+    task = _cohort_task()
+    actor_files = setup_resource_files(task, grader=False)
+    assert actor_files == {"/setup_files/taskcompendium-source-input.zlib": BOOTSTRAP_ARCHIVE}
+    grader_files = setup_resource_files(task, grader=True)
+    assert grader_files == {
+        "/setup_files/taskcompendium-source-input.zlib": BOOTSTRAP_ARCHIVE,
+        "/tests/tests/test.sh": b"#!/bin/bash\nexit 0\n",
+    }
+
+
+def test_write_context_keeps_a_multiline_setup_one_instruction(tmp_path):
+    """A converted native-cohort row's setup is a multi-line shell script (SWE-Lego's
+    23-line task-start bootstrap): a plain ``RUN <command>`` lets its continuation lines
+    parse as Dockerfile instructions (the 2026-11-30 prepare failure, 'unknown
+    instruction: for'), so the setup rides as the ``sh -c`` exec array the runtime
+    itself replays."""
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=_declared_context(),
+        setup_commands=(
+            "set -euo pipefail\nfor d in /opt/miniconda3/envs/testbed /opt/conda/envs/testbed; do\n"
+            '  [ -d "$d" ] && echo "$d"\ndone',
+        ),
+    )
+    dockerfile = write_context(environment, {}, tmp_path / "context")
+    # The declared Dockerfile's own RUN lines (useradd, chmod) stay; the setup
+    # adds exactly one more, the exec array.
+    run_instructions = [line for line in dockerfile.splitlines() if line.startswith("RUN ")]
+    assert len(run_instructions) == 3
+    run = run_instructions[-1]
+    assert run.startswith('RUN ["sh", "-c",')
+    decoded = json.loads(run.removeprefix("RUN "))
+    assert decoded == ["sh", "-c", environment.setup_commands[0]]
+
+
+def test_write_context_composes_the_declared_context(tmp_path):
+    """A docker_build-declared environment composes: the declared Dockerfile verbatim
+    first, then the staged files at their absolute guest paths, then the declared setup
+    commands; the pushed context keeps the declared context's own files."""
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=_declared_context(),
+        setup_commands=("bash -c 'echo bootstrapping'",),
+    )
+    context = tmp_path / "context"
+    dockerfile = write_context(
+        environment, {"/setup_files/taskcompendium-source-input.zlib": BOOTSTRAP_ARCHIVE}, context
+    )
+    declared = _declared_context_files()
+    assert dockerfile.startswith(declared["Dockerfile"].decode())
+    assert "COPY setup_files/taskcompendium-source-input.zlib /setup_files/taskcompendium-source-input.zlib" in (
+        dockerfile
+    )
+    assert 'RUN ["sh", "-c", "bash -c \'echo bootstrapping\'"]' in dockerfile
+    assert (context / "Dockerfile").read_text() == dockerfile
+    assert (context / "taskcompendium-shared/control.py").read_bytes() == declared["taskcompendium-shared/control.py"]
+    assert (context / "setup_files/taskcompendium-source-input.zlib").read_bytes() == BOOTSTRAP_ARCHIVE
+
+
+def test_write_context_refuses_a_mutable_declared_base(tmp_path):
+    """A declared context whose Dockerfile FROM is not digest-pinned refuses: the bake
+    must stay deterministic from pinned inputs."""
+    files = _declared_context_files()
+    files["Dockerfile"] = b"FROM jierun/sweb.eval.fixture:latest\nRUN true\n"
+    build = DockerBuildContext(files=tuple(inline_resource(path, data) for path, data in sorted(files.items())))
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=build,
+    )
+    with pytest.raises(ValueError, match="digest-pinned"):
+        write_context(environment, {}, tmp_path / "context")
+
+
+def test_write_context_refuses_a_staged_file_colliding_with_the_declared_context(tmp_path):
+    """A staged file that would overwrite a declared context file refuses: the declared
+    bytes are the contract."""
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=_declared_context(),
+    )
+    with pytest.raises(ValueError, match="collides"):
+        write_context(environment, {"/taskcompendium-shared/control.py": b"tampered"}, tmp_path / "context")
+
+
+def test_bake_environment_bakes_both_roles_of_a_declared_context(monkeypatch) -> None:
+    """Both roles of a docker_build-declared row bake: the actor's context composes with
+    the bootstrap archive and the setup, the setup-less grader's builds bare (no private
+    bytes embed into it), and both rewrites clear the declared context beside the setup."""
+    pushed: dict[str, str] = {}
+
+    def fake_publish(context, repository, *, controller_url, credential):
+        pushed["dockerfile"] = (context / "Dockerfile").read_text()
+        pushed["bootstrap"] = (
+            (context / "setup_files/taskcompendium-source-input.zlib").read_bytes()
+            if (context / "setup_files/taskcompendium-source-input.zlib").exists()
+            else None
+        )
+        return BUILT
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.publish_with_builder", fake_publish
+    )
+    task = _cohort_task()
+    task, actor_entry = bake_environment(
+        task, grader=False, controller_url="http://controller", credential=_credential()
+    )
+    assert actor_entry["role"] == "actor" and actor_entry["identity"]
+    assert actor_entry["image"] == BUILT
+    assert pushed["bootstrap"] == BOOTSTRAP_ARCHIVE
+    assert 'RUN ["sh", "-c", "bash -c \'echo bootstrapping\'"]' in pushed["dockerfile"]
+    actor = task.environment_requirements
+    assert actor.docker_image == BUILT
+    assert actor.docker_build is None
+    assert actor.setup_commands == ()
+    task, grader_entry = bake_environment(
+        task, grader=True, controller_url="http://controller", credential=_credential()
+    )
+    assert grader_entry["role"] == "grader" and grader_entry["image"] == BUILT
+    # The grader's setup-less declared context builds bare: the private bootstrap
+    # archive never embeds into the grading image, and the composed Dockerfile is
+    # the declared Dockerfile verbatim (no staged copies, no setup).
+    assert pushed["bootstrap"] is None
+    assert pushed["dockerfile"] == _declared_context_files()["Dockerfile"].decode()
+    grader = task.grader.environment
+    assert grader.docker_image == BUILT
+    assert grader.docker_build is None
+
+
+def test_rewrite_baked_clears_the_declared_context() -> None:
+    task = rewrite_baked(_cohort_task(), grader=False, reference=BUILT)
+    assert task.environment_requirements.docker_image == BUILT
+    assert task.environment_requirements.docker_build is None
+    assert task.environment_requirements.setup_commands == ()
+    # The untouched grader role keeps its declared context.
+    assert task.grader.environment.docker_build is not None

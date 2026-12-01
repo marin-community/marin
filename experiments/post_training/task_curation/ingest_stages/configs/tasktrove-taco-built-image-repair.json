@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-taco-built-image",
+  "upstream": {
+    "repository": "open-athena/tasktrove-taco-taskcompendium-20261112",
+    "revision": "c96a95bc94e4824fae425811f246501f64abfadd",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taco_built_image_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

@@ -1,0 +1,12 @@
+{
+  "source_id": "TaskTrove:tasktrove-competitive-coding-rebuilt-v1",
+  "upstream": {
+    "repository": "open-athena/campaign-release-tasktrove-competitive-coding-rebuilt-v-6ce7836f-retained-20261113-v1",
+    "revision": "93e1cc49e06e2efba6fd5cf1cb611596644f7f9d",
+    "path": "tasks.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.competitive_coding_rebuilt_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}

@@ -57,9 +57,9 @@ authoritative state. The converter exports `INGEST_CONVERTER`, a
 grader environment and positive control. Every input, including existing
 TaskSpecs and Harbor tasks, passes through QUICK TaskSpec conversion and dedup.
 
-The companion `configs/code-contests-repair.json` requalifies the existing
-CodeContests converter output. It preserves the task and grader contracts and
-records the new ingestion identity. A dry run supplies no grader verdict;
+The companion `configs/code-contests-repair.json` requalifies the pinned code-contests
+retained release: it verifies each canonical row's recorded hash, keeps the digest-pinned
+grader environments, and records the new ingestion identity. A dry run supplies no grader verdict;
 actual controls require reproducible environments, including hashed dependency
 locks. An unpinned workspace install must be fixed before trusting those controls.
 
