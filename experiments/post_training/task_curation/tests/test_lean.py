@@ -4,6 +4,7 @@
 """Lean proof sources freeze each statement into the contract the kernel-replay grader checks."""
 
 import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -755,3 +756,31 @@ def test_the_renaissance_measurement_iterates_rows_with_their_solutions(tmp_path
     assert row_id == "logic-and-sets-finset_card-d1-t0000"
     assert data["solution"].startswith("import Mathlib")
     assert contract.target == "card_fact"
+
+
+def test_the_renaissance_measurement_digests_a_rows_root_directory(tmp_path, monkeypatch):
+    # The renaissance rows argument is a repository checkout directory, not a file: the
+    # measurement's provenance digests the tree in the reader's stable order. A
+    # directory-rows run reached main() at revision de18f8af53 and crashed on
+    # read_bytes() of a directory; this is the regression test.
+    for environment in renaissance.RENAISSANCE_ENVIRONMENTS:
+        directory = tmp_path / "data" / environment
+        directory.mkdir(parents=True)
+        (directory / "train.jsonl").write_text("")
+    (tmp_path / "data" / renaissance.RENAISSANCE_ENVIRONMENTS[0] / "train.jsonl").write_text(
+        json.dumps(renaissance_row()) + "\n"
+    )
+    solution = tmp_path / renaissance_row()["path"] / "solution" / "Solution.lean"
+    solution.parent.mkdir(parents=True)
+    solution.write_text("import Mathlib\n\ntheorem card_fact := by sorry\n")
+    first = check_statements.rows_digest(tmp_path)
+    assert len(first) == 64 and first != hashlib.sha256(b"").hexdigest()
+    # Adding a file anywhere under the root changes the digest; so does a rename.
+    other = tmp_path / "tasks" / "other" / "solution" / "Solution.lean"
+    other.parent.mkdir(parents=True)
+    other.write_text("theorem other := by sorry\n")
+    assert check_statements.rows_digest(tmp_path) != first
+    # A file rows argument (the numina and proofnet shape) still digests its bytes.
+    single = tmp_path / "rows.parquet"
+    single.write_bytes(b"parquet-bytes")
+    assert check_statements.rows_digest(single) == hashlib.sha256(b"parquet-bytes").hexdigest()

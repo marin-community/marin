@@ -274,6 +274,25 @@ def failed_unexpectedly(source: str, result: dict) -> bool:
     return source == "proofnet" and EXPECTED_REJECTIONS.get(result["row"]) != result.get("reason")
 
 
+def rows_digest(rows: Path) -> str:
+    """The SHA-256 of a source's rows: a file's bytes, or a directory tree's files in a stable order.
+
+    NuminaMath-LEAN and ProofNet-Verified pin one parquet or jsonl file, so the rows
+    argument is that file. The Renaissance rows root is a repository checkout directory,
+    so the digest covers its files in the order the reader iterates them — every file
+    under the root, sorted by path — with each path's own bytes salted by the path so
+    a rename is not a no-op.
+    """
+    if rows.is_file():
+        return hashlib.sha256(rows.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    for path in sorted(file for file in rows.rglob("*") if file.is_file()):
+        digest.update(path.relative_to(rows).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("source", choices=sorted(SOURCES))
@@ -301,7 +320,7 @@ def main() -> None:
     provenance = {
         "source": args.source,
         "revision": revision,
-        "sha256": hashlib.sha256(args.rows.read_bytes()).hexdigest(),
+        "sha256": rows_digest(args.rows),
         "lean": version,
         "mathlib": args.mathlib_commit,
     }
