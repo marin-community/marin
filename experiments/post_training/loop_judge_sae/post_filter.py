@@ -37,8 +37,9 @@ def trace_mean(x: np.ndarray, trace_idx: np.ndarray, n_traces: int) -> np.ndarra
     return sums / np.maximum(counts[:, None], 1)
 
 
-def fit_l1_logistic(x: np.ndarray, y: np.ndarray, l1: float, steps: int = 4000,
-                    lr: float = 0.05) -> tuple[np.ndarray, float]:
+def fit_l1_logistic(
+    x: np.ndarray, y: np.ndarray, l1: float, steps: int = 4000, lr: float = 0.05
+) -> tuple[np.ndarray, float]:
     """Plain proximal-gradient logistic regression with L1 penalty.
 
     Returns (weights, bias). n is small (~tens), so full-batch is fine.
@@ -70,35 +71,31 @@ def evaluate(y_true: np.ndarray, y_score: np.ndarray, threshold: float) -> dict:
     fn = int((~y_pred & (y_true == 1)).sum())
     precision = tp / max(tp + fp, 1)
     recall = tp / max(tp + fn, 1)
-    return {"tp": tp, "fp": fp, "fn": fn, "precision": precision, "recall": recall,
-            "threshold": threshold}
+    return {"tp": tp, "fp": fp, "fn": fn, "precision": precision, "recall": recall, "threshold": threshold}
 
 
 def main():
     parser = argparse.ArgumentParser(description="SAE post-filter fit (OPT) and eval (VAL)")
-    parser.add_argument("--activations", type=Path, required=True,
-                        help="layer_<n>.npz from extract.py (residuals + trace_idx)")
-    parser.add_argument("--sample", type=Path, required=True,
-                        help="s11 sample.jsonl: dump/uid/stratum/cls keys for the join")
-    parser.add_argument("--judge-rows", type=Path, required=True,
-                        help="judge rows JSONL (sweep/gepa cells) with dump/uid/verdict")
-    parser.add_argument("--gepa-split", type=Path, required=True,
-                        help="gepa_split.jsonl: (dump, uid) -> OPT/VAL")
-    parser.add_argument("--labels", type=Path, required=True,
-                        help="labels_v2.jsonl + adjudicated_v2.jsonl dir or reference row builder")
+    parser.add_argument(
+        "--activations", type=Path, required=True, help="layer_<n>.npz from extract.py (residuals + trace_idx)"
+    )
+    parser.add_argument(
+        "--judge-rows", type=Path, required=True, help="judge rows JSONL (sweep/gepa cells) with dump/uid/verdict"
+    )
+    parser.add_argument("--gepa-split", type=Path, required=True, help="gepa_split.jsonl: (dump, uid) -> OPT/VAL")
+    parser.add_argument(
+        "--labels", type=Path, required=True, help="labels_v2.jsonl + adjudicated_v2.jsonl dir or reference row builder"
+    )
     loader = parser.add_mutually_exclusive_group(required=True)
     loader.add_argument("--sae", type=Path, help="trained SAE npz (SAE feature path)")
-    loader.add_argument("--probe", action="store_true",
-                        help="linear probe on raw residuals (the baseline)")
+    loader.add_argument("--probe", action="store_true", help="linear probe on raw residuals (the baseline)")
     parser.add_argument("--l1", type=float, default=0.01)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
 
     acts = np.load(args.activations)
-    sample = [json.loads(l) for l in args.sample.read_text().splitlines()]
     judge_rows = [json.loads(l) for l in args.judge_rows.read_text().splitlines()]
-    gepa = {(r["dump"], r["uid"]): r["gepa"] for r in
-            (json.loads(l) for l in args.gepa_split.read_text().splitlines())}
+    gepa = {(r["dump"], r["uid"]): r["gepa"] for r in (json.loads(l) for l in args.gepa_split.read_text().splitlines())}
 
     # episode-level activations (per-trace mean)
     meta = json.loads((args.activations.parent / "meta.json").read_text())
@@ -120,8 +117,9 @@ def main():
     # labels: judge-flagged episodes, split OPT/VAL, false-flag vs true positive
     def flagged_verdict(row):
         v = row.get("verdict")
-        return any(isinstance(v, dict) and isinstance(v.get(c), dict) and v[c].get("flag")
-                   for c in ("looping", "rambling"))
+        return any(
+            isinstance(v, dict) and isinstance(v.get(c), dict) and v[c].get("flag") for c in ("looping", "rambling")
+        )
 
     keys = []
     y = []
@@ -159,7 +157,8 @@ def main():
     val_metrics = evaluate(y[val], sigmoid(x[val] @ w + b), threshold)
     result = {
         "mode": "sae" if args.sae else "probe",
-        "n_opt": int(opt.sum()), "n_val": int(val.sum()),
+        "n_opt": int(opt.sum()),
+        "n_val": int(val.sum()),
         "nonzero_weights": int((w != 0).sum()),
         "opt_operating_point": best[1] if best else None,
         "val": val_metrics,

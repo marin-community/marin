@@ -18,7 +18,10 @@ reviewable branch revision).
    mid-depth layer first, one deeper layer if cheap. Long traces are
    windowed (8192 tokens, stride 6144), residuals sampled every 64 tokens
    plus each window's last (right padding forced — Gemma tokenizers
-   default LEFT, which would misindex positions).
+   default LEFT, which would misindex positions). Extraction is SHARDED —
+   one npz per 25 traces, uploaded to S3 the moment it completes and
+   skipped on restart (an interrupted job loses one shard of work, not the
+   run) — then merged into one `layer_<n>.npz` + `meta.json` per corpus.
 3. **train_sae.py** — TopK SAE, ~16k latents, per layer; reports FVU and
    dead-latent rate.
 4. **interpret.py** — top-activating spans per latent.

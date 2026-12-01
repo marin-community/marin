@@ -51,10 +51,15 @@ def main() -> None:
         shutil.rmtree(local)
     local.mkdir(parents=True, exist_ok=True)
 
-    from experiments.post_training.loop_judge_sae.interpret import spans_for_latent
-    from experiments.post_training.loop_judge_sae.train_sae import TopKSae, normalize
+    import numpy as np  # noqa: PLC0415  # module is import-safe on CPU
 
-    import numpy as np
+    from experiments.post_training.loop_judge_sae.interpret import (  # noqa: PLC0415  # heavy GPU deps
+        spans_for_latent,
+    )
+    from experiments.post_training.loop_judge_sae.train_sae import (  # noqa: PLC0415  # heavy GPU deps
+        TopKSae,
+        normalize,
+    )
 
     prefix = args.layers_prefix.rstrip("/")
     summary = {"layers": {}, "args": vars(args)}

@@ -3,13 +3,20 @@
 """Tests for the loop-judge SAE pipeline (local CPU, tiny synthetic inputs)."""
 
 import json
-from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import torch
 
 from experiments.post_training.loop_judge_sae import post_filter, serialize, train_sae
-from experiments.post_training.loop_judge_sae.extract import sample_positions, windowed_token_ids
+from experiments.post_training.loop_judge_sae.extract import (
+    load_model,
+    sample_positions,
+    shard_name,
+    shard_spans,
+    windowed_token_ids,
+)
 
 
 class FakeTokenizer:
@@ -21,7 +28,7 @@ class FakeTokenizer:
         return {"input_ids": [1000 + i for i, _ in enumerate(text.split())]}
 
     def pad(self, features, padding=True, return_tensors="pt"):
-        import torch
+        import torch  # noqa: PLC0415  # heavy dep, imported at pad time
 
         maxlen = max(len(f["input_ids"]) for f in features)
         ids, mask = [], []
@@ -33,13 +40,19 @@ class FakeTokenizer:
 
 
 def test_serialize_trace_parquet_shape():
-    row = {"source_file": "dump_a.parquet", "dump": "dump_a.parquet", "uid": 42,
-           "input_prompt": "do the task",
-           "messages_json": json.dumps([
-               {"role": "user", "content": "do the task"},
-               {"role": "assistant", "content": "did it"},
-           ]),
-           "output_response": "final<|eot_id|>"}
+    row = {
+        "source_file": "dump_a.parquet",
+        "dump": "dump_a.parquet",
+        "uid": 42,
+        "input_prompt": "do the task",
+        "messages_json": json.dumps(
+            [
+                {"role": "user", "content": "do the task"},
+                {"role": "assistant", "content": "did it"},
+            ]
+        ),
+        "output_response": "final<|eot_id|>",
+    }
     t = serialize.serialize_trace(row)
     assert t.trace_id == "dump_a.parquet:42"
     assert t.turns == ("USER: do the task", "ASSISTANT: did it")
@@ -48,8 +61,7 @@ def test_serialize_trace_parquet_shape():
 
 
 def test_serialize_trace_jsonl_shape_without_messages():
-    row = {"uid": 7, "input_prompt": "prompt body", "messages_json": None,
-           "output_response": "resp"}
+    row = {"uid": 7, "input_prompt": "prompt body", "messages_json": None, "output_response": "resp"}
     t = serialize.serialize_trace(row)
     assert t.turns == ()
     assert t.final_response == "resp"
@@ -57,15 +69,25 @@ def test_serialize_trace_jsonl_shape_without_messages():
 
 def test_serialize_trace_prefers_dump_over_source_file():
     """The join key must be dump:uid — source_file collides across dumps."""
-    row = {"dump": "lr-3e-5-ratio-2026.11.29.735_val75", "source_file": "traces.parquet",
-           "uid": 3, "input_prompt": "x", "messages_json": None, "output_response": "y"}
+    row = {
+        "dump": "lr-3e-5-ratio-2026.11.29.735_val75",
+        "source_file": "traces.parquet",
+        "uid": 3,
+        "input_prompt": "x",
+        "messages_json": None,
+        "output_response": "y",
+    }
     t = serialize.serialize_trace(row)
     assert t.trace_id.startswith("lr-3e-5-ratio-2026.11.29.735_val75:")
 
 
 def test_serialize_trace_caps_final_response():
-    row = {"uid": 1, "input_prompt": "", "messages_json": None,
-           "output_response": "x" * (serialize.MAX_TRACE_CHARS + 10)}
+    row = {
+        "uid": 1,
+        "input_prompt": "",
+        "messages_json": None,
+        "output_response": "x" * (serialize.MAX_TRACE_CHARS + 10),
+    }
     assert len(serialize.serialize_trace(row).final_response) == serialize.MAX_TRACE_CHARS
 
 
@@ -90,6 +112,211 @@ def test_windowed_token_ids_short_trace_is_single_window():
 def test_windowed_token_ids_empty_text_yields_no_windows():
     tok = FakeTokenizer()
     assert windowed_token_ids(tok, "", max_window=8, stride=4) == []
+
+
+def test_shard_spans_tile_and_cap_the_tail():
+    assert shard_spans(60, 25) == [(0, 25), (25, 50), (50, 60)]
+    assert shard_spans(25, 25) == [(0, 25)]
+    assert shard_spans(0, 25) == []
+    assert shard_name(0, 25) == "shard_00000_00025.npz"
+
+
+class RecordingInner(torch.nn.Module):
+    """Counts forward passes class-wide so resume tests can prove a restart
+    did zero new compute."""
+
+    n_forwards = 0
+
+    def __init__(self, device):
+        super().__init__()
+        self.register_buffer("scale", torch.ones(1))
+        self.to(device)
+
+    def forward(self, input_ids, attention_mask, output_hidden_states=True):
+        RecordingInner.n_forwards += 1
+        # transformers shape: hidden_states[layer] is [batch, seq, d=1],
+        # value = token id scaled by (layer + 1)
+        states = [input_ids.float().unsqueeze(-1) * (layer + 1) for layer in (0, 1)]
+        return SimpleNamespace(hidden_states=states)
+
+    @property
+    def device(self):
+        return next(self.buffers()).device
+
+
+def _write_traces(path, texts):
+    path.write_text("\n".join(json.dumps({"trace_id": f"d:{i}", "text": t}) for i, t in enumerate(texts)))
+
+
+def test_extract_shards_resumes_and_merges_to_final_format(tmp_path):
+    """The r1 post-mortem contract: shards persist incrementally, a restart
+    skips completed shards, and the merged output carries the pre-sharding
+    layer_<n>.npz schema (residuals/trace_idx/token_pos) with GLOBAL trace
+    indices and a meta.json that downstream train/interpret readers load."""
+    import experiments.post_training.loop_judge_sae.extract as extract_mod  # noqa: PLC0415  # mutates module state
+
+    texts = [f"trace {i} words here" for i in range(7)]  # 3 tokens each; 2 shards
+    traces_path = tmp_path / "traces.jsonl"
+    _write_traces(traces_path, texts)
+    shard_dir = tmp_path / "shards"
+
+    def _stub_load_model(model_name, device="cpu"):
+        return FakeTokenizer(), RecordingInner("cpu"), 1
+
+    original_load_model = extract_mod.load_model
+    extract_mod.load_model = _stub_load_model
+    try:
+        hidden = extract_mod.extract_shards(
+            traces_path,
+            "stub",
+            [0, 1],
+            shard_dir,
+            max_window=2,
+            stride=1,
+            sample_every=64,
+            batch_windows=2,
+            shard_traces=5,
+            device="cpu",
+        )
+        assert hidden == 1
+        shards = sorted(p.name for p in shard_dir.glob("*.npz"))
+        assert shards == ["shard_00000_00005.npz", "shard_00005_00007.npz"]
+        forwards_after_first = RecordingInner.n_forwards
+
+        # restart: everything already written -> zero new forward passes
+        extract_mod.extract_shards(
+            traces_path,
+            "stub",
+            [0, 1],
+            shard_dir,
+            max_window=2,
+            stride=1,
+            sample_every=64,
+            batch_windows=2,
+            shard_traces=5,
+            device="cpu",
+        )
+        assert RecordingInner.n_forwards == forwards_after_first
+
+        out_dir = tmp_path / "out"
+        extract_mod.merge_shards(
+            shard_dir,
+            out_dir,
+            [0, 1],
+            "stub",
+            traces_path,
+            max_window=2,
+            stride=1,
+            sample_every=64,
+            hidden=1,
+            shard_traces=5,
+        )
+    finally:
+        extract_mod.load_model = original_load_model
+
+    data = np.load(out_dir / "layer_1.npz")
+    assert set(data.files) == {"residuals", "trace_idx", "token_pos"}
+    # 7 traces x 3 tokens, 1 sampled position per window: token_pos is
+    # absolute (start + position), trace_idx global
+    assert data["trace_idx"].tolist() == sorted(data["trace_idx"].tolist())
+    meta = json.loads((out_dir / "meta.json").read_text())
+    assert meta["n_traces"] == 7
+    assert meta["trace_ids"] == [f"d:{i}" for i in range(7)]
+    assert meta["hidden"] == 1
+
+
+def test_merge_shards_rejects_corpus_drift(tmp_path):
+    """A restart against a changed traces.jsonl under the same shard dir must
+    fail loudly, not merge mixed corpora."""
+    import experiments.post_training.loop_judge_sae.extract as extract_mod  # noqa: PLC0415  # mutates module state
+
+    texts = [f"trace {i}" for i in range(5)]
+    traces_path = tmp_path / "traces.jsonl"
+    _write_traces(traces_path, texts)
+    shard_dir = tmp_path / "shards"
+
+    def _stub_load_model(model_name, device="cpu"):
+        return FakeTokenizer(), RecordingInner("cpu"), 1
+
+    original_load_model = extract_mod.load_model
+    extract_mod.load_model = _stub_load_model
+    try:
+        extract_mod.extract_shards(
+            traces_path,
+            "stub",
+            [0],
+            shard_dir,
+            max_window=2,
+            stride=1,
+            sample_every=64,
+            batch_windows=2,
+            shard_traces=5,
+            device="cpu",
+        )
+    finally:
+        extract_mod.load_model = original_load_model
+
+    # same row count (so spans still tile), but different trace_ids under the
+    # same shard dir = a changed corpus, and merge must fail loudly
+    _write_traces(path=traces_path, texts=["trace 0 changed"] + [f"trace {i}" for i in range(4)])
+    traces_path.write_text(traces_path.read_text().replace('"d:0"', '"d:0x"'))
+    with pytest.raises(ValueError, match="trace_ids disagree"):
+        extract_mod.merge_shards(
+            shard_dir,
+            tmp_path / "out",
+            [0],
+            "stub",
+            traces_path,
+            max_window=2,
+            stride=1,
+            sample_every=64,
+            hidden=1,
+            shard_traces=5,
+        )
+
+
+def test_load_model_moves_model_to_requested_device():
+    """Regression for r1: the OOM fix dropped `.to(device)` and the whole 26B
+    forward ran on CPU with the H100 idle. Placement is the contract."""
+    from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415  # optional dep
+
+    class PlainConfig:
+        hidden_size = 8
+
+    class WrapperConfig:
+        text_config = PlainConfig()
+
+    class Stub(torch.nn.Module):
+        def __init__(self, config):
+            super().__init__()
+            self.config = config
+            self.model = torch.nn.Linear(1, 1)
+
+    stubs_built = [0]
+
+    def build(name, *a, **kw):
+        stubs_built[0] += 1
+        return Stub(WrapperConfig() if stubs_built[0] == 1 else PlainConfig())
+
+    def build_tokenizer(name, *a, **kw):
+        return FakeTokenizer()
+
+    original_from_pretrained = AutoModelForCausalLM.from_pretrained
+    original_tokenizer = AutoTokenizer.from_pretrained
+    AutoModelForCausalLM.from_pretrained = staticmethod(build)  # type: ignore[assignment]
+    AutoTokenizer.from_pretrained = staticmethod(build_tokenizer)  # type: ignore[assignment]
+    try:
+        # the wrapper shape (gemma-style text_config) and the plain shape (no
+        # text_config at all) must both resolve, and placement must follow the
+        # requested device
+        _, model, hidden = load_model("stub-model", device="meta")
+        _, _, plain_hidden = load_model("stub-model", device="meta")
+    finally:
+        AutoModelForCausalLM.from_pretrained = original_from_pretrained
+        AutoTokenizer.from_pretrained = original_tokenizer
+    assert next(model.parameters()).device.type == "meta"
+    assert hidden == 8
+    assert plain_hidden == 8
 
 
 def test_topk_sae_reduces_fvu_and_reports_dead_rate():

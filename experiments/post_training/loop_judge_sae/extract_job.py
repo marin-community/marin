@@ -11,6 +11,12 @@ The serialize.py output ({trace_id, text} JSONL of all 1,164 archived rows) is
 produced locally on the Mac from the replay tree (tiny, text-only) and
 uploaded before this job runs; this job therefore only tokenizes and forwards
 through the model. Residuals stay in-region per the coordinator ruling.
+
+Resumability (r1 post-mortem: a mid-run timeout lost the whole run because
+outputs were end-only): every 25-trace shard uploads to
+{out-prefix}/shards/ the moment it completes, and shards already present are
+re-downloaded and skipped, so a restart only recomputes the lost tail. Final
+outputs merge locally and upload to {out-prefix}/layer_<n>.npz + meta.json.
 """
 
 import argparse
@@ -35,10 +41,8 @@ def _copy_to_s3(local: Path, url: str) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Loop-judge SAE extraction (Iris job)")
-    parser.add_argument("--traces-url", required=True,
-                        help="full s3:// URL of the serialized traces JSONL")
-    parser.add_argument("--out-prefix", required=True,
-                        help="full s3:// URL prefix for layer npz outputs")
+    parser.add_argument("--traces-url", required=True, help="full s3:// URL of the serialized traces JSONL")
+    parser.add_argument("--out-prefix", required=True, help="full s3:// URL prefix for layer npz outputs")
     parser.add_argument("--model", default="google/gemma-4-26B-A4B-it")
     parser.add_argument("--layers", type=int, nargs="+", default=[15, 25])
     parser.add_argument("--max-window", type=int, default=8192)
@@ -54,12 +58,53 @@ def main() -> None:
     local.mkdir(parents=True, exist_ok=True)
     traces_local = _copy_from_s3(args.traces_url, local / "traces.jsonl")
 
-    from experiments.post_training.loop_judge_sae.extract import extract
+    prefix = args.out_prefix.rstrip("/")
+    shard_dir = local / "shards"
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    fs, remote_shards = filesystem_for(f"{prefix}/shards/")
+    remote_names = []
+    try:
+        remote_names = [entry.rsplit("/", 1)[-1] for entry in fs.ls(remote_shards)]
+    except FileNotFoundError:
+        remote_names = []
+    for name in remote_names:
+        if name.endswith(".npz"):
+            _copy_from_s3(f"{prefix}/shards/{name}", shard_dir / name)
+    if remote_names:
+        print(f"resuming: {len(remote_names)} shard(s) already in S3", flush=True)
 
-    extract(traces_local, args.model, args.layers, local / "out",
-            args.max_window, args.stride, args.sample_every, args.batch_windows)
+    from experiments.post_training.loop_judge_sae.extract import (  # noqa: PLC0415  # heavy GPU deps
+        extract_shards,
+        merge_shards,
+    )
+
+    def upload_shard(shard_path: Path) -> None:
+        _copy_to_s3(shard_path, f"{prefix}/shards/{shard_path.name}")
+
+    hidden = extract_shards(
+        traces_local,
+        args.model,
+        args.layers,
+        shard_dir,
+        args.max_window,
+        args.stride,
+        args.sample_every,
+        args.batch_windows,
+        on_shard=upload_shard,
+    )
+    merge_shards(
+        shard_dir,
+        local / "out",
+        args.layers,
+        args.model,
+        traces_local,
+        args.max_window,
+        args.stride,
+        args.sample_every,
+        hidden,
+    )
     for path in sorted((local / "out").iterdir()):
-        _copy_to_s3(path, f"{args.out_prefix.rstrip('/')}/{path.name}")
+        _copy_to_s3(path, f"{prefix}/{path.name}")
     print("extraction job complete", flush=True)
 
 
