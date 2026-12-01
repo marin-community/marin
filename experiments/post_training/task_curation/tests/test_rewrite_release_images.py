@@ -13,6 +13,7 @@ import pytest
 
 from experiments.post_training.task_curation.rewrite_release_images import (
     PROVENANCE_FILENAME,
+    SUPERSEDED_REWRITES_KEY,
     ImageBinding,
     declared_context_digests,
     read_bindings,
@@ -406,7 +407,113 @@ def test_verify_binding_refuses_chain_with_different_context(storage, hf, monkey
             repo=REPO,
             revision=rewritten,
             binding=binding(),
-            contexts_manifest=contexts_manifest(),
+            contexts_manifest=[{**contexts_manifest()[0], SUPERSEDED_REWRITES_KEY: []}],
+        )
+
+
+def test_verify_binding_accepts_a_declared_superseded_rewrite_hop(storage, hf, monkeypatch, tmp_path):
+    """A corrected-context rebuild republishes from a defective earlier rewrite.
+
+    The broken head's provenance recorded a defective (context, image) pair; the
+    new manifest stages the corrected context and names the earlier pair as
+    superseded. The chain walk must reach the manifest's release pin through it.
+    """
+    staged_fixtures(storage)
+    broken_head = "0" * 40
+    provenance_path = tmp_path / "broken-head-provenance.json"
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "context_sha256": "9" * 64,
+                "docker_image": (
+                    "ghcr.io/marin-community/rl-data-cohort-taskspec:old-tag"
+                    "@ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:" + "e" * 64
+                ),
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        hf_download_factory(str(tmp_path / "tasks.parquet"), {broken_head: str(provenance_path)}),
+    )
+    manifest = [
+        {
+            **contexts_manifest()[0],
+            SUPERSEDED_REWRITES_KEY: [
+                {
+                    "context_sha256": "9" * 64,
+                    "docker_image": "ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:" + "e" * 64,
+                }
+            ],
+        }
+    ]
+    verified = verify_binding(
+        repo=REPO,
+        revision=broken_head,
+        binding=binding(),
+        contexts_manifest=manifest,
+    )
+    assert verified.image == CANONICAL_IMAGE
+    assert verified.context_sha256 == CONTEXT_SHA256
+
+
+def test_verify_binding_refuses_a_superseded_context_under_a_foreign_image(storage, hf, monkeypatch, tmp_path):
+    """The superseded declaration names pairs: a declared context reached through an undeclared image refuses.
+
+    Without the pair discipline a manifest could launder any foreign image into
+    the chain by declaring only the earlier context digest.
+    """
+    staged_fixtures(storage)
+    broken_head = "0" * 40
+    provenance_path = tmp_path / "broken-head-provenance.json"
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "context_sha256": "9" * 64,
+                "docker_image": "ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:" + "f" * 64,
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        hf_download_factory(str(tmp_path / "tasks.parquet"), {broken_head: str(provenance_path)}),
+    )
+    manifest = [
+        {
+            **contexts_manifest()[0],
+            SUPERSEDED_REWRITES_KEY: [
+                {
+                    "context_sha256": "9" * 64,
+                    "docker_image": "ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:" + "e" * 64,
+                }
+            ],
+        }
+    ]
+    with pytest.raises(ValueError, match="different image"):
+        verify_binding(
+            repo=REPO,
+            revision=broken_head,
+            binding=binding(),
+            contexts_manifest=manifest,
+        )
+
+
+def test_verify_binding_refuses_a_malformed_superseded_declaration(storage):
+    staged_fixtures(storage)
+    manifest = [
+        {
+            **contexts_manifest()[0],
+            SUPERSEDED_REWRITES_KEY: [{"context_sha256": "not-a-digest", "docker_image": CANONICAL_IMAGE}],
+        }
+    ]
+    with pytest.raises(ValueError, match="malformed"):
+        verify_binding(
+            repo=REPO,
+            revision=REVISION,
+            binding=binding(),
+            contexts_manifest=manifest,
         )
 
 
