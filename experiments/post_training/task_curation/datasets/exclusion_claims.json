@@ -157,18 +157,6 @@
         "reason": "grader-missing"
       }
     ],
-    "Nemotron:nemotron_ultra_mopd/hs3_multi": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Excluded per the user correction (2026-11-26 3:20 PM EST; ingest C): the sealed grading census at this pin reports 962/962 tasks 'No executable grader is declared' (converter 1509fc8638f6, s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/). cc-by-4.0 license gate PASSES \u2014 re-admissible with an executable or reward-model grader plus a zero-missing grading census; not banned.",
-          "sha256": "534f34d33e600a11e42d22cf66579df7c76e9ce5756b7da77ec214d76edf94d0",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/grading-census/2026.11.13.1/results/faa7b18a5e5ffc44fcd4/receipt.json"
-        },
-        "reason": "grader-missing"
-      }
-    ],
     "Nemotron:nemotron_ultra_mopd/hs3_multiturn": [
       {
         "evidence": {
