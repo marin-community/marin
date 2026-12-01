@@ -325,13 +325,18 @@ def test_start_controller_creates_controller_resources(hostname):
     # is provisioned so the reference resolves at admission.
     assert deploy_spec["template"]["spec"]["priorityClassName"] == "iris-system"
     assert k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-system") is not None
-    batch_priority_class = k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-batch")
-    assert batch_priority_class is not None
-    assert batch_priority_class["value"] == 0
-    assert batch_priority_class["preemptionPolicy"] == "PreemptLowerPriority"
+    # The lowest band stays above CoreWeave's priority -1 health-check Pods and can preempt them.
+    scavenger_priority_class = k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-scavenger")
+    assert scavenger_priority_class is not None
+    assert scavenger_priority_class["value"] == 0
+    assert scavenger_priority_class["preemptionPolicy"] == "PreemptLowerPriority"
+    assert k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-batch")["value"] == 5
     assert {
         name: k8s.get_json(K8sResource.WORKLOAD_PRIORITY_CLASSES, name)["value"]
         for name in (
+            "iris-cpu-scavenger",
+            "iris-accelerator-scavenger",
+            "iris-coscheduled-scavenger",
             "iris-cpu-batch",
             "iris-accelerator-batch",
             "iris-coscheduled-batch",
@@ -346,9 +351,12 @@ def test_start_controller_creates_controller_resources(hostname):
             "iris-coscheduled-system",
         )
     } == {
-        "iris-cpu-batch": 0,
-        "iris-accelerator-batch": 1,
-        "iris-coscheduled-batch": 2,
+        "iris-cpu-scavenger": 0,
+        "iris-accelerator-scavenger": 1,
+        "iris-coscheduled-scavenger": 2,
+        "iris-cpu-batch": 5,
+        "iris-accelerator-batch": 6,
+        "iris-coscheduled-batch": 7,
         "iris-cpu-interactive": 10,
         "iris-accelerator-interactive": 11,
         "iris-coscheduled-interactive": 12,
