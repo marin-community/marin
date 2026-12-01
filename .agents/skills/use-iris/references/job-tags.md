@@ -42,6 +42,8 @@ group compute by purpose, group by the root job's category, not each job's own.
   `--tracking-category`, `--tracking-gh-issue` and `--tracking-description` to
   tag it. Without `--tracking-description` it carries the launch's
   `--description` (refused before planning when longer than 1000 characters).
+  With `--tracking-description`, `--description` is only the note in the
+  evaluation records and may be any length.
   The task-driver and curated-evaluation workers and the perplexity-scoring job
   are `evaluation`.
 
