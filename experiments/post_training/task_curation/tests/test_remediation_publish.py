@@ -17,6 +17,7 @@ from finestore.rl.curation import (
     ActorCensusInput,
     ContentEvidenceReference,
     DaytonaMeasurement,
+    DaytonaSafety,
     LexicalContaminationEvidence,
     NoOracleExecutabilityPolicy,
     NoOracleStaticRetentionEvidence,
@@ -935,6 +936,89 @@ def test_retained_census_measures_new_pin_and_normalizes_unchanged_json(tmp_path
     assert grading.evidence.assessed_tasks == 1
     assert grading.evidence.required_counts == {"separate": 1}
     assert grading.evidence.status_counts == {"unavailable": 1}
+
+
+def _over_budget_specs(tmp_path, count: int):
+    """A retained specs parquet of `count` digest-pinned tasks with distinct images."""
+    rows = []
+    for index in range(count):
+        task = TaskSpec.model_validate(
+            json.loads(prebuilt_task(f"task-{index}", image=f"image-{index}@sha256:" + "a" * 64)["lowered_task_spec"])[
+                "task"
+            ]
+        )
+        encoded = task.model_dump_json()
+        rows.append(
+            {
+                "task_spec": encoded,
+                "task_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
+                "runtime": "{}",
+            }
+        )
+    specs = tmp_path / "published/specs"
+    specs.mkdir(parents=True)
+    tasks = specs / "part-000000.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), tasks)
+    return specs, tasks
+
+
+def _retained_publication(receipt, specs, tasks, count: int):
+    return receipt.publication.model_copy(
+        update={
+            "specs_output_dir": str(specs),
+            "tasks_parquet_sha256": file_sha256(StoragePath(str(tasks))),
+            "verified_retained_tasks": count,
+        }
+    )
+
+
+def test_retained_census_classifies_through_acceptance_evidence(tmp_path, retained_receipt, monkeypatch):
+    """The repair's declaration census binds the passing acceptance run: safe, zero snapshots.
+
+    The retained census is the receipt the repair workflow's declaration carries
+    (the in-graph census stage's receipt never reaches it), so the classification
+    applies here — ruling 2026-11-30 wired into the path the declaration reads.
+    """
+    _, receipt = retained_receipt
+    specs, tasks = _over_budget_specs(tmp_path, 11)
+    publication = _retained_publication(receipt, specs, tasks, 11)
+    monkeypatch.setattr(retained_release, "hf_hub_download", lambda *args, **kwargs: str(tasks))
+    result = census_release(
+        publication,
+        str(tmp_path / "census"),
+        "retained-code-revision",
+        acceptance_job="acceptance-fixture-job",
+        acceptance_cluster="cw-us-east-02a",
+    )
+    measurement = result["actor"]["measurement"]
+    assert measurement["daytona_machine_slots"] == 11
+    assert measurement["daytona_snapshot_count"] == 0 and measurement["daytona_execution_failures"] == 0
+    assert not measurement["daytona_unsafe_reasons"]
+    assert "acceptance-fixture-job" in measurement["daytona_count_basis"]
+    assert "2026-11-25" in measurement["daytona_count_basis"] and "2026-11-30" in measurement["daytona_count_basis"]
+    assert DaytonaMeasurement.model_validate(measurement).safety is DaytonaSafety.SAFE
+    # The declared measurement is archived inside the census record's evidence.
+    evidence = DaytonaMeasurement.model_validate(measurement)
+    assert evidence.daytona_count_basis
+
+
+def test_retained_census_without_evidence_keeps_the_declared_measurement(tmp_path, retained_receipt, monkeypatch):
+    """Snapshot accounting is unchanged for censuses without the acceptance evidence."""
+    _, receipt = retained_receipt
+    specs, tasks = _over_budget_specs(tmp_path, 11)
+    publication = _retained_publication(receipt, specs, tasks, 11)
+    monkeypatch.setattr(retained_release, "hf_hub_download", lambda *args, **kwargs: str(tasks))
+    result = census_release(publication, str(tmp_path / "census-plain"), "retained-code-revision")
+    measurement = result["actor"]["measurement"]
+    assert measurement["daytona_snapshot_count"] == 11
+    assert measurement["daytona_unsafe_reasons"] == ["too_many_snapshots"]
+
+
+def test_retained_census_refuses_a_half_named_acceptance_run(tmp_path, retained_receipt):
+    """The evidence names its job and cluster together."""
+    _, receipt = retained_receipt
+    with pytest.raises(ValueError, match="job and cluster together"):
+        census_release(receipt.publication, str(tmp_path / "census"), "retained-code-revision", acceptance_job="j")
 
 
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])

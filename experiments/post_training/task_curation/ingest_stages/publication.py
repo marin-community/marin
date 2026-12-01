@@ -453,8 +453,13 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     if census_path.exists():
         census = json.loads(census_path.read_bytes())
     else:
+        evidence = job.execution.policy.acceptance_evidence
         census = census_release(
-            publication, prefix_join(root, f"census-attempts/{uuid4().hex}"), job.inputs.source_revision
+            publication,
+            prefix_join(root, f"census-attempts/{uuid4().hex}"),
+            job.inputs.source_revision,
+            acceptance_job=evidence.job if evidence is not None else None,
+            acceptance_cluster=evidence.cluster if evidence is not None else None,
         )
         seal_manifest(census, str(census_path))
     grading_path = StoragePath(root) / "retained-grading.json"
