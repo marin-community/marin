@@ -515,6 +515,16 @@
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/within-source-dedup/2026.11.12.6/3562028bb458b1f47d70/measurement.json"
         },
         "reason": "duplicate-of-source"
+      },
+      {
+        "reason": "duplicate-of-source",
+        "evidence": {
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-29 (coordinator duplicate ruling, already bound to this source's duplicate-of-source claim in the claims document) with the successor lane's measured re-verification (2026-11-30, coordinator ruling: a duplicate-of-source closure binds evidence pairing the source with its canonical at a duplicate verdict): the parent's own repair prepare measured the pair at the fingerprint-overlap stage under content-nn-v4 \u2014 TaskTrove:tasktrove-math_oracle-qa / TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2 duplicate, Content NN 1.0000/0.9995, full exact fractions 1.0000/0.9996, the duplicate group carrying both members at 1.0 overlap with the group's canonical \u2014 far above the 0.98 duplicate threshold. The TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice; the sealed unresolved.json is the receipt (sha256 verified at closure). The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-math_oracle-qa, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2 with the pairs acknowledged or retires TaskTrove:tasktrove-math_oracle-qa in favor of TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/f2a239e7ce472848717c3b9fd0a41c9b210afc022c2cfee4dd48f556171cb9eb/7cce9e1ca16bd91893d5ebf00b95b41f7f2b6cd7/atlas-ingest/1559fa4dc7c5682739d680482632ff65de4f969a007b2856736b93a31783bf72/fingerprint-overlap/2026.11.30.1943/attempts/78b9cc4052d64445be9c626f4738deb1/unresolved.json",
+          "sha256": "5041a5b1a2c3c409c680741950dbdc0066e9f9680a7a2acd55a3e9899bc2e936",
+          "expected": null
+        }
       }
     ],
     "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general": [
