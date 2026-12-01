@@ -45,6 +45,7 @@ from marin.evaluation.task_worker import (
     worker_setup_script,
 )
 from marin.evaluation.tracking import evaluation_job_tags
+from marin.experiment.tracking import TrackingOptions
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
@@ -199,7 +200,7 @@ class DatasetEvaluator:
             container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
             timeout=Duration.from_seconds(WORKER_TIMEOUT),
             max_retries_failure=0,
-            tags=evaluation_job_tags(),
+            tags=evaluation_job_tags(TrackingOptions()),
         )
         try:
             while True:

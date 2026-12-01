@@ -38,9 +38,12 @@ whatever the root says. An evaluation root's vLLM servers are therefore
 group compute by purpose, group by the root job's category, not each job's own.
 
 - Evaluation launchers: the orchestrator `experiments/evaluation/launch.py`
-  submits is `evaluation` and carries the launch's `--description` (refused
-  before planning when longer than 1000 characters); the task-driver and
-  curated-evaluation workers and the perplexity-scoring job are `evaluation`.
+  submits is `evaluation`, and `experiments.evaluation.cli launch` takes
+  `--tracking-category`, `--tracking-gh-issue` and `--tracking-description` to
+  tag it. Without `--tracking-description` it carries the launch's
+  `--description` (refused before planning when longer than 1000 characters).
+  The task-driver and curated-evaluation workers and the perplexity-scoring job
+  are `evaluation`.
 
 Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...,
 tracking_description=...)` and `ActorConfig(tracking_category=...)`; only the

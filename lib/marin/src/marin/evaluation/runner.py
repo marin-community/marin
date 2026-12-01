@@ -52,6 +52,7 @@ from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.serving_config import inference_config_for_model
 from marin.execution.step_runner import StepRunner, check_cache
 from marin.execution.step_spec import StepSpec
+from marin.experiment.tracking import TrackingOptions
 from marin.inference.backend import OPENAI_API_SUFFIX
 from marin.inference.config import RemoteInferenceConfig
 from marin.inference.iris import (
@@ -263,6 +264,8 @@ class EvaluationBatch:
     secret_env: Mapping[str, SecretSpec] = field(default_factory=dict)
     egress_allow: tuple[str, ...] = ()
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
+    tracking: TrackingOptions = field(default_factory=TrackingOptions)
+    """The orchestrator job's Iris tags; its child jobs inherit them."""
     source_model_config: ModelConfigRef | None = None
     rl_attempt: RLAttemptRef | None = None
 

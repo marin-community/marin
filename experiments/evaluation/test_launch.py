@@ -36,6 +36,7 @@ from marin.evaluation.runner import (
 )
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
+from marin.experiment.tracking import TrackingOptions
 from marin.inference.iris import RemoteInferenceStartupError
 from taskcompendium.evaluation.spec import PiAgent
 
@@ -580,7 +581,31 @@ def test_curated_group_submission_declares_resources_and_source_egress(
     assert {rule.domain for rule in request.egress_allow} == expected_hosts
 
 
-def test_the_orchestrator_is_tagged_evaluation_with_the_launch_description(tmp_path, monkeypatch):
+_ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
+
+
+@pytest.mark.parametrize(
+    ("description", "tracking", "tags"),
+    [
+        (None, TrackingOptions(), job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION)),
+        (
+            "Made-up sweep note.",
+            TrackingOptions(),
+            job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION, description="Made-up sweep note."),
+        ),
+        (
+            "Made-up sweep note.",
+            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7, description="Made-up tracking note."),
+            job_pb2.JobTags(
+                category=job_pb2.JOB_CATEGORY_CI_TESTING, gh_issue=_ISSUE_7, description="Made-up tracking note."
+            ),
+        ),
+    ],
+    ids=["untagged", "description-only", "flags-win"],
+)
+def test_the_orchestrator_is_tagged_evaluation_and_with_the_description_unless_tracking_flags_say_otherwise(
+    tmp_path, monkeypatch, description, tracking, tags
+):
     requests = []
 
     def submit(request, **_kwargs):
@@ -592,17 +617,54 @@ def test_the_orchestrator_is_tagged_evaluation_with_the_launch_description(tmp_p
         "ControllerServiceClientSync",
         lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
     )
-    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description="Made-up sweep note."))
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=description, tracking=tracking))
+    assert batch.description == description
     with IrisClient.remote("http://controller.invalid") as client:
         launch_module.launch_group(batch, client)
 
     (request,) = requests
-    assert request.tags == job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION, description="Made-up sweep note.")
+    assert request.tags == tags
+
+
+@pytest.mark.parametrize(
+    ("flags", "tracking"),
+    [
+        (["--description", "Made-up sweep note."], TrackingOptions(description="Made-up sweep note.")),
+        (
+            [
+                "--description",
+                "Made-up sweep note.",
+                "--tracking-category",
+                "ci-testing",
+                "--tracking-gh-issue",
+                "Marin-Community/marin#7",
+                "--tracking-description",
+                "Made-up tracking note.",
+            ],
+            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7, description="Made-up tracking note."),
+        ),
+    ],
+    ids=["description-only", "tracking-flags"],
+)
+def test_launch_flags_reach_the_batch_as_tracking_tags(tmp_path, submitted_batches, flags, tracking):
+    result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
+
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert (batch.description, batch.tracking) == ("Made-up sweep note.", tracking)
 
 
 def test_a_description_iris_cannot_store_is_refused_before_planning(tmp_path):
     with pytest.raises(ValueError, match="an Iris job description takes at most 1000"):
         prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description="x" * 1001))
+
+
+def test_a_long_description_is_kept_for_the_records_when_a_tracking_description_is_the_tag(tmp_path):
+    spec = replace(
+        _pipeline_spec(tmp_path), description="x" * 1001, tracking=TrackingOptions(description="Made-up tag.")
+    )
+    batch = prepare_evaluation_batch(spec)
+    assert (batch.description, batch.tracking.description) == ("x" * 1001, "Made-up tag.")
 
 
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])
