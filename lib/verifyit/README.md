@@ -68,8 +68,8 @@ Thousands separators require groups of three digits. Multiple literals such as `
 Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
 introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
 can follow an introduction such as `Conclusion:`. After a claim and punctuation, `Conclusion:`,
-`Correction:`, or a phrase such as `I was wrong:` can introduce a replacement.
-Both `**` and `__` can enclose the label, the value, or both.
+`Correction:`, or a phrase such as `I was wrong:` can introduce a replacement. Both `**` and `__`
+can enclose a correction label, the answer label, the value, or the answer label and value together.
 A label's colon may sit inside or outside its bold markers. The claim ends at explanations
 introduced by `because`, `since`, `, which`, or a sentence starting with `I`, `we`, `this`, `that`,
 `it`, or `the`. LaTeX groups keep their contents, including words and punctuation. The grader removes

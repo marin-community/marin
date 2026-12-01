@@ -41,18 +41,17 @@ _RESULT_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}result")
 _CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
 _SENTENCE_GAP = r"(?:(?<=\.)|" + "|".join(rf"(?<=\.{marker})" for marker in _BOLD_MARKERS) + r")\s+"
 _CLAIM_GAP = rf"(?:(?<=[?!,;])\s+|{_SENTENCE_GAP})"
+_CORRECTION_LABEL = r"(?:correction|(?:in\s+)?conclusion|(?:wait,\s+)?i\s+(?:was\s+wrong|made\s+an\s+error))"
+_BOLD_CORRECTION = "|".join(rf"{marker}{_CORRECTION_LABEL}(?:\s*:{marker}|{marker}\s*:)" for marker in _BOLD_MARKERS)
+_CORRECTION_INTRO = rf"(?:{_CORRECTION_LABEL}\s*:|{_BOLD_CORRECTION})"
 _FINAL_CLAIM = re.compile(
-    rf"(?:^|{_CLAIM_GAP}|(?P<colon>(?<=:)\s*))"
+    rf"(?:(?:^|{_CLAIM_GAP})(?:{_CORRECTION_INTRO}\s*)?|(?P<colon>(?<=:)\s*))"
     rf"(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
     rf"(?:{_CLAIM_PREFIX}\s+)*(?:{_CLAIM_PREFIX}|(?P<claim_bold>{_BOLD_DELIMITER}){_CLAIM_PREFIX})",
     re.IGNORECASE,
 )
 _CLAIM_EXPLANATION = re.compile(
-    rf"\s+(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
-    re.IGNORECASE,
-)
-_CORRECTION_INTRO = re.compile(
-    rf"{_CLAIM_GAP}(?:correction|conclusion|(?:wait,\s+)?i\s+(?:was\s+wrong|made\s+an\s+error))\s*:\Z",
+    rf"(?:,\s*|\s+)(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
 _ANSWER_RESTATEMENT = re.compile(rf"(?<!\w)(?:{_BOLD_DELIMITER})?{_ANSWER_PREFIX}", re.IGNORECASE)
@@ -139,7 +138,7 @@ def _last_explicit_claim(text: str) -> re.Match[str] | None:
     claim = None
     for match in _FINAL_CLAIM.finditer(text):
         # After a claim, a colon in prose can introduce an incidental value.
-        if match["colon"] is not None and claim and not _CORRECTION_INTRO.search(text, claim.end(), match.start()):
+        if match["colon"] is not None and claim:
             continue
         claim = match
     return claim
