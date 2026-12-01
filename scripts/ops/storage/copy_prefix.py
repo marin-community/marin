@@ -107,6 +107,7 @@ from rigging.fsutil.verified_copy import (
     destination_identity,
     etag_form,
     recorded_source_verification,
+    source_check_summary,
     source_identity,
 )
 from zephyr import counters
@@ -200,8 +201,23 @@ class CopiedObject:
     source_unchecked_reason: str | None = None
 
     @property
-    def source(self) -> SourceVerification:
+    def source_verification(self) -> SourceVerification:
         return recorded_source_verification(self.source_check, self.source_unchecked_reason)
+
+
+@dataclass(frozen=True)
+class CompletionRecord:
+    """What a finished copy writes last; its fields, in this order, are the record's JSON."""
+
+    source: str
+    destination: str
+    total_files: int
+    total_bytes: int
+    shards: list[str]
+    source_checked_files: int
+    source_unchecked_files: int
+    source_unchecked_reasons: Mapping[str, int]
+    completed_at: str
 
 
 def storage_prefix(url: str) -> str:
@@ -444,7 +460,7 @@ def _destination_type(url: str) -> type[ObjectStoreDestination] | type[BucketDes
 
 
 def destination_for(url: str) -> Destination:
-    """The destination that *url* names. The URL's scheme is read here and nowhere else."""
+    """The destination that *url* names: a Hugging Face bucket for an ``hf://`` URL, otherwise an object store."""
     return _destination_type(url)(url)
 
 
@@ -556,8 +572,8 @@ def _copy_to_object_store(shard: CopyShard) -> list[CopiedObject]:
             file.identity,
             verified.destination_identity,
             verified.sha256,
-            verified.source.check,
-            verified.source.reason,
+            verified.source_verification.check,
+            verified.source_verification.reason,
         )
 
     with ThreadPoolExecutor(max_workers=COPY_THREADS_PER_WORKER) as pool:
@@ -602,8 +618,8 @@ def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
             file.identity,
             f"{XET_IDENTITY_PREFIX}{xet_hashes[file.path]}",
             read[file.path].sha256,
-            read[file.path].source.check,
-            read[file.path].source.reason,
+            read[file.path].source_verification.check,
+            read[file.path].source_verification.reason,
         )
         for file in shard.files
     ]
@@ -685,16 +701,16 @@ def source_check_totals(records: Iterable[Sequence[CopiedObject]]) -> SourceChec
     unchecked: Counter[str] = Counter()
     for record in records:
         for item in record:
-            if item.source.check is SourceCheck.MATCHED:
+            if item.source_verification.check is SourceCheck.MATCHED:
                 checked += 1
             else:
-                unchecked[str(item.source.reason)] += 1
+                unchecked[str(item.source_verification.reason)] += 1
     return SourceCheckTotals(checked, dict(sorted(unchecked.items())))
 
 
 def source_check_line(totals: SourceCheckTotals) -> str:
     """One line saying how many files were checked against the source, and why the rest were not."""
-    line = f"checked against the source ETag: {totals.checked_files} files, not checked: {totals.unchecked_files}"
+    line = source_check_summary(totals.checked_files, totals.unchecked_files)
     if not totals.unchecked_reasons:
         return line
     reasons = ", ".join(f"{reason} {count}" for reason, count in totals.unchecked_reasons.items())
@@ -837,20 +853,18 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
         )
     total_files = sum(len(shard.files) for shard in shards)
     totals = source_check_totals(records.values())
-    destination.write_json(
-        completion_record_url(destination_url),
-        {
-            "source": source_url,
-            "destination": destination_url,
-            "total_files": total_files,
-            "total_bytes": _shard_bytes(shards),
-            "shards": [shard.shard_id for shard in shards],
-            "source_checked_files": totals.checked_files,
-            "source_unchecked_files": totals.unchecked_files,
-            "source_unchecked_reasons": totals.unchecked_reasons,
-            "completed_at": datetime.now(UTC).isoformat(),
-        },
+    completion = CompletionRecord(
+        source=source_url,
+        destination=destination_url,
+        total_files=total_files,
+        total_bytes=_shard_bytes(shards),
+        shards=[shard.shard_id for shard in shards],
+        source_checked_files=totals.checked_files,
+        source_unchecked_files=totals.unchecked_files,
+        source_unchecked_reasons=totals.unchecked_reasons,
+        completed_at=datetime.now(UTC).isoformat(),
     )
+    destination.write_json(completion_record_url(destination_url), asdict(completion))
     _report(f"verified {total_files} files at {destination_url}")
     _report(source_check_line(totals))
 

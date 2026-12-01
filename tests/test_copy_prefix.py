@@ -170,12 +170,17 @@ class FakeBucketApi:
             Path(local).write_bytes(self.files[remote])
 
 
-def _made_up_shard(tmp_path: Path) -> CopyShard:
+def _made_up_source(tmp_path: Path) -> Path:
     source = tmp_path / "source"
     (source / "nested").mkdir(parents=True)
     (source / "a.bin").write_bytes(b"made-up bytes " * 1000)
     (source / "nested" / "b.bin").write_bytes(b"other made-up bytes")
     (source / "empty").write_bytes(b"")
+    return source
+
+
+def _made_up_shard(tmp_path: Path) -> CopyShard:
+    source = _made_up_source(tmp_path)
     files = tuple(source_files(str(source)))
     return CopyShard(shard_id(files), str(source), "hf://buckets/owner/archive/run/step-1", files)
 
@@ -236,11 +241,7 @@ _BUCKET_EXISTING_LINE = (
 
 def _pinned_source(tmp_path: Path) -> Path:
     """The made-up source with fixed modification times, so its files' identities do not vary."""
-    source = tmp_path / "source"
-    (source / "nested").mkdir(parents=True)
-    (source / "a.bin").write_bytes(b"made-up bytes " * 1000)
-    (source / "nested" / "b.bin").write_bytes(b"other made-up bytes")
-    (source / "empty").write_bytes(b"")
+    source = _made_up_source(tmp_path)
     for path in source.rglob("*"):
         if path.is_file():
             os.utime(path, (1_700_000_000, 1_700_000_000))
@@ -354,7 +355,9 @@ def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_
     assert by_path["nested/b.bin"].sha256 == hashlib.sha256(b"other made-up bytes").hexdigest()
     assert by_path["nested/b.bin"].destination_identity.startswith("xet_hash=")
     # The made-up source is a local directory, which has no ETag to check the bytes against.
-    assert by_path["nested/b.bin"].source == SourceVerification(SourceCheck.UNCHECKED, SourceUncheckedReason.NO_ETAG)
+    assert by_path["nested/b.bin"].source_verification == SourceVerification(
+        SourceCheck.UNCHECKED, SourceUncheckedReason.NO_ETAG
+    )
     assert _pending_shards([shard], shard.destination_url) == []
 
     data_uploads = len([path for path in bucket.uploads if ".copy-status" not in path])
@@ -490,9 +493,7 @@ def test_a_finished_copy_counts_files_not_checked_against_the_source_in_its_reco
         "source: 3 files, 27 B in 1 shards",
         "already copied and matching: 1 shards",
         "to copy: 0 shards, 0 B",
-        "source ETags: 0 single upload, 0 multipart, 3 other. Bytes read are checked against a single-upload ETag, "
-        "and against a multipart one when the store reports its part size; the rest are copied and counted as not "
-        "checked",
+        _SOURCE_ETAGS_LINE,
         "largest file: 9 B; each worker gets 10g disk",
         "verified 3 files at <tmp>/destination",
         "checked against the source ETag: 1 files, not checked: 2 (recorded_before_check 1, uneven_parts 1)",

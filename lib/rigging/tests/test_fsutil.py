@@ -1850,7 +1850,7 @@ def _copy_from_s3_source(tmp_path, contents: bytes, **source_options):
 def test_bytes_read_that_match_the_source_etag_are_reported_as_matched(tmp_path, contents, etag, part_lengths):
     result, destination_file = _copy_from_s3_source(tmp_path, contents, etag=etag, part_lengths=part_lengths)
 
-    assert result.source == SOURCE_MATCHED
+    assert result.source_verification == SOURCE_MATCHED
     assert destination_file.read_bytes() == contents
 
 
@@ -1891,7 +1891,7 @@ def test_bytes_read_that_differ_from_the_source_etag_fail_the_copy_and_leave_no_
 def test_a_source_etag_that_cannot_be_recomputed_is_copied_and_reported_as_unchecked(tmp_path, source_options, reason):
     result, destination_file = _copy_from_s3_source(tmp_path, _SOURCE_BYTES, **source_options)
 
-    assert result.source == SourceVerification(SourceCheck.UNCHECKED, reason)
+    assert result.source_verification == SourceVerification(SourceCheck.UNCHECKED, reason)
     assert destination_file.read_bytes() == _SOURCE_BYTES
 
 

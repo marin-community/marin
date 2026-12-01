@@ -137,12 +137,12 @@ class VerifiedObject:
         destination_identity: ``etag=...`` when the destination reports an ETag, otherwise another
             provider checksum or version ID as ``<field>=...``, otherwise ``sha256=...`` of the
             copied bytes.
-        source: Whether the bytes read matched the source's ETag, or why that was not checked.
+        source_verification: Whether the bytes read matched the source's ETag, or why that was not checked.
     """
 
     sha256: str
     destination_identity: str
-    source: SourceVerification
+    source_verification: SourceVerification
 
 
 @dataclass(frozen=True)
@@ -192,7 +192,7 @@ class _ResumeMarker:
     source_unchecked_reason: SourceUncheckedReason | None = SourceUncheckedReason.RECORDED_BEFORE_CHECK
 
     @property
-    def source(self) -> SourceVerification:
+    def source_verification(self) -> SourceVerification:
         return SourceVerification(self.source_check, self.source_unchecked_reason)
 
 
@@ -410,7 +410,7 @@ def _copy_or_resume(
     marker_path = _join_path(status_root, f"{hashlib.sha256(source.path.encode()).hexdigest()}.json")
     marker = _resume_marker(status_fs, marker_path)
     if source.identity is not None and marker is not None:
-        expected = _verified_file(source, marker.sha256, marker.source)
+        expected = _verified_file(source, marker.sha256, marker.source_verification)
         if (
             marker.source_path == source.source_path
             and marker.source_identity == source.identity
@@ -435,7 +435,7 @@ def _copy_or_resume(
         expected_identity=source.identity,
     )
     staging_identity = copied.destination_identity
-    verified = _verified_file(source, copied.sha256, copied.source)
+    verified = _verified_file(source, copied.sha256, copied.source_verification)
     _write_json_atomic(
         status_fs,
         marker_path,
@@ -447,8 +447,8 @@ def _copy_or_resume(
                 source.size,
                 copied.sha256,
                 staging_identity,
-                copied.source.check,
-                copied.source.reason,
+                copied.source_verification.check,
+                copied.source_verification.reason,
             )
         ),
     )
@@ -684,10 +684,10 @@ def _s3_error_code(error: BaseException) -> str | None:
 
 
 class _ReadEtag:
-    """Recompute a source ETag from the bytes read, as far as *source_etag* allows.
+    """The source's ETag recomputed from the bytes fed to it, or None when *source_etag* cannot be recomputed.
 
-    A source written in the destination's part size shares *destination_parts*, which the copy
-    already feeds, so those bytes are not hashed a second time.
+    The caller keeps feeding *destination_parts* itself; a source with the same part size reads its
+    result from there.
     """
 
     def __init__(self, source_etag: _SourceEtag, destination_parts: _MultipartEtag | None):
@@ -925,6 +925,11 @@ def _completion_manifest(data: dict[str, Any], source_url: str, destination_url:
 
 def _verified_file(source: _SourceFile, sha256: str, verification: SourceVerification) -> VerifiedFile:
     return VerifiedFile(source.path, source.size, sha256, source.identity, verification.check, verification.reason)
+
+
+def source_check_summary(checked_files: int, unchecked_files: int) -> str:
+    """The line a copy prints to say how many files it compared with the source's ETag."""
+    return f"checked against the source ETag: {checked_files} files, not checked: {unchecked_files}"
 
 
 def recorded_source_verification(check: str | None, reason: str | None) -> SourceVerification:
