@@ -474,18 +474,6 @@
         "reason": "no-supported-backend"
       }
     ],
-    "TaskTrove:laion__exp_rpt_bugsinpy-v4": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "check-output",
-          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 479 TaskSpecs with daytona safety safe, 0 execution failures, and no unsafe reasons.",
-          "sha256": "cd4892f307f8ec8ad747ce95f8cbe84cdfd66419dfa494aed96370b250a5595d",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/actor-census/5808e120a72416ed0f56/2026.11.12.4/.artifact.json"
-        },
-        "reason": "no-supported-backend"
-      }
-    ],
     "TaskTrove:laion__exp_rpt_methods2test-large-v4": [
       {
         "evidence": {
