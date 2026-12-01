@@ -111,20 +111,10 @@ function sameMessage(left: unknown, right: unknown): boolean {
     && JSON.stringify(toolCallsOf(left.tool_calls)) === JSON.stringify(toolCallsOf(right.tool_calls))
 }
 
-/** Drop messages already rendered at the start of a cumulative transcript. */
-function dropRepeatedPrefix(previous: unknown[], next: unknown[]): unknown[] {
-  if (previous.length === 0 || next.length < previous.length) return next
-  for (let index = 0; index < previous.length; index++) {
-    if (!sameMessage(previous[index], next[index])) return next
-  }
-  return next.slice(previous.length)
-}
-
 // One record normalized to the fields the adapter renders, whatever shape it arrived in.
 interface NormalizedTurn {
   uid: string
   trialKey: string | null
-  step: number
   kind: typeof EVAL_DUMP_KIND | typeof RETENTION_KIND
   sessionId: string
   envClass: string
@@ -141,7 +131,6 @@ function normalizeEvalDumpRow(record: Record<string, unknown>): NormalizedTurn {
   return {
     uid: typeof record.uid === 'string' ? record.uid : '',
     trialKey: null,
-    step: typeof record.ordinal === 'number' ? record.ordinal : typeof record.step === 'number' ? record.step : 0,
     kind: EVAL_DUMP_KIND,
     sessionId: typeof record.attempt_id === 'string' ? record.attempt_id : '',
     envClass: typeof record.env_class === 'string' ? record.env_class : '',
@@ -164,15 +153,11 @@ function normalizeTurnRecord(record: Record<string, unknown>): NormalizedTurn {
   const responseMessages = Array.isArray(response.messages) ? response.messages : []
   const includesPrompt = promptMessages.every((message, index) => sameMessage(message, responseMessages[index]))
   const instanceId = typeof trajectory.instance_id === 'string' ? trajectory.instance_id : ''
-  const rows = Array.isArray(trajectory.row_indices) ? trajectory.row_indices : []
-  const boundaries = Array.isArray(response.step_boundaries) ? response.step_boundaries : []
-  const boundary = boundaries.find(isRecord)
   return {
     uid: instanceId || (typeof record.record_id === 'string' ? record.record_id : ''),
     trialKey: instanceId && Number.isInteger(trajectory.repetition_id)
       ? JSON.stringify([RETENTION_KIND, record.run_id, instanceId, trajectory.repetition_id])
       : null,
-    step: boundary && typeof boundary.row_index === 'number' ? boundary.row_index : rows.length === 1 && typeof rows[0] === 'number' ? rows[0] : 0,
     kind: RETENTION_KIND,
     sessionId: typeof record.run_id === 'string' ? record.run_id : '',
     envClass: typeof trajectory.environment_class === 'string' ? trajectory.environment_class : '',
@@ -233,7 +218,7 @@ function normalizedTurns(parsed: unknown): NormalizedTurn[] | null {
   return turns
 }
 
-function selectedTrial(turns: NormalizedTurn[], preferredUid?: string): NormalizedTurn[] {
+function selectedTrial(turns: NormalizedTurn[], preferredUid?: string): NormalizedTurn {
   const selected = preferredUid !== undefined
     ? turns.filter((turn) => turn.uid === preferredUid)
     : turns
@@ -245,25 +230,20 @@ function selectedTrial(turns: NormalizedTurn[], preferredUid?: string): Normaliz
     if (key === null || selected.some((turn) => turn.trialKey !== key)) {
       throw new Error(`Ambiguous SkyRL records for doc_id ${documentId}: multiple trials or repetitions cannot be distinguished.`)
     }
+    // The retention writer stores one record per (run_id, instance_id, repetition_id); a repeat
+    // is corrupted input, and concatenating it would interleave two transcripts.
+    throw new Error(`Ambiguous SkyRL records for doc_id ${documentId}: ${selected.length} records repeat one (run_id, instance_id, repetition_id) trial.`)
   }
-  selected.sort((left, right) => left.step - right.step)
-  return selected
+  return selected[0]
 }
 
-function trajectoryFromTurns(selected: NormalizedTurn[]): Trajectory {
-  const steps: TrajectoryStep[] = []
-  let previous: unknown[] = []
-  for (const [index, turn] of selected.entries()) {
-    const fresh = dropRepeatedPrefix(previous, turn.messages ?? [])
-    previous = turn.messages ?? previous
-    steps.push(...turnSteps(turn, steps.length + 1, index === 0, fresh))
-  }
+function trajectoryFromTurns(turn: NormalizedTurn): Trajectory {
   return {
-    schema_version: selected[0].kind,
-    session_id: selected[0].sessionId || undefined,
-    agent: { name: selected[0].envClass || 'skyrl' },
-    steps,
-    final_metrics: selected[selected.length - 1].metrics,
+    schema_version: turn.kind,
+    session_id: turn.sessionId || undefined,
+    agent: { name: turn.envClass || 'skyrl' },
+    steps: turnSteps(turn, 1, true, turn.messages ?? []),
+    final_metrics: turn.metrics,
   }
 }
 
@@ -271,6 +251,5 @@ function trajectoryFromTurns(selected: NormalizedTurn[]): Trajectory {
 export function skyrlTurnsToTrajectory(parsed: unknown, preferredUid?: string): Trajectory | null {
   const turns = normalizedTurns(parsed)
   if (turns === null) return null
-  const selected = selectedTrial(turns, Array.isArray(parsed) ? preferredUid : undefined)
-  return trajectoryFromTurns(selected)
+  return trajectoryFromTurns(selectedTrial(turns, Array.isArray(parsed) ? preferredUid : undefined))
 }

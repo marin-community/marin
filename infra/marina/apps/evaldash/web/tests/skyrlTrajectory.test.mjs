@@ -123,31 +123,21 @@ test('saved prompt messages already present with response metadata are not dupli
   assert.equal(trajectory.steps.at(-1).message, record.response.text)
 })
 
-test('cumulative records from one complete retention identity do not duplicate earlier messages', () => {
-  const prompt = { role: 'user', content: 'Compare two numbers digit by digit.' }
-  const first = {
+test('records repeating one retention identity are refused instead of concatenated', () => {
+  const uid = SCHEMA_V7_STOP.trajectory.instance_id
+  const replay = {
     ...SCHEMA_V7_STOP,
-    prompt: { messages: [prompt] },
-    response: {
-      ...SCHEMA_V7_STOP.response,
-      text: 'Reading the task.',
-      messages: [prompt, { role: 'assistant', content: 'Reading the task.' }],
-    },
+    response: { ...SCHEMA_V7_STOP.response, text: 'a different transcript' },
   }
-  const second = {
-    ...first,
-    response: {
-      ...first.response,
-      text: '7808931378968545',
-      messages: [...first.response.messages, { role: 'assistant', content: '7808931378968545' }],
-      step_boundaries: [{ row_index: 1 }],
-    },
-  }
-  const trajectory = skyrlTurnsToTrajectory([first, second])
-  assert.deepEqual(trajectory.steps.map((step) => step.message), [
-    prompt.content, 'Reading the task.', '7808931378968545',
-  ])
-  assert.equal(trajectory.steps.filter((step) => step.annotations?.['stop reason']).length, 2)
+  // The retention writer emits one record per (run_id, instance_id, repetition_id) tuple, so a
+  // second match is corrupted input; merging it would interleave two different transcripts.
+  assert.throws(() => skyrlTurnsToTrajectory([SCHEMA_V7_STOP, replay], uid), (error) => {
+    assert.ok(error.message.includes(`doc_id ${JSON.stringify(uid)}`))
+    assert.match(error.message, /Ambiguous SkyRL records/)
+    assert.match(error.message, /repeat one \(run_id, instance_id, repetition_id\) trial/)
+    return true
+  })
+  assert.throws(() => skyrlTurnsToTrajectory([SCHEMA_V7_STOP, SCHEMA_V7_STOP]), /Ambiguous SkyRL records/)
 })
 
 test('incomplete tool argument JSON stays visible as unparsed text', () => {
