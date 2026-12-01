@@ -26,16 +26,15 @@ local path — opened via ``fsspec``.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Mapping
 import contextlib
 from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 import glob
 import json
-import math
 import os
 from pathlib import Path
 import queue
-import re
 import shutil
 import signal
 import socket
@@ -49,7 +48,8 @@ from typing import Any, Protocol
 
 import huggingface_hub.constants
 from filelock import FileLock
-from iris.cluster.runtime.env import IRIS_NODE_NAME_ENV, IRIS_OUTPUT_DIR_ENV
+from finestore.rl.run_records import RunIndexIdentity
+from iris.cluster.runtime.env import IRIS_NODE_NAME_ENV, IRIS_OUTPUT_DIR_ENV, task_ports_from_env
 from omegaconf import DictConfig, OmegaConf
 from rigging.filesystem.distributed_lock import create_lock, lease_refresh
 from rigging.timing import RateLimiter
@@ -64,7 +64,6 @@ from cloud.iris.artifacts import (
     file_inventory,
     fs_and_path,
     materialize,
-    write_json,
 )
 from cloud.iris.hf_model_cache import (
     download_hugging_face_snapshot,
@@ -103,7 +102,7 @@ from marinskyrl.process_diagnostics import (
     write_process_outcome,
 )
 from cloud.iris.paths import resolve_repo_path
-from cloud.iris.ray_ports import RayPort, allocated_ray_port, resolve_ray_ports
+from cloud.iris.ray_ports import RAY_WORKER_PORTS, RayPort, resolve_ray_ports
 from cloud.iris.role_topology import RoleTopology, audit_role_nodes, node_physical_labels, probe_fabric_info
 from cloud.iris.ray_storage import (
     RaySpillBackend,
@@ -1117,27 +1116,23 @@ def clear_rendezvous(rendezvous_dir: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _ray_port_flags() -> list[str]:
-    # Iris tasks share host networking. Named endpoints must use scheduler allocations;
-    # worker processes ask the kernel for ports outside Iris's reserved allocation range.
+def _ray_port_flags(ports: Mapping[RayPort, int]) -> list[str]:
+    # Ray workers bind port zero and report the bound port to the raylet.
     return [
-        f"--metrics-export-port={allocated_ray_port(RayPort.METRICS)}",
-        f"--runtime-env-agent-port={allocated_ray_port(RayPort.RUNTIME_ENV_AGENT)}",
-        f"--dashboard-agent-grpc-port={allocated_ray_port(RayPort.DASHBOARD_AGENT_GRPC)}",
-        f"--dashboard-agent-listen-port={allocated_ray_port(RayPort.DASHBOARD_AGENT_LISTEN)}",
-        f"--node-manager-port={allocated_ray_port(RayPort.NODE_MANAGER)}",
-        f"--object-manager-port={allocated_ray_port(RayPort.OBJECT_MANAGER)}",
+        f"--metrics-export-port={ports[RayPort.METRICS]}",
+        f"--runtime-env-agent-port={ports[RayPort.RUNTIME_ENV_AGENT]}",
+        f"--dashboard-agent-grpc-port={ports[RayPort.DASHBOARD_AGENT_GRPC]}",
+        f"--dashboard-agent-listen-port={ports[RayPort.DASHBOARD_AGENT_LISTEN]}",
+        f"--node-manager-port={ports[RayPort.NODE_MANAGER]}",
+        f"--object-manager-port={ports[RayPort.OBJECT_MANAGER]}",
         "--min-worker-port=0",
         "--max-worker-port=0",
     ]
 
 
 # --- Ray cgroup-aware memory ----------------------------------------------------
-# In a memory-cgroup-limited pod, Ray can read the HOST's physical RAM (~2 TB via
-# /proc/meminfo) instead of the --memory cgroup limit, and size its plasma object
-# store at the default ~30% of that (~600 GB). That can overrun the container
-# limit once training also allocates memory. Read the cgroup limit and pass it
-# to `ray start` as --memory, and bound the plasma store.
+# Ray advertises worker heap separately from plasma object-store memory.
+# Subtract the bounded store from the cgroup budget so their sum fits the pod.
 RAY_OBJECT_STORE_CAP_GIB = 96  # bounded plasma; default can be ~30% of *detected* RAM (huge if host is misread)
 # Per-job override (env) for the plasma cap, in GiB. Default = RAY_OBJECT_STORE_CAP_GIB
 # (96). The min(., cgroup//8) OOM guard below still applies as the HARD ceiling.
@@ -1152,7 +1147,8 @@ def _cgroup_mem_limit_bytes() -> int | None:
         "/sys/fs/cgroup/memory/memory.limit_in_bytes",
     ):  # cgroup v1
         try:
-            raw = open(path).read().strip()
+            with open(path) as source:
+                raw = source.read().strip()
         except OSError:
             continue
         if raw in ("max", ""):  # v2 unlimited
@@ -1169,7 +1165,7 @@ def _cgroup_mem_limit_bytes() -> int | None:
 
 def _ray_mem_flags() -> list[str]:
     """Make `ray start` cgroup-aware (see the block comment above). Always bounds the
-    plasma object store; additionally pins --memory to the cgroup limit when readable."""
+    plasma store; --memory advertises the remaining cgroup budget when readable."""
     try:
         cap_gib = float(os.environ.get(_RAY_STORE_CAP_ENV, RAY_OBJECT_STORE_CAP_GIB))
     except ValueError:
@@ -1185,9 +1181,11 @@ def _ray_mem_flags() -> list[str]:
     flags: list[str] = []
     if limit:
         store_cap = min(store_cap, limit // 8)  # never let the store exceed ~1/8 of the container
-        flags.append(f"--memory={limit}")
+        worker_memory = limit - store_cap
+        flags.append(f"--memory={worker_memory}")
         _log(
-            f"Ray cgroup-aware: --memory={limit} (~{limit / (1 << 30):.0f}GiB cgroup limit), "
+            f"Ray cgroup-aware: --memory={worker_memory} (~{worker_memory / (1 << 30):.0f}GiB worker heap), "
+            f"cgroup limit={limit}, "
             f"--object-store-memory={store_cap} (~{store_cap / (1 << 30):.0f}GiB plasma cap)"
         )
     else:
@@ -1203,6 +1201,7 @@ def ray_start_head(
     head_ip: str,
     spill_target: RaySpillTarget,
     *,
+    ports: Mapping[RayPort, int],
     labels: dict[str, str] | None = None,
 ) -> None:
     spill_target.prepare_node()
@@ -1211,11 +1210,11 @@ def ray_start_head(
         "start",
         "--head",
         f"--node-ip-address={head_ip}",
-        f"--port={allocated_ray_port(RayPort.HEAD)}",
-        f"--dashboard-port={allocated_ray_port(RayPort.DASHBOARD)}",
-        f"--ray-client-server-port={allocated_ray_port(RayPort.CLIENT)}",
+        f"--port={ports[RayPort.HEAD]}",
+        f"--dashboard-port={ports[RayPort.DASHBOARD]}",
+        f"--ray-client-server-port={ports[RayPort.CLIENT]}",
         "--dashboard-host=0.0.0.0",
-        *_ray_port_flags(),
+        *_ray_port_flags(ports),
         *_ray_mem_flags(),
         *spill_target.head_flags(),
         *([f"--labels={','.join(f'{key}={value}' for key, value in labels.items())}"] if labels else []),
@@ -1233,6 +1232,7 @@ def ray_start_worker(
     node_ip: str,
     spill_target: RaySpillTarget,
     *,
+    ports: Mapping[RayPort, int],
     labels: dict[str, str] | None = None,
 ) -> None:
     spill_target.prepare_node()
@@ -1241,7 +1241,7 @@ def ray_start_worker(
         "start",
         f"--address={head_ip}:{ray_port}",
         f"--node-ip-address={node_ip}",
-        *_ray_port_flags(),
+        *_ray_port_flags(ports),
         *_ray_mem_flags(),
         *spill_target.worker_flags(),
         *([f"--labels={','.join(f'{key}={value}' for key, value in labels.items())}"] if labels else []),
@@ -1355,32 +1355,19 @@ def capture_termination_artifacts(rendezvous_dir: str | None, reason: str) -> No
     """
     if not rendezvous_dir:
         return
-    import subprocess as _sp
-
     task_id = os.environ.get("IRIS_TASK_ID", "unknown").replace("/", "_")
     ts = int(time.time())
-
-    def _run(cmd: str, timeout: int = 7) -> str:
-        try:
-            return _sp.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout).stdout
-        except Exception as exc:  # noqa: BLE001 - best-effort
-            return f"<{cmd!r} failed: {exc}>"
-
-    summary = "\n".join(
-        [
-            f"=== TERMINATION ARTIFACT task={task_id} ts={ts} reason={reason} ===",
-            "--- df -h /tmp /dev/shm ---",
-            _run("df -h /tmp /dev/shm 2>&1"),
-            "--- top /tmp disk hogs (ephemeral-storage eviction cause) ---",
-            _run("du -sh /tmp/* /tmp/ray/session*/logs /tmp/ray/session*/*spill* 2>/dev/null | sort -rh | head -25", 9),
-            "--- nvidia-smi (VRAM OOM cause) ---",
-            _run("nvidia-smi --query-gpu=index,memory.used,memory.total,utilization.gpu --format=csv 2>&1"),
-            "--- top RSS procs (host-RAM OOM cause) ---",
-            _run("ps -eo pid,rss,comm --sort=-rss 2>/dev/null | head -12"),
-            "--- dmesg OOM/kill tail ---",
-            _run("dmesg 2>/dev/null | grep -iE 'oom|killed process|out of memory|Xid' | tail -10"),
-        ]
-    )
+    summary = f"=== TERMINATION ARTIFACT task={task_id} ts={ts} reason={reason} ===\n"
+    try:
+        diagnostics = Path(__file__).with_name("termination_diagnostics.sh")
+        summary += subprocess.run(
+            ["bash", str(diagnostics)], capture_output=True, text=True, errors="replace", timeout=40
+        ).stdout
+    except subprocess.TimeoutExpired as exc:
+        summary += (exc.stdout or b"").decode(errors="replace")
+        summary += "\n<termination diagnostics timed out>\n"
+    except OSError as exc:
+        summary += f"<termination diagnostics failed: {exc}>\n"
     try:
         uri = f"{rendezvous_dir.rstrip('/')}/term_artifacts/{task_id}_{ts}.txt"
         fs, path = fs_and_path(uri)
@@ -1792,33 +1779,17 @@ class RayLogSyncSession:
         return stop
 
 
-_TRAINER_COMPLETION_MARKER = b"Training run completed: elapsed_excluding_eval_seconds="
-_TRAINER_COMPLETION_LINE = re.compile(
-    rb"skyrl_train\.entrypoints\.main_base:_run:\d+ - "
-    + _TRAINER_COMPLETION_MARKER
-    + rb"(\d+\.\d{3})\s*$"
-)
-_ANSI_COLOR = re.compile(rb"\x1b\[[0-9;]*m")
-
-
 @dataclass
 class DriverOutputActivity:
     """Track child output that provides evidence of training progress."""
 
     last_progress_at: float = field(default_factory=time.monotonic)
     condition: threading.Condition = field(default_factory=threading.Condition)
-    elapsed_excluding_eval: float | None = None
 
     def record(self, line: bytes) -> None:
         if not line.strip() or any(marker in line for marker in IGNORED_DRIVER_OUTPUT_MARKERS):
             return
         with self.condition:
-            if _TRAINER_COMPLETION_MARKER in line:
-                match = _TRAINER_COMPLETION_LINE.search(_ANSI_COLOR.sub(b"", line))
-                if match is not None:
-                    seconds = float(match[1])
-                    if math.isfinite(seconds) and seconds > 0:
-                        self.elapsed_excluding_eval = seconds
             self.last_progress_at = time.monotonic()
             self.condition.notify_all()
 
@@ -1925,14 +1896,14 @@ def run_head(
     config_path: Path,
     derived_gloo_ifname: str | None = None,
     *,
+    ports: Mapping[RayPort, int],
     debug_mode: DebugMode = DebugMode.LIGHT,
-    trainer_timing_uri: str | None = None,
 ) -> int:
     ensure_task_debug_artifact_directory(debug_mode)
     num_tasks = _num_tasks()
     gang_epoch = uuid.uuid4().hex
     head_ip = _own_ip()
-    ray_port = allocated_ray_port(RayPort.HEAD)
+    ray_port = ports[RayPort.HEAD]
     ray_address = f"{head_ip}:{ray_port}"
     node_id = f"rank0-{socket.gethostname()}"
     _log(f"ROLE=head rank=0/{num_tasks} head_ip={head_ip} ray_port={ray_port}")
@@ -1984,6 +1955,7 @@ def run_head(
     ray_start_head(
         head_ip,
         resolve_ray_spill_target(args.rendezvous_dir, args.ray_spill_backend, args.ray_spill_dir),
+        ports=ports,
         labels=args.ray_labels,
     )
     _log("Ray head bootstrap complete; entering rendezvous / cluster-join phase.")
@@ -2013,7 +1985,7 @@ def run_head(
     if args.role_topology is not None:
         verify_role_placement(ray_address, args.role_topology, Path(os.environ[IRIS_OUTPUT_DIR_ENV]))
 
-    with ray_metrics_telemetry(head_ip, allocated_ray_port(RayPort.METRICS), CONTROLLER_ROLE):
+    with ray_metrics_telemetry(head_ip, ports[RayPort.METRICS], CONTROLLER_ROLE):
         env = training_driver_env(derived_gloo_ifname)
         env["RAY_ADDRESS"] = ray_address  # skyrl-train's bare ray.init() attaches here
         env["PYTHONUNBUFFERED"] = "1"
@@ -2070,11 +2042,6 @@ def run_head(
             )
             ray_stop()
             return exit_code
-        if trainer_timing_uri is not None and not output_thread.is_alive() and driver_activity.elapsed_excluding_eval:
-            try:
-                write_json(trainer_timing_uri, {"elapsed_excluding_eval_seconds": driver_activity.elapsed_excluding_eval})
-            except Exception as error:
-                _log(f"Could not persist the trainer completion time: {error}")
         # Final flush of this node's Ray session logs before teardown reaps them.
         persist_runtime_artifacts(f"driver exit_code={exit_code} (head)")
     # Signal workers to unpark, then tear down.
@@ -2084,7 +2051,7 @@ def run_head(
     return exit_code
 
 
-def run_worker(args: argparse.Namespace, *, debug_mode: DebugMode = DebugMode.LIGHT) -> int:
+def run_worker(args: argparse.Namespace, *, ports: Mapping[RayPort, int], debug_mode: DebugMode = DebugMode.LIGHT) -> int:
     ensure_task_debug_artifact_directory(debug_mode)
     worker_start = time.time()
     rank = _rank()
@@ -2116,6 +2083,7 @@ def run_worker(args: argparse.Namespace, *, debug_mode: DebugMode = DebugMode.LI
         ray_port,
         node_ip,
         resolve_ray_spill_target(args.rendezvous_dir, args.ray_spill_backend, args.ray_spill_dir),
+        ports=ports,
         labels=args.ray_labels,
     )
     wait_for_nodes(ray_address, num_tasks, args.cluster_join_timeout)
@@ -2147,7 +2115,7 @@ def run_worker(args: argparse.Namespace, *, debug_mode: DebugMode = DebugMode.LI
     # A signal without that result tears down Ray but remains a non-successful
     # task outcome so Iris cannot mistake a bounced gang peer for completed work.
     head_completed = False
-    with ray_metrics_telemetry(node_ip, allocated_ray_port(RayPort.METRICS), WORKER_ROLE):
+    with ray_metrics_telemetry(node_ip, ports[RayPort.METRICS], WORKER_ROLE):
         while True:
             if head_succeeded(args.rendezvous_dir, payload.gang_epoch):
                 head_completed = True
@@ -2183,7 +2151,6 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
     model = config.inputs.model
     skyrl = config.skyrl
     checkpoint_export = config.run.mode == RunMode.CHECKPOINT_EXPORT
-    task_env = {str(key): str(value) for key, value in config.runtime.task_env.items()}
     model_uri = str(model.uri)
     model_identity = str(model.identity)
     train_data = [] if checkpoint_export else _container(config.inputs.train_data)
@@ -2198,7 +2165,7 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
         draft_model = SpeculatorModelConfig.from_mapping(
             _container(draft_mapping), context="generator.speculative_decoding.model"
         )
-    offline = task_env.get("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
+    offline = os.environ.get("HF_HUB_OFFLINE", "").lower() in {"1", "true", "yes", "on"}
     prestage_model = model_uri if not is_cloud_uri(model_uri) and (model.chat_template or offline) else ""
     return argparse.Namespace(
         role_topology=derive_launch_topology(_container(config)).role_topology,
@@ -2212,7 +2179,6 @@ def _runtime_namespace(config: DictConfig) -> argparse.Namespace:
         driver_liveness_timeout=int(config.ray.driver_liveness_timeout),
         run_id=str(config.run.id),
         training_type=None if config.runtime.training_type is None else TrainingType(config.runtime.training_type),
-        task_env=task_env,
         data_sources_json=_json_list(data_sources) if data_sources else "",
         prestage_model=prestage_model,
         model_source_uri=model_uri if is_cloud_uri(model_uri) else "",
@@ -2299,6 +2265,7 @@ def _write_final_config(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Bootstrap Ray and run one typed MarinSkyRL launch config.")
     parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--environment-prepared", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -2323,8 +2290,9 @@ def main() -> None:
     cli_args = parse_args()
     config_path = Path(materialize_launch_config(str(cli_args.config)))
     launch_config = load_launch_config(config_path)
+    if not cli_args.environment_prepared:
+        os.environ.update({str(key): str(value) for key, value in launch_config.runtime.task_env.items()})
     args = _runtime_namespace(launch_config)
-    os.environ.update(args.task_env)
     if args.role_topology is not None:
         args.ray_labels = {
             **args.role_topology.node_labels(_rank()),
@@ -2346,7 +2314,9 @@ def main() -> None:
     # would otherwise broadcast the head's name to every node.
     derived_gloo_ifname = pin_socket_ifname()
     # Resolve before Ray starts so its actors inherit this task's telemetry settings.
-    export_telemetry_environment(args.run_id, args.training_type, launch_config.run.get("model"))
+    index = launch_config.run.get("index")
+    run_id = RunIndexIdentity.model_validate(dict(index)).run_id if index is not None else args.run_id
+    export_telemetry_environment(run_id, args.training_type, launch_config.run.get("model"))
     # Ensure the NCCL flight-recorder dump dir exists on THIS node BEFORE any torch/NCCL
     # init, so a collective-timeout FR dump actually writes. See ensure_fr_dump_dir.
     ensure_fr_dump_dir()
@@ -2381,8 +2351,8 @@ def main() -> None:
             else policy_local_path or policy_chat_template_model(args.prestage_model, args.model_local_path)
         )
         apply_policy_chat_template(model_path, args.policy_chat_template)
-    resolve_ray_ports()
     rank = _rank()
+    assigned_ports = task_ports_from_env()
     trainer = launch_config.skyrl.get("trainer", {})
     debug_mode = DebugMode(str(trainer.get("debug_mode", DebugMode.LIGHT.value)))
     if rank == 0:
@@ -2392,14 +2362,11 @@ def main() -> None:
             policy_tokenizer=policy_tokenizer,
             draft_model=draft_model,
         )
-        timing_uri = None
-        if launch_config.run.mode == RunMode.TRAIN and trainer.get("dump_grader_report", False):
-            timing_uri = join_resource_path(str(trainer.grader_report_dir), "trainer_timing.json")
         exit_code = run_head(
-            args, final_config_path, derived_gloo_ifname, debug_mode=debug_mode, trainer_timing_uri=timing_uri
+            args, final_config_path, derived_gloo_ifname, ports=resolve_ray_ports(assigned_ports), debug_mode=debug_mode
         )
     else:
-        exit_code = run_worker(args, debug_mode=debug_mode)
+        exit_code = run_worker(args, ports=resolve_ray_ports(assigned_ports, RAY_WORKER_PORTS), debug_mode=debug_mode)
     if exit_code != 0:
         sys.exit(exit_code)
 
