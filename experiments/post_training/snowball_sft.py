@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Snowball chat SFT presets for four-node OpenThoughts and the 32-node mixture."""
+"""Snowball chat SFT presets for four-node OpenThoughts and the 32-node mixtures."""
 
 import hashlib
 import json
@@ -17,6 +17,7 @@ from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
+from experiments.post_training.sft_mixes import V10_1
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
@@ -137,7 +138,7 @@ MIXTURE_SPEC = replace(
     version="2026.11.19.1",
     model=replace(_BASE_MODEL, tokenizer_path=MIXTURE_TOKENIZER, task_timeout_seconds=72_000),
     datasets=(),
-    prepared_data=PreparedData(_DATA, _MANIFEST, MIXTURE_TOKENIZER),
+    prepared_data=PreparedData(_DATA, _MANIFEST, MIXTURE_TOKENIZER, _MANIFEST_SHA256),
     mesh=snowball_mesh(MIXTURE_NODES),
     seq_len=MIXTURE_SEQ_LEN,
     num_train_steps=204,
@@ -147,6 +148,20 @@ MIXTURE_SPEC = replace(
     xla_flags=("--xla_gpu_shard_autotuning=false",),
 )
 MIXTURE_262K_32NODE = SFTPreset(_MIXTURE_NAME, MIXTURE_SPEC, MIXTURE_RESOURCES)
+# 360 updates match Exp4's SFT exposure: 360 x 256 x 262,144 = 24.16B positions, about 17 h at
+# Exp4's 172 s/update. The deadline leaves room for startup and the HF export.
+V10_1_262K_32NODE = SFTPreset(
+    "v10-1-262k-32node",
+    replace(
+        MIXTURE_SPEC,
+        name="checkpoints/snowball/v10-1-262k-32node",
+        version="2026.12.01",
+        model=replace(MIXTURE_SPEC.model, task_timeout_seconds=86_400),
+        prepared_data=V10_1,
+        num_train_steps=360,
+    ),
+    MIXTURE_RESOURCES,
+)
 VLLM_PARITY_SPEC = replace(
     OPENTHOUGHTS_SPEC,
     name="checkpoints/snowball-openthoughts-agent-sft-vllm-parity",
@@ -162,7 +177,7 @@ VLLM_PARITY_SPEC = replace(
     field_dtype_overrides={"router_bias": "float32"},
 )
 VLLM_PARITY_32K_4NODE = SFTPreset("vllm-parity-32k-4node", VLLM_PARITY_SPEC, OPENTHOUGHTS_32K_4NODE.resources)
-SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, VLLM_PARITY_32K_4NODE)
+SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, V10_1_262K_32NODE, VLLM_PARITY_32K_4NODE)
 
 
 if __name__ == "__main__":
