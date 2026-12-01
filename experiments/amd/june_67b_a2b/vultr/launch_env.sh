@@ -2,7 +2,7 @@
 # at the checkout root, before the first srun:
 #   source experiments/amd/june_67b_a2b/vultr/launch_env.sh
 # It sets PY (the pinned JAX stack), PYTHONPATH, the RCCL, XLA and JAX settings, W&B paths and the open-file limit,
-# and defines srun_with_hang_recovery. rehearsal.py validates the settings marked "checked" below.
+# and defines sync_logs and srun_with_hang_recovery. rehearsal.py validates the settings marked "checked" below.
 
 WORK=/work/openathena-ihodes/asartran
 
@@ -37,21 +37,33 @@ export NCCL_NET_PLUGIN=librccl-anp.so NCCL_IB_TC=104 NCCL_MIN_NCHANNELS=32 HSA_F
   NCCL_GDR_FLUSH_DISABLE=1 NCCL_GDRCOPY_ENABLE=0 NCCL_IB_PCI_RELAXED_ORDERING=1 NCCL_IGNORE_CPU_AFFINITY=1 \
   RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0
 ANP_DIR=/tmp/$USER/anp-$SLURM_JOB_ID
-srun --ntasks-per-node=1 bash -c "mkdir -p $ANP_DIR && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"
+# A training process's log writes to /work block while a checkpoint commits to the same mount, stalling training for
+# minutes per save, so srun output, levanter logs and W&B files go to node-local LOCAL_LOGS; sync_logs copies them.
+LOCAL_LOGS=/tmp/$USER/logs-$SLURM_JOB_ID
+srun --ntasks-per-node=1 bash -c \
+  "mkdir -p $ANP_DIR $LOCAL_LOGS/wandb && ln -sf /opt/rocm-7.2.0/lib/librccl-anp.so $ANP_DIR/"
 export LD_LIBRARY_PATH=$ANP_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export NCCL_DEBUG=${NCCL_DEBUG:-WARN} NCCL_DEBUG_SUBSYS=INIT,NET
 
-# /home is over quota; keep W&B's files on /work.
+# /home is over quota; keep W&B's cache, config and staging on /work.
 export WANDB_API_KEY=$(cat $WORK/secrets/wandb_api_key) WANDB_ENTITY=marin-community WANDB_RESUME=allow
-export WANDB_DIR=$WORK/wandb/files WANDB_CACHE_DIR=$WORK/wandb/cache WANDB_CONFIG_DIR=$WORK/wandb/config \
+export WANDB_DIR=$LOCAL_LOGS/wandb WANDB_CACHE_DIR=$WORK/wandb/cache WANDB_CONFIG_DIR=$WORK/wandb/config \
   WANDB_DATA_DIR=$WORK/wandb/data
-mkdir -p "$WANDB_DIR" "$WANDB_CACHE_DIR" "$WANDB_CONFIG_DIR" "$WANDB_DATA_DIR"
+mkdir -p "$WANDB_CACHE_DIR" "$WANDB_CONFIG_DIR" "$WANDB_DATA_DIR"
+
+# sync_logs: copy every node's LOCAL_LOGS to LOG_SYNC_DIR/<host> on /work.
+LOG_SYNC_DIR=$PWD/logs/$SLURM_JOB_ID
+sync_logs() {
+  srun --overlap --ntasks-per-node=1 -N"$SLURM_JOB_NUM_NODES" bash -c \
+    "mkdir -p $LOG_SYNC_DIR/\$(hostname) && cp -ru $LOCAL_LOGS/. $LOG_SYNC_DIR/\$(hostname)/"
+}
 
 # With the ANP plugin, RCCL communicator creation sometimes never completes: two ranks never join XLA's
 # "Initialize clique" rendezvous and the others wait forever, logging that they "may be stuck".
 STUCK_TIMEOUT=${STUCK_TIMEOUT:-300}
 STARTUP_TIMEOUT=${STARTUP_TIMEOUT:-3600}
 STARTUP_RETRIES=${STARTUP_RETRIES:-2}
+
 # A collective can also hang mid-run, with no abort and no non-finite value. The longest gap between two logged
 # steps of a healthy 67B run is a checkpoint save plus an eval; HANG_TIMEOUT must exceed it.
 HANG_TIMEOUT=${HANG_TIMEOUT:-2700}
@@ -87,45 +99,47 @@ stop_srun() {
   wait "$1"
 }
 
-# srun_with_hang_recovery LOG_PREFIX ARGS...: srun one process per node with all 8 GPUs, writing each task's output
-# to LOG_PREFIX-<task>.log.
+# srun_with_hang_recovery NAME ARGS...: srun one process per node with all 8 GPUs, writing each task's output to
+# LOCAL_LOGS/NAME-<task>.log on its node. Task 0 runs on this node; the other tasks' logs are read from their
+# sync_logs copies.
 # Startup: if no task logs a step within STUCK_TIMEOUT seconds of the first "Initialize clique ... may be stuck"
 # warning, or within STARTUP_TIMEOUT seconds of launch, it kills the step and launches again, up to STARTUP_RETRIES
-# times; a hung attempt's logs are kept as LOG_PREFIX-<task>.hung<N>.log.
+# times, writing retry N's output to NAME.retryN-<task>.log.
 # Mid-run: once a step is logged, if no later step is logged within HANG_TIMEOUT seconds, it raises hang_alert,
 # kills the step and returns 125, so the caller restarts from the latest checkpoint. Otherwise returns srun's status.
 srun_with_hang_recovery() {
-  local prefix=$1; shift
-  local retry=0 pid start stuck_since step last_step progress_at
+  local name=$1; shift
+  local retry=0 pid start stuck_since step last_step progress_at out=$name
   while :; do
-    srun --ntasks-per-node=1 --gpus-per-node=8 --kill-on-bad-exit=1 --output="$prefix-%t.log" "$@" &
+    srun --ntasks-per-node=1 --gpus-per-node=8 --kill-on-bad-exit=1 --output="$LOCAL_LOGS/$out-%t.log" "$@" &
     pid=$!
     start=$SECONDS
     stuck_since=
     last_step=
     while kill -0 "$pid" 2>/dev/null; do
       sleep 10
-      step=$(last_logged_step "$prefix"-[0-9].log)
+      step=$(last_logged_step "$LOCAL_LOGS/$out"-[0-9].log "$LOG_SYNC_DIR"/*/"$out"-[0-9].log)
       if [ -n "$step" ]; then
         if [ "$step" != "$last_step" ]; then
           last_step=$step
           progress_at=$SECONDS
         elif [ $((SECONDS - progress_at)) -ge "$HANG_TIMEOUT" ]; then
-          hang_alert "job $SLURM_JOB_ID ($prefix) logged no step after step $last_step for $((SECONDS - progress_at)) s; killing it to resume from the latest checkpoint"
+          hang_alert "job $SLURM_JOB_ID ($out) logged no step after step $last_step for $((SECONDS - progress_at)) s; killing it to resume from the latest checkpoint"
           stop_srun "$pid"
           return 125
         fi
         continue
       fi
-      if [ -z "$stuck_since" ] && grep -qs 'Initialize clique.*may be stuck' "$prefix"-[0-9].log; then
+      if [ -z "$stuck_since" ] &&
+        grep -qs 'Initialize clique.*may be stuck' "$LOCAL_LOGS/$out"-[0-9].log "$LOG_SYNC_DIR"/*/"$out"-[0-9].log; then
         stuck_since=$SECONDS
       fi
       if { [ -n "$stuck_since" ] && [ $((SECONDS - stuck_since)) -ge "$STUCK_TIMEOUT" ]; } ||
         [ $((SECONDS - start)) -ge "$STARTUP_TIMEOUT" ]; then
-        hang_alert "job $SLURM_JOB_ID ($prefix) startup hang after $((SECONDS - start)) s (retry $retry of $STARTUP_RETRIES)"
+        hang_alert "job $SLURM_JOB_ID ($out) startup hang after $((SECONDS - start)) s (retry $retry of $STARTUP_RETRIES)"
         stop_srun "$pid"
-        for f in "$prefix"-[0-9].log; do mv -f "$f" "${f%.log}.hung$retry.log"; done
         retry=$((retry + 1))
+        out=$name.retry$retry
         [ "$retry" -gt "$STARTUP_RETRIES" ] && return 124
         continue 2
       fi

@@ -1297,12 +1297,11 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             engine_args = vllm.AsyncEngineArgs(**kwargs)
 
         if data_parallel_master_ports is not None:
-            # Explicit rendezvous ports identify a coordinated DP launch. Rank
-            # 0 transfers the reservation immediately before vLLM binds; every
-            # rank then joins that generation exactly once. The driver retries
-            # the whole actor gang if any rank fails.
-            self._release_rendezvous_port_reservation()
-            engine = _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports)
+            # The driver retries the whole actor gang if any rank fails.
+            try:
+                engine = _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports)
+            finally:
+                self._release_rendezvous_port_reservation()
         else:
             # Independent engines still use opportunistically selected vLLM
             # ports, so a rank-local retry cannot strand any peers.
@@ -1403,13 +1402,8 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         (typical case: vLLM serving_chat ValueError on 32k-token validation).
         Without this, the failed task unwinds Python but its sibling tasks'
         Ray ObjectRefs leak into the entrypoint actor's distributed-refcount
-        state — that's the `reference_count.cc:1619` SIGABRT pattern that's
-        been killing the v3 maxgn09_hint chain links one after another even
-        after the harbor rollback_on_exception hook landed (the hook fires
-        AFTER the trial, but the ObjectRefs leak DURING the generate batch).
-        See agent_logs/2026-05-25_v6a-agrs_507771_moe_combine_stack_pinned.md
-        and project_ray_workercrashed_harbor_rollback.md for the chain of
-        evidence.
+        state and can cause a `reference_count.cc:1619` SIGABRT before a
+        rollout cleanup hook runs.
         """
         prompt_token_ids, sampling_params = self._preprocess_prompts(input_batch)
 
@@ -1720,9 +1714,8 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         generator transport (``num_returns="streaming"``).  Each ``yield``
         produces one ``ObjectRef`` that the caller resolves to the SSE string.
 
-        ``_ensure_token_ids_in_sse_chunk`` is applied per-chunk so that
-        ``provider_specific_fields.token_ids`` is present for harbor's literal
-        accumulator.
+        Each chunk also carries its token IDs in the delta metadata, including
+        chunks with control tokens and empty text.
         """
         body = request_payload.get("json", {})
         headers = request_payload.get("headers", {})
