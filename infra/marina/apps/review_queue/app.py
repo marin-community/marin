@@ -462,6 +462,7 @@ async def sync_batch(connection: Connection) -> int:
 
 
 def reviewed_reviewer(review: ReviewFact, head: str | None) -> ReviewedReviewer:
+    """Return a null change status when either commit is missing."""
     commit = review.get("commit_id")
     return {"login": review["login"], "changes_since_review": commit != head if commit and head else None}
 

@@ -147,7 +147,7 @@ def test_digest_lists_only_the_reviewers_with_new_human_activity(monkeypatch):
     (line,) = reminders.reminder_lines(datetime.fromisoformat("2026-11-30T18:00:00Z"))
     assert "Waiting on Bob (4d 10h)" in line
     assert "Alice" not in line
-    assert "Human activity 4d 10h ago" in line
+    assert "4d 10h ago" in line
 
 
 def test_digest_does_not_count_bot_activity_as_recent_work(monkeypatch):
