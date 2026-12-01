@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+import re
 
 import pytest
 from marin.rollouts.attempt_watch import AttemptWatch
@@ -24,5 +25,6 @@ async def test_report_names_an_old_attempt_and_the_coroutine_it_waits_in():
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
 
-    assert "task-7 trial 2" in report and "attempt" in report and "stuck_sandbox_close" in report
+    assert "task-7 trial 2" in report
+    assert re.search(r" attempt > \S+ stuck_sandbox_close", report)
     assert watch.report() is None

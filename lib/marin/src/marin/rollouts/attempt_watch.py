@@ -9,7 +9,7 @@ import time
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
-from types import CodeType
+from types import AsyncGeneratorType, CoroutineType
 
 logger = logging.getLogger(__name__)
 
@@ -20,16 +20,20 @@ MAX_REPORTED_STACKS = 40
 
 
 def _await_chain(task: asyncio.Task) -> str:
-    """The task's awaited coroutines, outermost first, as ``function:line`` names."""
+    """The task's awaited coroutines, outermost first, as ``file:line function`` entries."""
     frames = []
-    awaited = task.get_coro()
-    while awaited is not None:
-        frame = getattr(awaited, "cr_frame", None) or getattr(awaited, "ag_frame", None)
+    awaited: object = task.get_coro()
+    while True:
+        if isinstance(awaited, CoroutineType):
+            frame, awaited = awaited.cr_frame, awaited.cr_await
+        elif isinstance(awaited, AsyncGeneratorType):
+            frame, awaited = awaited.ag_frame, awaited.ag_await
+        else:
+            break
         if frame is None:
             break
-        code: CodeType = frame.f_code
+        code = frame.f_code
         frames.append(f"{code.co_filename.rsplit('/', 1)[-1]}:{frame.f_lineno} {code.co_name}")
-        awaited = getattr(awaited, "cr_await", None) or getattr(awaited, "ag_await", None)
     return " > ".join(frames)
 
 

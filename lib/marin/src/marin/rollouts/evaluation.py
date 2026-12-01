@@ -148,9 +148,9 @@ NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
 # Where an episode's agent itself fails, in its setup or between model turns. Its errors fail one attempt, which a
 # resume retries: one machine's failed setup must not cancel the other episodes.
 HARNESS_OPERATIONS = (RolloutOperation.PREPARE, RolloutOperation.ADVANCE)
-# Errors after the harness starts that leave an attempt retryable on resume; other unexpected errors stop the
-# run. Pi's signal kills, terminal failures the model did not cause and model authentication failures are
-# infrastructure, as Harbor classifies them.
+# Errors of any operation after the harness starts that leave an attempt retryable on resume. Others stop the run,
+# unless an agent's own harness raised them (``HARNESS_OPERATIONS``). Pi's signal kills, terminal failures the model
+# did not cause and model authentication failures are infrastructure, as Harbor classifies them.
 RETRYABLE_ERRORS = (
     APIError,
     ModelResponseError,
