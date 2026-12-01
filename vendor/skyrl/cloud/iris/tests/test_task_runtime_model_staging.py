@@ -12,6 +12,7 @@ import huggingface_hub.constants
 import fsspec
 import numpy as np
 import pytest
+from httpx import ASGITransport, AsyncClient
 from omegaconf import OmegaConf
 from safetensors.numpy import save
 from tokenizers import Tokenizer
@@ -34,6 +35,10 @@ from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from marinskyrl.speculative_decoding import SpeculatorModelConfig
 from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.resource_locator import RolloutModelLoading
+from skyrl_train.inference_engines.base import InferenceEngineInput
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.inference_engine_client_http_endpoint import create_app, set_global_state
+from skyrl_train.trajectory_runners.model_clients import DirectModelClient
 
 
 @pytest.mark.parametrize(
@@ -205,7 +210,6 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
                     "ref": {"model": {"path": "policy"}},
                 },
                 "generator": {
-                    "engine_init_kwargs": {"served_model_name": "policy"},
                     "speculative_decoding": {"model": {"source_uri": "old", "source_identity": "old"}},
                 },
                 "data": {"train_data": [], "val_data": []},
@@ -227,12 +231,14 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
     assert resolved.skyrl.generator.speculative_decoding.model.source_uri == draft.source_uri
 
 
-def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypatch) -> None:
+@pytest.mark.asyncio
+async def test_staged_policy_generates_with_its_default_model(tmp_path, monkeypatch) -> None:
     source = tmp_path / "model-with-tokenizer"
     _write_tokenizer(source)
     (source / "config.json").write_text('{"model_type": "llama"}')
     (source / "model.safetensors").write_bytes(save({"weight": np.arange(4, dtype=np.float32)}))
     document = raw_launch_config()
+    document["skyrl"]["generator"]["model_loading"] = "stage_local"
     document["inputs"]["model"].update(
         uri="s3://test/own-tokenizer-export",
         identity="own-tokenizer-export",
@@ -252,6 +258,8 @@ def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypat
     monkeypatch.setattr(hf_model_cache, "snapshot_download", reject_hub_download)
     policy = prepare_policy_model(args)
     assert policy is not None
+    assert Path(policy.local_path).name != policy.source_uri.rsplit("/", 1)[-1]
+    assert (Path(policy.local_path) / "model.safetensors").read_bytes() == (source / "model.safetensors").read_bytes()
     tokenizer = prepare_policy_tokenizer(args)
     assert tokenizer is None
     path = _write_final_config(launch_config, policy_model=policy, policy_tokenizer=tokenizer, draft_model=None)
@@ -261,8 +269,47 @@ def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypat
         assert model.path == policy.local_path
         assert model.tokenizer_path == policy.local_path
         assert model.tokenizer_revision is None
-        loaded = AutoTokenizer.from_pretrained(model.tokenizer_path, local_files_only=True)
-        assert loaded.encode("hello world") == [1, 2]
+    tokenizer = AutoTokenizer.from_pretrained(resolved.skyrl.trainer.policy.model.tokenizer_path, local_files_only=True)
+    assert tokenizer.encode("hello world") == [1, 2]
+
+    class SingleModelEngine:
+        """A serving boundary with a default model and no accepted path aliases."""
+
+        max_model_len = 1024
+
+        async def tokenize(self, request):
+            assert "model" not in request["json"]
+            return {"tokens": [1]}
+
+        async def chat_completion(self, request):
+            assert "model" not in request["json"]
+            return {
+                "model": "policy",
+                "choices": [
+                    {"message": {"role": "assistant", "content": "world"}, "token_ids": [2], "finish_reason": "stop"}
+                ],
+                "usage": {"completion_tokens": 1},
+            }
+
+    client = InferenceEngineClient([SingleModelEngine()], tokenizer, resolved.skyrl)
+    messages = [{"role": "user", "content": "hello"}]
+    evaluation = await DirectModelClient(client).generate(
+        InferenceEngineInput(prompts=[messages], chat_completion_params=[{}])
+    )
+    assert evaluation["responses"] == ["world"]
+    assert evaluation["response_ids"] == [[2]]
+
+    set_global_state(client, None)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://skyrl") as http:
+            [card] = (await http.get("/v1/models")).raise_for_status().json()["data"]
+            request = {"model": card["id"], "messages": messages}
+            assert (await http.post("/tokenize", json=request)).raise_for_status().json()["tokens"] == [1]
+            response = (await http.post("/v1/chat/completions", json=request)).raise_for_status().json()
+            assert response["model"] == card["id"]
+            assert response["choices"][0]["message"]["content"] == "world"
+    finally:
+        set_global_state(None, None)
 
 
 @pytest.mark.parametrize("requested_revision", ["a" * 40, "main", "refs/pr/7"])

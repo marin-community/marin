@@ -487,7 +487,7 @@ def recorded_runs(selection, tmp_path, monkeypatch, request):
                 tasks=recipe.selection_artifact(inputs.tasks) if inputs.tasks else None,
                 init=recipe.model_from_reference(inputs.init) if inputs.init else None,
                 settings=inputs.settings,
-                model_name=model,
+                model_family=model,
             )
             step = recipe.run_step(preset, spec)
             source_root = Path(step.path(str(source_prefix)))

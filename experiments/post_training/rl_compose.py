@@ -537,7 +537,7 @@ def run_spec(
     init: SkyRLModelSource | None = None,
     resume: presets.StoredResume | None = None,
     settings: tuple[str, ...] = (),
-    model_name: str | None = None,
+    model_family: str | None = None,
 ) -> SkyRLSpec:
     """Build the complete default recipe with explicit candidate inputs and settings."""
     model = (resume.model if resume is not None else None) or init or preset.model
@@ -652,7 +652,7 @@ def run_spec(
         version=RUN_ARTIFACT_VERSION,
         config_yaml=yaml.safe_dump(SkyRLRecipe.from_document(config.to_skyrl()).to_skyrl(), sort_keys=False),
         model=model,
-        model_name=model_name,
+        model_family=model_family,
         train_data=workload.training_data(training_selection),
         validation_data=validation_data,
         evaluation_data=tuple(evaluation_data),

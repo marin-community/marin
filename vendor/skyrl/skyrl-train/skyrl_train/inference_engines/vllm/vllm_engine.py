@@ -67,6 +67,7 @@ from skyrl_train.inference_engines.base import (
 from skyrl_train.inference_engines.response_topk import select_response_topk
 from skyrl_train.inference_engines.chat_continuation import EXACT_PROMPT_TOKEN_IDS_KEY
 from marinskyrl.inference_placement import InferenceWorkerPlacement
+from marinskyrl.runtime_options import POLICY_MODEL_ID
 from skyrl_train.inference_engines.placement import inference_worker_placement
 from skyrl_train.inference_engines.vllm.numa import set_async_worker_numa_affinity
 from skyrl_train.inference_engines.policy_steps import PolicyStepStamps
@@ -1309,18 +1310,9 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
 
         # Adapted from https://github.com/volcengine/verl/blob/e90f18c40aa639cd25092b78a5ff7e2d2508c088/verl/workers/rollout/vllm_rollout/vllm_async_server.py#L327
         model_config = engine.model_config
-        model_path = kwargs.get("model")
-        # Allow overriding the served model name (similar to vLLM's --served-model-name flag).
-        # Useful for Harbor/LiteLLM compatibility where model names must have exactly one '/'.
-        # See https://github.com/NovaSky-AI/SkyRL/pull/238#discussion_r2326561295
-        served_model_name = kwargs.get("served_model_name")
-        model_name = served_model_name if served_model_name else model_path
-
-        base_model_paths = [BaseModelPath(name=model_name, model_path=model_path)]
-
         models = OpenAIServingModels(
             engine_client=engine,
-            base_model_paths=base_model_paths,
+            base_model_paths=[BaseModelPath(name=POLICY_MODEL_ID, model_path=model_config.model)],
         )
 
         # The pinned fork shares one renderer between chat, completion, and

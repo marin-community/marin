@@ -925,7 +925,6 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
 @pytest.mark.parametrize(
     ("overrides", "error"),
     [
-        ({"algorithm.batch_invariant": True}, "cannot configure a remote inference server"),
         (
             {
                 "policy.megatron_config.moe_router_replay": True,
@@ -1023,9 +1022,6 @@ def test_launch_validates_correction_and_selection_contract(tmp_path: Path, over
         OmegaConf.update(raw.skyrl, path, value, force_add=True)
     if overrides.get("placement.colocate_all") is False:
         raw.iris.allocation.num_nodes = 2
-    if overrides.get("algorithm.batch_invariant"):
-        raw.skyrl.generator.run_engines_locally = False
-        raw.skyrl.generator.remote_inference_engine_urls = ["http://inference.test:8000"]
     path = tmp_path / "launch.yaml"
     OmegaConf.save(raw, path)
     if error is not None:

@@ -300,22 +300,12 @@ def validate_generator_cfg(cfg: DictConfig, *, check_runtime_resources: bool = T
             "generator.max_input_length should be set greater than or equal to trainer.max_prompt_length for multi-turn generation"
         )
 
-    if not cfg.generator.run_engines_locally:
-        assert cfg.generator.num_inference_engines == len(cfg.generator.remote_inference_engine_urls), (
-            "num_inference_engines should be equal to the number of remote_inference_engine_urls"
-        )
-
     # W&B credentials are supplied by the launch environment.
     if check_runtime_resources and "wandb" in cfg.trainer.logger:
         require_secret("WANDB_API_KEY")
 
     if cfg.generator.override_existing_update_group == "auto":
-        if cfg.generator.backend == "vllm" and not cfg.generator.run_engines_locally:
-            # remote engines can be launched separately so we `enable` by default
-            cfg.generator.override_existing_update_group = "enable"
-        else:
-            # Local engines manage their update group lifecycle.
-            cfg.generator.override_existing_update_group = "disable"
+        cfg.generator.override_existing_update_group = "disable"
 
     validate_generation_logprobs(cfg)
 
@@ -442,12 +432,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
           vllm/config/vllm.py:1939-1944),
       (f) the arch is DCP-capable (GQA via FlashAttention, or MLA via FlashMLA).
 
-    Remote engines (`run_engines_locally == False`): SkyRL does not launch the inference
-    server, so the `-dcp N` flag must be set on the EXTERNAL `vllm serve` command. We run
-    the geometry checks (a)/(b)/(f) where the config is resolvable and emit a warning
-    reminding the operator to pass `-dcp` externally; we do not inject dcp into a server
-    SkyRL doesn't spawn.
-
     See notes/RL/skyrl/vllm_dcp_rollout_stages/.
     """
     gen = cfg.generator
@@ -502,14 +486,6 @@ def _validate_dcp_cfg(cfg: DictConfig, *, local_files_only: bool):
         # (f) arch must be DCP-capable (GQA via FlashAttention, or MLA).
         _assert_dcp_capable_arch(model_cfg, dcp)
 
-    # Remote path: SkyRL doesn't launch the server, so `-dcp` must be set externally.
-    if not bool(gen.get("run_engines_locally", True)):
-        logger.warning(
-            f"DCP enabled (dcp={dcp}) with run_engines_locally=False: SkyRL does NOT launch "
-            f"remote inference servers, so the external `vllm serve` command MUST be started "
-            f"with `-dcp {dcp}` (and matching `--tensor-parallel-size {tp}`). SkyRL only carries "
-            f"dcp as client metadata for geometry/GPU-accounting consistency."
-        )
     # (e) vLLM rejects DCP together with R3 router capture (enable_return_routed_experts).
     # R3 capture is configured at the generator level (direct flag or engine_init_kwargs),
     # Training-side replay is configured through the Megatron policy config.

@@ -93,7 +93,7 @@ class RunConfig:
     mode: str = RunMode.TRAIN.value
     submission: str = SubmissionMode.WAIT.value
     export_hf: bool = False
-    model: str | None = None
+    model: str | None = None  # Preset family used in run reporting.
 
 
 @dataclass

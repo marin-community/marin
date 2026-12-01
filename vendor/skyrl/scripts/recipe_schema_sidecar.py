@@ -83,6 +83,7 @@ TYPES = MappingProxyType(
         "trainer.mismatch_probe.rescore_prefix_cache": 'Literal["off", "on", "both"]',
         "trainer.mismatch_probe.extra_trainer_modes": 'tuple[Literal["router_replay", "router_replay_filtered"], ...]',
         "generator.backend": 'Literal["vllm"]',
+        "generator.run_engines_locally": "Literal[True]",
         "generator.weight_sync_backend": 'Literal["nccl", "gloo"]',
         "generator.weight_sync_transport": _literal(runtime_options.WeightSyncTransport),
         "generator.override_existing_update_group": 'Literal["auto", "enable", "disable"]',

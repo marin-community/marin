@@ -43,7 +43,6 @@ class _Tokenizer:
 class _InferenceClient:
     """Serves one chat response whose server parser kept a tool call after the sampled tokens."""
 
-    model_name = "policy"
     tokenizer = _Tokenizer()
 
     def __init__(self, response_ids, finish_reason):

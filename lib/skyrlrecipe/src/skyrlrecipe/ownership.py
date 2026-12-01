@@ -28,7 +28,6 @@ LAUNCH_PATHS = frozenset(
         "trainer.ref.model.path",
         "trainer.ref.model.tokenizer_path",
         "trainer.ref.model.tokenizer_revision",
-        "generator.engine_init_kwargs.served_model_name",
         "generator.trajectory_retention.output_path",
     }
 )
@@ -43,6 +42,9 @@ OWNER_MESSAGES = MappingProxyType(
 
 REMOVED = MappingProxyType(
     {
+        "generator.engine_init_kwargs.served_model_name": "the run provides its own serving ID",
+        "generator.model_name": "set the policy checkpoint in the launch inputs",
+        "generator.remote_inference_engine_urls": "SkyRL runs its own rollout engines",
         "generator.require_exact_chat_transport": "task sessions use the Rollout Engine transport",
         "generator.use_conversation_multi_turn": "use environment.task_sessions",
         "generator.append_eos_token_after_stop_str_in_multi_turn": "use environment.task_sessions",

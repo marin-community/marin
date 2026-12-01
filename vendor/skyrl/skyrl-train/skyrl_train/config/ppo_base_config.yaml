@@ -338,12 +338,9 @@ trainer:
 
 generator:
   model_loading: stream # stage_local copies immutable model weights before Ray starts on each node
-  model_name: ${trainer.policy.model.path}
   model_dtype: "bfloat16"
   timeout_multiplier: 1.0
   engine_init_timeout_seconds: 1800
-  # TOPOLOGY-SENSITIVE: switching between local and remote engines adds or removes the local rollout resource pool.
-  # Wrappers must update endpoint configuration and the compiled physical plan at the same time.
   run_engines_locally: true
   # TOPOLOGY-SENSITIVE: this is a replica count; local disaggregated launchers compile replica geometry into a packed
   # whole-node rollout pool. Wrappers must not assume that changing replicas leaves the requested gang unchanged.
@@ -394,7 +391,6 @@ generator:
   inference_stats_interval: 1
   gpu_memory_utilization: 0.8
   max_num_seqs: 1024
-  remote_inference_engine_urls: ["127.0.0.1:8001"]
   enable_http_endpoint: false
   http_endpoint_host: "127.0.0.1"
   http_endpoint_port: 8000

@@ -118,10 +118,15 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     for name in ("speed-short", "eval-short"):
         assert configs[name]["runtime"]["entrypoint"] == "skyrl_train.entrypoints.main_generate"
 
-    # Published train-long controls still contain defaults removed by the TaskSpec migration.
+    # Published train-long controls still contain retired defaults.
     planned = configs["train-long"]
     recorded = deepcopy(planned)
     recorded["skyrl"]["data"].update(task_cache_dir="~/.cache/marinskyrl/tasks", terminal_bench_data=[])
+    policy_path = recorded["inputs"]["model"]["local_path"]
+    generator = recorded["skyrl"]["generator"]
+    generator["model_name"] = policy_path
+    generator["remote_inference_engine_urls"] = ["127.0.0.1:8001"]
+    generator["engine_init_kwargs"]["served_model_name"] = policy_path.rsplit("/", 1)[-1]
     del recorded["skyrl"]["environment"]["task_sessions"]["agent_harnesses"]
     del recorded["skyrl"]["trajectory_runner"]["max_concurrent_training_machine_tasks"]
     assert gate.config_version(recorded) == gate.config_version(planned)
@@ -339,7 +344,7 @@ def test_checkpoint_cohort_coverage_controls_best_checkpoint(selection, tmp_path
     spec = recipe.run_spec(
         preset,
         name="checkpoint-evaluation-coverage",
-        model_name=table.model,
+        model_family=table.model,
         settings=() if retry_budget is None else (f"environment.task_sessions.retry.max_retries={retry_budget}",),
     )
     step = recipe.run_step(preset, spec)

@@ -55,7 +55,7 @@ def plan(table, name, *options, version=None, sft_presets=None):
 @pytest.mark.parametrize("cadence", [None, 2])
 def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_path, cadence):
     preset = replace(MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, export="none")
-    spec = rl_compose.run_spec(preset, name="periodic-retention", model_name=MOCHI.model)
+    spec = rl_compose.run_spec(preset, name="periodic-retention", model_family=MOCHI.model)
     path = tmp_path / "launch.yaml"
     path.write_text(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
     (config,) = rl_gate.compose_configs([str(path)])

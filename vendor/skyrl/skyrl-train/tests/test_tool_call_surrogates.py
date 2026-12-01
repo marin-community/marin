@@ -29,7 +29,6 @@ TOKENIZER = PreTrainedTokenizerFast(
 class _InferenceClient:
     """Renders a prompt as vLLM does: it decodes tool-call arguments, then applies the chat template."""
 
-    model_name = "policy"
     tokenizer = TOKENIZER
 
     async def tokenize(self, request):

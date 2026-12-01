@@ -615,9 +615,13 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
                 )
 
     _normalize_model_bindings(config, recorded)
+    # Keep the comparison keys used to index completed controls after removing these runtime fields.
+    generator = config["skyrl"]["generator"]
+    generator.setdefault("model_name", "<model-staging>")
+    generator.setdefault("remote_inference_engine_urls", ["127.0.0.1:8001"])
     replace_alias(
         "skyrl.generator.engine_init_kwargs.served_model_name",
-        [uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path)],
+        [MISSING, *(uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path))],
         "<served-model-name>",
     )
     for field in ("checkpoint_root", "export_root", "attempts_root", "resolved_config_uri", "terminal_manifest_uri"):
