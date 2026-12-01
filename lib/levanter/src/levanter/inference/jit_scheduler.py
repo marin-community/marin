@@ -841,7 +841,7 @@ class DecodeState(eqx.Module):
         new_log_probs: NamedArray,
         num_new_tokens: jnp.ndarray | int,
     ) -> "DecodeState":
-        """Commit a batch of sampled tokens with one valid row per sequence slot."""
+        """Commit a batch of sampled tokens with at most one valid row per sequence slot."""
         slots = local_slot_ids.array
         valid = (jnp.arange(slots.size) < num_new_tokens) & is_valid(slots) & (slots < self.max_seqs)
         safe_slots = jnp.where(valid, slots, 0)
