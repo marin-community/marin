@@ -71,7 +71,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.machines import grading_machine_factory, task_machine
+from rolloutengine.machines import grading_machine_factory, setup_dispatch, task_machine
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     AttemptEnded,
@@ -2190,7 +2190,7 @@ async def test_environment_setup_runs_as_root_before_agent_commands():
             self.learner_ready = False
 
         async def run(self, command):
-            if command.user == "0" and command.argv == ("sh", "-c", "mkdir -p /logs/agent"):
+            if command.user == "0" and command.argv[-1] == "mkdir -p /logs/agent":
                 self.learner_ready = True
             if command.user != "0" and not self.learner_ready:
                 return Result(126, b"", b"User is not prepared", False, False, ExitReason.EXITED)
@@ -2245,7 +2245,7 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
 
     class ReadOnlyMachine:
         async def run(self, command):
-            if command.argv[:2] == ("sh", "-c"):
+            if command.argv[:2] == ("/bin/sh", "-c") and command.argv[3] == "setup":
                 return Result(1, b"made /workspace", stderr, False, False, ExitReason.EXITED)
             return Result(0, b"", b"", False, False, ExitReason.EXITED)
 
@@ -2276,6 +2276,63 @@ async def test_a_failed_setup_command_names_itself_and_keeps_its_output_tail():
     assert str(cause) == (
         "Environment setup command failed: exited, exit=1; command: 'mkdir -p /workspace /opt/gen'; "
         "stdout: 'made /workspace'; stderr: \"mkdir: cannot create directory '/opt/gen': Read-only file system\""
+    )
+
+
+async def test_the_setup_replays_through_the_bash_preferring_dispatch():
+    """A declared setup replays as ``bash -c`` when the image provides Bash and falls
+    back to ``sh`` when it does not — the native runtime's dispatch semantics (the
+    SWE-Lego acceptance-run failure: the bootstrap's ``set -euo pipefail`` dies under
+    a plain ``sh`` on the dash-based SWE images)."""
+    seen: list[tuple[str, ...]] = []
+
+    class RecordingMachine:
+        async def run(self, command):
+            seen.append(command.argv)
+            if command.argv[0] == "/bin/sh" and command.argv[3] == "setup":
+                # The dispatch's inner shell answers the probe questions for real:
+                # /bin/bash exists in the fixture image, so Bash replay is chosen.
+                return Result(0, b"", b"", False, False, ExitReason.EXITED)
+            return Result(0, b"", b"", False, False, ExitReason.EXITED)
+
+        async def close(self):
+            pass
+
+    class Factory(DockerMachineFactory):
+        backend = Backend.DOCKER
+
+        async def create(self, spec):
+            return RecordingMachine()
+
+    task = arithmetic_task().model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image=FIXTURE_IMAGE,
+                setup_commands=("set -euo pipefail; true",),
+            )
+        }
+    )
+    with pytest.raises(GradedRolloutInterrupted):
+        # The empty replay interrupts during the model phase; the setup dispatch
+        # has already run by then, which is all this test observes.
+        await engine(ReplayModel([]), {"local": Factory()}).run_task(rollout_spec(task, machine=machine_runtime()))
+
+    dispatches = [argv for argv in seen if argv[:2] == ("/bin/sh", "-c") and len(argv) == 5 and argv[3] == "setup"]
+    assert dispatches, f"no setup dispatch ran: {seen}"
+    argv = dispatches[0]
+    assert argv[0] == "/bin/sh"
+    assert 'exec /bin/bash -c "$1"' in argv[2] and 'exec /bin/sh -c "$1"' in argv[2]
+    assert argv[4] == "set -euo pipefail; true"
+
+
+def test_setup_dispatch_argv_shape():
+    assert setup_dispatch("echo hi") == (
+        "/bin/sh",
+        "-c",
+        'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi',
+        "setup",
+        "echo hi",
     )
 
 

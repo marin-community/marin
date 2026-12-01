@@ -88,6 +88,22 @@ async def _install_resources(machine: Machine, resources: tuple[TaskResource, ..
                 await machine.run(Command(("sh", "-c", " && ".join(restore)), user="0"))
 
 
+SETUP_SHELL_DISPATCH = 'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi'
+"""Replay a declared setup through Bash when the image provides it.
+
+The native runtime dispatches task commands bash-preferring (the bake's
+composed builds replay the same dispatch), so a declared setup that uses a
+Bash-only feature — SWE-Lego's bootstrap opens with ``set -euo pipefail``,
+which dash refuses — executes under the same shell the conversion recorded
+it for, on every route that replays it.
+"""
+
+
+def setup_dispatch(command: str) -> tuple[str, ...]:
+    """The argv that replays one declared setup command bash-preferring."""
+    return ("/bin/sh", "-c", SETUP_SHELL_DISPATCH, "setup", command)
+
+
 def _machine_spec(
     requirements: EnvironmentRequirements,
     runtime: MachineRuntimeSpec,
@@ -185,7 +201,7 @@ async def _prepare_machine(
         machine = await _acquire_machine(runtime, prepared, factories, cleanup, owned)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
-            result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
+            result = await machine.run(Command(setup_dispatch(command), timeout=runtime.startup_timeout, user="0"))
             if result.reason == ExitReason.TIMED_OUT:
                 raise TimeoutError("Environment setup command timed out")
             if result.exit_code != 0:
