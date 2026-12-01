@@ -196,7 +196,7 @@ def _configured_cohort_identity(source_id: str) -> tuple[str, str] | None:
 
 
 def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission) -> dict[str, dict] | None:
-    """The repair execution's fresh dedup receipt, keyed for the landing's registry update.
+    """The execution's fresh dedup receipt, keyed for the landing's registry update.
 
     The receipt is the execution's own conversion census, sealed in the admission's
     original info (the declare stage's census population never carries dedup
@@ -217,6 +217,14 @@ def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission
     configured row keeps matching the configured identity, and the post-landing
     served source binds the admission's own sealed evidence instead — the
     pin-moving SWE-Lego shape (74e4630c52).
+
+    A fresh ingest has no starting declaration at all: the source enters the
+    execution unknown (``require_starting_state`` accepts an unknown source for
+    ingest mode), so there is no configured recipe version to re-key to. The
+    post-landing served source binds through the admission's own sealed
+    pipeline (``qualified_source`` builds it at
+    ``original_pipeline.version``), which is the version the receipt's evidence
+    already carries — the row registers at the sealed version unchanged.
     """
     evidence = admission.retained.original_info.within_source_dedup
     if evidence is None:
@@ -224,11 +232,18 @@ def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission
     configured = _configured_cohort_identity(admission.source_id)
     if configured is not None and admission.policy.upstream.revision != configured[0]:
         return None
-    starting = read_ref(execution.initial_artifacts["starting-declarations"]).get(admission.source_id)
-    if starting is None or starting.get("pipeline") is None:
-        raise ValueError(f"The execution's starting declaration carries no pipeline: {admission.source_id}")
-    versioned = evidence.model_copy(update={"converter_version": starting["pipeline"]["version"]})
-    return {canonical_source_id(admission.source_id): versioned.model_dump(mode="json")}
+    declarations = read_ref(execution.initial_artifacts["starting-declarations"])
+    if admission.source_id in declarations:
+        starting = declarations[admission.source_id]
+        if starting is None or starting.get("pipeline") is None:
+            raise ValueError(f"The execution's starting declaration carries no pipeline: {admission.source_id}")
+        versioned = evidence.model_copy(update={"converter_version": starting["pipeline"]["version"]})
+        return {canonical_source_id(admission.source_id): versioned.model_dump(mode="json")}
+    if admission.policy.mode is not IngestMode.INGEST:
+        raise ValueError(
+            f"The {admission.policy.mode.value} execution has no starting declaration: {admission.source_id}"
+        )
+    return {canonical_source_id(admission.source_id): evidence.model_dump(mode="json")}
 
 
 def stage_qualification(

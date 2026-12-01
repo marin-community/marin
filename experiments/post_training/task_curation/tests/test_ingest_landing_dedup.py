@@ -19,17 +19,25 @@ from experiments.post_training.task_curation.tests.test_remediation_publish impo
 )
 
 
-def execution_with_starting(tmp_path, source_id: str, pipeline_version: str | None) -> IngestExecution:
+def execution_with_starting(
+    tmp_path,
+    source_id: str,
+    pipeline_version: str | None,
+    *,
+    mode: IngestMode = IngestMode.REPAIR,
+    declared: bool = True,
+) -> IngestExecution:
     policy = IngestConfig(
         source_id=source_id,
         upstream={"repository": "open-athena/fixture-landing-v1", "revision": "b" * 40, "path": "tasks.parquet"},
         intended_use=("train",),
         converter_module="experiments.post_training.task_curation.ingest_stages.converters.litmus",
         cluster="cw-us-east-02a",
-        mode=IngestMode.REPAIR,
+        mode=mode,
     )
     entry = None if pipeline_version is None else {"pipeline": {"version": pipeline_version}}
-    starting = seal_manifest({source_id: entry}, str(tmp_path / "starting-declarations.json"))
+    starting_document = {source_id: entry} if declared else {}
+    starting = seal_manifest(starting_document, str(tmp_path / "starting-declarations.json"))
     return IngestExecution(
         policy=policy,
         source_revision="a" * 40,
@@ -40,7 +48,7 @@ def execution_with_starting(tmp_path, source_id: str, pipeline_version: str | No
     )
 
 
-def admission_from(retained: RetainedReleaseReceipt) -> IngestAdmission:
+def admission_from(retained: RetainedReleaseReceipt, *, mode: IngestMode = IngestMode.REPAIR) -> IngestAdmission:
     return IngestAdmission(
         source_id=retained.source_id,
         policy=IngestConfig(
@@ -53,7 +61,7 @@ def admission_from(retained: RetainedReleaseReceipt) -> IngestAdmission:
             intended_use=("train",),
             converter_module="experiments.post_training.task_curation.ingest_stages.converters.litmus",
             cluster="cw-us-east-02a",
-            mode=IngestMode.REPAIR,
+            mode=mode,
         ),
         retained=retained,
     )
@@ -124,6 +132,46 @@ def test_registered_dedup_rows_refuses_a_missing_starting_declaration(tmp_path, 
         assert "no pipeline" in str(error)
     else:
         raise AssertionError("the missing starting pipeline must fail closed")
+
+
+def test_registered_dedup_rows_registers_a_fresh_ingest_at_its_sealed_version(tmp_path, request):
+    """A fresh ingest enters the execution unknown (``require_starting_state`` accepts
+    an unknown source for ingest mode), so its starting declarations carry no entry:
+    the row registers at the admission's sealed pipeline version unchanged — the
+    post-landing served source binds through that exact pipeline
+    (``qualified_source`` builds it at ``original_pipeline.version``), so no re-key
+    exists to perform (the RenaissanceLabsEU:math first fresh ingest, 2026-12-01)."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt, mode=IngestMode.INGEST)
+    execution = execution_with_starting(tmp_path, admission.source_id, None, mode=IngestMode.INGEST, declared=False)
+
+    rows = registered_dedup_rows(execution, admission)
+
+    assert rows is not None
+    [(key, row)] = rows.items()
+    assert key == admission.source_id
+    sealed = admission.retained.original_pipeline.version
+    assert row["converter_version"] == sealed
+    assert row["converter_version"] == admission.retained.original_info.within_source_dedup.converter_version
+    assert row["raw_count"] == receipt.original_info.within_source_dedup.raw_count
+    assert row["unique_count"] == receipt.original_info.within_source_dedup.unique_count
+
+
+def test_registered_dedup_rows_refuses_an_undeclared_repair_or_continuation(tmp_path, request):
+    """Repair and continue enter through a declared starting row; an execution in
+    those modes with no starting entry is a catalog gap and fails closed instead of
+    registering a row at an unverified version."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    for mode in (IngestMode.REPAIR, IngestMode.CONTINUE):
+        admission = admission_from(receipt, mode=mode)
+        execution = execution_with_starting(tmp_path, admission.source_id, None, mode=mode, declared=False)
+
+        try:
+            registered_dedup_rows(execution, admission)
+        except ValueError as error:
+            assert mode.value in str(error)
+        else:
+            raise AssertionError(f"the undeclared {mode.value} execution must fail closed")
 
 
 def test_the_registered_rows_round_trip_through_json(tmp_path, request):
