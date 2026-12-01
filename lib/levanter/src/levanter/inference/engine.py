@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 from haliax import NamedArray
 from haliax.jax_utils import is_jax_array_like
-from haliax.partitioning import ResourceMapping
+from haliax.partitioning import current_thread_local_mapping, ResourceMapping
 
 from jax.sharding import NamedSharding, PartitionSpec
 
@@ -37,7 +37,6 @@ from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import PageCache
 from levanter.layers.sampler import Sampler
 from levanter.models.lm_model import LmHeadModel
-from levanter.models.snowball import SnowballLMHeadModel
 from levanter.utils.jax_utils import estimated_free_device_memory, sharded_tree_size
 
 logger = logging.getLogger(__name__)
@@ -867,7 +866,11 @@ class InferenceEngine:
         config: InferenceEngineConfig,
         axis_resources: ResourceMapping | None = None,
     ) -> "InferenceEngine":
-        """Build an engine using a EngineConfig for sizing knobs."""
+        """Build an engine using an EngineConfig for sizing knobs."""
+        cache_resources = model.inference_cache_axis_resources
+        if cache_resources:
+            base_resources = current_thread_local_mapping() if axis_resources is None else axis_resources
+            axis_resources = {**(base_resources or {}), **cache_resources}
         if config.max_pages is None:
             inferred_pages = _infer_max_pages_from_hbm(model, config, axis_resources)
             config = dataclasses.replace(config, max_pages=int(inferred_pages))
@@ -877,13 +880,9 @@ class InferenceEngine:
         assert config.max_pages is not None
 
         table = PageTable.init(config.max_pages, config.max_seqs, config.page_size, max_pages_per_seq)
-        if isinstance(model, SnowballLMHeadModel) and model.has_expert_sharded_kv:
-            # The model places KV heads explicitly. Named JIT reapplies the caller's axis mapping.
-            cache = eqx.filter_jit(model.initial_cache)(table.spec(), dtype=config.compute_dtype)
-        else:
-            cache = hax.named_jit(model.initial_cache, axis_resources=axis_resources)(
-                table.spec(), dtype=config.compute_dtype
-            )
+        cache = hax.named_jit(model.initial_cache, axis_resources=axis_resources)(
+            table.spec(), dtype=config.compute_dtype
+        )
         decode_state = DecodeState.init(
             table,
             max_stop_seqs=config.max_stop_seqs,

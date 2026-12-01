@@ -35,6 +35,7 @@ from jax.sharding import get_abstract_mesh, reshard
 from jaxtyping import Array, Bool, Float, Int, PRNGKeyArray
 
 import haliax as hax
+from haliax.partitioning import ResourceMapping
 from haliax import Axis, NamedArray
 from haliax.jax_utils import named_call
 from haliax.state_dict import ModuleWithStateDictSerialization, StateDict
@@ -1041,8 +1042,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
 
     @property
-    def has_expert_sharded_kv(self) -> bool:
-        return self._kv_axis == "expert"
+    def inference_cache_axis_resources(self) -> ResourceMapping:
+        if self._kv_axis == "model":
+            return {}
+        return {"kv_head": self._kv_axis}
 
     def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":
         """Shard paged KV heads across the expert axis during generation."""

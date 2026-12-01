@@ -11,6 +11,7 @@ import equinox as eqx
 import jax.numpy as jnp
 import haliax.nn as hnn
 from haliax.jax_utils import maybe_rng_split
+from haliax.partitioning import ResourceMapping
 from jaxtyping import PRNGKeyArray
 from typing_extensions import Self
 
@@ -224,6 +225,11 @@ class LmHeadModel(eqx.Module, Generic[LmConfigT]):
     @abc.abstractmethod
     def Vocab(self) -> Axis:
         pass
+
+    @property
+    def inference_cache_axis_resources(self) -> ResourceMapping:
+        """Return model-required overrides for the inference cache's named axes."""
+        return {}
 
     @property
     def Pos(self) -> Axis:
