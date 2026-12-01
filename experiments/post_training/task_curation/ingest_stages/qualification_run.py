@@ -98,7 +98,16 @@ def _discard_held_landing(execution: IngestExecution, checkout: Path, target: Pa
 
 
 def already_landed(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> str | None:
-    """Recover an interrupted remote push by comparing the complete qualification."""
+    """Recover an interrupted remote push by comparing the complete qualification.
+
+    A differing admission for the same source is a supersession, not a conflict:
+    a re-qualification of an admitted-then-re-excluded source replaces the
+    pointer (``registered_sources`` applies repair admissions over the previous
+    registration). The replacement still runs every landing gate — the live
+    eligibility check refuses a source another workflow already re-admitted,
+    and the declaration audit owns the lineage relation against the current
+    declaration. A pointer keyed by another source still refuses.
+    """
     subprocess.run(["git", "fetch", "origin", "atlas-env-audit"], cwd=checkout, check=True)
     source_root = Path(__file__).resolve().parents[4]
     path = REGISTRATION_DIRECTORY.relative_to(source_root) / f"{canonical_sha256(execution.policy.source_id)}.json"
@@ -108,9 +117,11 @@ def already_landed(execution: IngestExecution, report: ArtifactRef, checkout: Pa
     pointer = subprocess.check_output(["git", "show", f"origin/atlas-env-audit:{path.as_posix()}"], cwd=checkout)
     remote = read_registry_document(RegistryReference.model_validate_json(pointer))
     expected = read_ref(ArtifactRef.model_validate(read_ref(report)["outputs"]["admission"]))
-    if remote != {execution.policy.source_id: expected}:
+    if remote == {execution.policy.source_id: expected}:
+        return subprocess.check_output(["git", "rev-parse", "origin/atlas-env-audit"], cwd=checkout, text=True).strip()
+    if execution.policy.source_id not in remote:
         raise ValueError("A different qualification is already registered for this source")
-    return subprocess.check_output(["git", "rev-parse", "origin/atlas-env-audit"], cwd=checkout, text=True).strip()
+    return None
 
 
 def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout: Path, landing_log: Path) -> str:
