@@ -1,17 +1,21 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import gzip
 import hashlib
 import json
+import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from iris.cluster.client.job_info import get_job_info, set_job_info
 
 from experiments.datakit.scripts.metadata_cluster_census import inventory_shards, run_census
 from experiments.datakit.scripts.metadata_cluster_selection import (
     aggregate_selection_reports,
     census_target_counts,
+    main,
     run_selection_task,
     verify_selection_outputs,
 )
@@ -21,7 +25,7 @@ from experiments.datakit.scripts.metadata_cluster_verification import (
 )
 
 
-def test_cluster_selection_prunes_only_census_zero_shards_and_resumes(tmp_path):
+def test_cluster_selection_prunes_only_census_zero_shards_and_resumes(tmp_path, monkeypatch):
     prefix = tmp_path / "marin"
     source_key = "normalized/books/outputs/main"
     filenames = [f"part-{index:05d}-of-00002.parquet" for index in range(2)]
@@ -84,7 +88,51 @@ def test_cluster_selection_prunes_only_census_zero_shards_and_resumes(tmp_path):
         checkpoint_interval=0,
         census_counts=counts,
     )
-    reports = [run_selection_task(inventory, output, task_index=index, **options) for index in range(2)]
+    inventory_path = tmp_path / "inventory.json"
+    inventory_path.write_text(json.dumps(inventory))
+    count_path = tmp_path / "counts.json.gz"
+    count_path.write_bytes(gzip.compress(json.dumps(counts).encode()))
+    count_digest = hashlib.sha256(json.dumps(counts, sort_keys=True).encode()).hexdigest()
+    args = [
+        "metadata_cluster_selection",
+        "--inventory",
+        str(inventory_path),
+        "--inventory-sha256",
+        census["config"]["inventory_sha256"],
+        "--output-prefix",
+        output,
+        "--exact-catalog-root",
+        "exact",
+        "--fuzzy-catalog-root",
+        "fuzzy",
+        "--cluster",
+        "1",
+        "--task-count",
+        "2",
+        "--workers",
+        "1",
+        "--census-counts",
+        str(count_path),
+        "--census-counts-sha256",
+        count_digest,
+        "--task-index-offset",
+        "1",
+    ]
+    previous_job = get_job_info()
+    try:
+        set_job_info(None)
+        monkeypatch.setenv("IRIS_TASK_ID", "/fixture/second-selection-root/0")
+        monkeypatch.setenv("IRIS_NUM_TASKS", "1")
+        monkeypatch.setattr(sys, "argv", args)
+        main()
+        assert not (tmp_path / "selection" / "task-00000-of-00002.json").exists()
+        second_report = json.loads((tmp_path / "selection" / "task-00001-of-00002.json").read_text())
+        count_path.write_bytes(gzip.compress(json.dumps({**counts, shards[1].path: 1}).encode()))
+        with pytest.raises(ValueError, match="count map differs"):
+            main()
+    finally:
+        set_job_info(previous_job)
+    reports = [run_selection_task(inventory, output, task_index=0, **options), second_report]
     aggregate_options = {
         key: value
         for key, value in options.items()

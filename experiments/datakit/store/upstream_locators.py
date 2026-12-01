@@ -11,8 +11,11 @@ revision. Original files and converted files are distinct coordinate systems.
 import hashlib
 import json
 from bisect import bisect_right
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from enum import StrEnum
+from functools import cached_property
+from types import MappingProxyType
 from typing import Any
 from urllib.parse import urlencode
 
@@ -51,10 +54,19 @@ class SourceManifest:
         if len({file.path for file in self.files}) != len(self.files):
             raise ValueError("Repeated file paths make physical row locators ambiguous")
 
-    @property
+    @cached_property
     def sha256(self) -> str:
         encoded = json.dumps(asdict(self), sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()
+
+    @cached_property
+    def file_bounds(self) -> Mapping[str, tuple[int, int]]:
+        start = 0
+        bounds = {}
+        for file in self.files:
+            bounds[file.path] = (start, file.num_rows)
+            start += file.num_rows
+        return MappingProxyType(bounds)
 
 
 @dataclass(frozen=True)
@@ -71,21 +83,19 @@ def locate_file_row(manifest: SourceManifest, file_path: str, file_row_offset: i
     """Translate an original file coordinate using the manifest's explicit order."""
     if type(file_row_offset) is not int:
         raise TypeError("File row offset must be an integer")
-    start = 0
-    for file in manifest.files:
-        if file.path == file_path:
-            if not 0 <= file_row_offset < file.num_rows:
-                raise IndexError(f"Row {file_row_offset} is outside {file_path}")
-            return RowLocator(
-                source_ref=manifest.source_ref,
-                manifest_sha256=manifest.sha256,
-                row_offset=start + file_row_offset,
-                file_path=file_path,
-                file_row_offset=file_row_offset,
-                offset_namespace=manifest.offset_namespace,
-            )
-        start += file.num_rows
-    raise KeyError(f"File absent from source manifest: {file_path}")
+    if file_path not in manifest.file_bounds:
+        raise KeyError(f"File absent from source manifest: {file_path}")
+    start, count = manifest.file_bounds[file_path]
+    if not 0 <= file_row_offset < count:
+        raise IndexError(f"Row {file_row_offset} is outside {file_path}")
+    return RowLocator(
+        source_ref=manifest.source_ref,
+        manifest_sha256=manifest.sha256,
+        row_offset=start + file_row_offset,
+        file_path=file_path,
+        file_row_offset=file_row_offset,
+        offset_namespace=manifest.offset_namespace,
+    )
 
 
 def locate_split_row(manifest: SourceManifest, row_offset: int) -> RowLocator:

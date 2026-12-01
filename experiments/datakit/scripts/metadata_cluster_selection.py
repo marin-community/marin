@@ -51,6 +51,18 @@ def _digest(value: object) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+def read_pinned_census_counts(path: str, expected_sha256: str) -> dict[str, int]:
+    """Read a digest-pinned target-count map derived from a validated full census."""
+    fs, resolved = filesystem_for(path)
+    with fs.open(resolved, "rt", compression="infer") as stream:
+        counts = json.load(stream)
+    if not isinstance(counts, dict) or any(type(count) is not int or count < 0 for count in counts.values()):
+        raise ValueError("Pinned census counts must contain nonnegative integer counts by shard path")
+    if _digest(counts) != expected_sha256:
+        raise ValueError("Pinned census count map differs from its expected digest")
+    return counts
+
+
 def _absolute(prefix: str, value: str) -> str:
     return value if "://" in value or value.startswith("/") else prefix_join(prefix, value)
 
@@ -437,27 +449,48 @@ def verify_selection_outputs(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", required=True)
+    parser.add_argument("--inventory-sha256", help="Expected semantic digest of the frozen selection inventory")
     parser.add_argument("--output-prefix", required=True)
     parser.add_argument("--exact-catalog-root", required=True)
     parser.add_argument("--fuzzy-catalog-root", required=True)
     parser.add_argument("--cluster", type=int, required=True)
     parser.add_argument("--task-index", type=int)
+    parser.add_argument("--task-index-offset", type=int, default=0, help="First global partition of this Iris root")
     parser.add_argument("--task-count", type=int)
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--batch-size", type=int, default=8192)
     parser.add_argument("--checkpoint-interval", type=float, default=60)
     parser.add_argument("--max-shards", type=int, help="Bounded smoke only: candidate shards per task")
-    parser.add_argument("--census-prefix")
+    census_inputs = parser.add_mutually_exclusive_group()
+    census_inputs.add_argument("--census-prefix")
+    census_inputs.add_argument("--census-counts", help="Pinned target counts map compiled from the full census")
     parser.add_argument("--census-inventory")
+    parser.add_argument("--census-counts-sha256", help="Expected semantic digest of --census-counts")
     args = parser.parse_args()
     info = get_job_info()
     task_index = args.task_index if args.task_index is not None else info.task_index if info is not None else None
     task_count = args.task_count if args.task_count is not None else info.num_tasks if info is not None else None
     if task_index is None or task_count is None:
         parser.error("Supply task index/count outside Iris")
+    if args.task_index_offset:
+        if (
+            args.task_index_offset < 0
+            or args.task_index is not None
+            or args.task_count is None
+            or info is None
+            or args.task_index_offset + info.num_tasks > task_count
+        ):
+            parser.error("A task offset requires an Iris root and an explicit containing global task count")
+        task_index += args.task_index_offset
     inventory = _read_json(args.inventory)
+    if args.inventory_sha256 is not None and _digest(inventory) != args.inventory_sha256:
+        raise ValueError("Selection inventory differs from its expected digest")
     counts = None
-    if args.census_prefix or args.census_inventory:
+    if args.census_counts or args.census_counts_sha256:
+        if not args.census_counts or not args.census_counts_sha256 or args.census_prefix or args.census_inventory:
+            parser.error("Supply --census-counts and --census-counts-sha256 without census report inputs")
+        counts = read_pinned_census_counts(args.census_counts, args.census_counts_sha256)
+    elif args.census_prefix or args.census_inventory:
         if not args.census_prefix or not args.census_inventory:
             parser.error("Supply both --census-prefix and --census-inventory")
         census_fs, census_path = filesystem_for(args.census_prefix)

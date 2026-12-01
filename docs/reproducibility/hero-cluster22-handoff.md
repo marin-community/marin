@@ -6,9 +6,10 @@ cluster aggregate passed on October 31, 2026. The output is private, normalized
 text with canonical IDs. It is ready for inspection by someone with access to
 Marin's CoreWeave storage.
 
-The first milestone is complete. The broader
-[metadata release proposal](hero-metadata-release-proposal.md) still has release
-work remaining, especially upstream occurrence locators and embedding coverage.
+The first milestone is complete. The private provider row-location catalogue now
+covers **151,420,008 selected occurrences (99.964%)**. The
+[metadata release proposal](hero-metadata-release-proposal.md) tracks the
+remaining locator and embedding work.
 No public dataset was published. The reconstruction monitor was deleted after
 completion; there is no live watcher to take over.
 
@@ -232,3 +233,76 @@ remote v11 plan and source markers are the shared artifact inventory. The
 terminal aggregate job was
 `/dlwh/hero-cluster22-final-aggregate-v11-20261031`; its successful result and
 marker hash above are the completion record.
+
+## Row-location workflow
+
+Use the same entry point to inspect the stage order, run a stage, or verify a
+sealed catalogue. The workflow uses explicit input pins and output roots. Each
+provider keeps its own projection and reconciliation rules.
+
+```bash
+workflow=experiments.datakit.scripts.hero_row_locations
+uv run --no-sync python -m "$workflow" plan
+uv run --no-sync python -m "$workflow" run cc-code project --help
+```
+
+| Workflow | Stage order and inputs |
+| --- | --- |
+| `selection` | `census`, `select`, `verify`. Use the frozen inventory, exact and fuzzy catalogues, and selection settings. |
+| `replay` | `reconstruct` with the pinned reconstruction plan. The stage exposes the existing prepare, index, scan, reconcile, and aggregate modes. |
+| `stack-v3` | `requests`, `config`, `scan`, `reduce`, `verify`. Use the prepared requests and pinned replacement snapshot when replaying an existing run. |
+| `nemotron-v21` | `uuid plan` and the first `uuid extract` batch, then `uuid-stripe` and `uuid-reduce`. Run `provider scan`, `provider reduce`, and `verify source` with the UUID marker and audit pins. |
+| `cc-code` | `project`, `index`, `audit`. Each takes `--config` and `--config-sha256`. Projection consumes the frozen UUID index, verifies original text for the first file, and binds every projected file to the historical selected IDs. |
+
+The packaged workers can run from a checkout with access to the pinned inputs.
+A new run needs fresh output roots and consumer configs bound to those roots.
+To resume an existing run, use its matching code and config pins and verify its
+checkpoints first. Nemotron CC v2.1 includes worker digests in its write
+bindings. Its verifier can read an earlier seal with explicit
+`--source-marker` and `--source-marker-sha256` pins.
+
+### Verify the current catalogue
+
+Run with your own credentials for Marin's private CoreWeave storage. This reads
+the catalogue and the CC Code audit receipts.
+
+```bash
+workflow=experiments.datakit.scripts.hero_row_locations
+root=s3://marin-us-east-02a/marin/user/dlwh/hero-cluster22-row-locations-20261130
+uv run --no-sync python -m "$workflow" verify \
+  --seal "$root/cc-code-v1/_complete.json" \
+  --sha256 314b2ac3cf97673a811549862c41e3180262df3f6e4ae3a212a8a92a2f436e6a \
+  --cc-audit
+```
+
+The verification reports coverage and the six remaining source gaps.
+`extend-cc-code` takes the predecessor seal, frozen plan, and digest-pinned
+projection, index, and audit receipts. It writes a successor catalogue and
+seal to a new local directory. The existing receipts reproduced the current
+catalogue JSON byte-for-byte through this command.
+
+### Replay inputs
+
+The private replay bundle contains the Nemotron CC v2.1 plan and its sidecars,
+the CC Code index and audit configs, and the pinned Stack v3 request-preparation
+plan. `sha256.json` lists the individual file digests. The archive contains
+configuration and inventory metadata.
+
+```bash
+root=s3://marin-us-east-02a/marin/user/dlwh/hero-cluster22-row-locations-20261130
+digest=ae57eca17ccd6df5f51815206ebb40c4167695cd470552ba959a34ce6cd97a67
+mkdir hero-locator-inputs
+uv run --no-sync fsutil cp "$root/replay-inputs/sha256=$digest/inputs.tar.gz" hero-locator-inputs/inputs.tar.gz
+printf '%s  %s\n' "$digest" hero-locator-inputs/inputs.tar.gz | shasum -a 256 -c -
+tar -xzf hero-locator-inputs/inputs.tar.gz -C hero-locator-inputs
+```
+
+The original Stack v3 scan config, including the prepared request table pin,
+is `inputs/config-a5b5333d2dfffce3539f454df228008d1824d250adf7e99f1b2eeade869470e1.json`
+under
+`s3://marin-us-east-02a/marin/user/dlwh/hero-stack-v3-full-20261128/revision-159792e`.
+The CC Code projection config is `row-projection.json` under
+`s3://marin-us-east-02a/marin/user/held/hero-cluster22-metadata-20261118/cc-code-stage-configs/sha256=de9fc84c9671e3772e1279634ab5ef1d646657cfba7a1526c5fcb63fd8030a0f`.
+Both names contain their byte digests. Keep the original transcripts and
+historical seals as provenance for completed stages. The remaining source gaps
+and historical Stack occurrence ambiguity are recorded in the catalogue.
