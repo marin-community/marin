@@ -58,6 +58,9 @@ A tag has two spellings. Among unrelated options or parameters it carries the
 Inside `JobTags`, and in the JSON stored from it, it is the plain `category`,
 `gh_issue` or `description`.
 
+The three flags are declared once, in `iris.cli.tracking.tracking_options`;
+`iris job run` and the launchers that submit jobs all use it.
+
 ## Description
 
 Free text of up to 1000 characters on what the job does.

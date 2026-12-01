@@ -5,7 +5,7 @@ import click
 import pytest
 from click.testing import CliRunner
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
-from marin.experiment.tracking import tracking_options
+from iris.cli.tracking import tracking_options
 
 
 def _launch_command(received: list[dict]) -> click.Command:

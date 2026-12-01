@@ -26,7 +26,7 @@ from iris.cluster.constraints import (
     preemptible_constraint,
     region_constraint,
 )
-from iris.cluster.types import JobName
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName
 from iris.rpc import job_pb2 as _job_pb2
 from rigging.secrets import SecretBehavior
 from rigging.timing import Duration
@@ -92,6 +92,13 @@ def test_job_run_stores_a_short_github_issue_as_its_url(recorded_job_submissions
 def test_job_run_refuses_a_github_issue_in_another_form_before_submitting(recorded_job_submissions):
     result = _run_cli(["--tracking-gh-issue", "#7"])
     assert result.exit_code == 2
+    assert recorded_job_submissions == []
+
+
+def test_job_run_refuses_an_over_long_description_before_submitting(recorded_job_submissions):
+    result = _run_cli(["--tracking-description", "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)])
+    assert result.exit_code == 2
+    assert "--tracking-description" in result.output
     assert recorded_job_submissions == []
 
 
