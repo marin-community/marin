@@ -170,15 +170,48 @@ def verify_binding(
     )
 
 
+SUPERSEDED_REWRITES_KEY = "superseded_rewrites"
+"""The manifest key naming (context digest, image digest) pairs an earlier
+repair of this same release recorded before a corrected-context rebuild
+replaced them. The chain walk accepts a hop whose recorded pair matches one of
+these (fail-closed: absent the key, every hop must record exactly the
+manifest's staged context and the binding's image)."""
+
+
+def _canonical_superseded_rewrites(entry: dict) -> tuple[tuple[str, str], ...]:
+    """Canonicalize the declared superseded rewrites; refuse a malformed pair.
+
+    Each pair names the context digest and the image digest one defective
+    earlier repair recorded; the image canonicalizes so a tagged destination
+    recorded by an older tool build still matches.
+    """
+    pairs = []
+    for pair in entry.get(SUPERSEDED_REWRITES_KEY, ()):
+        try:
+            image = canonical_image_reference(pair["docker_image"])
+        except (KeyError, ValueError) as error:
+            raise ValueError(
+                f"The manifest's {SUPERSEDED_REWRITES_KEY} entry is not a context+image pair: {pair!r}"
+            ) from error
+        context = pair["context_sha256"]
+        if not isinstance(context, str) or len(context) != 64:
+            raise ValueError(f"The manifest's {SUPERSEDED_REWRITES_KEY} context digest is malformed: {context!r}")
+        pairs.append((context, image))
+    return tuple(pairs)
+
+
 def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: ImageBinding) -> None:
     """Accept the manifest's pin or any provenance-chained rewrite of it.
 
-    Each hop must record the same staged context digest and the same pinned
-    image the binding names; a provenance chain that reaches the manifest's
-    release pin proves the rows this rewrite targets were produced by this
-    same repair. Anything else refuses.
+    Each hop must record the manifest's staged context digest with the pinned
+    image the binding names — or a (context, image) pair the manifest
+    explicitly declares superseded, the record of a corrected-context rebuild
+    replacing an earlier defective build of this same release. A provenance
+    chain that reaches the manifest's release pin proves the rows this
+    rewrite targets were produced by this same repair. Anything else refuses.
     """
     origin = entry["release_revision"]
+    superseded = _canonical_superseded_rewrites(entry)
     seen = set()
     current = revision
     while current != origin:
@@ -193,10 +226,13 @@ def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: Image
                 "provenance-carrying rewrite of it"
             ) from exc
         provenance = json.loads(Path(path).read_bytes())
-        if provenance.get("context_sha256") != entry["context_sha256"]:
+        recorded_context = provenance.get("context_sha256")
+        recorded_image = canonical_image_reference(provenance["docker_image"])
+        pair = (recorded_context, recorded_image)
+        if pair != (entry["context_sha256"], binding.image) and pair not in superseded:
+            if recorded_context == entry["context_sha256"] or recorded_context in {context for context, _ in superseded}:
+                raise ValueError(f"Revision {current[:12]} was rewritten onto a different image than the binding pins")
             raise ValueError(f"Revision {current[:12]} was rewritten from a different context than the manifest staged")
-        if canonical_image_reference(provenance["docker_image"]) != binding.image:
-            raise ValueError(f"Revision {current[:12]} was rewritten onto a different image than the binding pins")
         current = provenance["source_revision"]
     return
 
