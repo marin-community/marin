@@ -7,7 +7,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from finestore.rl.curation import DatasetRelease, DaytonaMeasurement, OversightEvidence, OversightLevel
+from finestore.rl.curation import (
+    DatasetRelease,
+    DaytonaMeasurement,
+    DaytonaUnsafeReason,
+    OversightEvidence,
+    OversightLevel,
+)
 from finestore.rl.status_taxonomy import (
     REASON_EXPLANATIONS,
     DataRestriction,
@@ -296,6 +302,31 @@ def test_harbor_source_is_refused_without_a_taskspec_conversion_receipt(tmp_path
     assert claim.evidence.kind is ExclusionEvidenceKind.MISSING_ARTIFACT
     assert "harbor" in claim.evidence.expected
     assert harbor.status is SourceStatus.EXCLUDED
+
+
+def test_an_admitted_source_with_an_unsafe_census_stays_available(tmp_path: Path) -> None:
+    """The 18-source revert (coordinator, 2026-12-01).
+
+    95e4ffe65e treated an unsafe Daytona census as an admission blocker "for any tag
+    set", re-deriving 18 previously-admitted sources to Excluded and over-applying
+    ruling 1a073261 (the census's unbuilt_image is a static-model measure that
+    declarative builds disprove). The census is a runtime/health note, not an
+    admission claim; claim_retirement's landing-time gate owns the real fail-open.
+    """
+    source = _admitted_fixture(tmp_path)
+    assert source.status is SourceStatus.AVAILABLE
+    unsafe = replace(
+        source.info,
+        daytona_machine_slots=462,
+        daytona_execution_failures=462,
+        daytona_unsafe_reasons=[DaytonaUnsafeReason.UNBUILT_IMAGE],
+        daytona_unsafe_details={"unbuilt_image": "agent: unresolved build context"},
+        daytona_unsafe_counts={"unbuilt_image": 462},
+    )
+    gated = replace(source, info=unsafe)
+    assert gated.status is SourceStatus.AVAILABLE
+    assert ExclusionReason.NO_SUPPORTED_BACKEND not in {claim.reason for claim in gated.admission_claims}
+    assert gated.admission_blockers == source.admission_blockers
 
 
 def test_not_taskspec_converted_explanation_requires_a_verified_conversion_receipt():
