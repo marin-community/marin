@@ -603,7 +603,8 @@ class SFTSpec:
     datasets: Sequence[DatasetSpec | ArtifactDatasetSpec]  # the instruction mixture
     optimizer: OptimizerConfig  # e.g. AdamConfig for the Levanter backend
     trainer_config: TrainerConfig | None = None
-    """Backend template; SFTSpec owns batch, steps, parallelism, mesh and checkpoint policy."""
+    """Backend template. SFTSpec still sets the run id, batch, steps, parallelism, JAX config, field dtypes,
+    checkpoint policy and, when ``mesh`` is set, the mesh."""
     z_loss_weight: float = 0.0
     global_gradient_clip: float | None = None
     token_weighted_accumulation: bool = False
