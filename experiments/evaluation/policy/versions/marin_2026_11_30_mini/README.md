@@ -82,17 +82,17 @@ evaluation's longest reply at the full run's per-request decode speed, so it err
 | ARC-AGI-2 (test inputs) | 30 of 167 | 2 | 15 |
 | SimpleQA Verified | 30 of 1,000 | 1 | 15 |
 | FACTS Grounding v2 | 30 of 856 | 1 | 15 |
-| IMO-AnswerBench | 30 of 399 | 4 | 5 |
+| IMO-AnswerBench | 30 of 399 | 4 | 12 |
 | IMO-ProofBench | 30 of 60 | 4 | 14 |
-| GenomeQA | 30 of 5,200 | 1 | 3 |
+| GenomeQA | 30 of 5,200 | 1 | 7 |
 | PHYSICS-Verified | 30 of 602 | 1 | 9 |
 | PDBThink | 30 of 88 | 3 | 6 |
 | FrontierScience Olympiad | 30 of 100 | 1 | 11 |
 | FrontierScience Research | 20 of 60 | 1 | 12 |
 | IFBench | 30 of 300 | 1 | 9 |
 | LiveCodeBench hero-clean | 30 of 379 | 1 | 7 |
-| MRCR | 30 of 1,196 | 1 | 3 |
-| LongBench v2 (thinking) | 30 of 503 | 1 | 5 |
+| MRCR | 30 of 1,196 | 1 | 9 |
+| LongBench v2 (thinking) | 30 of 503 | 1 | 7 |
 | Terminal-Bench 2.1 (Terminus 2) | 6 of 89 | 3 | 10 |
 | DS-1000 (Terminus 2) | 40 of 200 | 1 | 15 |
 | OT-TBLite (Terminus 2) | 6 of 99 | 3 | 13 |
@@ -102,9 +102,8 @@ evaluation's longest reply at the full run's per-request decode speed, so it err
 | MultiChallenge | 30 of 266 | 1 | 12 |
 | SuperGPQA-2500 | 30 of 2,500 | 1 | 12 |
 
-"Models the choice saw" counts the models whose per-item results chose the items. GenomeQA and MRCR were chosen
-from three models' results, by difficulty alone, and their rank agreement with the full policy is unmeasured;
-IMO-AnswerBench and LongBench v2 from five. MRCR's full count is its items that fit the 131,072-token window.
+"Models the choice saw" counts the models with a full run of the evaluation, whose per-item results chose the
+items. MRCR's full count is its items that fit the 131,072-token window.
 
 ## How items were chosen
 
