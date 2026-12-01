@@ -5,10 +5,12 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from iris.resources.state import JobState
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_stages import qc, submission
+from experiments.post_training.task_curation.ingest_stages.qc import QCRequest
 from experiments.post_training.task_curation.release_stages.manifest import read_ref
 
 
@@ -85,6 +87,7 @@ def test_running_qc_job_is_reattached_and_its_completed_observations_are_used(
     # Controller lookup and wait are the scheduler I/O boundary. This scheduler
     # already owns the job and refuses any attempt to submit another one.
     monkeypatch.setattr(submission, "submitted_job", lambda _: True)
+    monkeypatch.setattr(submission, "submitted_job_state", lambda _: JobState.RUNNING)
 
     def finish_existing(argv, **kwargs):
         if "wait" not in argv:
@@ -93,6 +96,61 @@ def test_running_qc_job_is_reattached_and_its_completed_observations_are_used(
         return subprocess.CompletedProcess(argv, 0)
 
     monkeypatch.setattr(submission.subprocess, "run", finish_existing)
+    result = submission.review_sample(prepared, execution, Path(__file__).resolve().parents[4])
+    outcome = qc.QCOutcome.model_validate(read_ref(result))
+    assert outcome.state is qc.QCState.REVIEWED and outcome.sample_count == 3
+    assert outcome.review is not None and read_ref(outcome.review)["review"]["path"] == campaign.review_artifact
+
+
+def test_a_finished_sample_job_relaunches_instead_of_sealing_an_unavailable_verdict(
+    completed_campaign, staged_job, tmp_path, monkeypatch
+):
+    """A killed sample campaign is a failed attempt: waiting on it would return a
+    nonzero exit code that ``sample_outcome`` seals as an unavailable QC verdict,
+    and ``publish_qualification`` accepts that as ``sample=None`` — landing the
+    qualification without its sample measurement. The relaunch submits the
+    campaign afresh and the controller's existing-job policy replaces the
+    finished job (the math-stack sample campaign, cancelled after 30h wedged in
+    apt-get setup, 2026-12-01)."""
+    reference, campaign, path = completed_campaign
+    pending = tmp_path / "pending-campaign.json"
+    path.rename(pending)
+    execution = staged_job.execution.model_copy(
+        update={"policy": staged_job.execution.policy.model_copy(update={"source_id": campaign.source_id})}
+    )
+    # The production launch shape: the queue envelope lives beside a not-yet-written
+    # array, so the relaunch path writes its own queue.json without a byte clash.
+    sealed = QCRequest.model_validate(read_ref(reference))
+    envelope = seal_manifest(read_ref(sealed.queue), str(tmp_path / "attempt" / "queue-envelope.json"))
+    relaunch_request = QCRequest(
+        input_sha256=sealed.input_sha256,
+        source_id=sealed.source_id,
+        source_revision=sealed.source_revision,
+        queue=envelope,
+        output_root=sealed.output_root,
+    )
+    prepared_request = seal_manifest(
+        relaunch_request.model_dump(mode="json"), str(tmp_path / "attempt" / "request.json")
+    )
+    prepared = seal_manifest(
+        {
+            "sample_request": prepared_request.model_dump(mode="json"),
+            "qc_outcome_uri": str(tmp_path / "outcome.json"),
+        },
+        str(tmp_path / "prepared.json"),
+    )
+    monkeypatch.setattr(submission, "submitted_job_state", lambda _: JobState.KILLED)
+
+    launched = False
+
+    def relaunch(argv, **kwargs):
+        nonlocal launched
+        if any("launch_sample_qc" in argument for argument in argv):
+            launched = True
+            pending.rename(path)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(submission.subprocess, "run", relaunch)
     result = submission.review_sample(prepared, execution, Path(__file__).resolve().parents[4])
     outcome = qc.QCOutcome.model_validate(read_ref(result))
     assert outcome.state is qc.QCState.REVIEWED and outcome.sample_count == 3

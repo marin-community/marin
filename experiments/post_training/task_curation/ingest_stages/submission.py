@@ -346,7 +346,8 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         outcome = sample_outcome(request_ref, f"/{JOB_OWNER}/{sample_job_name(execution)}", 0)
         return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
     job_id = f"/{JOB_OWNER}/{sample_job_name(execution)}"
-    if submitted_job(job_id):
+    state = submitted_job_state(job_id)
+    if state is not None and not is_job_finished(state):
         completed = subprocess.run(
             ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", job_id],
             cwd=repo_root,
@@ -354,6 +355,11 @@ def review_sample(prepared_report: ArtifactRef, execution: IngestExecution, repo
         )
         outcome = sample_outcome(request_ref, job_id, completed.returncode)
         return seal_manifest(outcome.model_dump(mode="json"), report["qc_outcome_uri"])
+    # A finished sample job without a sealed outcome is a failed attempt (a wedged
+    # campaign, a controller-shutdown casualty, a kill): waiting on it would seal
+    # infra failure as an unavailable QC verdict, so the launcher resubmits and the
+    # controller's existing-job policy replaces the finished job (the math-stack
+    # sample campaign, cancelled after 30h in apt-get setup, 2026-12-01).
     panels = read_ref(request.queue)["panels"]
     array_path = StoragePath(request.queue.uri).parent / "queue.json"
     payload = (json.dumps(panels, sort_keys=True, indent=2) + "\n").encode()
