@@ -1,0 +1,12 @@
+{
+  "source_id": "RenaissanceLabsEU:math",
+  "upstream": {
+    "repository": "RenaissanceLabsEU/math",
+    "revision": "7931c0ca2cafcbf4b4faf03e551327d47bdef767",
+    "path": "data"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.lean.renaissance_ingest",
+  "cluster": "cw-us-east-02a",
+  "mode": "ingest"
+}

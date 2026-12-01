@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-curation-derived",
-  "revision": "c9b9b5f11fd807dbd53bfef33a48b119bdd32f2e",
+  "revision": "d912f1ad69ed4c401d4a2697b2f48f7c16842aae",
   "references": [
     {
       "repo": "open-athena/marin-curation-derived",
@@ -19,6 +19,18 @@
       "revision": "c9b9b5f11fd807dbd53bfef33a48b119bdd32f2e",
       "path": "full_content_results.json",
       "sha256": "96012b9d47773a7904d779a18a16e3fe86951275f377f1355d739aab13913a60"
+    },
+    {
+      "repo": "open-athena/marin-curation-derived",
+      "revision": "406f01b1b475dc8238452d48add60c10785358a0",
+      "path": "lean/renaissance_proofs.json",
+      "sha256": "6d4121b581d486a08e13c3fc0233b246f46b1c24011b0d37d5683d31c7fb57b6"
+    },
+    {
+      "repo": "open-athena/marin-curation-derived",
+      "revision": "d912f1ad69ed4c401d4a2697b2f48f7c16842aae",
+      "path": "lean/renaissance_replies.json",
+      "sha256": "ea2f69c5b3c3efde8646d7c1e2887b5752dbedc6d02fb7cb925e492110553f31"
     }
   ]
 }

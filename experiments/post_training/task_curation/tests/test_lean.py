@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.datasets.lean import (
     numina_ingest,
     proofs,
     renaissance,
+    renaissance_ingest,
 )
 from experiments.post_training.task_curation.datasets.lean.check_statements import (
     failed_unexpectedly,
@@ -784,3 +785,74 @@ def test_the_renaissance_measurement_digests_a_rows_root_directory(tmp_path, mon
     single = tmp_path / "rows.parquet"
     single.write_bytes(b"parquet-bytes")
     assert check_statements.rows_digest(single) == hashlib.sha256(b"parquet-bytes").hexdigest()
+
+
+def _staged_renaissance_binding(monkeypatch, tmp_path, *, fixed_reply_proved=()):
+    """Stub the binding's registry documents and solution staging with one fixture row."""
+    row = renaissance_row()
+    provenance = {
+        "revision": renaissance.RENAISSANCE_REVISION,
+        "sha256": "0" * 64,
+        "lean": "Lean (version 4.29.1, x86_64-unknown-linux-gnu, fixture)",
+        "mathlib": "0" * 40,
+    }
+    proofs_document = {"checked": dict(provenance), "passing": [row["id"]]}
+    replies_document = {
+        "checked": {**provenance, "replies": {"fixed_reply": numina.FIXED_REPLY}},
+        "fixed_reply": {
+            "proved": sorted(fixed_reply_proved),
+            "not_proved": [] if fixed_reply_proved else [row["id"]],
+            "unknown": [],
+        },
+    }
+    solution = tmp_path / row["path"] / "solution" / "Solution.lean"
+    solution.parent.mkdir(parents=True)
+    solution.write_text("import Mathlib\n\ntheorem card_fact := by\n  simp\n")
+    monkeypatch.setattr(renaissance_ingest, "proofs_document", lambda: proofs_document)
+    monkeypatch.setattr(renaissance_ingest, "replies_document", lambda: replies_document)
+    monkeypatch.setattr(renaissance_ingest, "solutions_directory", lambda: tmp_path)
+    renaissance_ingest.row_outcomes.cache_clear()
+    return row
+
+
+def test_the_renaissance_intake_binding_replays_the_measured_conversion(tmp_path, monkeypatch):
+    row = _staged_renaissance_binding(monkeypatch, tmp_path)
+    converted = renaissance_ingest.convert(
+        RawRow(id=row["id"], source=_BINDING_ROW_SOURCE, data=dict(row)),
+        ConversionContext({}, _BINDING_GRADER),
+    )
+    task = converted.task
+    assert isinstance(task.grader, ScriptGrader)
+    assert task.tags == ("lean", "proof", "kernel-replay", "lean-v4.29.1")
+    assert task.grader.environment.docker_image == _BINDING_GRADER.docker_image
+    reply = renaissance_ingest.human_proof(task)
+    assert "theorem card_fact := by\n  simp" in reply.event.content
+
+
+def test_the_renaissance_intake_binding_excludes_trivial_tactic_rows(tmp_path, monkeypatch):
+    row = _staged_renaissance_binding(monkeypatch, tmp_path, fixed_reply_proved=(renaissance_row()["id"],))
+    rejection = renaissance_ingest.convert(
+        RawRow(id=row["id"], source=_BINDING_ROW_SOURCE, data=dict(row)),
+        ConversionContext({}, _BINDING_GRADER),
+    )
+    assert rejection.kind.value == "source_defect"
+    assert rejection.reason == "trivial_tactic"
+
+
+def test_the_renaissance_intake_binding_excludes_unproved_helpers_as_source_defects(tmp_path, monkeypatch):
+    row = _staged_renaissance_binding(monkeypatch, tmp_path)
+    two = dict(row, start_file=RENAISSANCE_TWO_THEOREMS)
+    rejection = renaissance_ingest.convert(
+        RawRow(id="two", source=_BINDING_ROW_SOURCE, data=two),
+        ConversionContext({}, _BINDING_GRADER),
+    )
+    assert rejection.kind.value == "source_defect"
+    assert rejection.reason == "unproved_helper"
+
+
+def test_the_renaissance_intake_binding_selects_train_prove_rows_only():
+    assert renaissance_ingest.INGEST_CONVERTER.select(renaissance_row(), None)
+    assert not renaissance_ingest.INGEST_CONVERTER.select(dict(renaissance_row(kind="define")), None)
+    assert not renaissance_ingest.INGEST_CONVERTER.select(dict(renaissance_row(split="eval")), None)
+    assert renaissance_ingest.INGEST_CONVERTER.grader is renaissance.LEAN_V4291_GRADER_IMAGE
+    assert renaissance_ingest.INGEST_CONVERTER.controls is renaissance_ingest.RENAISSANCE_CONTROLS
