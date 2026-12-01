@@ -352,7 +352,7 @@ class DataStore:
         """Buffer one named byte object and return its ``finestore://`` URI."""
         descriptor, parts = self._blob_rows(name, data, metadata)
         blob_table = self._blob_table()
-        part_table = self._blob_part_table() if parts else None
+        part_table = self._blob_part_table() if BlobColumns.PART_COUNT in descriptor else None
         with self._commit_lock:
             if part_table is not None:
                 part_table.extend(parts)
@@ -380,7 +380,7 @@ class DataStore:
         )
 
     @staticmethod
-    def _blob_rows(name: str, data: bytes, metadata: Mapping[str, object] | None) -> tuple[dict, list[dict]]:
+    def _blob_rows(name: str, data: bytes, metadata: Mapping[str, object] | None) -> tuple[dict, Iterator[dict]]:
         descriptor: dict[str, object] = {
             BlobColumns.NAME: name,
             BlobColumns.SIZE: len(data),
@@ -388,18 +388,20 @@ class DataStore:
         }
         if len(data) <= INLINE_BLOB_BYTES:
             descriptor[BlobColumns.DATA] = data
-            return descriptor, []
+            return descriptor, iter(())
+        offsets = range(0, len(data), OBJECT_PART_BYTES)
         # Parts are bytes slices, not memoryviews: PyArrow 23 keeps a reference to every memoryview it
-        # converts, which would hold each object's whole payload for the life of the process.
-        parts = [
+        # converts, which would hold each object's whole payload for the life of the process. They are
+        # sliced one at a time, so a large object's slices are not all in memory beside it.
+        parts = (
             {
                 BlobColumns.NAME: name,
                 BlobColumns.PART: index,
                 BlobColumns.DATA: data[offset : offset + OBJECT_PART_BYTES],
             }
-            for index, offset in enumerate(range(0, len(data), OBJECT_PART_BYTES))
-        ]
-        descriptor[BlobColumns.PART_COUNT] = len(parts)
+            for index, offset in enumerate(offsets)
+        )
+        descriptor[BlobColumns.PART_COUNT] = len(offsets)
         return descriptor, parts
 
     def read_view(self) -> ReadView:
@@ -886,7 +888,7 @@ class Transaction:
             raise KeyError(f"table {name!r} must be registered before the transaction")
         return TransactionTable(self, writer)
 
-    def _add_rows(self, rows: dict[DataTable, list[dict]]) -> None:
+    def _add_rows(self, rows: Mapping[DataTable, Iterable[dict]]) -> None:
         self._require_open()
         buffered = {}
         for table, table_rows in rows.items():
@@ -996,8 +998,8 @@ class Transaction:
         self._require_open()
         blob_table = self._store._blob_table()
         descriptor, parts = self._store._blob_rows(name, data, metadata)
-        rows = {blob_table: [descriptor]}
-        if parts:
+        rows: dict[DataTable, Iterable[dict]] = {blob_table: [descriptor]}
+        if BlobColumns.PART_COUNT in descriptor:
             part_table = self._store._blob_part_table()
             rows[part_table] = parts
         self._add_rows(rows)
