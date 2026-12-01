@@ -200,13 +200,13 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
 
 @asynccontextmanager
 async def _open_client(client_factory: Callable[[], AsyncDaytona]) -> AsyncIterator[AsyncDaytona]:
-    """Open a client whose close cannot hold up its caller: the SDK waits for its event stream to end, without a
-    limit, and cleanup of a cancelled command finishes before the cancellation propagates."""
+    """Open a client and close it within ``INTERRUPT_TIMEOUT``, abandoning a close that does not finish."""
     client = client_factory()
     await client.__aenter__()
     try:
         yield client
     finally:
+        # The SDK's close waits for its event stream to end, without a limit.
         closing = own_cleanup(client.__aexit__(None, None, None))
         done, _ = await asyncio.wait((closing,), timeout=INTERRUPT_TIMEOUT)
         if done:
