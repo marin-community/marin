@@ -851,7 +851,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("agentic", "language:python", "campaign-release", "converted", "excluded"),
+                tags=("agentic", "language:python", "campaign-release", "converted"),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
