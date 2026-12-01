@@ -1,14 +1,18 @@
 {
   "source_id": "TaskTrove:laion__exp_rpt_nemotron-junit-v6",
   "upstream": {
-    "repository": "open-athena/task-trove-laion-exp-rpt-nemotron-junit-v6-2fbbabc0-taskcompendium-20261112",
-    "revision": "92731ca6f403ec471f923d60e112e98c2e8b40d8",
+    "repository": "open-athena/task-trove-laion-exp-rpt-nemotron-jun-906a48b7-retained-6cfae8c7850f290ae58a3a0b239352e03e7c00c6",
+    "revision": "af23f03a4633a83509d17949f46b7ed44ba3d9ed",
     "path": "tasks.parquet"
   },
   "intended_use": [
     "train"
   ],
-  "converter_module": "experiments.post_training.task_curation.datasets.harbor_cohort.repair",
+  "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair",
   "cluster": "cw-us-east-02a",
-  "mode": "repair"
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-nemotron-junit-v6-906a48b7-20261201a",
+    "cluster": "cw-us-east-02a"
+  }
 }
