@@ -126,6 +126,8 @@ class RLExperiment:
     gate: ArtifactStep[rl_gate.GateReport] | None = None
     inputs: RunInputs | None = None
     group_name: str = ""
+    # Nominal preset configuration; set only when build_experiment validates the plan.
+    nominal_config: dict | None = None
 
 
 def _provenance(*, control: bool) -> Provenance:
@@ -321,8 +323,11 @@ def build_experiment(
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
-    if validate_plan:
-        rl_gate.validate_plan(preset, replace(spec, name=runs[0].name), runs[0])
+    nominal_config = (
+        rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
+        if validate_plan
+        else None
+    )
     group_name = _run_name(
         preset,
         provenance,
@@ -332,7 +337,7 @@ def build_experiment(
         control=None,
         resume_step=resume.step if resume is not None else None,
     )
-    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name)
+    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name, nominal_config=nominal_config)
 
 
 def _evaluation_failed(snapshot: dict, preset: presets.Preset) -> bool:
@@ -1100,8 +1105,8 @@ def command(
         )
         assert run.inputs is not None
         preset_version = None
-        if from_launcher and (do_run or plan):
-            config = rl_gate.compose_preset(preset, run.inputs)
+        config = run.nominal_config
+        if config is not None and (do_run or plan):
             preset_version = rl_gate.config_version(config)
             if do_run:
                 if issue is not None:

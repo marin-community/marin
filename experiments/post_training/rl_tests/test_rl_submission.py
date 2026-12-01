@@ -317,7 +317,7 @@ def test_submission_exit_codes_and_publication_retries(
     result = CliRunner().invoke(selected, invoked)
     assert result.exit_code == expected, (result.output, result.exception)
     if "candidate-compose" in case:
-        assert "Compose document 1/1" in result.output
+        assert "Compose document 1/2" in result.output
     if case == "unexpected":
         assert "KeyError" in result.output and "grader_kind_counts" in result.output
     if case == "child":

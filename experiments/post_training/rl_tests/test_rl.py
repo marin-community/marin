@@ -68,10 +68,10 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     launch_paths = {}
 
     def collect_plan(paths, **_):
-        # A CLI plan discards the composed config. Validate the emitted documents in one native process.
-        (source,) = paths
-        shutil.copyfile(source, launch_path)
-        return []
+        # A status command discards the composed configs. Validate the emitted launches in one native process.
+        planned, _nominal = paths
+        shutil.copyfile(planned, launch_path)
+        return [{}, {}]
 
     table = snowball_model.SNOWBALL
     name, version = "tests/evaluation-init", "2026.11.17"
