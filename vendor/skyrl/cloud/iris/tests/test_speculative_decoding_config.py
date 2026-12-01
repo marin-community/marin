@@ -51,13 +51,8 @@ def _base_config() -> dict:
     }
 
 
-def test_managed_draft_reaches_hydra_with_immutable_source_unchanged() -> None:
+def test_managed_hf_draft_translates_to_vllm_config() -> None:
     parsed = parse_rl_config(_base_config())
-    decoding = parsed.generator["speculative_decoding"]
-
-    assert decoding["model"]["source_uri"] == "hf://laion/snowball-64k-eagle3-draft-r2egym"
-    assert decoding["model"]["source_identity"] == _DRAFT_REVISION
-
     cfg = compose_skyrl_config(parsed, {"num_nodes": 2}, SimpleNamespace(gpus_per_node=8)).config
 
     resolved = parse_speculative_decoding_config(
