@@ -18,11 +18,12 @@ from shellbox.backends.iris.machine import IrisMachineFactory
 from taskcompendium.models import GraderMachine, ScriptGrader, StdoutReward
 
 from taskforge import wiring
-from taskforge.driver import eligible, input_bucket, input_key, inputs, run_policy, seed, source_images
+from taskforge.driver import eligible, input_bucket, input_key, inputs, run_policy, seed
 from taskforge.lowering import requirements
 from taskforge.model.proposal import Environment, TaskProposal, Verification
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
+from taskforge.repair import source_images
 from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT
 
 

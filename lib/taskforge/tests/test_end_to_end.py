@@ -23,7 +23,8 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
 from taskforge import checkpoint, driver
-from taskforge.config import TaskforgeConfig
+from taskforge import repair as repair_module
+from taskforge.config import ReviewRules, TaskforgeConfig
 from taskforge.coordinator import STAGE_REPLAY_ATTEMPTS, run_workpiece
 from taskforge.effects.events import StageCompleted
 from taskforge.effects.issues import Restart, Transient
@@ -894,3 +895,90 @@ async def test_run_launches_past_a_malformed_source_task_and_reports_it(
     with pytest.raises(RuntimeError, match=re.escape("broken.task.json")):
         await driver.run(driver_args)
     assert sorted(launched) == ["good.task.json", "slot-3.proposal.json"]
+
+
+REPAIR_OVERRIDES = {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1}
+
+
+def fake_repair_runtime(monkeypatch: pytest.MonkeyPatch, bundle: Resources, review: ReviewRules | None = None) -> None:
+    """Give ``repair`` a fake endpoint and a runtime built from the policy and arm it asks for."""
+    monkeypatch.setenv("GLM_BASE_URL", "http://fake/v1")
+    monkeypatch.setenv("GLM_API_KEY", "fake")
+    monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
+
+    @asynccontextmanager
+    async def fake_runtime(
+        policy: Policy, arm: str, _source: EndpointSource, _key: str
+    ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
+        setup = build_config(policy.overlaid(REPAIR_OVERRIDES), arm, {})
+        yield (setup if review is None else replace(setup, review=review)), bundle
+
+    monkeypatch.setattr(repair_module, "runtime", fake_runtime)
+
+
+async def test_repair_returns_the_authors_revision_of_a_task_without_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The fake author writes arithmetic_task(); the source differs from it only in its tags.
+    task = arithmetic_task().model_copy(update={"tags": ("needs-repair",)})
+    bundle = resources(Envs(), script("T"))
+    fake_repair_runtime(monkeypatch, bundle)
+
+    repaired = await repair_module.repair(task)
+
+    assert repaired == arithmetic_task() != task
+    assert isinstance(bundle.inference, FakeInference)
+    assert "validate" in {tool.name for tool in bundle.inference.requests[0].tools}, "repair authors can validate"
+
+
+async def test_repair_refuses_an_author_submission_that_renames_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = arithmetic_task().model_copy(update={"tags": ("needs-repair",)})
+    envs = Envs()
+    renamed = arithmetic_task().model_copy(update={"id": "renamed"}).model_dump_json().encode()
+    envs.commands["rename"] = FakeCommand(
+        CommandResult(0, "", "", 0, False), {PurePosixPath("/workspace/task.json"): renamed}
+    )
+    author = (
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("shell", {"command": "rename", "timeout": 5}, "rename"),
+        call("submit", {"notes": "renamed"}, "submit-renamed"),
+        call("shell", {"command": "write-draft", "timeout": 5}, "restore"),
+        call("submit", {"notes": "done"}, "submit"),
+    )
+    bundle = resources(envs, author)
+    fake_repair_runtime(monkeypatch, bundle)
+
+    repaired = await repair_module.repair(task)
+
+    assert repaired.id == task.id
+    assert isinstance(bundle.inference, FakeInference)
+    refusal = bundle.inference.requests[3].messages[-1]
+    assert refusal.role == "tool" and "'renamed'" in refusal.content
+
+
+async def test_repair_returns_a_task_whose_controls_pass_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    task = arithmetic_task()
+    controls = (
+        Control(Candidate("12"), RewardBand(Outcome.GRADED, 1, 1), ControlKind.POSITIVE),
+        Control(Candidate("9"), RewardBand(Outcome.GRADED, 0, 0), ControlKind.NEGATIVE),
+    )
+    bundle = resources(Envs(), ())
+    fake_repair_runtime(monkeypatch, bundle)
+
+    assert await repair_module.repair(task, controls) == task
+    assert isinstance(bundle.inference, FakeInference) and not bundle.inference.requests
+
+
+async def test_repair_raises_with_the_workpiece_when_review_never_accepts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_repair_runtime(monkeypatch, resources(Envs(), (*script("T"), *script("T"))), needs_revision)
+
+    with pytest.raises(repair_module.RepairFailed) as failure:
+        await repair_module.repair(arithmetic_task())
+
+    wp = failure.value.workpiece
+    assert wp.terminal is Terminal.ABANDONED
+    assert isinstance(wp.decisions[-1], Abandon)

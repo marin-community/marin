@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import json
 import logging
-import os
 import subprocess
 import sys
 import traceback
@@ -21,7 +20,7 @@ from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 from rigging.log_setup import configure_logging
-from rigging.secrets import get_secret, list_secret_names, require_secret
+from rigging.secrets import list_secret_names
 from taskcompendium.models import TaskSpec
 
 from taskforge.checkpoint import CheckpointSink
@@ -33,20 +32,12 @@ from taskforge.lowering import check_candidates
 from taskforge.model.controls import CONTROLS, Control
 from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Incomplete
-from taskforge.model.workpiece import WORKPIECE, Submission, Terminal, Workpiece
-from taskforge.policy import (
-    DRIVER_SETTINGS,
-    SOURCE_IMAGES,
-    SOURCE_TASK_ID,
-    SOURCE_TASK_SOURCE,
-    Policy,
-    load_policy,
-    parse_overlay,
-)
+from taskforge.model.workpiece import WORKPIECE, Terminal, Workpiece
+from taskforge.policy import DRIVER_SETTINGS, Policy, load_policy, parse_overlay
+from taskforge.repair import source_settings, source_workpiece
 from taskforge.report import report
-from taskforge.resources.sandbox.factories import grading_environment
 from taskforge.stages.classify import replayable_grade
-from taskforge.wiring import endpoint_source, install, runtime
+from taskforge.wiring import environment_endpoint, environment_web_key, install, runtime
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,7 +52,6 @@ TASK_SUFFIX = ".task.json"
 CONTROLS_SUFFIX = ".controls.json"
 """Beside a source task, optionally: the JSON list of ``Control`` values its source supplies, as an author's
 ``controls.json`` holds them."""
-SOURCE_TASK_NOTES = "source task"
 
 
 def input_key(path: str) -> PurePosixPath:
@@ -172,8 +162,7 @@ def seed(path: str, policy: Policy) -> Workpiece | None:
         text = source.read()
     if path.endswith(TASK_SUFFIX):
         task = TaskSpec.model_validate_json(text)
-        submission = Submission(task, source_controls(path, task), SOURCE_TASK_NOTES)
-        return Workpiece(task.id, submission=submission, source=submission)
+        return source_workpiece(task, source_controls(path, task))
     proposal = TASK_PROPOSAL.validate_json(text)
     return Workpiece(proposal.header.id, proposal) if eligible(proposal, policy) else None
 
@@ -193,32 +182,6 @@ def source_controls(task_path: str, task: TaskSpec) -> tuple[Control, ...]:
         return ()
     check_candidates(task, tuple(control.candidate for control in controls))
     return controls
-
-
-def source_images(seed: Workpiece) -> tuple[str, ...]:
-    """The container images a task from another source brings, for ``sandbox.source_images``; none for a proposal.
-
-    These are the task's and its grader's own images, the pinned image included when the source uses it:
-    lowering admits exactly these for the task, so a revision cannot move it onto another image.
-    """
-    if seed.proposal is not None or seed.submission is None:
-        return ()
-    task = seed.submission.task
-    grader = grading_environment(task)
-    images = {task.environment_requirements.docker_image, None if grader is None else grader.docker_image}
-    return tuple(sorted(image for image in images if image is not None))
-
-
-def source_settings(seed: Workpiece) -> dict[str, list[str] | str]:
-    """The policy settings the driver owns for ``seed``: a source task's images and identity, unset otherwise."""
-    if seed.source is None:
-        return {SOURCE_IMAGES: [], SOURCE_TASK_ID: "", SOURCE_TASK_SOURCE: ""}
-    task = seed.source.task
-    return {
-        SOURCE_IMAGES: list(source_images(seed)),
-        SOURCE_TASK_ID: task.id,
-        SOURCE_TASK_SOURCE: task.source.model_dump_json(),
-    }
 
 
 def check_seed(published: Path, initial: Workpiece) -> None:
@@ -271,14 +234,8 @@ async def one(args: argparse.Namespace) -> None:
         checkpoints = CheckpointSink(sink, destination, WORKPIECE.dump_json(wp))
         log = EventLog(sink=checkpoints, replay_from=previous, replayable=replayable_grade)
         async with checkpoints.running():
-            source = endpoint_source(
-                os.environ.get("GLM_BASE_URL"),
-                os.environ.get("GLM_RELAY_JOB"),
-                require_secret("GLM_API_KEY"),
-                policy.setting("author.model", str),
-                policy.setting("provider.pool", str),
-            )
-            async with runtime(policy, args.arm, source, get_secret("PARALLEL_API_KEY") or "") as (config, resources):
+            source = environment_endpoint(policy)
+            async with runtime(policy, args.arm, source, environment_web_key()) as (config, resources):
                 wp = await run_workpiece(initial, config, resources, log, install=install)
     except* (Hold, Restart, Transient, LogFailure) as error:
         wp = wp.with_(terminal=Terminal.HELD, decisions=(*wp.decisions, Incomplete(reasons(error))))

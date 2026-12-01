@@ -24,6 +24,7 @@ This file covers how to run it.
 | `src/taskforge/arms.py` | the S and T transition tables |
 | `src/taskforge/coordinator.py` | stage → exit → edge loop, budgets, bounded stage replay |
 | `src/taskforge/driver.py` | CLI: runs a shard of proposals, publishes to S3, resumes |
+| `src/taskforge/repair.py` | `repair(task) -> TaskSpec`: repairs one source task in process |
 | `src/taskforge/wiring.py` | builds resources and config from the policy for a host |
 | `experiments/taskforge/run_taskforge.py` | submits one Iris driver job per shard |
 
@@ -64,6 +65,22 @@ task, and lowering refuses a revision that changes either, since they join the t
 the author's `submit` reports it in the same session. A relaunch whose input file no longer matches
 the published workpiece, or whose published events have no workpiece, fails without publishing,
 rather than resuming another version's event stream; use a new `--output` for a re-converted input.
+
+### Repairing in process
+
+`taskforge.repair.repair` runs the same workpiece in process and returns the accepted `TaskSpec`:
+
+```python
+from taskforge.policy.defaults import DEFAULT_POLICY
+from taskforge.repair import RepairFailed, repair
+
+repaired = await repair(task, controls, policy=DEFAULT_POLICY.overlaid({"adversary.roster": ["adversary"]}))
+```
+
+It uses arm T and reads the model endpoint and keys as the driver does. Its sandboxes need an Iris
+controller (`IRIS_CONTROLLER_URL` or an Iris job). A rejected, abandoned or held repair raises
+`RepairFailed`, whose `workpiece` holds the decisions and evidence. The event log is in memory, so an
+interrupted repair starts over; use the driver for durable, resumable runs.
 
 ## Running on the cluster
 
