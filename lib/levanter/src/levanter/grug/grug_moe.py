@@ -22,7 +22,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from haliax.jax_utils import is_amd_instinct, named_call
+from haliax.jax_utils import is_amd_instinct, named_call, tree_checkpoint_name
 from jax import shard_map
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
@@ -32,6 +32,7 @@ from levanter.grug._moe.common import (
     _DEFAULT_EP_CAPACITY_FACTOR,
     _EP_MOE_IMPLEMENTATIONS,
     _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
+    _CHECKPOINT_SELECTED_EXPERTS,
     _init_weight,
     MOE_REMAT_SAVE_NAMES as MOE_REMAT_SAVE_NAMES,
     CapacityDrops,
@@ -314,7 +315,7 @@ class QBRoutedMoE(eqx.Module):
             router_probs = jax.nn.softmax(router_logits, axis=-1)
             topk_logits, selected_experts = jax.lax.top_k(biased_logits, self.num_experts_per_token + 1)
             qb_alpha = topk_logits[:, -1:]
-            selected_experts = selected_experts[:, :-1]
+            selected_experts = tree_checkpoint_name(selected_experts[:, :-1], _CHECKPOINT_SELECTED_EXPERTS)
             selected_logits = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
             combine_weights = jax.nn.sigmoid(selected_logits)
             # Keep sigmoid rounding consistent when AD fuses expert-weight renormalization.
