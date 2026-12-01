@@ -11,10 +11,12 @@
 # lean-toolchain is LEAN_TOOLCHAIN, which the build checks) with the prebuilt object files that
 # `lake exe cache get` fetches, and the checker by commit: `lean-export` and `lean-verify` from
 # PrimeIntellect-ai/prime-envs (packages/lean_common/image/checker, Apache-2.0; its LICENSE is copied
-# beside the build). The build makes one change to the checker: `sameExpr` no longer skips expressions
+# beside the build). The build makes three changes to the checker: `sameExpr` no longer skips expressions
 # that are already equal, so each one is compared through its own module's matchers, which
-# `unchangedDeps` relies on. Grading runs `lean` directly with the LEAN_PATH recorded here, so it needs
-# neither the network nor Lake.
+# `unchangedDeps` relies on; and the two Lean v4.34.1 APIs it uses — `addDeclCore`'s separate
+# recursion-depth argument and `Kernel.Environment.replay` — are backported to the v4.29.1 API
+# (see the checker step below). Grading runs `lean` directly with the LEAN_PATH recorded here, so
+# it needs neither the network nor Lake.
 ARG ELAN_VERSION=4.2.4
 ARG ELAN_SHA256=42b94d4244e8353142c456ec0e4ca6528fd898a6c604d4059f494e706e431f63
 ARG MATHLIB_COMMIT=5e932f97dd25535344f80f9dd8da3aab83df0fe6
@@ -45,6 +47,15 @@ RUN git init -q /opt/lean/mathlib \
     && readlink -f "$(elan which lean)" > /opt/lean/lean-bin \
     && rm -rf .git \
     && chmod -R a+rX /opt/elan /opt/lean
+# The checker, backported to the v4.29.1 API in the same step that applies the sameExpr change.
+# Lean v4.34.1 split addDeclCore's heartbeat budget into maxHeartbeats : Nat + maxRecDepth : USize
+# and added Kernel.Environment.replay; v4.29.1 has addDeclCore (env) (maxHeartbeats : USize)
+# (decl) (cancelTk?) and no kernel replay, so the replay becomes a dependency-ordered fold of the
+# kernel's own addDeclCore over the submission's constants — what Lean core's replayConsts itself
+# does internally at this version. The replay-fold lines are written with printf and spliced with
+# sed's POSIX r command (a newline in a sed replacement is not portable); every pattern is
+# anchored to whole lines so any upstream drift fails the build instead of silently skipping
+# the backport.
 RUN git init -q /tmp/prime-envs \
     && cd /tmp/prime-envs \
     && git fetch -q --depth 1 https://github.com/PrimeIntellect-ai/prime-envs.git "${PRIME_ENVS_COMMIT}" \
@@ -53,6 +64,28 @@ RUN git init -q /tmp/prime-envs \
     && cp LICENSE /opt/lean/verify/LICENSE \
     && cd /opt/lean/verify \
     && rm -rf /tmp/prime-envs \
+    && sed -i 's/^    match env.addDeclCore 0 defaultMaxRecDepth.toUSize decl none with$/    match env.addDeclCore 0 decl none with/' Main.lean \
+    && test "$(grep -c 'match env.addDeclCore 0 decl none with' Main.lean)" = 1 \
+    && sed -i 's/^  let kenv ← try Kernel.Environment.replay toReplay env.toKernelEnv catch e =>$/  let mut kenv := env.toKernelEnv/' Main.lean \
+    && test "$(grep -c 'let mut kenv := env.toKernelEnv' Main.lean)" = 1 \
+    && printf '%s\n' \
+      '  for n in dependencyOrder toReplay toReplay.keysArray do' \
+      '    let some ci := toReplay[n]? | continue' \
+      '    let decl ← match ci with' \
+      '      | .thmInfo thm => pure (.thmDecl thm)' \
+      '      | .defnInfo defn => pure (.defnDecl defn)' \
+      '      | .axiomInfo ax => pure (.axiomDecl ax)' \
+      '      | _ => return ← failAll targets s!"declaration {n} in the proof is not a definition or theorem"' \
+      '    match kenv.addDeclCore 0 decl none with' \
+      '    | .ok e => kenv := e' \
+      '    | .error e => return ← failAll targets s!"kernel rejected the proof: {← (e.toMessageData {}).toString}"' \
+      > /tmp/replay-fold.lean \
+    && sed -i 's/^    return ← failAll targets s!"kernel rejected the proof: {e}"$/REPLAY_FOLD/' Main.lean \
+    && sed -i '/^REPLAY_FOLD$/r /tmp/replay-fold.lean' Main.lean \
+    && sed -i '/^REPLAY_FOLD$/d' Main.lean \
+    && rm /tmp/replay-fold.lean \
+    && test "$(grep -c 'kenv.addDeclCore 0 decl none' Main.lean)" = 1 \
+    && ! grep -q 'Kernel.Environment.replay' Main.lean \
     && sed -i 's/^  a == b || proofFree ma (unfoldMatchers ma a) == proofFree mb (unfoldMatchers mb b)$/  proofFree ma (unfoldMatchers ma a) == proofFree mb (unfoldMatchers mb b)/' Main.lean \
     && test "$(grep -c '^  proofFree ma (unfoldMatchers ma a) == proofFree mb (unfoldMatchers mb b)$' Main.lean)" = 1 \
     && ! grep -q 'a == b || proofFree' Main.lean \

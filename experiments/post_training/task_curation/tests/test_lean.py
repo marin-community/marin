@@ -474,6 +474,27 @@ def test_the_v4291_mathlib_fetch_sets_the_origin_remote_its_cache_cli_requires()
     assert "git fetch -q --depth 1 origin" in mathlib_block
 
 
+def test_the_v4291_checker_backport_moves_both_call_sites_to_the_v4291_api():
+    fragment = (LEAN_V4291_GRADER_PACKAGES.dockerfile).read_text()
+    checker_block = fragment.split("RUN git init -q /tmp/prime-envs", 1)[1]
+    # The heartbeat-budget argument v4.34.1 added to addDeclCore is dropped, and the
+    # replacement is anchored so checker drift fails the build.
+    drop_depth = "s/^    match env.addDeclCore 0 defaultMaxRecDepth.toUSize decl none with$/"
+    assert drop_depth + "    match env.addDeclCore 0 decl none with/" in checker_block
+    assert "grep -c 'match env.addDeclCore 0 decl none with' Main.lean" in checker_block
+    # The kernel replay v4.34.1 provides becomes the fold Lean core's own replayConsts
+    # performs internally at v4.29.1: dependency-ordered kernel addDeclCore calls, and
+    # the replay API is verifiably gone after the sed.
+    replace_replay = "s/^  let kenv ← try Kernel.Environment.replay toReplay env.toKernelEnv catch e =>$/"
+    assert replace_replay + "  let mut kenv := env.toKernelEnv/" in checker_block
+    assert "grep -c 'let mut kenv := env.toKernelEnv' Main.lean" in checker_block
+    assert "! grep -q 'Kernel.Environment.replay' Main.lean" in checker_block
+    assert "for n in dependencyOrder toReplay toReplay.keysArray do" in checker_block
+    assert "match kenv.addDeclCore 0 decl none with" in checker_block
+    assert "let some ci := toReplay[n]? | continue" in checker_block
+    assert "grep -c 'kenv.addDeclCore 0 decl none' Main.lean" in checker_block
+
+
 def test_a_dockerfile_grader_environment_builds_through_the_iris_builder(monkeypatch, tmp_path):
     fragment = tmp_path / "fragment.Dockerfile"
     fragment.write_text("RUN echo toolchain\n")
