@@ -247,6 +247,7 @@ def settings_for(
         max_tokens=run.max_tokens,
         source_limit=limit if limit is not None else run.limit,
         source_rows=run.source_rows,
+        trials=run.trials,
         seed=explicit_seed if explicit_seed is not None else default_seed,
         judge=run.judge,
         task_machine=task_machine,

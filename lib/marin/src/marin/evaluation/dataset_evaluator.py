@@ -117,6 +117,7 @@ def runtime_config(
         concurrency=settings.concurrency,
         source_limit=settings.source_limit,
         source_rows=settings.source_rows,
+        trials=settings.trials,
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,

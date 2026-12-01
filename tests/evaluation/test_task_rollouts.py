@@ -1735,6 +1735,27 @@ async def test_one_episodes_unexpected_harness_error_leaves_the_other_episodes_r
     assert sorted(row["outcome"] for row in final) == ["graded", "graded", "graded", "infra_error"]
 
 
+@pytest.mark.asyncio
+async def test_a_runs_trial_count_replaces_the_protocols_in_attempts_and_scores(tmp_path, published_corpora, run_config):
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    outputs = {}
+    for trials in (None, 1):
+        output = str(tmp_path / f"trials-{trials}")
+        config = run_config.model_copy(update={"trials": trials})
+        await run_evaluation(published_corpora, output, config, model, machine_factories={})
+        rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+        descriptor = json.loads(ReadView(output).read_blob(RUN_OBJECT))
+        outputs[trials] = rows, {entry["protocol"]["trials"]["count"] for entry in descriptor["datasets"]}
+
+    published, one = outputs[None], outputs[1]
+    assert max(row["trial"] for row in published[0]) > 0
+    assert {row["trial"] for row in one[0]} == {0} and one[1] == {1}
+    first = {(row["dataset"], row["source_row"], row["seed"]) for row in published[0] if row["trial"] == 0}
+    assert {(row["dataset"], row["source_row"], row["seed"]) for row in one[0]} == first
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 
