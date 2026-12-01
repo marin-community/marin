@@ -55,7 +55,7 @@ from taskcompendium.runtime.oracle import (
 from taskcompendium.runtime.shell import ShellEnvironment, upload_resources
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
-CONTROLS_REVISION = "22"
+CONTROLS_REVISION = "23"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission is in the workspace.")
@@ -111,6 +111,7 @@ def controls_identity(controls: Controls) -> dict[str, Any]:
         "negative_ceiling": (
             callable_identity(controls.negative_ceiling) if controls.negative_ceiling is not None else None
         ),
+        "golden_floor": callable_identity(controls.golden_floor) if controls.golden_floor is not None else None,
         "memory_mb": controls.memory_mb,
     }
 
@@ -183,7 +184,8 @@ async def _control_checks(
         )
     golden = controls.golden(task) if controls.golden is not None else None
     if golden is not None:
-        check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection)
+        floor = controls.golden_floor(task) if controls.golden_floor is not None else None
+        check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection, floor=floor)
     elif controls.negative is not None and (negative := controls.negative(task)) is not None:
         expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
         ceiling = controls.negative_ceiling(task) if controls.negative_ceiling is not None else None
@@ -236,6 +238,7 @@ async def _control(
     sandbox: _Sandbox | None,
     judge_connection: JudgeConnection | None,
     ceiling: float | None = None,
+    floor: float | None = None,
 ) -> CheckResult:
     if isinstance(submission, OracleCommand):
         if sandbox is None:
@@ -272,7 +275,7 @@ async def _control(
             status=CheckStatus.FAIL,
             detail=f"Judge control was decided by a local gate without a remote verdict: {grade.detail}",
         )
-    return control_result(grade, name, expected, ceiling=ceiling)
+    return control_result(grade, name, expected, ceiling=ceiling, floor=floor)
 
 
 async def _empty_sandbox_control(

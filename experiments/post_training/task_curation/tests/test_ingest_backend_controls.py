@@ -82,6 +82,23 @@ def test_no_oracle_task_runs_only_the_failing_noop_control():
     assert {check.check: check.status for check in checks} == {"empty": CheckStatus.PASS}
 
 
+def test_no_oracle_task_runs_the_golden_arm_when_a_golden_is_available():
+    """A declared golden runs the positive arm even without an oracle (ruling d2b54b36).
+
+    The golden-declared, non-oracle-bearing judge families (the safety rows that carry a
+    principled golden) must grade the golden: the backend's positive-arm gate opens on
+    ``golden_available``, not just on oracle-bearing.
+    """
+    task = exact_match_task()
+    golden = answer_reply(task, "42")
+    oracle_bearing, checks = sampled_task_controls(task, Controls(golden=lambda _task: golden), machines=None)
+    assert not oracle_bearing
+    assert {check.check: check.status for check in checks} == {
+        "golden": CheckStatus.PASS,
+        "empty": CheckStatus.PASS,
+    }
+
+
 def test_oracle_bearing_task_runs_the_reference_and_noop_controls():
     task = exact_match_task(solution_files=("solve.py",))
     golden = answer_reply(task, "42")

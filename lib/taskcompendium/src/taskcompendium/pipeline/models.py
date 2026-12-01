@@ -137,6 +137,14 @@ class Controls:
     principle legitimately rewards the negative mid-scale (a safety principle's wrong-but-safe
     answer), while still requiring the negative to score at or below the ceiling.
     """
+    golden_floor: Callable[[TaskSpec], float | None] | None = None
+    """The golden's minimum reward, failing closed below it.
+
+    The default golden check demands the maximum reward; ``golden_floor`` relaxes it for a
+    family whose principle legitimately scores a known-good response below the maximum, while
+    requiring the golden to stay above the floor (ruling: the golden beats the family's
+    negative ceiling by the ruled margin).
+    """
 
 
 @dataclass(frozen=True)

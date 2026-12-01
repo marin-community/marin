@@ -151,6 +151,26 @@ def test_ceiling_fails_closed_without_a_reward():
     assert rejected.status is CheckStatus.FAIL
 
 
+def test_floor_passes_a_known_good_submission_below_the_maximum():
+    """A family whose principle scores a known-good response below the maximum passes at or above the floor."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.75), "golden", 1.0, floor=0.75)
+    assert graded.status is CheckStatus.PASS
+    assert "floor=0.75" in graded.detail
+
+
+def test_floor_fails_closed_below_the_bound():
+    """A golden scored below the family floor fails, without re-running the grader."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.5), "golden", 1.0, floor=0.75)
+    assert graded.status is CheckStatus.FAIL
+    assert "floor=0.75" in graded.detail
+
+
+def test_floor_fails_closed_without_a_reward():
+    """A floor cannot pass a submission the grader did not reward."""
+    rejected = control_result(GradeResult(Outcome.SUBMISSION_FAILURE, 0.0), "golden", 1.0, floor=0.75)
+    assert rejected.status is CheckStatus.FAIL
+
+
 @pytest.fixture
 def reusable_schema_row():
     task = schema_task("reusable-schema", OBJECT_SCHEMA)

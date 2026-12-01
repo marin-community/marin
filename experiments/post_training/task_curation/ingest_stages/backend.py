@@ -344,8 +344,11 @@ def sampled_task_controls(
         raise ValueError("reference control is missing for a sampled task")
     if grader_collects_from_task(task):
         return oracle_bearing, asyncio.run(task_machine_control_checks(task, controls, oracle_bearing=oracle_bearing))
+    golden_available = controls.golden is not None and controls.golden(task) is not None
     positive = (
-        run_controls(task, controls=controls, machines=machines, judge_connection=judge) if oracle_bearing else None
+        run_controls(task, controls=controls, machines=machines, judge_connection=judge)
+        if oracle_bearing or golden_available
+        else None
     )
     negative = run_controls(
         task,
