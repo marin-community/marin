@@ -4,7 +4,7 @@ name: MuonC init 2.828x + embed Adam 4x
 category: Recipe stacks
 summary: 🤖 Posted on behalf of @armorfaye.
 source: intake
-status: running
+status: done
 track: competitive-d768
 intake:
   url: https://github.com/marin-community/marin/issues/9514#issuecomment-7296344190
@@ -33,3 +33,10 @@ trials:
   commit: 5f297787c0
   priority: batch
   note: 'equal steps, no hero-mfu result: needs hero-mfu before inclusion'
+  loss:
+  - 2.582
+  delta:
+  - -0.0301
+  steps: 30389
+  baseline: s7n-d768 2.6121 (same commit, seed 0)
+  step_time_change: 0%
