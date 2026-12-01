@@ -358,10 +358,11 @@ under the preset's output root.
    uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_plans_generation_and_training_launches
    ```
 
-3. The SkyRL nightly workflow on main runs each gated preset with its default inputs. A version
-   with fewer than five completed controls requests enough runs to reach five. Otherwise the workflow
-   requests one run per preset. Later workflow runs publish pending results before refilling.
-   Gated Snowball presets use Reno H100s. Each gated Mochi attempt uses one GB200 rack.
+3. The SkyRL nightly workflow on main publishes pending results before refilling with default inputs.
+   Scheduled runs start at most one Mochi control, alternating between speed and learning by UTC date.
+   Each Mochi attempt uses one GB200 rack. Gated Snowball presets use Reno H100s. The workflow fills
+   missing Snowball controls up to five per preset version, then requests one per preset. Manual
+   dispatches apply this refill policy to every selected preset.
 
    Handoffs are stored under `s3://marin-us-east-08a/marin/ci/rl-controls/pending/`.
    Iris-confirmed preemption or pod deletion counts as interruption. Other ineligible attempts fail the workflow.

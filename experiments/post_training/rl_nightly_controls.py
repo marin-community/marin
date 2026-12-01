@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 
@@ -107,7 +108,7 @@ def _was_interrupted(client: IrisClient, state: str | None, job_id: str | None) 
     )
 
 
-def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir: StoragePath) -> int:
+def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir: StoragePath, *, nightly: bool) -> int:
     configure_coreweave_s3()
     failed = False
     blocked = set()
@@ -158,6 +159,13 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                 print(f"{model}/{preset.name}: {error}", file=sys.stderr)
                 blocked.add(target)
                 failed = True
+        if nightly:
+            mochi_presets = [preset for model, preset in selected if model == MOCHI.model]
+            if mochi_presets:
+                mochi_preset = mochi_presets[datetime.now(UTC).toordinal() % len(mochi_presets)]
+                selected = [
+                    (model, preset) for model, preset in selected if model != MOCHI.model or preset is mochi_preset
+                ]
         records = rl_index.list_attempts()
         for model, preset in selected:
             try:
@@ -169,9 +177,12 @@ def _run_controls(batch: str, selected: Sequence[tuple[str, Preset]], state_dir:
                 if _active_jobs(client, f"/{owner}/{prefix}"):
                     print(f"Skipping {target}: active coordinator")
                     continue
-                version = rl_gate.config_version(rl_gate.compose_preset(preset))
-                cohort = completed_controls(records, model=model, preset=preset.name, version=version)
-                count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
+                if nightly and model == MOCHI.model:
+                    count = 1
+                else:
+                    version = rl_gate.config_version(rl_gate.compose_preset(preset))
+                    cohort = completed_controls(records, model=model, preset=preset.name, version=version)
+                    count = max(1, rl_gate.CONTROL_COUNT - len(cohort))
                 path = state_dir / f"{model}-{preset.name}.json"
                 module = [sys.executable, "-m", f"experiments.post_training.{model}_rl"]
                 options = ["--preset", preset.name, "--control", batch, "--replicates", str(count)]
@@ -194,6 +205,7 @@ def main() -> int:
     source.add_argument("--comment-event", type=Path, help="GitHub issue_comment event payload.")
     source.add_argument("--check-presets", help="Validate a selector list before launch setup.")
     parser.add_argument("--presets", default="", help="Space-separated models or model/preset selectors.")
+    parser.add_argument("--nightly", action="store_true", help="Launch one Mochi control for the current UTC date.")
     parser.add_argument(
         "--state-dir",
         default=_DEFAULT_STATE_DIR,
@@ -212,7 +224,7 @@ def main() -> int:
         parser.error(str(error))
     if not args.state_dir:
         parser.error("--state-dir cannot be empty")
-    return _run_controls(args.batch, selected, StoragePath(args.state_dir))
+    return _run_controls(args.batch, selected, StoragePath(args.state_dir), nightly=args.nightly)
 
 
 if __name__ == "__main__":

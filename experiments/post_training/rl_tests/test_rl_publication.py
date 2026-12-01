@@ -6,8 +6,10 @@ import shutil
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier, local
+from unittest.mock import Mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -36,6 +38,7 @@ from experiments.post_training import rl_index
 from experiments.post_training import rl_nightly_controls as nightly
 from experiments.post_training import rl_publication as publication
 from experiments.post_training import snowball_rl as snowball_model
+from experiments.post_training.mochi_rl import MOCHI
 from experiments.post_training.rl_index import APPLET_ID
 from experiments.post_training.rl_index import list_attempts as read_progress_index
 from experiments.post_training.rl_measurements import lineage_gpu_hours
@@ -247,7 +250,7 @@ def test_concurrent_issue_claims_keep_one_lineage_issue(tmp_path, monkeypatch):
 
 
 def test_nightly_retries_publication_and_refills_deficit(
-    recorded_runs, monkeypatch, tmp_path, cache_native_compositions
+    recorded_runs, monkeypatch, tmp_path, subtests, cache_native_compositions
 ):
     table = snowball_model.SNOWBALL
     preset = table.by_name["speed-short"]
@@ -314,10 +317,47 @@ def test_nightly_retries_publication_and_refills_deficit(
     assert tick("refill") == 1  # The failed coordinator never prepared the third output.
     assert marina.by_attempt("accepted").status == "succeeded"
     assert launcher.requests == {(preset.name, "first"): 3, (preset.name, "refill"): 2}
-    assert publication.ControlSubmission.model_validate_json(pending.read_text()).job != root
+    refill = publication.ControlSubmission.model_validate_json(pending.read_text())
+    assert refill.job != root
     pending.unlink()
     assert tick("lost-reply") == 0
     assert len(launcher.requests) == 2
+
+    with subtests.test(mode="scheduled"):
+        clock = Mock()
+        clock.now.side_effect = [datetime(2026, 12, day, tzinfo=UTC) for day in (1, 2)]
+        monkeypatch.setattr(nightly, "datetime", clock)
+        launcher = FakeLauncher(monkeypatch)
+        iris.set_job(refill.job, JobState.SUCCEEDED)
+        mochi_job = "/runner/checkpoints-mochi-rl-controls-speed-medium-incomplete-coordinator"
+        iris.set_job(mochi_job, JobState.FAILED)
+        iris.set_job(mochi_job + "/training", JobState.WORKER_FAILED, tasks={TaskState.PREEMPTED: 1})
+        output = recorded_runs(
+            "speed-medium",
+            "mochi-incomplete",
+            table=MOCHI,
+            control=True,
+            coordinator=mochi_job,
+            attempt_id="mochi-attempt",
+            state="failed",
+            receipt={"result.iris_job_state": "worker_failed"},
+        )
+        mochi_pending = state_dir / "mochi-speed-medium.json"
+        mochi_pending.write_text(publication.ControlSubmission(job=mochi_job, outputs=(str(output),)).model_dump_json())
+        selectors = "snowball/speed-short mochi"
+        assert nightly_tick(monkeypatch, state_dir, "dec-1", selectors, nightly=True) == 0
+        assert launcher.requests == {("speed-short", "dec-1"): 2, ("learning-medium", "dec-1"): 1}
+        assert marina.by_attempt("mochi-attempt").status == "failed" and not mochi_pending.exists()
+        launcher.requests.clear()
+        assert nightly_tick(monkeypatch, state_dir, "dec-2", selectors, nightly=True) == 0
+        assert launcher.requests == {("speed-short", "dec-2"): 2, ("speed-medium", "dec-2"): 1}
+        launcher.requests.clear()
+        assert nightly_tick(monkeypatch, state_dir, "manual", selectors) == 0
+        assert launcher.requests == {
+            ("speed-short", "manual"): 2,
+            ("speed-medium", "manual"): 5,
+            ("learning-medium", "manual"): 5,
+        }
 
 
 def test_nightly_distinguishes_interruptions_and_failures(

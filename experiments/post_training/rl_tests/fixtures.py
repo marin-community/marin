@@ -303,8 +303,11 @@ class FakeLauncher:
         return SimpleNamespace(returncode=code)
 
 
-def nightly_tick(monkeypatch, directory, batch, presets=""):
-    monkeypatch.setattr(sys, "argv", ["nightly", "--batch", batch, "--presets", presets, "--state-dir", str(directory)])
+def nightly_tick(monkeypatch, directory, batch, presets="", *, nightly=False):
+    argv = ["nightly", "--batch", batch, "--presets", presets, "--state-dir", str(directory)]
+    if nightly:
+        argv.append("--nightly")
+    monkeypatch.setattr(sys, "argv", argv)
     return rl_nightly_controls.main()
 
 
