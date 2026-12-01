@@ -565,6 +565,7 @@ def run_spec(
     derived = {}
     if batch_changes and get_path(explicit, "trainer.micro_forward_batch_size_per_gpu") is MISSING:
         derived["micro_forward_batch_size_per_gpu"] = micro_batch
+    # Cap the ReadyRollout queue: each RolloutTask holds a wait=slot until RolloutBuffer.commit accepts it.
     if get_path(authored, "trainer.rollout_buffer.max_in_flight") is MISSING:
         derived["rollout_buffer"] = {"max_in_flight": in_flight}
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
