@@ -1,6 +1,7 @@
 const FAVORITES_KEY = "marin.review-queue.favorites.v1";
 const REVIEWER_KEY = "marin.review-queue.reviewer";
 const REVIEWER_PARAM = "reviewer";
+const QueueState = Object.freeze({ LOADING: "loading", READY: "ready", UNAVAILABLE: "unavailable" });
 const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
@@ -12,7 +13,7 @@ const API_BASE = new URL("./api/", window.location.href);
 const numberFormat = new Intl.NumberFormat();
 const sortColumns = {
   name: { label: "Reviewer", direction: 1 },
-  pending: { label: "Pending PRs", direction: -1, value: (row) => row.pendingCount },
+  pending: { label: "Pending PRs", direction: -1, value: (row) => row.pending.length },
   lines: { label: "Pending lines", direction: -1, value: (row) => row.volume.lines },
   response: { label: "Avg response", direction: 1, value: (row) => row.stats?.avg_response_hours },
   load: { label: "Reviewer load", direction: -1, value: (row) => row.stats?.reviewed_lines },
@@ -109,22 +110,19 @@ function updateReviewerBookmark(reviewer) {
   window.history.replaceState(null, "", url);
 }
 
-function renderPendingReviews(reviewer, group, queueState) {
+function renderPendingReviews(reviewer, pending, queueState) {
   const panel = $("pending-requests");
   if (!reviewer) {
     panel.replaceChildren();
     emptyMessage(panel, "Enter a GitHub handle to see open PRs awaiting their review.");
     return;
   }
-  if (queueState !== "ready") {
+  if (queueState !== QueueState.READY) {
     panel.replaceChildren();
-    emptyMessage(panel, queueState === "unavailable" ? QUEUE_UNAVAILABLE_MESSAGE : `Loading review requests for @${reviewer}…`);
+    emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading review requests for @${reviewer}…`);
     return;
   }
 
-  const pending = (group?.openPulls ?? [])
-    .filter((pr) => pr.reviewStatus === PENDING)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at));
   const focusedLink = panel.contains(document.activeElement) ? document.activeElement.href : null;
   panel.replaceChildren();
   if (!pending.length) {
@@ -150,7 +148,7 @@ function renderPendingReviews(reviewer, group, queueState) {
 function configurePendingReviews() {
   const input = $("reviewer-handle");
   let groups = [];
-  let queueState = "loading";
+  let queueState = QueueState.LOADING;
 
   function selectedReviewer() {
     const bookmark = new URLSearchParams(window.location.hash.slice(1));
@@ -160,7 +158,7 @@ function configurePendingReviews() {
   let reviewer = selectedReviewer();
   function render() {
     const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
-    renderPendingReviews(reviewer, group, queueState);
+    renderPendingReviews(reviewer, group?.pending ?? [], queueState);
   }
 
   input.value = reviewer ?? "";
@@ -301,7 +299,7 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
   return requestsList;
 }
 
-function reviewerEntry({ name, openPulls, pendingCount, stats, volume }, favorites, expanded, toggleFavorite) {
+function reviewerEntry({ name, openPulls, pending, stats, volume }, favorites, expanded, toggleFavorite) {
   const handle = name.toLowerCase();
   const entry = document.createElement("div");
   entry.className = "reviewer-entry";
@@ -312,7 +310,7 @@ function reviewerEntry({ name, openPulls, pendingCount, stats, volume }, favorit
   const identity = document.createElement("span");
   identity.className = "reviewer-name";
   identity.textContent = name;
-  line.append(identity, ...reviewerMetrics(pendingCount, stats, volume));
+  line.append(identity, ...reviewerMetrics(pending.length, stats, volume));
   const history = (stats?.pulls ?? []).filter((pr) => !openPulls.some((open) => open.number === pr.number));
   const requestsList = prDisclosure(line, handle, openPulls, history, expanded);
   entry.append(line, favoriteButton(name, favorites.has(handle), toggleFavorite));
@@ -333,10 +331,11 @@ function reviewerGroups(prs, stats, favorites) {
     }
   }
   return [...groups].map(([handle, group]) => {
-    const pending = group.openPulls.filter((pr) => pr.reviewStatus === PENDING);
+    const pending = group.openPulls.filter((pr) => pr.reviewStatus === PENDING)
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
     return {
       ...group,
-      pendingCount: pending.length,
+      pending,
       volume: pendingVolume(pending),
       stats: Object.hasOwn(stats, handle) ? stats[handle] : undefined,
     };
@@ -453,7 +452,7 @@ function startReviewQueue() {
     const handles = groups.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
     $("reviewer-handles").replaceChildren(...handles.map((handle) => new Option(handle, handle)));
     renderWorkload();
-    updatePendingReviews(groups, "ready");
+    updatePendingReviews(groups, QueueState.READY);
   }
 
   function changeSort(column, direction) {
@@ -492,7 +491,7 @@ function startReviewQueue() {
 
   async function refresh() {
     clearTimeout(timer);
-    if (!current.refreshed_at) updatePendingReviews(groups, "loading");
+    if (!current.refreshed_at) updatePendingReviews(groups, QueueState.LOADING);
     $("refresh").disabled = true;
     try {
       await loadQueue();
@@ -505,7 +504,7 @@ function startReviewQueue() {
     } catch (error) {
       $("updated").textContent = `${error.message}${current.refreshed_at ? " Showing the last loaded queue." : ""}`;
       if (!current.refreshed_at) {
-        updatePendingReviews(groups, "unavailable");
+        updatePendingReviews(groups, QueueState.UNAVAILABLE);
         $("reviewers").replaceChildren();
         emptyMessage($("reviewers"), QUEUE_UNAVAILABLE_MESSAGE);
       }

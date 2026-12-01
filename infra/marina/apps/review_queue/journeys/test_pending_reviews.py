@@ -1,10 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from pathlib import Path
+
+from marina.applets import parse_applet_manifest
 from marina.journeys import Journey
 from playwright.sync_api import expect
 
-APPLET_ID = "e7b980b8-4e26-4729-a2ca-0e21ed3b8544"
 PULL_URL = "https://github.com/marin-community/marin/pull/"
 
 
@@ -23,14 +25,20 @@ def pull(number: int, day: int, requested: tuple[str, ...], reviewed: tuple[str,
 
 
 def test_stable_reviewer_bookmark_keeps_pending_queue_across_reload(journey: Journey) -> None:
-    base = f"{journey.origin}/a/{APPLET_ID}/"
-    pulls = [pull(1, 29, ("Alice",)), pull(2, 24, ("Alice",), ("Alice",)), pull(3, 20, (), ("Alice",))]
+    manifest = parse_applet_manifest((Path(__file__).resolve().parents[1] / "applet.toml").read_bytes())
+    base = f"{journey.origin}/a/{manifest.applet_id}/"
+    pulls = [
+        pull(1, 29, ("Alice",)),
+        pull(2, 24, ("Alice",), ("Alice",)),
+        pull(3, 20, (), ("Alice",)),
+        pull(4, 19, ("Bob",)),
+    ]
     snapshot = {
         "prs": pulls,
         "stats": {},
         "refreshed_at": "2026-12-01T00:00:00Z",
         "history_days": 7,
-        "sync": {"completed": 3, "total": 3, "history_discovered": True},
+        "sync": {"completed": len(pulls), "total": len(pulls), "history_discovered": True},
     }
     page = journey.page
     page.route("**/v/*/api/queue", lambda route: route.fulfill(json=snapshot))
@@ -54,7 +62,7 @@ def test_stable_reviewer_bookmark_keeps_pending_queue_across_reload(journey: Jou
     expect(page).to_have_url(f"{base}#reviewer=bob")
     page.reload()
     expect(reviewer).to_have_value("bob")
-    expect(pending.get_by_text("No open PRs awaiting review from @bob.")).to_be_visible()
+    expect(links).to_have_text(["#4 PR 4"])
 
     page.goto(bookmark)
     expect(links).to_have_text(["#2 PR 2"])
