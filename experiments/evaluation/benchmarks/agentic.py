@@ -43,7 +43,7 @@ VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
-# SWE-bench Multilingual's version; a change to how its package edits run or grade the agent bumps it.
+# Bump this version when package edits change how the agent runs or is graded.
 SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
@@ -316,13 +316,13 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
 )
 SWEBENCH_WORKSPACE = "/testbed"
 SWEBENCH_GIT = f"git -c safe.directory={SWEBENCH_WORKSPACE}"
+# Baseline git tree from the image's workspace, including untracked files.
 SWEBENCH_WORKSPACE_TREE = "/opt/marin/workspace-tree"
-"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
 SWEBENCH_ARTIFACTS = "/logs/artifacts"
 SWEBENCH_PATCH = f"{SWEBENCH_ARTIFACTS}/model.patch"
 SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
+# Exclude new files above this size from the patch.
 SWEBENCH_LARGE_FILE_BYTES = 1024 * 1024
-"""New files above this size, such as core dumps and build output, stay out of the agent's patch."""
 SWEBENCH_COLLECT = (
     f'set -e; cd {SWEBENCH_WORKSPACE}; git="{SWEBENCH_GIT} -c core.quotePath=false"; '
     f"tree=$(cat {SWEBENCH_WORKSPACE_TREE}); $git add -A; "
@@ -332,18 +332,15 @@ SWEBENCH_COLLECT = (
     "done; "
     f'mkdir -p {SWEBENCH_ARTIFACTS}; $git diff --cached --binary "$tree" > {SWEBENCH_PATCH}'
 )
-# A patch taken against the verifier's own starting tree fails to apply only when grading itself fails, so the
-# script then exits without a reward, which records an infrastructure error rather than a zero.
+# Exit before writing a reward so patch failures surface as infrastructure errors.
 SWEBENCH_APPLY = (
     f"if [ -s {SWEBENCH_PATCH} ]; then\n"
     f'    echo "Applying the agent\'s patch, $(wc -c < {SWEBENCH_PATCH}) bytes"\n'
     f"    {SWEBENCH_GIT} -C {SWEBENCH_WORKSPACE} apply --binary {SWEBENCH_PATCH} || exit 1\n"
     "fi\n"
 )
-# The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
-# machine from the same image, with the network they need to install their log parser, which receives the agent's
-# changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
-# leaves untracked apply to the verifier's identical copy of them.
+# Run the agent offline to prevent fetching upstream fixes. The verifier uses the same base image
+# and needs network access to install the test log parser.
 SWEBENCH_MULTILINGUAL_EDITS = (
     PackageCopy("environment/Dockerfile", "tests/Dockerfile"),
     PackageEdit(
@@ -563,8 +560,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=CAMPAIGN_JOB,
             protocol=CAMPAIGN_PROTOCOL,
         ),
-        # Terminus 2 as Harbor ran it, with the 16,384-token replies of the Harbor runs this port reproduces,
-        # and tmux in the image because the agent's machine is offline.
+        # Match Harbor's 16,384-token reply limit and install tmux before the agent goes offline.
         *(
             harbor_source(
                 dataset,

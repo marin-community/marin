@@ -91,10 +91,7 @@ type PackageSource = HarborRepoSource | HarborArchiveSource | HarborHubSource
 
 @dataclass(frozen=True)
 class PackageEdit:
-    """Replace the one occurrence of ``old`` with ``new`` in the package file at relative ``path``.
-
-    A dataset edits its packages to remove software that Marin runs must not install, or to change how they grade.
-    """
+    """Replace the one occurrence of ``old`` with ``new`` in the package file at relative ``path``."""
 
     path: str
     old: str
@@ -330,12 +327,12 @@ def harbor_source(
     )
 
 
+# Terminus 2 installs tmux at startup when the image lacks it.
 TMUX_INSTALL = (
     "RUN if ! command -v tmux >/dev/null; then apt-get update"
     " && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux"
     " && rm -rf /var/lib/apt/lists/*; fi\n"
 )
-"""Dockerfile instructions that install tmux, which Terminus 2 otherwise installs at startup, needing the network."""
 
 
 def pi_install(agent: PiAgent) -> str:
