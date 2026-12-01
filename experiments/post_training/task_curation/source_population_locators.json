@@ -1,6 +1,6 @@
 {
   "repo": "open-athena/marin-rl-data-atlas-registry",
-  "revision": "866038e4f58bfb90db472bbafe9a933ffc594709",
-  "path": "experiments/post_training/task_curation/registry-objects/cc6833fa6cd2ec6103d13f481891d59a935d869f06bc50156d5d1fb72ba66d34.json",
-  "sha256": "cc6833fa6cd2ec6103d13f481891d59a935d869f06bc50156d5d1fb72ba66d34"
+  "revision": "3522cfe0ac5b7a164171b7d21efd107ecce27425",
+  "path": "experiments/post_training/task_curation/registry-objects/98034789441884a72c96c82213dd72ab526a560b5e7733f08f6797da563c282c.json",
+  "sha256": "98034789441884a72c96c82213dd72ab526a560b5e7733f08f6797da563c282c"
 }
