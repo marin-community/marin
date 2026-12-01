@@ -232,7 +232,7 @@ class EvaluationTraceFailure(BaseModel):
 
 
 class EvaluationTraceRow(BaseModel):
-    """One evaluation answer or intermediate turn, including its model and grader inputs."""
+    """One evaluation answer or intermediate turn with optional transcript and verdict."""
 
     attempt_id: str
     step: int
