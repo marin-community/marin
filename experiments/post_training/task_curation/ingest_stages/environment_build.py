@@ -77,6 +77,13 @@ SETUP_FILES_PREFIX = "setup_files/"
 under (the native package layout the conversion retains); the task-start setup
 reads it at this raw path below ``/`` on the machine that runs the setup."""
 
+SETUP_SHELL_DISPATCH = 'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi'
+"""The shell the native Harbor runtime replays a declared setup through (its
+``execute_shellbox_command``): bash when the base image provides it, ``sh``
+otherwise. A converted native-cohort row's setup starts ``set -euo pipefail``
+(bash-only), and the sweb bases carry bash with a dash ``/bin/sh`` — so the bake
+must dispatch the same way or the declared bytes die at the first line."""
+
 
 def referenced_lock_paths(environment: EnvironmentRequirements) -> tuple[str, ...]:
     """The absolute lock-file paths the environment's setup commands install from."""
@@ -157,13 +164,15 @@ def compose_declared_context(environment: EnvironmentRequirements, files: Mappin
     if any("pip install" in command for command in environment.setup_commands):
         additions.append("ENV PIP_IGNORE_INSTALLED=1")
     for command in environment.setup_commands:
-        # The runtime replays a declared setup as one ``sh -c`` script, and a
-        # converted native-cohort row's setup is a multi-line shell script
-        # (SWE-Lego's task-start bootstrap): a plain ``RUN <command>`` would let
-        # its continuation lines parse as Dockerfile instructions (the
-        # 2026-11-30 prepare failure, 'unknown instruction: for'). The exec
-        # array keeps the script one instruction.
-        additions.append(f"RUN {json.dumps(['sh', '-c', command])}")
+        # The runtime replays a declared setup as one shell script, and a
+        # converted native-cohort row's setup is a multi-line one (SWE-Lego's
+        # task-start bootstrap): a plain ``RUN <command>`` would let its
+        # continuation lines parse as Dockerfile instructions (the 2026-11-30
+        # prepare failure, 'unknown instruction: for'). The exec array keeps
+        # the script one instruction, dispatched through the same bash-preferring
+        # shell the native runtime replays it with (the 2026-12-01 prepare
+        # failure: 'set: Illegal option -o pipefail' under dash).
+        additions.append(f"RUN {json.dumps(['/bin/sh', '-c', SETUP_SHELL_DISPATCH, 'setup', command])}")
     if additions:
         dockerfile = dockerfile + "\n".join(additions) + "\n"
     (directory / "Dockerfile").write_text(dockerfile)
@@ -209,10 +218,11 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
     for path in sorted(files):
         lines.append(f"COPY {mirrors[path]} {path}")
     for command in environment.setup_commands:
-        # A declared setup replays as one ``sh -c`` script (a multi-line setup
-        # would otherwise let its continuation lines parse as Dockerfile
-        # instructions), so the RUN carries the exec array.
-        lines.append(f"RUN {json.dumps(['sh', '-c', command])}")
+        # A declared setup replays as one shell script (a multi-line setup would
+        # otherwise let its continuation lines parse as Dockerfile instructions),
+        # so the RUN carries the exec array, dispatched through the same
+        # bash-preferring shell the native runtime replays it with.
+        lines.append(f"RUN {json.dumps(['/bin/sh', '-c', SETUP_SHELL_DISPATCH, 'setup', command])}")
     if not environment.setup_commands:
         lines.append("RUN true")
     dockerfile = "\n".join(lines) + "\n"

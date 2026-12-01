@@ -34,6 +34,7 @@ from taskforge.sandbox.image_builder import RegistryCredential
 
 from experiments.post_training.task_curation.ingest_stages.environment_build import (
     ROLLOUT_REPOSITORY,
+    SETUP_SHELL_DISPATCH,
     bake_environment,
     environment_image,
     referenced_lock_paths,
@@ -100,6 +101,11 @@ def test_referenced_lock_paths() -> None:
     assert referenced_lock_paths(environment) == ("/locks/actor.lock", "/tests/locks/grader.lock")
 
 
+def _setup_run(command: str) -> str:
+    """The RUN instruction the bake writes for one declared setup command."""
+    return f"RUN {json.dumps(['/bin/sh', '-c', SETUP_SHELL_DISPATCH, 'setup', command])}"
+
+
 def test_write_context_runs_apt_setups_noninteractive(tmp_path):
     """A declared apt step bakes build-scoped noninteractive: a conffile prompt cannot
     hang the non-tty in-region build, the declared command replays verbatim, and the
@@ -111,7 +117,7 @@ def test_write_context_runs_apt_setups_noninteractive(tmp_path):
     )
     dockerfile = write_context(environment, {}, tmp_path)
     assert dockerfile.startswith(f"FROM {PINNED_BASE}\nARG DEBIAN_FRONTEND=noninteractive\n")
-    assert 'RUN ["sh", "-c", "apt-get update && apt-get install -y python3 python3-pip"]' in dockerfile
+    assert _setup_run("apt-get update && apt-get install -y python3 python3-pip") in dockerfile
     assert "ENV DEBIAN_FRONTEND" not in dockerfile
 
 
@@ -417,8 +423,10 @@ def test_write_context_keeps_a_multiline_setup_one_instruction(tmp_path):
     """A converted native-cohort row's setup is a multi-line shell script (SWE-Lego's
     23-line task-start bootstrap): a plain ``RUN <command>`` lets its continuation lines
     parse as Dockerfile instructions (the 2026-11-30 prepare failure, 'unknown
-    instruction: for'), so the setup rides as the ``sh -c`` exec array the runtime
-    itself replays."""
+    instruction: for'), so the setup rides as one exec-array instruction — dispatched
+    through the bash-preferring shell the native runtime replays it with, because the
+    bootstrap starts ``set -euo pipefail`` and the sweb bases' ``/bin/sh`` is dash
+    (the 2026-12-01 prepare failure, 'set: Illegal option -o pipefail')."""
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_build=_declared_context(),
@@ -429,13 +437,13 @@ def test_write_context_keeps_a_multiline_setup_one_instruction(tmp_path):
     )
     dockerfile = write_context(environment, {}, tmp_path / "context")
     # The declared Dockerfile's own RUN lines (useradd, chmod) stay; the setup
-    # adds exactly one more, the exec array.
+    # adds exactly one more, the dispatched exec array.
     run_instructions = [line for line in dockerfile.splitlines() if line.startswith("RUN ")]
     assert len(run_instructions) == 3
     run = run_instructions[-1]
-    assert run.startswith('RUN ["sh", "-c",')
     decoded = json.loads(run.removeprefix("RUN "))
-    assert decoded == ["sh", "-c", environment.setup_commands[0]]
+    assert decoded == ["/bin/sh", "-c", SETUP_SHELL_DISPATCH, "setup", environment.setup_commands[0]]
+    assert decoded[2] == 'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else exec /bin/sh -c "$1"; fi'
 
 
 def test_write_context_composes_the_declared_context(tmp_path):
@@ -456,7 +464,7 @@ def test_write_context_composes_the_declared_context(tmp_path):
     assert "COPY setup_files/taskcompendium-source-input.zlib /setup_files/taskcompendium-source-input.zlib" in (
         dockerfile
     )
-    assert 'RUN ["sh", "-c", "bash -c \'echo bootstrapping\'"]' in dockerfile
+    assert _setup_run("bash -c 'echo bootstrapping'") in dockerfile
     assert (context / "Dockerfile").read_text() == dockerfile
     assert (context / "taskcompendium-shared/control.py").read_bytes() == declared["taskcompendium-shared/control.py"]
     assert (context / "setup_files/taskcompendium-source-input.zlib").read_bytes() == BOOTSTRAP_ARCHIVE
@@ -512,7 +520,7 @@ def test_bake_environment_bakes_both_roles_of_a_declared_context(monkeypatch) ->
     assert actor_entry["role"] == "actor" and actor_entry["identity"]
     assert actor_entry["image"] == BUILT
     assert pushed["bootstrap"] == BOOTSTRAP_ARCHIVE
-    assert 'RUN ["sh", "-c", "bash -c \'echo bootstrapping\'"]' in pushed["dockerfile"]
+    assert _setup_run("bash -c 'echo bootstrapping'") in pushed["dockerfile"]
     actor = task.environment_requirements
     assert actor.docker_image == BUILT
     assert actor.docker_build is None
