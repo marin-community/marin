@@ -704,6 +704,7 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
                 wait_for_iris_vllm_shutdown(launch, environment.check_alive)
+                environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
 
