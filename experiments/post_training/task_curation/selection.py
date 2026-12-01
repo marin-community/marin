@@ -792,7 +792,7 @@ def _publish_selection(directory: Path, output_path: str, task_files: tuple[str,
     (destination / SUMMARY_FILENAME).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
 
 
-def _training_holdout(
+def _publish_training_holdout(
     selection: str, output: str, holdout: TrainingHoldout, parent_identity: str, selection_name: str
 ) -> None:
     source = StoragePath(selection)
@@ -865,7 +865,7 @@ def curriculum_holdout_step(selection: ArtifactStep, holdout: TrainingHoldout) -
     name = f"{selection.name}-holdout-{suffix}"
     return apply(
         name,
-        _training_holdout,
+        _publish_training_holdout,
         version=TRAINING_HOLDOUT_VERSION,
         selection=selection,
         output=OUT,

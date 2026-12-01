@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from cloud.iris.config_cli import verify_checkout
 from skyrl_train.callbacks import builtin
 from skyrl_train.callbacks.base import TrainerControl, TrainerState
-from skyrl_train.callbacks.builtin import BestCheckpointCallback
+from skyrl_train.callbacks.builtin import SELECTION_SCORE_METRIC, BestCheckpointCallback
 
 verify_checkout(Path(sys.argv[1]), builtin)
 root = Path(sys.argv[2])
@@ -44,7 +44,7 @@ async def main():
         }
         state = TrainerState(global_step=step, epoch=0, total_steps=18, num_steps_per_epoch=18)
         await callback.on_evaluate_async(state, TrainerControl(), trainer=trainer, metrics=metrics)
-        windows.append(metrics.get("eval/selection_score"))
+        windows.append(metrics.get(SELECTION_SCORE_METRIC))
     selected = json.loads((root / "best_checkpoint.json").read_text())
     print(
         json.dumps(

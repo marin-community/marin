@@ -78,6 +78,7 @@ CALLBACK_REGISTRY: Dict[str, Type[TrainerCallback]] = {"reference_likelihood": R
 EVALUATION_ATTEMPTED_METRIC = "eval/all/num_attempted"
 EVALUATION_SCORED_METRIC = "eval/all/num_scored"
 BEST_WINDOW_FILENAME = "best_checkpoint_window.json"
+SELECTION_SCORE_METRIC = "eval/selection_score"
 
 
 def register_callback(name: str):
@@ -244,8 +245,8 @@ class BestCheckpointCallback(TrainerCallback):
             raise ValueError("Preservation drops must be finite and nonnegative")
         self.preservation_baseline: dict[str, float] = {}
 
-    def _window_score(self, root: str, step: int, score: float | None) -> float | None:
-        """Return the full eligible-window mean, or None for an incomplete or ineligible window."""
+    def _record_window_score(self, root: str, step: int, score: float | None) -> float | None:
+        """Record this evaluation in the persisted window and return the full eligible-window mean, if any."""
         path = join_resource_path(root, BEST_WINDOW_FILENAME)
         if not self.score_history and io.exists(path):
             saved = json.loads(io.read_bytes(path))
@@ -290,7 +291,7 @@ class BestCheckpointCallback(TrainerCallback):
             raise ValueError("Preservation-gated selection requires an eligible step-zero evaluation")
         if ineligible:
             if self.selection_window > 1:
-                self._window_score(root, state.global_step, None)
+                self._record_window_score(root, state.global_step, None)
             return control
         if state.global_step == 0:
             self.preservation_baseline = {key: metrics[key] for key in self.preservation_max_drop}
@@ -304,16 +305,16 @@ class BestCheckpointCallback(TrainerCallback):
                 raise ValueError(f"Nonfinite preservation metric: {key}")
             if value < self.preservation_baseline[key] - maximum_drop:
                 if self.selection_window > 1:
-                    self._window_score(root, state.global_step, None)
+                    self._record_window_score(root, state.global_step, None)
                 return control
         score = metrics[self.selection_metric]
         if not math.isfinite(score) or not 0 <= score <= 1:
             raise ValueError("Best-checkpoint selection requires a finite normalized verifier score")
         if self.selection_window > 1:
-            score = self._window_score(root, state.global_step, score)
+            score = self._record_window_score(root, state.global_step, score)
             if score is None:
                 return control
-            metrics["eval/selection_score"] = score
+            metrics[SELECTION_SCORE_METRIC] = score
         if self.best_score is not None and score <= self.best_score:
             return control
         if state.global_step and not checkpoint_save_allowed(state, self.save_after_fraction):
