@@ -875,6 +875,7 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
             yield SimpleNamespace(
                 wait_until_ready=ready,
                 check_alive=check_alive,
+                publish_compilation_cache=lambda: events.append("published cache"),
                 server_url="http://127.0.0.1:1/v1",
                 metrics_url="http://127.0.0.1:1/metrics",
             )
@@ -940,7 +941,7 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
         assert endpoints[0]["pipeline_parallel_size"] == "2"
         assert endpoints[0]["tensor_parallel_size"] == str(tensor_parallel_size)
     else:
-        assert events == ["started", "stopped", "acknowledged"]
+        assert events == ["started", "published cache", "stopped", "acknowledged"]
         assert endpoints == []
 
 
