@@ -50,6 +50,9 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
 )
 from experiments.post_training.task_curation.environment import Environment
 
+RENAISSANCE_REPOSITORY = "RenaissanceLabsEU/math"
+"""The pinned dataset repository: the config's upstream and the census's solutions share it."""
+
 RENAISSANCE_REVISION = "7931c0ca2cafcbf4b4faf03e551327d47bdef767"
 """The repository revision this source pins (2026-11-25, at the intake assignment)."""
 

@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 from finestore.rl.curation import SourceUse
@@ -861,3 +862,47 @@ def test_the_renaissance_intake_binding_selects_train_prove_rows_only():
     assert not renaissance_ingest.INGEST_CONVERTER.select(eval_row, None)
     assert renaissance_ingest.INGEST_CONVERTER.grader is renaissance.LEAN_V4291_GRADER_IMAGE
     assert renaissance_ingest.INGEST_CONVERTER.controls is renaissance_ingest.RENAISSANCE_CONTROLS
+
+
+def test_the_renaissance_intake_stages_solutions_from_the_pinned_snapshot(monkeypatch):
+    """The staging must call the multi-file API: the single-file call rejects ``allow_patterns``.
+
+    The staging's download is stubbed to materialize the eight ``train`` splits plus
+    each prove row's solution, and the test drives the real ``solutions_directory``
+    (only the download stubbed, not the staging itself), so a single-file API misuse
+    fails here exactly as it failed in-region.
+    """
+    row = renaissance_row()
+    rows = {
+        environment: dict(row, path=f"tasks/{environment}/{environment}-finset_card-d1-t0000")
+        for environment in renaissance.RENAISSANCE_ENVIRONMENTS
+    }
+
+    def stage(**kwargs):
+        assert kwargs["repo_id"] == renaissance.RENAISSANCE_REPOSITORY
+        assert kwargs["repo_type"] == "dataset"
+        assert kwargs["revision"] == renaissance.RENAISSANCE_REVISION
+        local_dir = Path(kwargs["local_dir"])
+        if kwargs["allow_patterns"] == ["data/*/train.jsonl"]:
+            for environment, environment_row in rows.items():
+                split = local_dir / "data" / environment / "train.jsonl"
+                split.parent.mkdir(parents=True, exist_ok=True)
+                split.write_text(json.dumps(environment_row) + "\n")
+            return str(local_dir)
+        assert sorted(kwargs["allow_patterns"]) == sorted(
+            f"{environment_row['path']}/solution/Solution.lean" for environment_row in rows.values()
+        )
+        for environment_row in rows.values():
+            solution = local_dir / environment_row["path"] / "solution" / "Solution.lean"
+            solution.parent.mkdir(parents=True, exist_ok=True)
+            solution.write_text("import Mathlib\n\ntheorem card_fact := by\n  simp\n")
+        return str(local_dir)
+
+    monkeypatch.setattr(renaissance_ingest, "snapshot_download", stage)
+    renaissance_ingest.solutions_directory.cache_clear()
+    staged = renaissance_ingest.solutions_directory()
+    for environment_row in rows.values():
+        assert (staged / environment_row["path"] / "solution" / "Solution.lean").read_text() == (
+            "import Mathlib\n\ntheorem card_fact := by\n  simp\n"
+        )
+    renaissance_ingest.solutions_directory.cache_clear()

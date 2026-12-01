@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from finestore.rl.curation import TaskFormat
-from huggingface_hub import hf_hub_download
+from huggingface_hub import snapshot_download
 from taskcompendium.convert.answers import EVIDENCE_PATH, source_defect
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.controls import answer_reply
@@ -92,8 +92,8 @@ def solutions_directory() -> Path:
         None,  # resolved to the solution paths after the splits are read
     ):
         if patterns is not None:
-            hf_hub_download(
-                repo_id="RenaissanceLabsEU/math",
+            snapshot_download(
+                repo_id=renaissance.RENAISSANCE_REPOSITORY,
                 repo_type="dataset",
                 revision=renaissance.RENAISSANCE_REVISION,
                 local_dir=root,
@@ -105,8 +105,8 @@ def solutions_directory() -> Path:
             for line in (root / "data" / environment / "train.jsonl").read_text().splitlines():
                 if line.strip() and (row := json.loads(line)).get("kind") == "prove":
                     solution_paths.append(f"{row['path']}/solution/Solution.lean")
-        hf_hub_download(
-            repo_id="RenaissanceLabsEU/math",
+        snapshot_download(
+            repo_id=renaissance.RENAISSANCE_REPOSITORY,
             repo_type="dataset",
             revision=renaissance.RENAISSANCE_REVISION,
             local_dir=root,
