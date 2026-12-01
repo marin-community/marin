@@ -1,0 +1,365 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Oracle-driven hidden-case generation for the pinned codenet-python-v4 population.
+
+The exclusion claim: only 3 hidden cases per task; the oracle exists — regenerate
+20+ cases per task by fuzzing inputs through the oracle. This driver is Stage A
+of the ruled campaign (DESIGN-hidden-case-regeneration.md, coordinator ruling
+2026-12-01 msg ff0b7b4a): per task it decodes the pinned oracle, mutates the
+existing cases' inputs under a token-shape-preserving engine with structural
+self-consistency and output-diversity gates, validates every candidate through
+the oracle (the verifier's own timeout, byte-identical on a second run), and
+seals a content-addressed shard manifest the Stage B repair binds by digest.
+The oracle is the generator: no model calls anywhere in the loop.
+"""
+
+import argparse
+import base64
+import hashlib
+import json
+import random
+import re
+import subprocess
+import time
+from dataclasses import dataclass
+
+import pyarrow.parquet as pq
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+
+TARGET_CASES = 24
+CASE_FLOOR = 20
+SAME_OUTPUT_CAP = 3
+ORACLE_TIMEOUT_SEC = 30.0
+ROW_TIME_BUDGET_SEC = 180.0
+"""The oracle wall-clock one task may consume before its shortfall is recorded."""
+_ORACLE_B64 = re.compile(r"printf '%s' '([A-Za-z0-9+/=]+)'")
+_COUNT_TOKEN = re.compile(r"^(0|[1-9][0-9]*)$")
+
+
+@dataclass(frozen=True)
+class RowCases:
+    path: str
+    cases: tuple[tuple[str, str], ...]
+    shortfall: int
+    note: str | None = None
+
+
+def oracle_program(solve_sh: str) -> str | None:
+    """The pinned oracle's python program, decoded from the golden's embedded payload."""
+    match = _ORACLE_B64.search(solve_sh)
+    if match is None:
+        return None
+    try:
+        return base64.b64decode(match.group(1)).decode()
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+
+def _tokens(line: str) -> list[str]:
+    return line.split()
+
+
+def _classify(token: str) -> str:
+    if _COUNT_TOKEN.match(token):
+        return "int"
+    try:
+        float(token)
+        return "float"
+    except ValueError:
+        return "word"
+
+
+def _count_header_positions(lines: list[list[str]]) -> set[tuple[int, int]]:
+    """Positions whose token functions as a count header the seed's structure confirms.
+
+    A single-token first line whose value equals a structural count of the rest of
+    the input (the remaining line count, the next line's token count, or the total
+    line count) is a count header: value mutations never touch it, so the mutated
+    input keeps the seed's declared shape.
+    """
+    positions: set[tuple[int, int]] = set()
+    if len(lines) < 2:
+        return positions
+    first = lines[0]
+    if len(first) == 1 and _COUNT_TOKEN.match(first[0]):
+        value = int(first[0])
+        rest = lines[1:]
+        counts = {len(rest)}
+        if rest:
+            counts.add(len(rest[0]))
+        counts.add(sum(len(line) for line in rest))
+        if value in counts:
+            positions.add((0, 0))
+    return positions
+
+
+def structural_check(candidate: str, seed: str) -> bool:
+    """The mutated input keeps the seed's declared shape: line count, per-line token
+    counts, and every count header's value."""
+    candidate_lines = [_tokens(line) for line in candidate.strip("\n").split("\n")]
+    seed_lines = [_tokens(line) for line in seed.strip("\n").split("\n")]
+    if len(candidate_lines) != len(seed_lines):
+        return False
+    for candidate_row, seed_row in zip(candidate_lines, seed_lines, strict=True):
+        if len(candidate_row) != len(seed_row):
+            return False
+    for line, position in _count_header_positions(seed_lines):
+        if candidate_lines[line][position] != seed_lines[line][position]:
+            return False
+    return True
+
+
+def mutate(seed: str, rng: random.Random) -> str:
+    """One value-preserving-shape mutation of a seed input."""
+    lines = [_tokens(line) for line in seed.strip("\n").split("\n")]
+    frozen = _count_header_positions(lines)
+    observed: dict[tuple[int, int, int], int] = {}
+    for line_index, line in enumerate(lines):
+        for token_index, token in enumerate(line):
+            if (line_index, token_index) in frozen or _classify(token) != "int":
+                continue
+            observed[(line_index, token_index)] = int(token)
+    if observed:
+        high = max(observed.values())
+        low = min(observed.values())
+    else:
+        high = low = 0
+    out_lines = []
+    for line_index, line in enumerate(lines):
+        out_tokens = []
+        for token_index, token in enumerate(line):
+            if (line_index, token_index) in frozen or (line_index, token_index) not in observed:
+                out_tokens.append(token)
+                continue
+            roll = rng.random()
+            if roll < 0.15:
+                value = 1
+            elif roll < 0.3:
+                value = high
+            elif roll < 0.75:
+                value = rng.randint(max(1, low), max(1, high))
+            else:
+                value = max(1, high * 2)
+            out_tokens.append(str(value))
+        out_lines.append(" ".join(out_tokens))
+    return "\n".join(out_lines) + "\n"
+
+
+def run_oracle(program: str, stdin: str, timeout: float) -> str | None:
+    """The oracle's stdout for one candidate input, or None when it fails the gate."""
+    try:
+        first = subprocess.run(
+            ["python3", "-c", program],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if first.returncode != 0 or not first.stdout:
+        return None
+    try:
+        second = subprocess.run(
+            ["python3", "-c", program],
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return None
+    if second.returncode != 0 or second.stdout != first.stdout:
+        return None
+    return first.stdout
+
+
+def generate_row(
+    path: str,
+    seeds: list[str],
+    program: str,
+    rng: random.Random,
+    target: int = TARGET_CASES,
+    floor: int = CASE_FLOOR,
+    timeout: float = ORACLE_TIMEOUT_SEC,
+    time_budget: float = ROW_TIME_BUDGET_SEC,
+) -> RowCases:
+    """The regenerated case set for one task, with its measured shortfall."""
+    started = time.monotonic()
+
+    def out_of_budget() -> bool:
+        return time.monotonic() - started > time_budget
+
+    cases: dict[str, str] = {}
+    output_counts: dict[str, int] = {}
+    trivial = 0
+    for seed in seeds:
+        if out_of_budget():
+            break
+        output = run_oracle(program, seed, timeout)
+        if output is not None:
+            cases[seed] = output
+            output_counts[output] = output_counts.get(output, 0) + 1
+    attempts = 0
+    stagnation = 0
+    while len(cases) < target and attempts < 400 and stagnation < 60 and not out_of_budget():
+        attempts += 1
+        seed = rng.choice(seeds)
+        candidate = mutate(seed, rng)
+        if not structural_check(candidate, seed) or candidate in cases:
+            stagnation += 1
+            continue
+        output = run_oracle(program, candidate, timeout)
+        if output is None:
+            stagnation += 1
+            continue
+        if output_counts.get(output, 0) >= SAME_OUTPUT_CAP:
+            trivial += 1
+            stagnation += 1
+            continue
+        cases[candidate] = output
+        output_counts[output] = output_counts.get(output, 0) + 1
+        stagnation = 0
+    ordered = sorted(cases.items())
+    shortfall = max(0, floor - len(ordered))
+    note = None
+    if shortfall:
+        distinct = len(output_counts)
+        reason = "time budget exhausted" if out_of_budget() else f"{attempts} attempts"
+        note = f"shortfall: {len(ordered)} cases, {distinct} distinct outputs, {trivial} degenerate-rejected ({reason})"
+    elif len(output_counts) <= 2 and len(ordered) > 2:
+        note = f"low diversity: {len(ordered)} cases, {len(output_counts)} distinct outputs"
+    return RowCases(path=path, cases=tuple(ordered), shortfall=shortfall, note=note)
+
+
+def case_digest(payload: str) -> str:
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def read_release_rows(release_repo: str, revision: str) -> list[dict]:
+    from huggingface_hub import hf_hub_download  # noqa: PLC0415
+
+    local = hf_hub_download(release_repo, "tasks.parquet", repo_type="dataset", revision=revision)
+    return pq.read_table(local).to_pylist()
+
+
+def shard_paths(total: int, shard_index: int, shard_count: int) -> list[int]:
+    if shard_count <= 0 or shard_index >= shard_count:
+        raise ValueError(f"shard {shard_index} of {shard_count} is out of range")
+    return [index for index in range(total) if index % shard_count == shard_index]
+
+
+def generate_shard(
+    rows: list[dict],
+    indices: list[int],
+    seed_salt: str,
+    target: int = TARGET_CASES,
+    floor: int = CASE_FLOOR,
+    timeout: float = ORACLE_TIMEOUT_SEC,
+) -> dict:
+    """The shard manifest body: per-row regenerated cases plus the coverage summary."""
+    generated: dict[str, dict] = {}
+    shortfalls = 0
+    ungeneratable: dict[str, str] = {}
+    for index in indices:
+        row = rows[index]
+        path = row["path"]
+        spec = json.loads(row["task_spec"])
+        resources = spec.get("resources") or {}
+        verifier = resources.get("verifier") or []
+        inputs = sorted(
+            item["path"]
+            for item in verifier
+            if isinstance(item, dict) and str(item.get("path", "")).startswith("tests/inputs/input_")
+        )
+
+        def content(items: list[dict], wanted: str) -> str | None:
+            for item in items:
+                if item.get("path") == wanted:
+                    payload = (item.get("source") or {}).get("content_base64")
+                    if payload is None:
+                        return None
+                    return base64.b64decode(payload).decode(errors="replace")
+            return None
+
+        solve_sh = content(resources.get("oracle") or [], "solution/solve.sh")
+        program = oracle_program(solve_sh) if solve_sh else None
+        if program is None:
+            ungeneratable[path] = "oracle payload did not decode"
+            continue
+        seeds = []
+        for input_path in inputs:
+            seed = content(verifier, input_path)
+            if seed is not None and seed.strip():
+                seeds.append(seed)
+        if not seeds:
+            ungeneratable[path] = "no seed cases"
+            continue
+        rng = random.Random(f"{seed_salt}:{path}")
+        result = generate_row(path, seeds, program, rng, target=target, floor=floor, timeout=timeout)
+        generated[path] = {
+            "cases": [
+                {"input_sha256": case_digest(stdin), "output_sha256": case_digest(stdout)}
+                for stdin, stdout in result.cases
+            ],
+            "inputs": [stdin for stdin, _ in result.cases],
+            "outputs": [stdout for _, stdout in result.cases],
+            "shortfall": result.shortfall,
+            "note": result.note,
+        }
+        if result.shortfall:
+            shortfalls += 1
+    return {
+        "generated": generated,
+        "ungeneratable": ungeneratable,
+        "coverage": {
+            "rows": len(indices),
+            "generated_rows": len(generated),
+            "shortfall_rows": shortfalls,
+            "ungeneratable_rows": len(ungeneratable),
+        },
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--source-id", required=True)
+    parser.add_argument("--release-repo", required=True)
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--shard-index", type=int, required=True)
+    parser.add_argument("--shard-count", type=int, required=True)
+    parser.add_argument("--output", required=True, help="The shard artifact's object-storage URI.")
+    parser.add_argument("--seed-salt", default="codenet-case-regeneration-v1")
+    args = parser.parse_args()
+
+    configure_coreweave_s3()
+    rows = read_release_rows(args.release_repo, args.revision)
+    indices = shard_paths(len(rows), args.shard_index, args.shard_count)
+    body = generate_shard(rows, indices, args.seed_salt)
+    payload = (
+        json.dumps(
+            {
+                "source_id": args.source_id,
+                "release_repo": args.release_repo,
+                "revision": args.revision,
+                "shard_index": args.shard_index,
+                "shard_count": args.shard_count,
+                "seed_salt": args.seed_salt,
+                "target_cases": TARGET_CASES,
+                "case_floor": CASE_FLOOR,
+                **body,
+            },
+            indent=1,
+        )
+        + "\n"
+    )
+    StoragePath(args.output).write_bytes(payload.encode())
+    summary = {"artifact_uri": args.output, "sha256": hashlib.sha256(payload.encode()).hexdigest()}
+    summary.update(body["coverage"])
+    print(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    main()
