@@ -118,10 +118,10 @@ def _shuffle_config(seq_len: int) -> BlockShuffleConfig:
 
 
 def _stage_weights(
-    total_steps: int, batch_size: int, extra_weights: dict[str, float]
+    total_steps: int, batch_size: int, extra_weights: dict[str, float], switch_fraction: float
 ) -> list[tuple[int, dict[str, float]]]:
     step_multiple = _MIXTURE_BLOCK_SIZE // math.gcd(_MIXTURE_BLOCK_SIZE, batch_size)
-    switch_step = math.ceil(total_steps * _MIXTURE_SWITCH_FRACTION / step_multiple) * step_multiple
+    switch_step = math.ceil(total_steps * switch_fraction / step_multiple) * step_multiple
     cooldown_step = _phase_1_start_step(total_steps, batch_size)
     phase_weights = tuple(dict(weights) for weights in _SPEC.phase_weights)
     # A short diagnostic can round both transitions to the same block; cooldown wins there.
@@ -148,10 +148,12 @@ def harrier_mix_2026_08_18_data_config(
     enable_simulated_epoching: bool,
     validation: Sequence[ArtifactStep[TokenizedCache]],
     prior_context_phases: Sequence[HarrierContextPhase] = (),
+    mixture_switch_fraction: float = _MIXTURE_SWITCH_FRACTION,
 ) -> LmDataConfig:
     """Start on Harrier, switch to the selected September mixture at 108000/390251 of training.
 
     Both transitions align to mixture blocks; the selected cooldown still starts around 80%.
+    ``mixture_switch_fraction`` moves the switch, e.g. to 0.25 to reproduce the #9126 Mix25 ladder.
 
     ``enable_simulated_epoching`` shrinks each component to its share of the run's token budget.
     Disable it to retain the full component datasets.
@@ -198,7 +200,7 @@ def harrier_mix_2026_08_18_data_config(
                 end_step=prior.end_step,
                 seq_len=prior.seq_len,
                 batch_size=prior_batch_size,
-                train_weights=_stage_weights(total_steps, prior_batch_size, val_zero_weights),
+                train_weights=_stage_weights(total_steps, prior_batch_size, val_zero_weights, mixture_switch_fraction),
                 shuffle=_shuffle_config(prior.seq_len),
             )
         )
@@ -206,7 +208,7 @@ def harrier_mix_2026_08_18_data_config(
         tokenizer=marin_tokenizer,
         cache_dir=None,
         components={**components, **val_components},
-        train_weights=_stage_weights(total_steps, batch_size, val_zero_weights),
+        train_weights=_stage_weights(total_steps, batch_size, val_zero_weights, mixture_switch_fraction),
         auto_build_caches=False,
         shuffle=_shuffle_config(max_seq_len),
         prior_context_phases=context_phase_configs,
