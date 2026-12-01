@@ -23,16 +23,13 @@ export HF_TOKEN=hf_example
 
 ## Launch
 
-Print the plan by running `python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node`. To train, submit a CPU coordinator through Iris with `--run`.
+Print the plan by running `python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node`. To train, add `--run --detach`: the launcher submits the same command as a CPU coordinator on the preset's target cluster and returns, so the launching machine does not need to stay up.
 
 ```bash
-uv run iris --cluster=marin job run --job-name snowball-sft-coord \
-  --region us-east5 --cpu 1 --memory 2G --extra cpu \
-  --priority interactive --no-wait \
-  -e MARIN_PREFIX "$MARIN_PREFIX" -e HF_TOKEN "$HF_TOKEN" \
-  -e WANDB_API_KEY "$WANDB_API_KEY" \
-  -- python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node --run
+uv run python -m experiments.post_training.snowball_sft --preset openthoughts-32k-4node --run --detach
 ```
+
+The coordinator receives `MARIN_PREFIX`, `HF_TOKEN`, `WANDB_API_KEY` and `WANDB_ENTITY` from the launching environment, plus the source commit as `GIT_COMMIT`. Pass `--cluster` to place it elsewhere. The launcher prints the coordinator's job ID and the export's `NAME@VERSION`; start RL from it with `--init NAME@VERSION`. Without `--detach`, `--run` trains from the launching process and waits.
 
 The coordinator and workers need the same storage and Hugging Face credentials. The completed training artifact is recorded under `checkpoints/snowball-openthoughts-agent-sft` in `MARIN_PREFIX`. Change the `SFTSpec` fields in the recipe to choose a different step count, batch size, or context length; increasing context length requires a separate memory and attention validation.
 
@@ -65,7 +62,7 @@ uv run python -m experiments.post_training.mochi_sft --preset mixture-262k-16nod
 
 Use `SFTPreset.model()` to request an export in Python workflows. Snowball's `--run` writes its HF model
 and tokenizer at `<training-output>/hf/step-N`. Mochi's `--run` needs `--export` to write an HF model.
-Run Mochi jobs in a coordinator placed on `cw-us-east-08a`.
+A detached Mochi launch places its coordinator on `cw-us-east-08a`.
 The short Mochi presets train without checkpoints or exports by default. A retry starts from the pinned
 checkpoint. `--steps` sets the number of updates from that point. `--export` saves the final native
 checkpoint and runs a CPU export that writes the weights, pinned tokenizer, and generation config at

@@ -109,6 +109,7 @@ from experiments.datasets.instruction import (
     transform_dataset_step,
 )
 from experiments.models import ModelConfig, download_model
+from experiments.sft import coordinator
 
 # Runtime-arg key for the accelerator the job is dispatched onto (excluded from the fingerprint).
 _TRAIN_RESOURCES = "train_resources"
@@ -983,14 +984,44 @@ def main(presets: Sequence[SFTPreset]) -> None:
     @click.command()
     @click.option("--preset", type=click.Choice(tuple(by_name)), required=True)
     @click.option("--run", is_flag=True, help="Launch training and export the model.")
-    def _cli(preset: str, run: bool) -> None:
+    @detach_options
+    def _cli(preset: str, run: bool, detach: bool, cluster: str | None) -> None:
+        chosen = by_name[preset]
         try:
-            model = by_name[preset].model()
+            model = chosen.model()
         except ValueError as error:
             raise click.UsageError(str(error)) from error
+        if detach:
+            submit_detached_launch(model.step, run=run, cluster=cluster or chosen.resources.target_cluster)
+            return
         StepRunner().run([lower(model.step)], dry_run=not run)
 
     _cli()
+
+
+def detach_options(fn: Callable[..., None]) -> Callable[..., None]:
+    """Add ``--detach`` and ``--cluster`` to an SFT preset launcher."""
+    fn = click.option(
+        "--cluster",
+        help="Iris cluster for the detached coordinator. Defaults to the preset's target cluster.",
+    )(fn)
+    return click.option(
+        coordinator.DETACH_FLAG,
+        "detach",
+        is_flag=True,
+        help="With --run, submit this command as an Iris coordinator and return instead of waiting.",
+    )(fn)
+
+
+def submit_detached_launch(step: ArtifactStep, *, run: bool, cluster: str | None) -> None:
+    """Submit a detached coordinator for ``step`` and print what RL needs to start from it."""
+    if not run:
+        raise click.UsageError("--detach requires --run")
+    if cluster is None:
+        raise click.UsageError("--detach requires --cluster for a preset without a target cluster")
+    job_id = coordinator.submit_detached(cluster=cluster, name=step.name.rsplit("/", 1)[-1])
+    click.echo(f"submitted SFT coordinator {job_id} on {cluster}")
+    click.echo(f"export: {step.name}@{step.version} (start RL with --init {step.name}@{step.version})")
 
 
 def run_sft_cli(spec: SFTSpec) -> None:

@@ -3,6 +3,7 @@
 
 import json
 import sys
+from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import cast
@@ -34,7 +35,7 @@ from experiments.post_training.snowball_sft import (
     OPENTHOUGHTS_SPEC,
     SNOWBALL_SFT,
 )
-from experiments.sft import launcher
+from experiments.sft import coordinator, launcher
 from experiments.sft.launcher import PreparedData, PreparedModel
 
 
@@ -223,3 +224,38 @@ def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, mon
         assert (resources.target_cluster, resources.regions) == (None, ())
     with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
         MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
+
+
+def test_detached_launch_submits_the_same_command_as_a_coordinator(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    monkeypatch.setenv("GIT_COMMIT", "0123abc")
+    monkeypatch.setitem(sys.modules, "__main__", SimpleNamespace(__spec__=SimpleNamespace(name="tests.sft_module")))
+    requests = []
+
+    def submit(request, adopt_existing):
+        requests.append(request)
+        return SimpleNamespace(job_id="/tester/sft-coordinator")
+
+    monkeypatch.setattr(coordinator, "open_iris_client", lambda **_kwargs: nullcontext(None))
+    monkeypatch.setattr(coordinator.FrayIrisClient, "from_iris_client", lambda _client: SimpleNamespace(submit=submit))
+    monkeypatch.setattr(launcher, "StepRunner", lambda: pytest.fail("a detached launch must not run the graph"))
+    args = ("--preset", MIXTURE_262K_32NODE.name, "--run", "--detach")
+
+    assert invoke_sft(monkeypatch, SNOWBALL_SFT, *args) == 0
+    [request] = requests
+    assert list(request.entrypoint.binary_entrypoint.args) == [
+        "-m",
+        "tests.sft_module",
+        "--preset",
+        MIXTURE_262K_32NODE.name,
+        "--run",
+    ]
+    assert request.resources.target_cluster == MIXTURE_262K_32NODE.resources.target_cluster
+    assert request.environment.env_vars["MARIN_PREFIX"] == str(tmp_path)
+    assert request.environment.env_vars["GIT_COMMIT"] == "0123abc"
+    step = MIXTURE_262K_32NODE.model().step
+    assert f"--init {step.name}@{step.version}" in capsys.readouterr().out
+
+    assert invoke_sft(monkeypatch, SNOWBALL_SFT, "--preset", MIXTURE_262K_32NODE.name, "--detach") == 2
+    assert "--detach requires --run" in capsys.readouterr().err
+    assert len(requests) == 1

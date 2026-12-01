@@ -17,7 +17,10 @@ from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
-from experiments.sft.launcher import SFTPreset
+from experiments.sft.launcher import SFTPreset, detach_options, submit_detached_launch
+
+# Mochi presets place their children through the coordinator's cluster, which holds the GB200 racks.
+MOCHI_COORDINATOR_CLUSTER = "cw-us-east-08a"
 
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
 V2_CAPACITY_FACTOR = 1.625
@@ -87,7 +90,10 @@ _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 @click.option("--export", is_flag=True, help="Save the final native checkpoint and export it to Hugging Face format.")
 @click.option("--prefix", help="Output storage URI or absolute directory. Bounded runs default to three-day storage.")
 @click.option("--run", is_flag=True, help="Launch the selected workflow.")
-def main(preset: str, steps: int | None, export: bool, prefix: str | None, run: bool) -> None:
+@detach_options
+def main(
+    preset: str, steps: int | None, export: bool, prefix: str | None, run: bool, detach: bool, cluster: str | None
+) -> None:
     configure_coreweave_s3()
     chosen = _BY_NAME[preset]
     try:
@@ -97,6 +103,9 @@ def main(preset: str, steps: int | None, export: bool, prefix: str | None, run: 
             terminal = chosen.recipe.train_artifact(chosen.resources, steps=steps, prefix=prefix)
     except ValueError as error:
         raise click.UsageError(str(error)) from error
+    if detach:
+        submit_detached_launch(terminal, run=run, cluster=cluster or MOCHI_COORDINATOR_CLUSTER)
+        return
     StepRunner().run([lower(terminal)], dry_run=not run)
 
 
