@@ -7,6 +7,7 @@ from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.post_training.task_curation.datasets import (
     campaign_releases,
     nemo_tool_calls,
+    structeval,
     structure_closure,
     thoughtcrime,
     unconverted,
@@ -70,6 +71,7 @@ def all_sources() -> dict[str, RlDataSource]:
         *arc.sources(),
         *reasoning_gym.sources(),
         *nemotron_ultra.sources(),
+        structeval.source(("data/train-00000-of-00001.parquet",)),
         *structure_closure.sources(),
         *thoughtcrime.sources(),
         *nemo_tool_calls.sources(),
