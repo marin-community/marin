@@ -65,6 +65,7 @@ logger = logging.getLogger(__name__)
 
 INITIAL_EVAL_RAW_STAGE = "initial-eval-raw"
 """The pre-reseed gate's stage name; its match receipt is read back on the post-reseed stage."""
+INITIAL_EVAL_STAGE = "initial-eval"
 
 
 @dataclass
@@ -198,7 +199,7 @@ def check_initial_evaluation(
     if "delta" in match:
         logged[f"{prefix}/delta"] = match["delta"]
     levanter.tracker.log(logged, step=0)
-    if gate.pre_reseed_reference_path is not None and stage == "initial-eval" and output_root is not None:
+    if gate.pre_reseed_reference_path is not None and stage == INITIAL_EVAL_STAGE and output_root is not None:
         raw_match = json.loads((output_root / f"{INITIAL_EVAL_RAW_STAGE}-match.json").read_text())
         match["raw_match"] = raw_match
         match["raw_loss"] = raw_match["initial_loss"]
@@ -470,7 +471,7 @@ def main(config: TrainLmConfig):
                 trainer,
                 gate.reference_path,
                 StoragePath(config.hf_save_path).parent if config.hf_save_path is not None else None,
-                "initial-eval",
+                INITIAL_EVAL_STAGE,
             )
 
         max_eval_examples_per_ds = config.trainer.max_eval_batches

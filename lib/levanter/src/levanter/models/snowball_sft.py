@@ -50,7 +50,10 @@ def snowball_batch_metrics(example: LmExample) -> dict[str, Metric]:
 
 
 def reseed_snowball_head(model: SnowballLMHeadModel, config: SnowballSftConfig) -> SnowballLMHeadModel:
-    """Copy anchor output columns once at weights-only initialization, preserving input embeddings."""
+    """Copy anchor output columns into the special-token columns, preserving input embeddings.
+
+    ``train_lm`` applies this when it loads the configured source model, not when it resumes a checkpoint.
+    """
     if not isinstance(model, SnowballLMHeadModel):
         raise ValueError("Snowball SFT controls require SnowballLMHeadModel")
     if not config.special_token_ids:
