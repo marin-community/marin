@@ -18,7 +18,20 @@ def write(path, obj):
         json.dump(obj, f)
 
 
+def require_bounded_allocator():
+    """Refuse a preloaded jemalloc that never returns freed pages: it kept every save's staging buffers, so host RSS grew
+    ~28 GiB per save and the d1536 arms were OOMKilled at the 1 TiB pod limit after ~37 saves (probes r13827-r13830)."""
+    with open("/proc/self/maps") as f:
+        jemalloc = any("jemalloc" in line for line in f)
+    with open("/proc/self/environ", "rb") as f:  # the environment at exec, which jemalloc read
+        env = dict(kv.split("=", 1) for kv in f.read().decode(errors="replace").split("\0") if "=" in kv)
+    conf = env.get("MALLOC_CONF", "")
+    if jemalloc and ("dirty_decay_ms:-1" in conf or "muzzy_decay_ms:-1" in conf):
+        raise RuntimeError(f"jemalloc keeps freed pages forever (MALLOC_CONF={conf}); host RSS would grow every save")
+
+
 def require_online(config):
+    require_bounded_allocator()
     if jax.process_count() != 4 or jax.device_count() != 32 or any("H100" not in d.device_kind for d in jax.devices()):
         raise RuntimeError("Expected four processes and 32 H100 GPUs")
     if jax.process_index() == 0:
