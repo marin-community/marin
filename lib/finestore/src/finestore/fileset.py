@@ -138,7 +138,7 @@ def _fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None 
             _write_blob(target, descriptor, view, deadline, root)
             files_written += 1
         fetched.add(relative.as_posix())
-        total_bytes += descriptor.size or 0
+        total_bytes += descriptor.size if descriptor.size is not None else target.stat().st_size
         now = time.monotonic()
         if now >= next_log:
             elapsed = now - started

@@ -6,6 +6,7 @@
 import enum
 import logging
 import os
+import re
 
 from finestore.fileset import (
     FileSetFetchDeadlineError,
@@ -55,24 +56,11 @@ def _xla_flag_value(flags: str, name: str) -> str | None:
 
 
 def _normalize_xla_flags(flags: str) -> str:
-    """Convert space-separated values to the equals form required by XLA_FLAGS."""
-    tokens = flags.split()
-    normalized = []
-    index = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if (
-            token.startswith("--")
-            and "=" not in token
-            and index + 1 < len(tokens)
-            and not tokens[index + 1].startswith("--")
-        ):
-            normalized.append(f"{token}={tokens[index + 1]}")
-            index += 2
-        else:
-            normalized.append(token)
-            index += 1
-    return " ".join(normalized)
+    """Normalize only Iris's autotune flags, leaving other XLA flag text intact."""
+    for name in (_XLA_AUTOTUNE_CACHE_DIR_FLAG, _XLA_AUTOTUNE_LEVEL_FLAG):
+        pattern = rf"(?<!\S){re.escape(name)}[ \t]+(?!--)([^\s\"']+)"
+        flags = re.sub(pattern, lambda match, name=name: f"{name}={match.group(1)}", flags)
+    return flags
 
 
 def configure_jax_compilation_cache() -> None:
@@ -141,7 +129,7 @@ def _enable_xla_autotune_cache() -> None:
     if os.environ.get(LAUNCH_PROVENANCE_ENV) and (tree_hash := launch_provenance().tree_hash):
         # The node-agent reclaims top-level /cache entries independently. Give each build
         # its own entry so an active build does not keep older builds on disk.
-        autotune_dir = f"{SCRATCH_CACHE_PATH}/xla-per-fusion-autotune-{tree_hash}"
+        autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_REMOTE_PREFIX}-{tree_hash}"
     process_index = os.environ.get(IRIS_MULTIGPU_PROCESS_INDEX_ENV)
     if process_index is not None:
         autotune_dir = f"{autotune_dir}/process-{process_index}"

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -474,11 +475,13 @@ def test_remote_cache_skips_the_autotune_flag_when_the_mount_is_unusable(tmp_pat
 def test_remote_cache_keeps_an_explicit_xla_autotune_dir(tmp_path, xla_flags) -> None:
     """An operator-chosen autotune directory wins over the node mount."""
     with _isolated_jax_cache_config(), _gpu_task(tmp_path):
-        os.environ["XLA_FLAGS"] = xla_flags
+        os.environ["XLA_FLAGS"] = f'--xla_dump_hlo_module_re="a  b" {xla_flags}'
         with patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"):
             configure_jax_compilation_cache()
 
-        assert os.environ["XLA_FLAGS"] == "--xla_gpu_per_fusion_autotune_cache_dir=/mnt/elsewhere"
+        assert os.environ["XLA_FLAGS"] == (
+            '--xla_dump_hlo_module_re="a  b" --xla_gpu_per_fusion_autotune_cache_dir=/mnt/elsewhere'
+        )
 
 
 def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path) -> None:
@@ -629,7 +632,10 @@ def test_oversized_autotune_snapshot_does_not_block_startup(tmp_path, caplog, xl
 
         local = scratch_cache_dir / "xla" / "per-fusion-autotune"
         assert len(list(local.glob("*.textproto"))) == 1
-        assert root in caplog.text
+        assert any(
+            record.name == "iris.jax.compile_cache" and record.levelno == logging.WARNING and root in record.getMessage()
+            for record in caplog.records
+        )
 
     assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a.textproto", "b.textproto"}
 
