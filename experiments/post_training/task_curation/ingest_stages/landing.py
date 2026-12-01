@@ -46,7 +46,6 @@ from experiments.post_training.task_curation.ingest_stages.resurvey import Resur
 from experiments.post_training.task_curation.ingest_stages.submission import (
     run_resurvey,
 )
-from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.license_binding import LICENSE_RECEIPT_INDEX, read_license_receipts
 from experiments.post_training.task_curation.record_family_supersession import fold_family_supersession
 from experiments.post_training.task_curation.reference_data import commit_reference_documents
@@ -179,6 +178,29 @@ def rederive_claim_retirement(execution: IngestExecution, revision: str, checkou
         raise SystemExit(result.returncode)
 
 
+def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission) -> dict[str, dict] | None:
+    """The repair execution's fresh dedup receipt, keyed for the landing's registry update.
+
+    The receipt is the execution's own conversion census, sealed in the admission's
+    original info (the declare stage's census population never carries dedup
+    evidence). Its converter version re-keys to the configured recipe version
+    sealed in the execution's starting declarations, because the strict registry
+    binding compares against the configured source's version; its converter
+    revision stays pinned to the execution that measured it. A later recipe bump
+    at the landing tip mismatches the re-keyed row and the strict binding fails
+    closed. ``None`` means the execution sealed no dedup census and the landing
+    keeps the expected dedup pointer unchanged.
+    """
+    evidence = admission.retained.original_info.within_source_dedup
+    if evidence is None:
+        return None
+    starting = read_ref(execution.initial_artifacts["starting-declarations"]).get(admission.source_id)
+    if starting is None or starting.get("pipeline") is None:
+        raise ValueError(f"The execution's starting declaration carries no pipeline: {admission.source_id}")
+    versioned = evidence.model_copy(update={"converter_version": starting["pipeline"]["version"]})
+    return {canonical_source_id(admission.source_id): versioned.model_dump(mode="json")}
+
+
 def stage_qualification(
     execution: IngestExecution,
     report: ArtifactRef,
@@ -268,17 +290,7 @@ def stage_qualification(
         changed.append(license_index)
     fingerprint = FingerprintReference.model_validate(read_ref(outputs["fingerprint-reference"]))
     locations = PopulationLocations.model_validate(read_ref(outputs["locators"]))
-    population = SourceTextPopulation.model_validate(read_ref(outputs["population"]))
-    # The repair execution's fresh dedup receipt registers at the landing: the
-    # dedup document's new revision carries the repaired source's row, and the
-    # proposal's pointer lets the declaration audit bind the source under repair
-    # to its own run's receipt (the two-gate ruling 2026-11-30).
-    dedup_evidence = population.within_source_dedup
-    dedup_rows = (
-        {canonical_source_id(admission.source_id): dedup_evidence.model_dump(mode="json")}
-        if dedup_evidence is not None
-        else None
-    )
+    dedup_rows = registered_dedup_rows(execution, admission)
     update = publish_update(
         expected,
         {admission.source_id: fingerprint},

@@ -1,0 +1,123 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""The landing registers the repair execution's own dedup receipt, version-keyed for the strict bind."""
+
+import json
+from dataclasses import replace
+
+from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
+from experiments.post_training.task_curation.ingest_registration import IngestAdmission
+from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
+from experiments.post_training.task_curation.ingest_stages.landing import registered_dedup_rows
+from experiments.post_training.task_curation.remediation_binding import RetainedReleaseReceipt
+from experiments.post_training.task_curation.tests.test_remediation_publish import (  # noqa: F401
+    frozen_population,
+    retained_receipt,
+)
+
+
+def execution_with_starting(tmp_path, source_id: str, pipeline_version: str | None) -> IngestExecution:
+    policy = IngestConfig(
+        source_id=source_id,
+        upstream={"repository": "open-athena/fixture-landing-v1", "revision": "b" * 40, "path": "tasks.parquet"},
+        intended_use=("train",),
+        converter_module="experiments.post_training.task_curation.ingest_stages.converters.litmus",
+        cluster="cw-us-east-02a",
+        mode=IngestMode.REPAIR,
+    )
+    entry = None if pipeline_version is None else {"pipeline": {"version": pipeline_version}}
+    starting = seal_manifest({source_id: entry}, str(tmp_path / "starting-declarations.json"))
+    return IngestExecution(
+        policy=policy,
+        source_revision="a" * 40,
+        artifact_version="test",
+        artifact_root=str(tmp_path / "artifacts"),
+        worker_argv=("python", "-m", "worker"),
+        initial_artifacts={"starting-declarations": starting},
+    )
+
+
+def admission_from(retained: RetainedReleaseReceipt) -> IngestAdmission:
+    return IngestAdmission(
+        source_id=retained.source_id,
+        policy=IngestConfig(
+            source_id=retained.source_id,
+            upstream={
+                "repository": retained.publication.plan.source_dataset_id,
+                "revision": retained.publication.plan.source_revision,
+                "path": "tasks.parquet",
+            },
+            intended_use=("train",),
+            converter_module="experiments.post_training.task_curation.ingest_stages.converters.litmus",
+            cluster="cw-us-east-02a",
+            mode=IngestMode.REPAIR,
+        ),
+        retained=retained,
+    )
+
+
+def test_registered_dedup_rows_rekeys_to_the_starting_pipeline_version(tmp_path, request):
+    """The execution's census receipt seals against the converter revision that measured
+    it (the execution's own code identity); the registry row must serve the configured
+    source's strict bind, which compares the starting declaration's recipe version."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+
+    rows = registered_dedup_rows(execution, admission)
+
+    assert rows is not None
+    [(key, row)] = rows.items()
+    assert key == admission.source_id
+    assert row["converter_version"] == "fixture-recipe-10"
+    # The measurement provenance stays pinned to the execution, not re-keyed.
+    assert row["converter_revision"] == receipt.original_info.within_source_dedup.converter_revision
+    assert row["raw_count"] == receipt.original_info.within_source_dedup.raw_count
+    assert row["unique_count"] == receipt.original_info.within_source_dedup.unique_count
+
+
+def test_registered_dedup_rows_without_a_receipt_keeps_the_pointer_unchanged(tmp_path, request):
+    """An execution that sealed no dedup census (the pre-repair flows) lands without a
+    dedup row: publish_update keeps the expected dedup pointer unchanged."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+    admission = admission.model_copy(
+        update={
+            "retained": admission.retained.model_copy(
+                update={"original_info": replace(admission.retained.original_info, within_source_dedup=None)}
+            )
+        }
+    )
+
+    assert registered_dedup_rows(execution, admission) is None
+
+
+def test_registered_dedup_rows_refuses_a_missing_starting_declaration(tmp_path, request):
+    """The version re-key has no fallback: an execution whose starting declarations carry
+    no pipeline for the source fails closed instead of guessing a version."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, None)
+
+    try:
+        registered_dedup_rows(execution, admission)
+    except ValueError as error:
+        assert "no pipeline" in str(error)
+    else:
+        raise AssertionError("the missing starting pipeline must fail closed")
+
+
+def test_the_registered_rows_round_trip_through_json(tmp_path, request):
+    """The rows are JSON-serializable registry documents (the landing stages them into
+    the registry archive)."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+
+    rows = registered_dedup_rows(execution, admission)
+
+    assert rows is not None
+    assert json.loads(json.dumps(rows)) == rows
