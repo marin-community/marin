@@ -49,6 +49,7 @@ from daytona_api_client_async import SnapshotState
 from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxApiException
 from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
+from shellbox.backends.daytona import machine as daytona_machine
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.errors import daytona_error_identity
 from shellbox.backends.daytona.machine import (
@@ -1500,6 +1501,56 @@ def test_daytona_cancellation_during_failed_command_cleanup_remains_cancellation
         if deletion_failure:
             assert any(str(deletion_error) in note for note in caught.value.__notes__)
         assert client.closed and client.deleted == (not deletion_failure)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("deadline_on", ["caller", "command"])
+def test_daytona_client_that_never_closes_cannot_outlast_a_deadline(monkeypatch, deadline_on):
+    monkeypatch.setattr(daytona_machine, "INTERRUPT_TIMEOUT", 0.05)
+
+    class Unresponsive:
+        """Answers setup, then never again once the command starts."""
+
+        started = False
+
+        async def exec(self, command, **kwargs):
+            if self.started:
+                await asyncio.Future()
+            return SimpleNamespace(exit_code=0, result="/")
+
+        async def close(self):
+            pass
+
+    class StuckClient(LocalDaytona):
+        def __init__(self):
+            super().__init__()
+
+            async def upload_file_stream(*_args, **_kwargs):
+                self.sandbox.process.started = True
+
+            self.sandbox.process = Unresponsive()
+            self.sandbox.fs = SimpleNamespace(upload_file_stream=upload_file_stream)
+
+        async def __aexit__(self, *_exc):
+            await asyncio.Future()
+
+    async def scenario():
+        client = StuckClient()
+        machine = await DaytonaMachineFactory(lambda: client, auto_stop_interval=0).create(
+            MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
+        )
+        command = Command(("sleep", "60"), timeout=0.05 if deadline_on == "command" else None)
+
+        async def run():
+            async with asyncio.timeout(0.1):
+                await machine.run(command)
+
+        running = asyncio.create_task(run())
+        done, _ = await asyncio.wait((running,), timeout=5)
+        assert done, "the deadline never ended the command"
+        assert isinstance(running.exception(), TimeoutError | MachineTerminated)
+        assert client.deleted
 
     asyncio.run(scenario())
 
