@@ -43,6 +43,7 @@ from marin.experiment.namespacing import user_namespaced_name
 from marin.training.training import checkpoint_resume_paths, temporary_checkpoint_base_path
 from rigging.filesystem.storage_path import prefix_join
 
+from experiments.datasets.paloma import paloma_datasets
 from experiments.datasets.uncheatable import uncheatable_datasets
 from experiments.grug.checkpointing import RESTORE_BARRIER_TIMEOUT
 from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
@@ -56,7 +57,6 @@ from experiments.grug.moe_hero_ep.hero_recipe import (
     HERO_MIXED_PRECISION,
     HERO_TENSORSTORE_CACHE_BYTES,
     HeroThroughputResult,
-    validation_datasets,
 )
 from experiments.grug.moe_hero_ep.heuristic import MoeHeuristic
 from experiments.grug.moe_hero_ep.launch_scaling_ladder import TOKENS_PER_ACTIVE_PARAM
@@ -81,6 +81,9 @@ from experiments.grug.moe_hero_ep.train import (
 from experiments.marin_tokenizer import marin_tokenizer
 
 H100_LADDER_SIZES = ("d512", "d768")
+# The Paloma validation caches these rungs evaluated on. Reno's region bucket has only failed stubs of them and
+# no raw Paloma, so pin the built caches (about 450 MB) rather than tokenizing under the run prefix.
+PALOMA_CACHE_PREFIX = "s3://marin-us-east-02a/marin"
 GLOBAL_BATCH_SIZE = 1024
 QB_HIST_BINS = 10_000
 WATCH_INTERVAL = 10
@@ -266,7 +269,10 @@ def build_h100_ladder_run(
     )
     name = f"grug/{run_id}"
     version = resolve_version(name, version)
-    validation = [*validation_datasets(), *uncheatable_datasets(tokenizer=marin_tokenizer).values()]
+    validation = [
+        *paloma_datasets(tokenizer=marin_tokenizer, pin_prefix=PALOMA_CACHE_PREFIX).values(),
+        *uncheatable_datasets(tokenizer=marin_tokenizer).values(),
+    ]
 
     def build_config(ctx: StepContext) -> GrugRunConfig:
         permanent_checkpoint_path = prefix_join(ctx.output_path, "checkpoints")
