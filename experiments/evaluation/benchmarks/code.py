@@ -45,6 +45,7 @@ def python_source(
     source: HfSource,
     population: int,
     max_tokens: int | None,
+    chat_template_kwargs: dict[str, bool],
     version: str,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     completion = suite == "humaneval"
@@ -79,7 +80,7 @@ def python_source(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=HUMANEVAL_REQUEST_STOPS if completion else (),
-                    chat_template_kwargs={} if completion else {"enable_thinking": False},
+                    chat_template_kwargs=chat_template_kwargs,
                 ),
                 trials=TrialPolicy(count=1, seed=None),
                 num_fewshot=0 if completion else None,
@@ -110,6 +111,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=164,
             max_tokens=1024,
+            chat_template_kwargs={},
             version="2026.11.02",
         ),
         python_source(
@@ -123,6 +125,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=164,
             max_tokens=None,
+            chat_template_kwargs={"enable_thinking": False},
             version="2026.11.02",
         ),
         python_source(
@@ -137,6 +140,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=378,
             max_tokens=None,
+            chat_template_kwargs={"enable_thinking": False},
             version="2026.11.02",
         ),
         python_source(
@@ -151,7 +155,9 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             ),
             population=1600,
             max_tokens=None,
-            version="2026.11.30",
+            # CruxEval runs thinking-on so the reasoning parser keeps step-by-step execution out of the graded answer.
+            chat_template_kwargs={"enable_thinking": True},
+            version="2026.11.30.1",
         ),
     ]
 
