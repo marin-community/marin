@@ -202,7 +202,7 @@ class _Attempt:
     """One task attempt's sandbox and process, as far as they got."""
 
     run_req: job_pb2.RunTaskRequest
-    launch: Future["_Launched"] = field(default_factory=Future)
+    launch: Future[Sandbox] = field(default_factory=Future)
     cancelled: threading.Event = field(default_factory=threading.Event)
     released: bool = False
     # Set before the process start request: from then on user code may run.
@@ -228,12 +228,6 @@ class _Attempt:
         """Wait ``seconds``, or less if the attempt is cancelled meanwhile."""
         self.cancelled.wait(seconds)
         self.check()
-
-
-@dataclass(frozen=True)
-class _Launched:
-    sandbox: Sandbox
-    process: ProcessHandle
 
 
 class DaytonaTaskProvider:
@@ -377,7 +371,7 @@ class DaytonaTaskProvider:
         if attempt.launch.cancelled() or attempt.launch.exception() is not None:
             # A launch that never ran, or failed, has deleted what it created.
             return
-        self._deletions.submit(self._delete, attempt.launch.result().sandbox)
+        self._deletions.submit(self._delete, attempt.launch.result())
 
     # -- provider I/O (launch pool) ------------------------------------------------
 
@@ -446,7 +440,7 @@ class DaytonaTaskProvider:
             if (sandbox.labels or {}).get(ATTEMPT_LABEL) == uid:
                 self._delete(sandbox)
 
-    def _launch(self, attempt: _Attempt) -> _Launched:
+    def _launch(self, attempt: _Attempt) -> Sandbox:
         run_req = attempt.run_req
         deadline = monotonic() + IMAGE_TIMEOUT_SECONDS
         attempt.check()
@@ -475,7 +469,7 @@ class DaytonaTaskProvider:
         threading.Thread(
             target=self._follow, args=(attempt, process), name=f"daytona-log-{attempt.uid}", daemon=True
         ).start()
-        return _Launched(sandbox, process)
+        return sandbox
 
     def _upload_workdir(self, sandbox: Sandbox, run_req: job_pb2.RunTaskRequest) -> None:
         """Unpack the bundle, workdir files and secret files through one tar upload."""
@@ -594,7 +588,7 @@ class DaytonaTaskProvider:
         if attempt is None or not attempt.launch.done() or attempt.launch.exception() is not None:
             return worker_pb2.Worker.ExecInContainerResponse(error="The attempt has no running Daytona sandbox")
         # A negative timeout means none, as for the other backends; Daytona also reads zero as none.
-        result = attempt.launch.result().sandbox.process.run(
+        result = attempt.launch.result().process.run(
             argv=list(request.command), cwd=WORKDIR, execution_timeout=timeout_seconds if timeout_seconds >= 0 else None
         )
         if result.exit_code is None:
