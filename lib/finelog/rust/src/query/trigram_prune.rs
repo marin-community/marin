@@ -1254,9 +1254,10 @@ mod tests {
     }
 
     #[test]
-    fn needles_decomposed_once_prune_like_per_segment_decomposition() {
+    fn needles_keep_exactly_the_spans_that_contain_them() {
         use crate::indices::trigram::{
-            read_column_from_bytes, serialize_sidecar, TrigramIndex, SIDECAR_SPAN_ROWS,
+            read_column_from_bytes, serialize_sidecar, TrigramIndex, MIN_TRIGRAM_LEN,
+            SIDECAR_SPAN_ROWS,
         };
         use arrow::array::{Int64Array, StringArray};
         use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
@@ -1313,15 +1314,18 @@ mod tests {
         ];
         let mut pruned_some = false;
         for needles in cases {
-            // The previous path: decompose each needle again for this segment.
-            let mut expected = vec![true; index.len()];
-            for needle in &needles {
-                if let Some(mask) = index.keep_mask(needle) {
-                    for (keep, matches) in expected.iter_mut().zip(mask) {
-                        *keep &= matches;
-                    }
-                }
-            }
+            // Each span holds one repeated line, so its blooms admit a needle
+            // exactly when the line contains it. Needles under three bytes
+            // cannot prune and constrain nothing.
+            let expected: Vec<bool> = spans
+                .iter()
+                .map(|line| {
+                    needles
+                        .iter()
+                        .filter(|needle| needle.len() >= MIN_TRIGRAM_LEN)
+                        .all(|needle| line.contains(needle.as_str()))
+                })
+                .collect();
             let predicate = SubstringPredicate::Contains(
                 needles.iter().cloned().filter_map(Needle::new).collect(),
             );
