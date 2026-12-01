@@ -11,7 +11,7 @@ import click
 from iris.cluster.types import JOB_CATEGORIES, MAX_JOB_DESCRIPTION_CHARS, gh_issue_url
 
 _Command = TypeVar("_Command", bound=Callable[..., Any])
-_FINELOG_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
+_FINELOG_NOTICE = "This is copied to Finelog; do not include sensitive content."
 
 
 def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
@@ -43,14 +43,14 @@ def tracking_options(fn: _Command) -> _Command:
             default=None,
             callback=_normalize_gh_issue,
             help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-            "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_RETENTION,
+            "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
         ),
         click.option(
             "--tracking-category",
             type=click.Choice(list(JOB_CATEGORIES)),
             default=None,
             help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-            + _FINELOG_RETENTION,
+            + _FINELOG_NOTICE,
         ),
     ):
         fn = option(fn)
@@ -69,5 +69,5 @@ def description_option(fn: _Command) -> _Command:
         default=None,
         callback=_check_description,
         help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
-        "not inherit it. " + _FINELOG_RETENTION,
+        "not inherit it. " + _FINELOG_NOTICE,
     )(fn)
