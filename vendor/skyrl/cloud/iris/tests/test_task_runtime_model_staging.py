@@ -12,6 +12,7 @@ import huggingface_hub.constants
 import fsspec
 import numpy as np
 import pytest
+import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from omegaconf import OmegaConf
 from safetensors.numpy import save
@@ -279,11 +280,19 @@ def test_staged_policy_supplies_its_embedded_tokenizer(staged_policy_launch):
 
 
 @pytest.fixture
-def staged_policy_client(staged_policy_launch):
+def staged_policy_engine():
     class SingleModelEngine:
         """A serving boundary with a default model and no accepted path aliases."""
 
         max_model_len = 1024
+
+        def __init__(self):
+            self.chat_response = {
+                "choices": [
+                    {"message": {"role": "assistant", "content": "world"}, "token_ids": [2], "finish_reason": "stop"}
+                ],
+                "usage": {"completion_tokens": 1},
+            }
 
         async def tokenize(self, request):
             assert "model" not in request["json"]
@@ -291,16 +300,26 @@ def staged_policy_client(staged_policy_launch):
 
         async def chat_completion(self, request):
             assert "model" not in request["json"]
-            return {
-                "choices": [
-                    {"message": {"role": "assistant", "content": "world"}, "token_ids": [2], "finish_reason": "stop"}
-                ],
-                "usage": {"completion_tokens": 1},
-            }
+            return self.chat_response
 
+    return SingleModelEngine()
+
+
+@pytest.fixture
+def staged_policy_client(staged_policy_launch, staged_policy_engine):
     config = staged_policy_launch.skyrl
     tokenizer = AutoTokenizer.from_pretrained(config.trainer.policy.model.tokenizer_path, local_files_only=True)
-    return InferenceEngineClient([SingleModelEngine()], tokenizer, config)
+    return InferenceEngineClient([staged_policy_engine], tokenizer, config)
+
+
+@pytest_asyncio.fixture
+async def staged_policy_http(staged_policy_client):
+    set_global_state(staged_policy_client, None)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://skyrl") as http:
+            yield http
+    finally:
+        set_global_state(None, None)
 
 
 @pytest.mark.asyncio
@@ -314,19 +333,33 @@ async def test_local_evaluation_uses_the_staged_engines_default_model(staged_pol
 
 
 @pytest.mark.asyncio
-async def test_openai_bridge_routes_its_advertised_model_to_the_staged_engine(staged_policy_client):
+async def test_openai_bridge_routes_its_advertised_model_to_the_staged_engine(staged_policy_http):
     messages = [{"role": "user", "content": "hello"}]
-    set_global_state(staged_policy_client, None)
-    try:
-        async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://skyrl") as http:
-            [card] = (await http.get("/v1/models")).raise_for_status().json()["data"]
-            assert card["id"] == "policy"
-            request = {"model": card["id"], "messages": messages}
-            assert (await http.post("/tokenize", json=request)).raise_for_status().json()["tokens"] == [1]
-            response = (await http.post("/v1/chat/completions", json=request)).raise_for_status().json()
-            assert response["choices"][0]["message"]["content"] == "world"
-    finally:
-        set_global_state(None, None)
+    [card] = (await staged_policy_http.get("/v1/models")).raise_for_status().json()["data"]
+    assert card["id"] == "policy"
+    request = {"model": card["id"], "messages": messages}
+    assert (await staged_policy_http.post("/tokenize", json=request)).raise_for_status().json()["tokens"] == [1]
+    response = (await staged_policy_http.post("/v1/chat/completions", json=request)).raise_for_status().json()
+    assert response["choices"][0]["message"]["content"] == "world"
+
+
+@pytest.mark.asyncio
+async def test_openai_bridge_returns_bad_request_from_the_staged_engine(staged_policy_http, staged_policy_engine):
+    engine_error = {
+        "error": {
+            "message": "Requested completion exceeds the model's context window",
+            "type": "Bad Request",
+            "param": None,
+            "code": 400,
+        }
+    }
+    staged_policy_engine.chat_response = engine_error
+    response = await staged_policy_http.post(
+        "/v1/chat/completions",
+        json={"model": "policy", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 2048},
+    )
+    assert response.status_code == 400
+    assert response.json() == engine_error
 
 
 @pytest.mark.parametrize("requested_revision", ["a" * 40, "main", "refs/pr/7"])
