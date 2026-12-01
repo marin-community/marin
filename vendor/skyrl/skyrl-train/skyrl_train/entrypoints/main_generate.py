@@ -130,7 +130,7 @@ class EvalOnlyEntrypoint(BasePPOExp):
                 results["generate/vllm/generation_tokens"] = generated_tokens
                 results["generate/tokens_per_second_per_gpu"] = generated_tokens / elapsed / num_rollout_gpus(self.cfg)
             for name, profile in profiles.items():
-                profile_cfg = evaluation_profile_config(self.cfg, profile, name)
+                profile_cfg = evaluation_profile_config(self.cfg, profile)
                 dataset = datasets.get(name, self.eval_dataset)
                 profile_results = await evaluate(
                     eval_dataloader=build_eval_dataloader(profile_cfg, dataset),
@@ -139,7 +139,6 @@ class EvalOnlyEntrypoint(BasePPOExp):
                     global_step=None,
                     tokenizer=self.tokenizer,
                     val_set_name=name,
-                    records_export_root=str(self.cfg.trainer.export_path),
                     trajectory_sink=trajectory_sink,
                 )
                 results.update(additional_evaluation_metrics(profile_results, name))
