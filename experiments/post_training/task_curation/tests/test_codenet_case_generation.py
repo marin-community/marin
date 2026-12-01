@@ -20,7 +20,6 @@ from experiments.post_training.task_curation.codenet_case_generation import (
     mutate,
     oracle_program,
     read_release_rows,
-    release_row_count,
     run_oracle,
     shard_paths,
     structural_check,
@@ -103,12 +102,6 @@ def test_shard_paths_partition_without_overlap():
     assert sorted(all_indices) == list(range(10))
 
 
-def test_release_row_count_reads_metadata(tmp_path):
-    path = tmp_path / "tasks.parquet"
-    pq.write_table(pa.table({"id": [f"row-{index}" for index in range(7)]}), path)
-    assert release_row_count(str(path)) == 7
-
-
 def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
     """The CLI path itself: main() writes the chunked JSONL manifest and the header."""
     program = "print(sum(map(int, input().split(' '))))\n"
@@ -137,8 +130,12 @@ def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(
         generation,
         "read_release_rows",
-        lambda _repo, _rev, indices: pq.read_table(path).take(indices).to_pylist(),
+        lambda _repo, _rev, indices=None: (
+            pq.read_table(path).take(indices).to_pylist() if indices is not None else pq.read_table(path).to_pylist()
+        ),
     )
+    selection = tmp_path / "selection.json"
+    selection.write_text(json.dumps(["row-0"]))
     monkeypatch.setattr(
         "sys.argv",
         [
@@ -153,6 +150,10 @@ def test_main_streams_a_shard_manifest_end_to_end(tmp_path, monkeypatch):
             "0",
             "--shard-count",
             "1",
+            "--row-budget",
+            "120",
+            "--only-paths",
+            str(selection),
             "--output",
             str(outputs / "shard-0.json"),
         ],

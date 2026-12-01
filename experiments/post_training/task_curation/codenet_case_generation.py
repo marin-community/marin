@@ -286,10 +286,20 @@ def main() -> None:
     parser.add_argument("--shard-count", type=int, required=True)
     parser.add_argument("--output", required=True, help="The shard manifest's object-storage URI (JSONL).")
     parser.add_argument("--seed-salt", default="codenet-case-regeneration-v1")
+    parser.add_argument(
+        "--row-budget",
+        type=float,
+        default=ROW_TIME_BUDGET_SEC,
+        help="The oracle wall-clock one task may consume (the supplemental pass raises this).",
+    )
+    parser.add_argument(
+        "--only-paths",
+        default=None,
+        help="A JSON array of row paths: restrict the shard to these rows (the supplemental pass's selection).",
+    )
     args = parser.parse_args()
 
     configure_coreweave_s3()
-    from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
     if "://" not in args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
@@ -305,10 +315,13 @@ def main() -> None:
             indent=1,
         ).encode()
     )
-    total = release_row_count(
-        hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.revision)
-    )
-    rows = read_release_rows(args.release_repo, args.revision, shard_paths(total, args.shard_index, args.shard_count))
+    if args.only_paths:
+        wanted = set(json.loads(StoragePath(args.only_paths).read_bytes()))
+        rows = [row for row in read_release_rows(args.release_repo, args.revision) if row["path"] in wanted]
+    else:
+        rows = read_release_rows(args.release_repo, args.revision)
+    indices = shard_paths(len(rows), args.shard_index, args.shard_count)
+    rows = [rows[index] for index in indices]
     chunk: list[str] = []
     summary = {"generated_rows": 0, "shortfall_rows": 0, "ungeneratable_rows": 0, "rows": len(rows), "chunks": 0}
     ungeneratable: dict[str, str] = {}
@@ -359,7 +372,7 @@ def main() -> None:
                 summary["ungeneratable_rows"] += 1
                 continue
             rng = random.Random(f"{args.seed_salt}:{path}")
-            result = generate_row(path, seeds, program, rng)
+            result = generate_row(path, seeds, program, rng, time_budget=args.row_budget)
             record = {
                 "path": path,
                 "cases": [
