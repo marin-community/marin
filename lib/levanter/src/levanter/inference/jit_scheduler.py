@@ -282,8 +282,7 @@ class SequenceTable(eqx.Module):
         old_num_pages_needed = hax.where(valid_updated, old_num_pages_needed["seq", safe_updated], 0)
         new_num_pages_needed = hax.where(valid_updated, new_num_pages_needed["seq", safe_updated], 0)
         required = jnp.maximum(new_num_pages_needed.array - old_num_pages_needed.array, 0)
-        offsets = jnp.cumsum(required)
-        total_required = offsets[-1]
+        total_required = jnp.sum(required)
 
         def allocate(state):
             indices, refs = state
@@ -291,19 +290,7 @@ class SequenceTable(eqx.Module):
             previous = old_num_pages_needed.array[:, None]
             write = (previous <= logical) & (logical < new_num_pages_needed.array[:, None])
             positions = logical - previous
-            if page_table.ranks > 1:
-                physical, updated_refs = page_table.reserve_rank_pages(safe_updated.array, required, positions, write)
-            else:
-                free = refs.array == 0
-                num_pages = page_table.num_pages
-                available = jnp.nonzero(free, size=num_pages, fill_value=num_pages)[0]
-                available = eqx.error_if(
-                    available, total_required > jnp.sum(free), "Out of free pages during allocation"
-                )
-                ranks = (offsets - required)[:, None] + positions
-                physical = available.at[jnp.where(write, ranks, num_pages)].get(mode="fill", fill_value=INVALID)
-                assigned = jnp.where(jnp.arange(num_pages) < total_required, available, num_pages)
-                updated_refs = refs.array.at[assigned].set(1, mode="drop")
+            physical, updated_refs = page_table.reserve_pages(safe_updated.array, required, positions, write)
             slots = jnp.where(write, safe_updated.array[:, None], self.max_seqs)
             updated = indices.array.at[slots, logical].set(physical, mode="drop")
             return hax.named(updated, indices.axes), hax.named(updated_refs, refs.axes)

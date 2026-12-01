@@ -108,6 +108,7 @@ GRUG_MOE_ARTIFACT_SCHEMA_VERSION = 1
 SnowballProjectionImplementation = Literal["native", "fixed_schedule"]
 SnowballDecodeExpertImplementation = Literal["grouped", "separate", "split"]
 SnowballKvAppendImplementation = Literal["separate", "fused"]
+EXPERT_LOCAL_KV_SHARDING: Literal["expert_local"] = "expert_local"
 SnowballDecodeCache = StackedKvPageCache | ListCache[KvPageCache]
 SnowballGatedNormImplementation = Literal["native", "fixed_schedule"]
 SnowballRMSNormImplementation: TypeAlias = Literal["native"] | BatchInvariantRmsNormImplementation
@@ -565,6 +566,27 @@ class SnowballConfig(HFCompatConfig):
     reference_checkpoint: Optional[str] = None
     tokenizer: Optional[str] = None
 
+    def inference_kv_ranks(self) -> int:
+        """Validate GPU-local KV and return the number of independent page pools."""
+        if self.inference_kv_sharding != EXPERT_LOCAL_KV_SHARDING:
+            return 1
+        mesh = _current_mesh()
+        ranks = _mesh_axis_size(mesh, "expert")
+        if ranks < 2 or any(_mesh_axis_size(mesh, axis) != 1 for axis in ("replica_dcn", "data", "model", "context")):
+            raise ValueError("Token-local Snowball KV requires an expert mesh with a single token shard per rank")
+        if (
+            self.inference_attention_implementation != "gpu"
+            or self.inference_decode_implementation != "unrolled_split_cache"
+            or self.inference_kv_append != "separate"
+            or self.inference_decode_token_layout != "packed"
+            or self.projection_implementation != "native"
+            or self.shared_attention_implementation != "native"
+        ):
+            raise ValueError(
+                "Token-local Snowball KV requires packed GPU decode with native projections and split caches"
+            )
+        return ranks
+
     def __post_init__(self) -> None:
         if self.projection_implementation not in ("native", "fixed_schedule"):
             raise ValueError(f"unknown Snowball projection implementation: {self.projection_implementation!r}")
@@ -1006,7 +1028,7 @@ class SnowballAttention(eqx.Module):
         q, k, v = self._project_qkv(
             x, disable_rope=use_long, position_ids=pos_ids[:, None], replicated_token=replicated_token
         )
-        if cfg.inference_kv_sharding == "expert_local":
+        if cfg.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING:
             out, cache = self._attend_local_pages(q, k[:, 0], v[:, 0], cache, batch_info, use_long, prefill)
             return self._project_output(x, out.reshape(x.shape[0], 1, cfg.num_heads, head_dim), v), cache
         token_axis = batch_info.new_token_dests.axes[0].resize(x.shape[0])
@@ -2305,7 +2327,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         page = self.initial_layer_cache(spec, dtype=dtype).kv_pages
         layer = Axis("layer", len(self.transformer.blocks))
         stacked = page.broadcast_axis(layer).rearrange((layer, ...))
-        if self.config.inference_kv_sharding == "expert_local":
+        if self.config.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING:
             pages = reshard(stacked.array, P(None, "expert"))
         else:
             kv_axis, _ = _inference_kv_layout(self.config)
@@ -2317,7 +2339,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
         cfg = self.config
-        if cfg.inference_kv_sharding == "expert_local":
+        if cfg.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING:
             axes = (
                 Axis("page", spec.num_pages),
                 Axis("slot", spec.page_size),
@@ -2462,7 +2484,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             out_sharding=P() if replicated_token else _activation_spec()
         )
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
-        local_decode = self.config.inference_kv_sharding == "expert_local" and sample_indices is None
+        local_decode = self.config.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING and sample_indices is None
         token_valid = (
             batch_info.seq_lens.array > 0 if local_decode else jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
         )

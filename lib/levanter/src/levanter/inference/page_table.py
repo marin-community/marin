@@ -75,26 +75,43 @@ class PageTable(eqx.Module):
     def slots_per_rank(self) -> int:
         return self.max_seqs // self.ranks
 
-    def reserve_rank_pages(
+    def reserve_pages(
         self, slots: jax.Array, required: jax.Array, page_offsets: jax.Array, write: jax.Array
     ) -> tuple[jax.Array, jax.Array]:
-        """Resolve each new page to a free page in the sequence slot's rank."""
+        """Reserve free pages on each sequence slot's rank.
+
+        Returns the assigned physical page IDs and the updated page reference counts.
+        """
         count = self.pages_per_rank
+
+        def available_pages(refs, needed):
+            free = refs == 0
+            available = jnp.nonzero(free, size=count, fill_value=count)[0]
+            return eqx.error_if(available, needed > jnp.sum(free), "Out of free KV pages during allocation")
+
+        refs = self.page_ref_counts.array
+        if self.ranks == 1:
+            scanned = jnp.cumsum(required)
+            needed = scanned[-1]
+            available = available_pages(refs, needed)
+            offsets = (scanned - required)[:, None] + page_offsets
+            physical = available.at[jnp.where(write, offsets, count)].get(mode="fill", fill_value=INVALID)
+            assigned = jnp.where(jnp.arange(count) < needed, available, self.num_pages)
+            return physical, refs.at[assigned].set(1, mode="drop")
+
         owners = slots // self.slots_per_rank
         ranks = jnp.arange(self.ranks, dtype=jnp.int32)
         used_by_rank = jnp.where(ranks[:, None] == owners[None, :], required, 0)
         scanned = jnp.cumsum(used_by_rank, axis=1)
         needed = scanned[:, -1]
         prefix = (scanned - used_by_rank)[owners, jnp.arange(slots.size)]
-        free = self.page_ref_counts.array.reshape(self.ranks, count) == 0
-        available = jax.vmap(lambda row: jnp.nonzero(row, size=count, fill_value=count)[0])(free)
-        available = eqx.error_if(available, jnp.any(needed > jnp.sum(free, axis=1)), "Out of free rank-local KV pages")
+        available = jax.vmap(available_pages)(refs.reshape(self.ranks, count), needed)
         physical = available[owners[:, None], jnp.clip(prefix[:, None] + page_offsets, 0, count - 1)]
         physical = jnp.where(write, owners[:, None] * count + physical, INVALID)
-        offsets = ranks[:, None] * count
-        assigned = jnp.where(jnp.arange(count)[None, :] < needed[:, None], offsets + available, self.num_pages)
-        ref_counts = self.page_ref_counts.array.at[assigned].set(1, mode="drop")
-        return physical, ref_counts
+        assigned = jnp.where(
+            jnp.arange(count)[None, :] < needed[:, None], ranks[:, None] * count + available, self.num_pages
+        )
+        return physical, refs.at[assigned].set(1, mode="drop")
 
     def spec(self) -> PageTableSpec:
         return PageTableSpec(num_pages=self.num_pages, page_size=self.page_size, max_seqs=self.max_seqs)

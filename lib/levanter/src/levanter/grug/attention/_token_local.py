@@ -1,7 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Decode one query per sequence using pages on the token's expert rank."""
+"""Prefill and decode with KV pages on the expert rank that owns each sequence."""
 
 from collections.abc import Callable
 
@@ -10,11 +10,12 @@ import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
 from levanter.grug.attention._paged_gpu import _gpu_paged_prefill_sequence, gpu_paged_attention
+from levanter.layers.kv_cache import interleave_kv
 
 
 def _append(pages, keys, values, writes, valid):
     flat = pages.reshape(-1, *pages.shape[2:])
-    updates = jnp.stack((keys, values), axis=2).reshape(keys.shape[0], *pages.shape[2:])
+    updates = interleave_kv(keys, values)
     writes = jnp.where(valid, writes, flat.shape[0])
     return flat.at[writes].set(updates, mode="drop", wrap_negative_indices=False).reshape(pages.shape)
 
