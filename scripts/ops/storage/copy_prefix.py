@@ -199,6 +199,10 @@ class CopiedObject:
     # Absent from records written before the check existed, which count as unchecked.
     source_check: str | None = None
     source_unchecked_reason: str | None = None
+    # For a multipart source file whose ETag matched: the part size and count it was uploaded with, so
+    # the ETag can be recomputed from any copy of the bytes once the source is gone.
+    source_part_size: int | None = None
+    source_parts: int | None = None
 
     @property
     def source_verification(self) -> SourceVerification:
@@ -574,6 +578,8 @@ def _copy_to_object_store(shard: CopyShard) -> list[CopiedObject]:
             verified.sha256,
             verified.source_verification.check,
             verified.source_verification.reason,
+            verified.source_verification.part_size,
+            verified.source_verification.parts,
         )
 
     with ThreadPoolExecutor(max_workers=COPY_THREADS_PER_WORKER) as pool:
@@ -620,6 +626,8 @@ def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
             read[file.path].sha256,
             read[file.path].source_verification.check,
             read[file.path].source_verification.reason,
+            read[file.path].source_verification.part_size,
+            read[file.path].source_verification.parts,
         )
         for file in shard.files
     ]

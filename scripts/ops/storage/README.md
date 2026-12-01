@@ -83,7 +83,9 @@ recorded as not checked against the source, with one of these reasons:
 `no_etag`, `etag_not_md5`, `encrypted`, `part_size_unavailable`, `uneven_parts`,
 or `recorded_before_check` for a shard copied before the check existed. For
 such a file, that the bytes read are what the source stores rests on HTTPS and
-the size check. Before a multipart mismatch fails a file, the tool checks that
+the size check. For a multipart file that matched, the record also stores the
+part size and part count, so its ETag can be recomputed from any copy of the
+bytes after the source is gone. Before a multipart mismatch fails a file, the tool checks that
 the first and last parts fit an even layout; it does not look at the parts in
 between, so a file with uneven middle parts and matching ends would fail
 rather than count as `uneven_parts`. The dry run prints how many source ETags are single uploads,

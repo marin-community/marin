@@ -84,10 +84,15 @@ class SourceVerification:
 
     Attributes:
         reason: Why the comparison could not be made; None when it matched.
+        part_size: For a matched multipart ETag, the size of every part but the last. With *parts* it
+            lets the same ETag be recomputed later from any copy of the bytes, without the source.
+        parts: For a matched multipart ETag, the number of parts.
     """
 
     check: SourceCheck
     reason: SourceUncheckedReason | None = None
+    part_size: int | None = None
+    parts: int | None = None
 
 
 SOURCE_MATCHED = SourceVerification(SourceCheck.MATCHED)
@@ -640,7 +645,9 @@ def _source_verification(
     if source_etag.unchecked is not None:
         return SourceVerification(SourceCheck.UNCHECKED, source_etag.unchecked)
     if copied.read_etag == source_etag.etag:
-        return SOURCE_MATCHED
+        if source_etag.part_size is None:
+            return SOURCE_MATCHED
+        return SourceVerification(SourceCheck.MATCHED, part_size=source_etag.part_size, parts=source_etag.parts)
     if source_etag.part_size is None:
         # A single upload's ETag is not an MD5 under some encryption; only the object's HEAD says so.
         if _is_encrypted_without_md5(_head_part(source_fs, source_path, None)):

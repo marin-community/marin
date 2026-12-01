@@ -236,7 +236,10 @@ def test_a_bucket_copy_records_its_files_and_matches_a_record_already_stored(tmp
 
     _copy_job(str(source), _BUCKET_URL, max_workers=1)
 
-    assert json.loads(bucket.files[record_path]) == json.loads(_PINNED_BUCKET_RECORD)
+    # A record written today holds the stored one's fields, plus the part layout of a multipart source.
+    assert json.loads(bucket.files[record_path]) == [
+        {**item, "source_part_size": None, "source_parts": None} for item in json.loads(_PINNED_BUCKET_RECORD)
+    ]
     completion = json.loads(bucket.files["run/step-1.copy-status/complete.json"])
     del completion["completed_at"]
     assert completion == {
@@ -377,6 +380,50 @@ def test_only_a_bucket_copy_gets_more_worker_memory_and_disk_for_its_largest_sha
 
     assert (store.cpu, store.ram, store.disk) == (2, "8g", "10g")
     assert (bucket.cpu, bucket.ram, bucket.disk) == (2, "32g", "11g")
+
+
+def test_a_matched_multipart_source_file_records_the_part_size_and_count_it_was_uploaded_with(
+    tmp_path, monkeypatch
+) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "weights").write_bytes(b"abcdefghij")
+    destination = tmp_path / "destination"
+    (tmp_path / "destination.copy-status" / "shards").mkdir(parents=True)
+    # The S3 ETag of those ten bytes uploaded in parts of 4, 4 and 2 bytes.
+    etag = '"446feba4c1b5cc7ad93bf4d44a0e36ac-3"'
+    files = (SourceFile("weights", 10, f"ETag={etag}"),)
+    shard = CopyShard(shard_id(files), str(source), str(destination), files)
+    route = copy_prefix.filesystem_for
+
+    class MultipartSource:
+        """A local file served as an S3 object that was uploaded in three parts."""
+
+        protocol = "s3"
+
+        def __init__(self, filesystem):
+            self.filesystem = filesystem
+
+        def __getattr__(self, name):
+            return getattr(self.filesystem, name)
+
+        def info(self, path):
+            return {**self.filesystem.info(path), "ETag": etag}
+
+        def call_s3(self, method, *, Bucket, Key, PartNumber):
+            return {"ContentLength": [4, 4, 2][PartNumber - 1], "PartsCount": 3}
+
+    def route_source(url, **options):
+        filesystem, path = route(url, **options)
+        return (MultipartSource(filesystem), path) if url == str(source) else (filesystem, path)
+
+    monkeypatch.setattr(copy_prefix, "filesystem_for", route_source)
+
+    _copy_shard(shard)
+
+    [record] = json.loads((tmp_path / "destination.copy-status" / "shards" / f"{shard.shard_id}.json").read_text())
+    assert (record["source_check"], record["source_part_size"], record["source_parts"]) == ("matched", 4, 3)
+    assert (destination / "weights").read_bytes() == b"abcdefghij"
 
 
 def _content_etag(path: Path) -> str:

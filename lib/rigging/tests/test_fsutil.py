@@ -1850,7 +1850,13 @@ def _copy_from_s3_source(tmp_path, contents: bytes, **source_options):
 def test_bytes_read_that_match_the_source_etag_are_reported_as_matched(tmp_path, contents, etag, part_lengths):
     result, destination_file = _copy_from_s3_source(tmp_path, contents, etag=etag, part_lengths=part_lengths)
 
-    assert result.source_verification == SOURCE_MATCHED
+    # A multipart match also reports the layout it was recomputed with.
+    expected = (
+        SOURCE_MATCHED
+        if part_lengths is None
+        else SourceVerification(SourceCheck.MATCHED, part_size=part_lengths[0], parts=len(part_lengths))
+    )
+    assert result.source_verification == expected
     assert destination_file.read_bytes() == contents
 
 
