@@ -209,6 +209,7 @@ class SourceOrigin(StrEnum):
     MIROVERSE = "MiroVerse"
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
+    RENAISSANCE_LABS = "RenaissanceLabsEU"
     SWE_REBENCH = "SWE-rebench"
     YATIN = "Yatin"
     GOED_LM = "GoedelLM"

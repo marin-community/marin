@@ -13,6 +13,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from finestore.rl.curation import SourceOrigin
 from iris.resources.state import JobState
 from marin.datakit.decon import build_eval_bloom
 from rigging.filesystem.storage_path import StoragePath
@@ -576,6 +577,22 @@ def _report_execution(tmp_path):
         worker_argv=("python", "-m", "worker"),
         initial_artifacts={},
     )
+
+
+def test_every_ingest_config_declares_a_resolvable_source_origin():
+    """The publication stage resolves each config's origin through the SourceOrigin enum.
+
+    An unresolvable prefix fails only at declare, after the whole intake ran, so every
+    config's ``source_id`` origin must be an enum member up front. The close-source
+    configs (typed exclusion rulings) are not intake policies.
+    """
+    configs = Path(__file__).parents[1] / "ingest_stages/configs"
+    for config in sorted(configs.glob("*.json")):
+        if "reason" in json.loads(config.read_text(encoding="utf-8")):
+            continue
+        policy = load_ingest_config(config)
+        origin = policy.source_id.split(":", 1)[0]
+        assert SourceOrigin(origin) is not None, f"{config.name}: {origin} is not a SourceOrigin"
 
 
 def test_worker_report_resubmits_a_failed_attempt(tmp_path, monkeypatch):
