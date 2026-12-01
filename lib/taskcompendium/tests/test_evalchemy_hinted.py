@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""GSM8K and MATH-500 hint construction and scoring.
+"""GSM8K and OlympiadBench hint construction and scoring.
 
 Expected GSM8K prompts were rendered by tatsu-lab/hinted-scaling-laws at
 c0490e53ba8eae58bf5375f6b56956f0d57dad30 (GSM8KDelphiProblem.hinted_prompt_at_level with its

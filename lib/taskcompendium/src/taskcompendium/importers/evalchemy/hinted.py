@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted few-shot completion prompts for GSM8K, MATH-500 and OlympiadBench (Hinted Scaling Laws, arXiv 2611.02270).
+"""Hinted few-shot completion prompts for GSM8K and OlympiadBench (Hinted Scaling Laws, arXiv 2611.02270).
 
 The hint construction, its placement and the answer redaction follow the paper's released code,
 tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
@@ -17,13 +17,12 @@ tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
   standalone occurrences of the final answer with ``<mask>``. Masking keeps a seeded random
   ``ceil(H * words)`` words, replaces the others with ``<mask>`` and does not redact the answer.
 
-The paper evaluates GSM8K only. MATH-500 and OlympiadBench apply the same construction to the Minerva
-prompt: MATH-500 cuts each solution before its boxed answer, and OlympiadBench, whose solutions have no
-box, uses the whole first solution.
+The paper evaluates GSM8K only. OlympiadBench applies the same construction to the Minerva four-shot
+prompt: the MATH demonstrations' references stop before their boxed answers, and each OlympiadBench
+target, whose solutions have no box, uses its whole first solution.
 """
 
 import hashlib
-import json
 import math
 import random
 import re
@@ -320,7 +319,8 @@ def read_hinted_gsm8k(
     yield from gsm8k_rows(documents, pool, method, source_row_prefix=source_row_prefix)
 
 
-# MATH-500 in the Minerva four-shot format.
+# The Minerva four-shot format. The pinned demonstrations are MATH problems, so their references cut each
+# solution before its boxed answer.
 
 _BOXED = re.compile(r"\\(?:boxed|fbox)\s*\{")
 _DOLLARS = re.compile(r"(?<!\\)\$\$|(?<!\\)\$")
@@ -420,20 +420,6 @@ def _minerva_rows(
         yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
         return
     yield from hinted_rows(base, target, minerva_exemplars(), method, render=minerva_block, redact=redact_math_answer)
-
-
-def math_rows(documents: Sequence[Document], method: HintMethod, *, source_row_prefix: str) -> Iterator[dict[str, Any]]:
-    """Yield four-shot Minerva prompts. H=0 uses the plain prompt."""
-    for document in documents:
-        target = minerva_example(document, document["unique_id"], document["answer"])
-        yield from _minerva_rows(document, target, {"document": document}, method, source_row_prefix=source_row_prefix)
-
-
-def read_hinted_math(
-    path: StoragePath, context: ConversionContext, *, method: HintMethod, source_row_prefix: str
-) -> Iterator[dict[str, Any]]:
-    documents = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    yield from math_rows(documents, method, source_row_prefix=source_row_prefix)
 
 
 # OlympiadBench (text-only English competition math) in the Minerva four-shot format.

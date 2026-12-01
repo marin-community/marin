@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted GSM8K, MATH-500 and OlympiadBench base-model completion protocols (Hinted Scaling Laws, arXiv 2611.02270).
+"""Hinted GSM8K and OlympiadBench base-model completion protocols (Hinted Scaling Laws, arXiv 2611.02270).
 
 Each task has an unhinted H = 0 protocol and one protocol per hint method covering
 H = 0.1, ..., 1.0. Every hinted item carries ``hint_method`` and ``hint_level`` groups, so the
@@ -9,14 +9,13 @@ reducer reports one score per level, such as ``hint_level=0.3/accuracy``. Every 
 ``reference_id`` and reference solution in the task evidence. Sampling, stops, output budgets and
 trial counts follow the paper's Delphi runs (tatsu-lab/hinted-scaling-laws
 ``experiments/query_hinted_benchmarks``): temperature 0.4, top-p 1, top-k 1000 for hinted runs and
-disabled for H = 0, 512 output tokens, 64 trials at H = 0 and 32 at H > 0 on GSM8K. MATH-500,
-and OlympiadBench, which the paper does not evaluate, use the same sampling with a 1024-token output
-budget, 32 trials at H = 0 and 16 at H > 0.
+disabled for H = 0, 512 output tokens, 64 trials at H = 0 and 32 at H > 0 on GSM8K. OlympiadBench,
+which the paper does not evaluate, uses the same sampling in the Minerva four-shot format with a
+1024-token output budget, 32 trials at H = 0 and 16 at H > 0.
 
 References derive programmatically from the pinned sources. GSM8K (MIT) uses the first 256 test
-problems; MATH-500 (MIT) uses all 500 problems in the Minerva four-shot format. OlympiadBench
-(Apache-2.0) uses the text-only English competition math split, whose rows carry worked solutions;
-the curated OlympiadBench entry's bundled subset has none to hint from.
+problems. OlympiadBench (Apache-2.0) uses the text-only English competition math split, whose rows
+carry worked solutions; the curated OlympiadBench entry's bundled subset has none to hint from.
 """
 
 from collections.abc import Callable, Iterator
@@ -43,7 +42,6 @@ from taskcompendium.importers.evalchemy.hinted import (
     convert_hinted,
     hinted_item,
     read_hinted_gsm8k,
-    read_hinted_math,
     read_hinted_olympiad,
 )
 from taskcompendium.pipeline.inputs import SourceFormat
@@ -51,7 +49,6 @@ from taskcompendium.pipeline.inputs import SourceFormat
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER, MATH_GRADER
 from experiments.evaluation.benchmarks.gsm8k import GSM8K_SOURCE
-from experiments.evaluation.benchmarks.math import MATH500_REVISION
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.environment import Environment
@@ -61,13 +58,11 @@ from experiments.post_training.task_curation.source import RlDataSource
 VERSION = "2026.12.01"
 PROTOCOL = "hinted"
 GSM8K_POOL_FILE = "main/train-00000-of-00001.parquet"
-MATH500_SOURCE = HfSource("HuggingFaceH4/MATH-500", MATH500_REVISION, ("test.jsonl",), SourceFormat.JSONL)
-MATH500_POPULATION = 500
 GSM8K_STOPS = ("Question:", "</s>", "<|im_end|>")
 MINERVA_STOPS = ("Problem:",)
 GSM8K_MAX_TOKENS = 512
-# The longest H=1 MATH-500 prompt is about 2,300 tokens, so this budget fits the 4,096-token context of the
-# Delphi and hero-ladder checkpoints these evals target.
+# With the reference-length cap below, every H=1 prompt plus this budget fits the 4,096-token context of the
+# hero-ladder checkpoints these evals target.
 MATH_MAX_TOKENS = 1024
 HINTED_TEMPERATURE = 0.4
 HINTED_TOP_K = 1000
@@ -76,8 +71,8 @@ UNHINTED_TOP_K = -1
 GSM8K_TRIALS = {HintMethod.NONE: 64, HintMethod.TRUNCATION: 32, HintMethod.MASKING: 32}
 MINERVA_TRIALS = {HintMethod.NONE: 32, HintMethod.TRUNCATION: 16, HintMethod.MASKING: 16}
 GSM8K_METRICS = (Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),)
-# math-verify first: it is the primary metric and the reward. lm-eval's Minerva exact match cannot score 28 of
-# the 500 references against themselves, which would read as problems no hint makes solvable.
+# math-verify first: it is the primary metric and the reward. lm-eval's Minerva exact match cannot score many
+# LaTeX reference answers against themselves, which would read as problems no hint makes solvable.
 MINERVA_METRICS = tuple(
     Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in ("math_verify,none", "exact_match,none")
 )
@@ -201,13 +196,6 @@ def minerva_sources(
     ]
 
 
-def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
-    prefix = f"{MATH500_SOURCE.repo}@{MATH500_SOURCE.revision[:8]}"
-    return minerva_sources(
-        "math500", MATH500_SOURCE, partial(read_hinted_math, source_row_prefix=prefix), MATH500_POPULATION
-    )
-
-
 def olympiad_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     read = partial(
         read_hinted_olympiad,
@@ -218,4 +206,4 @@ def olympiad_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks([*gsm8k_sources(), *math500_sources(), *olympiad_sources()], PROTOCOL)
+    return fixed_benchmarks([*gsm8k_sources(), *olympiad_sources()], PROTOCOL)
