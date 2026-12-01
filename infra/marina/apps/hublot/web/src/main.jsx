@@ -513,7 +513,7 @@ function App() {
             state: 'error',
             message: error instanceof RunRequestError ? error.message : 'Hublot could not load the run from Marina.',
             choices: error.choices,
-            canSearchDate: locating && [404, 504].includes(error.status),
+            canSearchDate: locating && [404, 502, 504].includes(error.status),
           });
         }
       }

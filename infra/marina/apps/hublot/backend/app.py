@@ -54,6 +54,8 @@ logger = logging.getLogger(__name__)
 MINUTE_MS = 60_000
 DAY_MS = 24 * 60 * MINUTE_MS
 LOOKBACK_DAYS = 7
+ATTEMPT_HISTORY_START_MS = int(datetime(2026, 6, 1, tzinfo=UTC).timestamp() * 1000)
+ATTEMPT_MARGIN_MS = 5 * MINUTE_MS
 SUMMARY_SCAN_MS = 4 * 60 * MINUTE_MS
 BACKGROUND_SUMMARY_SCAN_MS = 60 * MINUTE_MS
 INFERENCE_TAB_FIRST_PAGE_MS = 20 * MINUTE_MS
@@ -182,36 +184,63 @@ def _search_window(date_hint: str | None) -> Window:
     return Window(day, min(now, day + DAY_MS + MAX_OVERVIEW_MS))
 
 
+def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatch]:
+    return [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), queries.CHOICE_LIMIT + 1)]
+
+
+def _older_attempt_window(read: ReadRows, run: str, recent: Window) -> Window | None:
+    if ATTEMPT_HISTORY_START_MS >= recent.start:
+        return None
+    history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
+    [bounds] = read(queries.attempt_bounds_sql(run, history), 1)
+    started, finished = bounds["start_ms"], bounds["end_ms"]
+    if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
+        return None
+    end = recent.end if finished is None else min(recent.end, finished + ATTEMPT_MARGIN_MS)
+    # The archive locates the attempt. SkyRL records supply the chart bounds.
+    start = max(started - ATTEMPT_MARGIN_MS, end - MAX_OVERVIEW_MS - 2 * ATTEMPT_MARGIN_MS)
+    return Window(start, end) if start < end else None
+
+
+def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+    if len(lifecycle) > 1:
+        return lifecycle
+    if lifecycle:
+        [match] = lifecycle
+        if match.start_ms is not None and match.end_ms is not None:
+            return lifecycle
+        run = match.execution.link_id
+        if match.start_ms is not None:
+            search = Window(match.start_ms, search.end)
+    return [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
+
+
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
-    limit = queries.CHOICE_LIMIT + 1
-    if date_hint and queries.is_execution_id(run) and search.end - search.start > DAY_MS:
+    exact = queries.is_execution_id(run)
+    if exact and date_hint and search.end - search.start > DAY_MS:
         # A run that ended on its start date needs only one day of records.
         day = Window(search.start, search.start + DAY_MS)
-        rows = read(queries.lifecycle_sql(run, day), limit)
-        if len(rows) == 1:
-            match = RunMatch(**rows[0])
+        matches = _lifecycle_matches(read, run, day)
+        if len(matches) == 1:
+            [match] = matches
             if match.start_ms is not None and match.end_ms is not None:
                 return match
 
+    lifecycle = _lifecycle_matches(read, run, search) if exact else []
     matches: list[RunMatch] = []
-    if queries.is_execution_id(run):
-        matches = [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), limit)]
-        if len(matches) == 1:
-            match = matches[0]
-            if match.start_ms is not None and match.end_ms is not None:
-                return match
-            run = match.execution.link_id
-            if match.start_ms is not None:
-                search = Window(match.start_ms, search.end)
-    if len(matches) < 2:
-        matches = [RunMatch(**row) for row in read(queries.activity_sql(run, search), limit)]
+    if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
+        older = _older_attempt_window(read, run, search)
+        if older is not None:
+            matches = _matches_with_activity(read, run, older, _lifecycle_matches(read, run, older))
     if not matches:
-        message = (
-            f"No matching run starting near {date_hint} UTC."
-            if date_hint
-            else (f"No matching run in the last {LOOKBACK_DAYS} days.")
-        )
-        raise RunError(404, message)
+        matches = _matches_with_activity(read, run, search, lifecycle)
+
+    if not matches:
+        if date_hint:
+            raise RunError(404, f"No matching run starting near {date_hint} UTC.")
+        if exact:
+            raise RunError(404, "No matching execution in recent Finelog records or retained Iris history.")
+        raise RunError(404, f"No matching run in the last {LOOKBACK_DAYS} days.")
     if len(matches) > 1:
         choices = [match.choice() for match in matches[: queries.CHOICE_LIMIT]]
         raise RunError(409, "This ID matches more than one execution. Choose one.", choices=choices)
@@ -296,10 +325,11 @@ def _run_metadata(read: ReadRows, run: str, search: Window, date_hint: str | Non
     resolved = _resolve_execution(read, run, search, date_hint)
     execution = resolved.execution
     start, end = resolved.start_ms, resolved.end_ms
-    if start is None or end is None or end < start:
+    first = start if start is not None else resolved.first_ms
+    if end is not None and end < first:
         end = None
     newest = (end if end is not None else resolved.last_ms) + 1
-    earliest = max(start if start is not None else resolved.first_ms, newest - MAX_OVERVIEW_MS)
+    earliest = max(first, newest - MAX_OVERVIEW_MS)
     visible = Window(earliest, max(newest, earliest + MIN_WINDOW_MS))
     return {
         "deployment": "marin",

@@ -33,6 +33,7 @@ from .query_contract import (
 )
 
 NAMESPACE = "telemetry_v1.marinskyrl"
+ATTEMPT_ARCHIVE = "iris.controller_db__task_attempts"
 CHOICE_LIMIT = 8
 DRIVER_LIMIT = 64
 SETTINGS_LIMIT = 64
@@ -120,6 +121,17 @@ def _run_predicate(run: str) -> str:
 
 def is_execution_id(run: str) -> bool:
     return _UID_PATTERN.fullmatch(run) is not None or _RUN_LINK.fullmatch(run) is not None
+
+
+def attempt_bounds_sql(run: str, search: Window) -> str:
+    link = _RUN_LINK.fullmatch(run)
+    uid = link[2] if link else run
+    return f"""
+SELECT CAST(EXTRACT(EPOCH FROM min(started_at)) * 1000 AS BIGINT) AS start_ms,
+       CAST(EXTRACT(EPOCH FROM max(finished_at)) * 1000 AS BIGINT) AS end_ms
+FROM "{ATTEMPT_ARCHIVE}"
+WHERE attempt_uid = {_literal(uid.removeprefix("iris:"))}
+  AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
 
 
 def _execution_bounds_sql(run: str, search: Window, predicate: str) -> str:

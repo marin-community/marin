@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+import os
 from collections import Counter
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import time
@@ -41,6 +43,16 @@ class Telemetry:
     region: str = "fixture"
     process_index: int = 0
     resource_attributes_json: str = '{"internal_node_label":"worker-id"}'
+
+
+@dataclass
+class AttemptSnapshot:
+    key_column: ClassVar[str] = "task_id"
+    task_id: str
+    attempt_uid: str
+    started_at: datetime
+    finished_at: datetime
+    ts: datetime
 
 
 @pytest.fixture
@@ -152,11 +164,45 @@ def api(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClien
         yield test_client
 
 
+@pytest.fixture
+def recorded_history(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[int, int]]:
+    recent_start = START + 4 * 3_600_000 - app.LOOKBACK_DAYS * app.DAY_MS
+    monkeypatch.setattr(app.time, "time", lambda: (START + 4 * 3_600_000) / 1000)
+    historical = {
+        "iris:older": (recent_start - 6 * app.DAY_MS, recent_start - 5 * app.DAY_MS),
+        "iris:crossing": (recent_start - 2 * 3_600_000, recent_start + 3_600_000),
+    }
+    with closing(LogClient.connect(os.environ["HUBLOT_FINELOG_URL"])) as client:
+        attempts = client.get_table(queries.ATTEMPT_ARCHIVE, AttemptSnapshot)
+        for uid, (start, end) in historical.items():
+            telemetry.write(
+                [
+                    Telemetry(
+                        start, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid, run_id=uid
+                    ),
+                    Telemetry(end, "terminal", '{"role":"controller"}', execution_uid=uid, run_id=uid),
+                ]
+            )
+            # The worker lifetime is wider than SkyRL's recorded lifetime.
+            archive_start = datetime.fromtimestamp((start - 40_000) / 1000, UTC)
+            archive_end = datetime.fromtimestamp((end + 90_000) / 1000, UTC)
+            attempts.write(
+                [AttemptSnapshot(JOB + "/0", uid.removeprefix("iris:"), archive_start, archive_end, archive_end)]
+            )
+        assert attempts.flush(timeout=10) is not None
+    assert telemetry.flush(timeout=10) is not None
+    return historical
+
+
 def test_full_window_reads_every_update_for_the_selected_execution(api: TestClient) -> None:
     window = {"from": START, "to": END}
     ambiguous = api.get("/run", params={"run": "example-run"})
     assert ambiguous.status_code == 409
     choices = {choice["job_id"]: choice["id"] for choice in ambiguous.json()["choices"]}
+    date = datetime.fromtimestamp(START / 1000, UTC).date().isoformat()
+    dated = api.get("/run", params={"run": "example-run", "date": date})
+    assert dated.status_code == 409
+    assert {choice["id"] for choice in dated.json()["choices"]} == set(choices.values())
 
     params = {"run": choices[JOB], **window}
     resolved = api.get("/run", params={"run": choices[JOB]})
@@ -497,13 +543,36 @@ def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: Test
     assert exact.json()["window"] == {"from": start, "to": end + 1}
 
 
-def test_date_hint_opens_the_full_older_run(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app, "LOOKBACK_DAYS", 0)
-    assert api.get("/run", params={"run": "iris:fixture"}).status_code == 404
-    date = datetime.fromtimestamp(START / 1000, UTC).date().isoformat()
-    response = api.get("/run", params={"run": "iris:fixture", "date": date})
+@pytest.mark.parametrize("uid", ["iris:older", "iris:crossing"])
+def test_execution_id_recovers_both_skyrl_lifecycle_bounds(
+    api: TestClient, recorded_history: dict[str, tuple[int, int]], uid: str
+) -> None:
+    start, end = recorded_history[uid]
+    response = api.get("/run", params={"run": uid})
     assert response.status_code == 200, response.json()
-    assert response.json()["window"] == {"from": START, "to": RUN_END + 1}
+    payload = response.json()
+    assert payload["run"]["start_ms"] == start
+    assert payload["run"]["end_ms"] == end
+    assert payload["window"] == {"from": start, "to": end + 1}
+
+
+def test_date_hint_can_open_a_run_outside_automatic_history(
+    api: TestClient, recorded_history: dict[str, tuple[int, int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uid = "iris:older"
+    start, end = recorded_history[uid]
+    monkeypatch.setattr(app, "ATTEMPT_HISTORY_START_MS", end + app.DAY_MS)
+    assert api.get("/run", params={"run": uid}).status_code == 404
+    date = datetime.fromtimestamp(start / 1000, UTC).date().isoformat()
+    response = api.get("/run", params={"run": uid, "date": date})
+    assert response.status_code == 200, response.json()
+    assert response.json()["window"] == {"from": start, "to": end + 1}
+
+
+def test_missing_execution_has_no_chart_window(api: TestClient, recorded_history: dict[str, tuple[int, int]]) -> None:
+    response = api.get("/run", params={"run": "iris:absent-uid"})
+    assert response.status_code == 404, response.json()
+    assert "window" not in response.json()
 
 
 def test_metrics_pages_keep_counter_deltas_at_the_seam(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
