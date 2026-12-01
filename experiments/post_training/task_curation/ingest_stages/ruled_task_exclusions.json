@@ -1991,6 +1991,21 @@
         "reason": "golden-fails-own-tests",
         "ruling": "Coordinator ruling 2026-12-01: the row's reference solution fails its own test suite at the rebuilt pin \u2014 reward 0.0 (expected 1.0), 1/7 tests passed, first failure ../tests/test_solution.py::TestMaximizeExponentiationProduct::test_all_ones, exit code 1 \u2014 while its noop control is correct (reward 0.0, expected 0.0). 1 of 4,990 rows (0.02%); a row-level data defect, not infrastructure. The row is excluded from the qualification and drops from the retained population; the stage swaps in the next same-stratum task. Observed as row TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1-590cc6cdc19e5200e0af66ceb8da2e377828b213f54809f14cd09d097964fd29 at the repaired pin upstream a9ed5c72ade6670853fc28af8bf1b59541d3827c (run execution 2c4423ca25378b68afc195610cb96ef5072ad09859e67683a2af9887c7ca16e5).",
         "task_id": "tasks.parquet:3583"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "4e5a154e8baa741976cff95cc5ff56926a47062c5522204993f53b735df8b08d",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/24ef8b28ea9323cdf867be9ce733a7853ee1813e1aeffdec5abe92d4aca98f47/18589778035073e61e163a9bf0e6c55f035fb72f/atlas-ingest/377d947529cdf2f656efa79be7fbb78c11665dcffef71868c5262eda252af204/backend-oracle/2026.12.01.1439/attempts/b7a46761dcff403bb0f85123582544d5/refused-controls.json"
+          },
+          {
+            "sha256": "c0237d36912ebf6c074ea25f2c0c1ba3c5c4851de68a7752cbf90f4a51706bb0",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/24ef8b28ea9323cdf867be9ce733a7853ee1813e1aeffdec5abe92d4aca98f47/18589778035073e61e163a9bf0e6c55f035fb72f/atlas-ingest/377d947529cdf2f656efa79be7fbb78c11665dcffef71868c5262eda252af204/backend-oracle/2026.12.01.1439/attempts/b7a46761dcff403bb0f85123582544d5/control-outcomes.json"
+          }
+        ],
+        "reason": "golden-fails-own-tests",
+        "ruling": "Coordinator standing rule 2026-12-01 (single sampled row whose own golden fails its own tests while the noop control passes may be ruled out without asking; report after): the row's reference solution fails its own test suite at the rebuilt pin \u2014 reward 0.0 (expected 1.0), 0/6 tests passed, NameError: name 'zip_longest' is not defined (a missing import in the recorded reference), exit code 1 \u2014 while its noop control is correct (reward 0.0, expected 0.0). The second such row in this population (after tasks.parquet:3583, ruled 2026-12-01); 2 of 4,990 rows (0.04%). The row is excluded from the qualification and drops from the retained population; the stage swaps in the next same-stratum task. Observed as row TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1-9ceb6453f9c6402111b1aad94e265b496b5b94da80558a8bb1dbe57788a3eefe at the repaired pin upstream a9ed5c72ade6670853fc28af8bf1b59541d3827c (run execution 840fdca46747d8c11eae704c1cf31c6a9c9146c186c9d5629823d97385af1d5d).",
+        "task_id": "tasks.parquet:3042"
       }
     ]
   }
