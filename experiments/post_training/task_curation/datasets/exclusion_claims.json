@@ -1056,18 +1056,6 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
-    "TaskTrove:tasktrove-pymethods2test-rebuilt-v1": [
-      {
-        "evidence": {
-          "expected": "measurement-receipt-set",
-          "kind": "missing-artifact",
-          "message": "The declared census binding disagrees with every reachable population record by a census-generation delta (ruling 2026-11-25: the timebox expired). Clears when the delta reconciles and the chain seals through atlas-repair; repair-census owns.",
-          "sha256": null,
-          "uri": null
-        },
-        "reason": "measurement-receipts-incomplete"
-      }
-    ],
     "TaskTrove:tasktrove-taco-built-image": [
       {
         "evidence": {
