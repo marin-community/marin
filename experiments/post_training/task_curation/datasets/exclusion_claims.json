@@ -121,19 +121,6 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
-    "Marin:forge-main-20261117": [
-      {
-        "binding": "preserve-measured-population",
-        "evidence": {
-          "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator ruling499 (2026-11-29): 5/32 frozen CURRENT sampled tasks (15.625%) lack their own declared oracle execution/delivery contract; 27/32 pairs passed. This measured source-level gap excludes the complete source from this cut. CURRENT revision b648b0363fd2e083c2fa32c47457ab2bbbf702b2, tree 32baf49db869fdc17f91cf22db680327666af455; frozen plan SHA 1a4fa2131fca15e86a427c0a2265335281ff6a26d252274e503e9dd26227cda2. The current probe records all 32 outcomes and exact diagnostic receipts for the five gaps. The old baseline is unreplayable. Population and admission stay lineage; no contracts are synthesized and the 27 passing rows do not constitute an admitted subset. Clears through atlas-repair by declaring the source-owned delivery contracts and passing CURRENT oracle/noop qualification; owner repair-env-grader-lexical.",
-          "sha256": "87a5db38089c95c373490140016835c003c0aee213a19ebf3bc455fca550fa25",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/drift-reverification/2026.11.29-reseal-v2/control-attempts/20261129T182746-91206e065b2449d5a56ba6651f76726d/sources/14c080480b2b2c1fe955215b62633b15fc97418d30a136f60b8aa8d220054360/current.json"
-        },
-        "reason": "delivery-contract-missing"
-      }
-    ],
     "Nemotron:Nemotron-Cascade-2-RL-data/IF-RL": [
       {
         "evidence": {
