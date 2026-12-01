@@ -175,7 +175,7 @@ def convert_job_tags(tracking_category: str | None, tracking_gh_issue: str | Non
     if tracking_category is None and tracking_gh_issue is None:
         return None
     if tracking_category is not None and tracking_category not in JobCategory:
-        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {sorted(JobCategory)}")
+        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {', '.join(JobCategory)}")
     return job_pb2.JobTags(
         category=tracking_category,
         gh_issue=gh_issue_url(tracking_gh_issue) if tracking_gh_issue is not None else None,

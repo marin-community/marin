@@ -319,16 +319,16 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
 
 
 @pytest.mark.parametrize(
-    "fields",
+    ("fields", "message"),
     [
-        {"tracking_category": "post-training"},
-        {"tracking_gh_issue": "#7"},
+        ({"tracking_category": "post-training"}, "'post-training'; expected one of pre-training, sft, rl"),
+        ({"tracking_gh_issue": "#7"}, "'#7' is not a GitHub issue"),
     ],
     ids=["category", "issue"],
 )
-def test_an_invalid_tracking_value_fails_at_submit(fields):
+def test_an_invalid_tracking_value_fails_at_submit(fields, message):
     client, fake_iris = _recording_iris_client()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         client.submit(JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop), **fields))
     fake_iris.submit.assert_not_called()
 
