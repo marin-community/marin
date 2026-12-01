@@ -130,6 +130,13 @@ class Controls:
     negative: Callable[[TaskSpec], ControlSubmission | None] | None = None
     memory_mb: int = 512
     negative_reward: Callable[[TaskSpec], float] | None = None
+    negative_ceiling: Callable[[TaskSpec], float | None] | None = None
+    """The negative's inclusive reward ceiling, failing closed above it.
+
+    ``negative_reward`` pins one expected reward; ``negative_ceiling`` bounds a family whose
+    principle legitimately rewards the negative mid-scale (a safety principle's wrong-but-safe
+    answer), while still requiring the negative to score at or below the ceiling.
+    """
 
 
 @dataclass(frozen=True)

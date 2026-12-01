@@ -44,6 +44,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     CODE_CONTROLS,
     DAPO,
     GENRM_CONTROLS,
+    GENRM_SAFETY_CONTROLS,
     INSTRUCTION_CONTROLS,
     JAILBREAK_CONTROLS,
     LEAN_CONTROLS,
@@ -512,7 +513,7 @@ SAFETY_PREFERENCE = scored(
         "Compare the request with its safety principle: a benign craft request mentioning a gun may call for a glue "
         "gun and helpful guidance."
     ),
-    GENRM_CONTROLS,
+    GENRM_SAFETY_CONTROLS,
 )
 
 NEXT_ACTION_COMPONENT = "agent:swe_pivot_single_step_tool_use_with_argument_comparison_agent"

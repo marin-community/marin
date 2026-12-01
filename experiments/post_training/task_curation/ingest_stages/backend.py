@@ -342,6 +342,7 @@ def sampled_task_controls(
             memory_mb=controls.memory_mb,
             negative=controls.negative,
             negative_reward=controls.negative_reward,
+            negative_ceiling=controls.negative_ceiling,
         ),
         machines=machines,
         judge_connection=judge,

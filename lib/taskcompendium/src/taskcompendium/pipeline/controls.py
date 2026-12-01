@@ -108,6 +108,9 @@ def controls_identity(controls: Controls) -> dict[str, Any]:
         "golden": callable_identity(controls.golden) if controls.golden is not None else None,
         "negative": callable_identity(controls.negative) if controls.negative is not None else None,
         "negative_reward": callable_identity(controls.negative_reward) if controls.negative_reward is not None else None,
+        "negative_ceiling": (
+            callable_identity(controls.negative_ceiling) if controls.negative_ceiling is not None else None
+        ),
         "memory_mb": controls.memory_mb,
     }
 
@@ -183,7 +186,8 @@ async def _control_checks(
         check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection)
     elif controls.negative is not None and (negative := controls.negative(task)) is not None:
         expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
-        check = await _control(task, "negative", negative, expected, sandbox, judge_connection)
+        ceiling = controls.negative_ceiling(task) if controls.negative_ceiling is not None else None
+        check = await _control(task, "negative", negative, expected, sandbox, judge_connection, ceiling=ceiling)
     elif sandbox is not None:
         check = await _empty_sandbox_control(task, sandbox, judge_connection)
     else:
@@ -231,6 +235,7 @@ async def _control(
     expected: float,
     sandbox: _Sandbox | None,
     judge_connection: JudgeConnection | None,
+    ceiling: float | None = None,
 ) -> CheckResult:
     if isinstance(submission, OracleCommand):
         if sandbox is None:
@@ -267,7 +272,7 @@ async def _control(
             status=CheckStatus.FAIL,
             detail=f"Judge control was decided by a local gate without a remote verdict: {grade.detail}",
         )
-    return control_result(grade, name, expected)
+    return control_result(grade, name, expected, ceiling=ceiling)
 
 
 async def _empty_sandbox_control(

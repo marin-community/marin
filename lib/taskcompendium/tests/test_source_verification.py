@@ -131,6 +131,26 @@ def test_failing_control_renders_the_verifier_log_output():
     assert len(check.detail) < len(json.dumps(diagnostics))
 
 
+def test_ceiling_passes_a_negative_rewarded_mid_scale():
+    """A family whose principle legitimately rewards the negative mid-scale passes at or below the ceiling."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.25), "negative", 0.0, ceiling=0.25)
+    assert graded.status is CheckStatus.PASS
+    assert "ceiling=0.25" in graded.detail
+
+
+def test_ceiling_fails_closed_above_the_bound():
+    """A negative rewarded above the family ceiling is a defect, without re-running the grader."""
+    graded = control_result(GradeResult(Outcome.GRADED, 0.75), "negative", 0.0, ceiling=0.25)
+    assert graded.status is CheckStatus.DEFECT
+    assert "ceiling=0.25" in graded.detail
+
+
+def test_ceiling_fails_closed_without_a_reward():
+    """A ceiling cannot pass a submission the grader did not reward."""
+    rejected = control_result(GradeResult(Outcome.SUBMISSION_FAILURE, 0.0), "negative", 0.0, ceiling=0.25)
+    assert rejected.status is CheckStatus.FAIL
+
+
 @pytest.fixture
 def reusable_schema_row():
     task = schema_task("reusable-schema", OBJECT_SCHEMA)
