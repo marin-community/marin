@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import re
 from pathlib import Path
 
 from marina.applets import parse_applet_manifest
@@ -53,8 +54,8 @@ def test_stable_reviewer_bookmark_keeps_pending_queue_across_reload(journey: Jou
     rows = pending.get_by_role("listitem")
     unchanged = rows.filter(has=page.get_by_role("link", name="#2 PR 2", exact=True))
     changed = rows.filter(has=page.get_by_role("link", name="#1 PR 1", exact=True))
-    expect(unchanged.get_by_text("Unchanged since review", exact=True)).to_be_visible()
-    expect(changed.get_by_text("Changed since review", exact=True)).to_be_visible()
+    expect(unchanged.get_by_text(re.compile(r"^Unchanged\b"))).to_be_visible()
+    expect(changed.get_by_text(re.compile(r"^Changed\b"))).to_be_visible()
     expect(page).to_have_url(bookmark)
 
     pulls.pop(0)

@@ -10,6 +10,8 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from infra.marina.apps.review_queue import app
 
+PULL_URL = "https://github.com/marin-community/marin/pull/"
+
 
 def test_author_reply_does_not_assign_the_author_to_their_own_pull_request():
     # GitHub can store a reply to review feedback as a COMMENTED review.
@@ -45,7 +47,7 @@ def test_history_discovers_later_pages_and_keeps_unmodified_prs(monkeypatch):
         return {
             "number": number,
             "title": f"PR {number}",
-            "html_url": f"https://github.com/marin-community/marin/pull/{number}",
+            "html_url": f"{PULL_URL}{number}",
             "created_at": "2026-11-18T09:00:00Z",
             "updated_at": f"2026-11-{day}T01:00:00Z",
             "head": {"sha": f"head-{number}"},
@@ -111,7 +113,7 @@ def test_sync_backfills_review_commits_for_cached_open_pull(database_url: str) -
     pull = {
         "number": number,
         "title": "Example PR",
-        "html_url": f"https://github.com/marin-community/marin/pull/{number}",
+        "html_url": f"{PULL_URL}{number}",
         "created_at": updated,
         "updated_at": updated,
         "head": {"sha": "current"},

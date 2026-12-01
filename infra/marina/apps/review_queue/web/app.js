@@ -8,8 +8,6 @@ const PENDING = "pending";
 const FIRST_REVIEW = "first-review";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const $ = (id) => document.getElementById(id);
-// Keep API calls on the revision that served the page when the address bar shows the stable bookmark.
-const API_BASE = new URL("./api/", window.location.href);
 const numberFormat = new Intl.NumberFormat();
 const sortColumns = {
   name: { label: "Reviewer", direction: 1 },
@@ -151,30 +149,24 @@ function renderPendingReviews(reviewer, pending, queueState) {
   }
 }
 
-function configurePendingReviews() {
+function watchReviewerSelection(onChange) {
   const input = $("reviewer-handle");
-  let groups = [];
-  let queueState = QueueState.LOADING;
 
   function selectedReviewer() {
     const bookmark = new URLSearchParams(window.location.hash.slice(1));
     return normalizeHandle(bookmark.get(REVIEWER_PARAM)) ?? normalizeHandle(localStorage.getItem(REVIEWER_KEY));
   }
 
-  let reviewer = selectedReviewer();
-  function render() {
-    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
-    renderPendingReviews(reviewer, group?.pending ?? [], queueState);
-  }
-
-  input.value = reviewer ?? "";
-  if (reviewer) updateReviewerBookmark(reviewer);
-  window.addEventListener("hashchange", () => {
-    reviewer = selectedReviewer();
+  function select(reviewer) {
     input.value = reviewer ?? "";
     input.setCustomValidity("");
-    render();
-  });
+    onChange(reviewer);
+  }
+
+  const initial = selectedReviewer();
+  if (initial) updateReviewerBookmark(initial);
+  select(initial);
+  window.addEventListener("hashchange", () => select(selectedReviewer()));
   input.addEventListener("input", () => input.setCustomValidity(""));
   $("reviewer-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -184,10 +176,24 @@ function configurePendingReviews() {
       input.reportValidity();
       return;
     }
-    reviewer = handle;
-    input.value = handle;
     localStorage.setItem(REVIEWER_KEY, handle);
     updateReviewerBookmark(handle);
+    select(handle);
+  });
+}
+
+function configurePendingReviews() {
+  let reviewer = null;
+  let groups = [];
+  let queueState = QueueState.LOADING;
+
+  function render() {
+    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
+    renderPendingReviews(reviewer, group?.pending ?? [], queueState);
+  }
+
+  watchReviewerSelection((handle) => {
+    reviewer = handle;
     render();
   });
 
@@ -417,8 +423,8 @@ function renderOtherQueues(prs) {
   for (const pr of withoutReviewer) unassigned.append(prRow(pr));
 }
 
-async function api(path, options) {
-  const response = await fetch(new URL(path, API_BASE), { cache: "no-store", ...options });
+async function api(base, path, options) {
+  const response = await fetch(new URL(path, base), { cache: "no-store", ...options });
   if (!response.ok) throw new Error(`Marina returned HTTP ${response.status}.`);
   return response.json();
 }
@@ -452,6 +458,8 @@ function startReviewQueue() {
   let timer;
   const favorites = loadFavorites();
   const expanded = new Set();
+  // Keep API calls on the serving revision when the reviewer view rewrites the address bar.
+  const apiBase = new URL("./api/", window.location.href);
   const updatePendingReviews = configurePendingReviews();
 
   function renderWorkload() {
@@ -490,7 +498,7 @@ function startReviewQueue() {
   }
 
   async function loadQueue() {
-    const next = await api("queue");
+    const next = await api(apiBase, "queue");
     const changed = JSON.stringify(next) !== JSON.stringify(current);
     current = next;
     if (current.refreshed_at && changed) {
@@ -509,7 +517,7 @@ function startReviewQueue() {
       if (current.refreshed_at && (!current.sync.history_discovered || current.sync.completed < current.sync.total)) {
         $("updated").textContent = "Checking for missing PR details…";
       }
-      const { retry_in } = await api("sync", { method: "POST", headers: { "X-Review-Queue": "sync" } });
+      const { retry_in } = await api(apiBase, "sync", { method: "POST", headers: { "X-Review-Queue": "sync" } });
       await loadQueue();
       timer = setTimeout(refresh, retry_in * 1000);
     } catch (error) {

@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from itertools import zip_longest
+from itertools import chain, zip_longest
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 import httpx
@@ -327,11 +327,19 @@ def prs_needing_metadata(snapshot: Row, metadata: dict[int, Row]) -> list[int]:
         if pr["requested_reviewers"] or (pr["number"] in metadata and metadata[pr["number"]].reviews)
     }
     assigned = [pr for pr in opened if pr["number"] in individual or pr["requested_teams"]]
+    rerequested = (
+        pr
+        for pr in assigned
+        if (record := metadata.get(pr["number"])) is not None
+        and {user["login"].lower() for user in pr["requested_reviewers"]}.intersection(
+            review["login"] for review in record.reviews
+        )
+    )
     open_by_number = {pr["number"]: pr for pr in opened}
-    # Interleave active queues with recently updated PRs before checking older open PRs.
+    # Fill re-review badges first, then interleave active queues with recently updated PRs.
     prioritized = (pr for pair in zip_longest(assigned, snapshot.history_prs) for pr in pair if pr is not None)
     numbers = {}
-    for pr in (*prioritized, *opened):
+    for pr in chain(rerequested, prioritized, opened):
         if pr["draft"]:
             continue
         number = pr["number"]
