@@ -1721,7 +1721,7 @@ class StuckGraderFactory(ShellSimMachineFactory):
         ("machine-lost", ["infra_error", "graded"]),
     ],
 )
-async def test_an_episode_whose_verifier_times_out_fails_without_a_retry(tmp_path, run_config, failure, outcomes):
+async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(tmp_path, run_config, failure, outcomes):
     corpus = publish_episodes(
         tmp_path, ("episode/solve",), ShellAgent(), convert=convert_machine_graded_episode_row, verifier_timeout=0.5
     )
