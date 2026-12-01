@@ -14,6 +14,7 @@ from textwrap import shorten
 from zoneinfo import ZoneInfo
 
 REPO = "marin-community/marin"
+REVIEW_APPLET = "https://applets.marina.oa.dev/a/e7b980b8-4e26-4729-a2ca-0e21ed3b8544/"
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SLACK_LIMIT = 4000
 
@@ -63,41 +64,63 @@ def elapsed(start: datetime, now: datetime) -> str:
     return f"{hours}h" if hours else "under 1h"
 
 
-def overdue_since(number: int, reviewers: list[str], cutoff: datetime) -> dict[str, datetime | None]:
-    """Return the latest activity for overdue reviewers, or None if the request time is unknown."""
+def review_events(number: int) -> Iterable[dict]:
+    yield from records(
+        f"issues/{number}/timeline",
+        'select(.event == "review_requested" or .event == "commented" or .event == "reviewed") | '
+        "{event, user: .user.login, user_type: .user.type, body, requested: .requested_reviewer.login,"
+        ' timestamp: (if .event == "reviewed" then .submitted_at else (.updated_at // .created_at) end)}',
+    )
+    yield from records(
+        f"pulls/{number}/comments", "{user: .user.login, user_type: .user.type, body, timestamp: .updated_at}"
+    )
+    yield from records(
+        f"pulls/{number}/commits",
+        '{event: "committed", user: (.author.login // .committer.login),'
+        " user_type: (.author.type // .committer.type), body: null, timestamp: .commit.committer.date}",
+    )
+
+
+def overdue_since(
+    events: Iterable[dict], author: str, reviewers: list[str], cutoff: datetime
+) -> dict[str, datetime | None]:
+    """Return reminder times for overdue reviewers while the PR awaits review.
+
+    A value of None means the request time is unknown.
+    """
     latest: dict[str, datetime | None] = dict.fromkeys(reviewers)
     requested = set()
-
-    def record(login: str | None, timestamp: datetime) -> None:
-        if login is not None and login in latest:
-            previous = latest[login]
-            if previous is None or timestamp > previous:
-                latest[login] = timestamp
-
-    timeline = records(
-        f"issues/{number}/timeline",
-        "{event, actor: .actor.login, user: .user.login, requested: .requested_reviewer.login,"
-        " created_at, submitted_at, updated_at}",
-    )
-    for event in timeline:
-        timestamp = event["updated_at"] or event["submitted_at"] or event["created_at"]
-        if not timestamp:
+    reviewer_logins = set(reviewers)
+    activity: dict[str, datetime] = {}
+    for event in events:
+        if not event["timestamp"]:
             continue
-        when = datetime.fromisoformat(timestamp)
-        if event["event"] == "review_requested":
-            requested.add(event["requested"])
-            record(event["requested"], when)
-            record(event["actor"], when)
-        if event["event"] in {"commented", "reviewed"}:
-            record(event["user"], when)
-        if event["event"] in {"labeled", "unlabeled", "closed", "reopened", "merged"}:
-            record(event["actor"], when)
-    if all(when and when >= cutoff for when in latest.values()):
+        when = datetime.fromisoformat(event["timestamp"])
+        kind = event.get("event")
+        if kind == "review_requested":
+            login = event["requested"]
+            if not login:
+                continue
+            requested.add(login)
+        else:
+            login = event["user"]
+            if kind == "committed" and not login:
+                # A commit without a linked account still updates the author's branch.
+                login = author
+            elif not login or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
+                continue
+            activity[login] = max(activity.get(login, when), when)
+            if kind == "reviewed":
+                reviewer_logins.add(login)
+        if login in latest:
+            previous = latest[login]
+            if previous is None or when > previous:
+                latest[login] = when
+
+    reviewer_logins.discard(author)
+    # A review request sets the wait clock. Only substantive activity changes whose turn it is.
+    if activity and max(activity, key=lambda login: (activity[login], login in reviewer_logins)) in reviewer_logins:
         return {}
-    for comment in records(f"pulls/{number}/comments", "{user: .user.login, updated_at}"):
-        record(comment["user"], datetime.fromisoformat(comment["updated_at"]))
-    for commit in records(f"pulls/{number}/commits", "{user: .author.login, date: .commit.committer.date}"):
-        record(commit["user"], datetime.fromisoformat(commit["date"]))
 
     return {
         login: when if login in requested else None for login, when in latest.items() if when is None or when < cutoff
@@ -120,7 +143,7 @@ def reminder_lines(now: datetime) -> Iterable[str]:
             continue
         if pull["author_type"] != "User" or not has_write_access(pull["author"]):
             continue
-        waits = overdue_since(pull["number"], pull["reviewers"], cutoff)
+        waits = overdue_since(review_events(pull["number"]), pull["author"], pull["reviewers"], cutoff)
         if waits:
             reviewers = []
             for login in sorted(waits, key=str.casefold):
@@ -130,14 +153,14 @@ def reminder_lines(now: datetime) -> Iterable[str]:
             number = pull["number"]
             title = escape(shorten(pull["title"], width=110, placeholder="…"), quote=False)
             yield (
-                f"• <https://github.com/{REPO}/pull/{number}|#{number}>  {title}\n"
-                f"    Updated {elapsed(updated, now)} ago · Waiting on {', '.join(reviewers)}"
+                f"• <https://github.com/{REPO}/pull/{number}|#{number}> {title}"
+                f" · Updated {elapsed(updated, now)} ago · Waiting on {', '.join(reviewers)}"
             )
 
 
 def messages(lines: Iterable[str]) -> list[str]:
     parts = []
-    header = "*Marin PRs waiting for review*"
+    header = f"*Marin PRs waiting for review* · <{REVIEW_APPLET}|Review applet>"
     message = header
     for line in lines:
         if len(f"{message}\n{line}".encode()) > SLACK_LIMIT:
