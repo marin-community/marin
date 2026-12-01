@@ -1188,7 +1188,7 @@ def test_batched_xla_backward_streaming_from_lse_matches_reference_gradients(voc
     np.testing.assert_allclose(actual_w, expected_w, rtol=1e-5, atol=1e-5)
 
 
-@pytest.mark.parametrize(("w_dtype", "max_error"), [(jnp.float32, 1e-4), (jnp.bfloat16, 3e-3)])
+@pytest.mark.parametrize(("w_dtype", "max_error"), [(jnp.float32, 5e-4), (jnp.bfloat16, 3e-3)])
 def test_batched_xla_streaming_weight_grad_is_rounded_once_to_the_weight_dtype(w_dtype, max_error):
     """With bf16 activations, a float32 weight gets a float32 weight gradient and a bf16 weight one rounding to bf16."""
     if jax.default_backend() == "tpu":
@@ -1222,7 +1222,8 @@ def test_batched_xla_streaming_weight_grad_is_rounded_once_to_the_weight_dtype(w
     expected = np.asarray(jnp.dot(x_f32.T, dlogits, precision="highest"))
 
     assert grad_w.dtype == w_dtype
-    # A gradient rounded to bf16 sits near bf16's 1.5e-3 here; the float32 one near 4e-6.
+    # A gradient rounded to bf16 sits near bf16's 1.5e-3 here; the float32 one near 4e-6 on CPU
+    # and 1.4e-4 on H100 and GB200, still well under bf16.
     relative_rms_error = np.sqrt(
         np.mean((np.asarray(grad_w.astype(jnp.float32)) - expected) ** 2) / np.mean(expected**2)
     )
