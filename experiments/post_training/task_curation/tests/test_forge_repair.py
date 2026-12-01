@@ -3,12 +3,16 @@
 
 """The forge-main repair binding: row contracts kept, the row's own oracle as the golden."""
 
+import json
+
 import pytest
 from huggingface_hub import hf_hub_download
 from pyarrow.parquet import read_table
-from taskcompendium.pipeline.models import OracleCommand, RawRow
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.models import OracleCommand
 from taskcompendium.runtime.resources import has_oracle_solution
 
+import experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair as taskspec_repair
 from experiments.post_training.task_curation.datasets.forge_repair import INGEST_CONVERTER, forge_golden
 
 REPO = "open-athena/forge-main-atlas-20261122-v1"
@@ -25,8 +29,6 @@ FAILING_ROWS = (
 @pytest.fixture(scope="module")
 def failing_row_specs() -> list[dict]:
     """The five rows whose missing golden excluded the source, loaded from the pinned release."""
-    import json
-
     path = hf_hub_download(REPO, "tasks.parquet", revision=REVISION, repo_type="dataset")
     specs = {}
     for row in read_table(path).to_pylist():
@@ -37,9 +39,7 @@ def failing_row_specs() -> list[dict]:
 
 
 def test_the_binding_keeps_row_contracts_and_declares_the_oracle_golden():
-    from experiments.post_training.task_curation.datasets.tasktrove.taskspec_repair import convert
-
-    assert INGEST_CONVERTER.convert is convert
+    assert INGEST_CONVERTER.convert is taskspec_repair.convert
     assert INGEST_CONVERTER.controls.golden is forge_golden
     assert INGEST_CONVERTER.grader is None
 
@@ -47,10 +47,6 @@ def test_the_binding_keeps_row_contracts_and_declares_the_oracle_golden():
 def test_every_drift_excluded_row_yields_the_oracle_script_golden(failing_row_specs):
     """Each of the five rows carries its oracle; the declared golden runs solve.sh and delivers
     its answer file — the delivery contract the 2026-11-29 controls binding never derived."""
-    import json
-
-    from taskcompendium.models import TaskSpec
-
     for spec in failing_row_specs:
         task = TaskSpec.model_validate_json(json.dumps(spec))
         assert has_oracle_solution(task), f"{task.id} carries no oracle solution"
