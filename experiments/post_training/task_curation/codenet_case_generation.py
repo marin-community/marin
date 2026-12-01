@@ -277,6 +277,18 @@ def main() -> None:
 
     if "://" not in args.output:
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
+    StoragePath(args.output + ".started.json").write_bytes(
+        json.dumps(
+            {
+                "source_id": args.source_id,
+                "shard_index": args.shard_index,
+                "shard_count": args.shard_count,
+                "release_repo": args.release_repo,
+                "revision": args.revision,
+            },
+            indent=1,
+        ).encode()
+    )
     total = release_row_count(
         hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.revision)
     )
