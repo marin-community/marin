@@ -294,14 +294,14 @@ def test_resume_inherits_the_source_runs_initializer(
     resume_args = ("--resume", f"{source.name}@{source.version}")
     composed = []
     if not explicit_init:
-        compose_preset = rl_gate.compose_preset
+        validated_preset_config = rl_gate.validated_preset_config
 
-        def record_composition(preset, inputs):
-            config = compose_preset(preset, inputs)
+        def record_composition(*args):
+            config = validated_preset_config(*args)
             composed.append(config)
             return config
 
-        monkeypatch.setattr(rl_gate, "compose_preset", record_composition)
+        monkeypatch.setattr(rl_gate, "validated_preset_config", record_composition)
     planned = plan(table, preset.name, *resume_args)
     assert planned.exit_code == 0, (planned.output, planned.exception)
     assert f"  model: {source_model['identity']}\n" in planned.output
