@@ -51,21 +51,30 @@ def first_row():
 
 @pytest.fixture()
 def sealed_record(first_row):
-    """A sealed artifact record built from the real row: the seed cases cycled to the floor."""
+    """A sealed artifact record in the real shape: digest cases + parallel payload lists, at the floor."""
     document = json.loads(first_row.data["task_spec"])
     seeds = [
         base64.b64decode(item["source"]["content_base64"]).decode()
         for item in document["resources"]["verifier"]
         if str(item.get("path", "")).startswith("tests/inputs/")
     ]
+    inputs = [seeds[index % len(seeds)] for index in range(20)]
+    outputs = [f"{hashlib.sha256(payload.encode()).hexdigest()[:8]}\n" for payload in inputs]
     cases = [
         {
-            "inputs": seeds[index % len(seeds)],
-            "outputs": f"{hashlib.sha256(seeds[index % len(seeds)].encode()).hexdigest()[:8]}\n",
+            "input_sha256": hashlib.sha256(payload.encode()).hexdigest(),
+            "output_sha256": hashlib.sha256(output.encode()).hexdigest(),
         }
-        for index in range(20)
+        for payload, output in zip(inputs, outputs, strict=True)
     ]
-    return {"path": first_row.data["path"], "cases": cases, "shortfall": 0, "note": None}
+    return {
+        "path": first_row.data["path"],
+        "cases": cases,
+        "inputs": inputs,
+        "outputs": outputs,
+        "shortfall": 0,
+        "note": None,
+    }
 
 
 def test_binding_declares_the_campaign_controls_and_the_under_floor_census():
@@ -92,7 +101,7 @@ def test_convert_rebuilds_the_verifier_package_from_the_sealed_artifact(first_ro
     for resource in task.resources.verifier:
         if resource.path.startswith("tests/inputs/"):
             index = int(resource.path.rsplit("_", 1)[1].split(".")[0])
-            expected = sealed_record["cases"][index]["inputs"]
+            expected = sealed_record["inputs"][index]
             assert base64.b64decode(resource.source.content_base64) == expected.encode()
     metadata = next(resource for resource in task.resources.verifier if resource.path == "metadata.json")
     lineage = json.loads(base64.b64decode(metadata.source.content_base64))["case_regeneration"]

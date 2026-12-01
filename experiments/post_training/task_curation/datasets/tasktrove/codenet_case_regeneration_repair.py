@@ -108,7 +108,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
             update={
                 "path": f"tests/inputs/input_{index}.txt",
                 "source": template.source.model_copy(
-                    update={"content_base64": base64.b64encode(case["inputs"].encode()).decode()}
+                    update={"content_base64": base64.b64encode(record["inputs"][index].encode()).decode()}
                 ),
             }
         )
@@ -118,7 +118,7 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
             update={
                 "path": f"tests/outputs/output_{index}.txt",
                 "source": template.source.model_copy(
-                    update={"content_base64": base64.b64encode(case["outputs"].encode()).decode()}
+                    update={"content_base64": base64.b64encode(record["outputs"][index].encode()).decode()}
                 ),
             }
         )
