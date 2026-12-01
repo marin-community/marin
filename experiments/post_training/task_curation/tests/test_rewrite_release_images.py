@@ -15,13 +15,15 @@ from experiments.post_training.task_curation.rewrite_release_images import (
     PROVENANCE_FILENAME,
     SUPERSEDED_REWRITES_KEY,
     ImageBinding,
+    VerifiedBinding,
+    context_content_digest,
     declared_context_digests,
     read_bindings,
     republish,
     rewrite_spec,
     row_json_style,
     serialize,
-    verify_binding,
+    verify_bindings,
 )
 
 REPO = "open-athena/test-release"
@@ -38,9 +40,8 @@ TASK_SCHEMA = pa.schema(
     [
         ("id", pa.string()),
         ("path", pa.string()),
-        ("task_spec", pa.large_string()),
+        ("task_spec", pa.string()),
         ("task_sha256", pa.string()),
-        ("runtime", pa.large_string()),
     ]
 )
 
@@ -66,6 +67,7 @@ def task_spec(task_id: str) -> dict:
         },
         "grader": {
             "kind": "script",
+            "argv": ["python3", "grade.py"],
             "environment": {
                 "docker_build": docker_build(),
                 "docker_image": None,
@@ -86,7 +88,6 @@ def release_table() -> pa.Table:
                 "path": f"task-{index}",
                 "task_spec": serialized,
                 "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
-                "runtime": "{}",
             }
         )
     return pa.Table.from_pylist(rows, schema=TASK_SCHEMA)
@@ -160,6 +161,58 @@ def contexts_manifest() -> list[dict]:
 
 def binding() -> ImageBinding:
     return ImageBinding(source_id="TaskTrove:test-source", image=CANONICAL_IMAGE)
+
+
+def second_docker_build() -> dict:
+    """A second declared context: different Dockerfile bytes from the first."""
+    return {
+        "files": [
+            {
+                "path": "Dockerfile",
+                "source": {"kind": "inline_file", "content_base64": "RlJPTSBweXRob246My4xMS1zbGltCg=="},
+            }
+        ]
+    }
+
+
+def per_context_bindings() -> tuple[ImageBinding, ...]:
+    return (
+        ImageBinding(
+            source_id="TaskTrove:test-source",
+            image=CANONICAL_IMAGE,
+            context_digest=context_content_digest(docker_build()),
+        ),
+        ImageBinding(
+            source_id="TaskTrove:test-source",
+            image="ghcr.io/marin-community/rl-data-cohort-taskspec@sha256:" + "e" * 64,
+            context_digest=context_content_digest(second_docker_build()),
+        ),
+    )
+
+
+def per_context_manifest() -> list[dict]:
+    contexts = [docker_build(), second_docker_build()]
+    entries = []
+    for index, build in enumerate(contexts):
+        archive = f"context-{index}.tar.gz".encode()
+        entries.append(
+            {
+                "source_id": "TaskTrove:test-source",
+                "release_repo": REPO,
+                "release_revision": REVISION,
+                "context_uri": f"s3://bucket/test/context-{index}.tar.gz",
+                "context_sha256": hashlib.sha256(archive).hexdigest(),
+                "context_digest": context_content_digest(build),
+                "dockerfile": "Dockerfile",
+                "files": ["Dockerfile"],
+            }
+        )
+    return entries
+
+
+def stage_context_archives(storage: "FakeStorage", manifest: list[dict]) -> None:
+    for index, entry in enumerate(manifest):
+        storage.write(entry["context_uri"], f"context-{index}.tar.gz".encode())
 
 
 class FakeStorage:
@@ -283,15 +336,15 @@ def test_read_bindings_refuses_empty_document(tmp_path):
 
 def test_verify_binding_accepts_the_matching_chain(storage):
     staged_fixtures(storage)
-    verified = verify_binding(
+    by_context, _ = verify_bindings(
         repo=REPO,
         revision=REVISION,
-        binding=binding(),
+        bindings=(binding(),),
         contexts_manifest=contexts_manifest(),
     )
-    assert verified.image == CANONICAL_IMAGE
-    assert verified.context_sha256 == CONTEXT_SHA256
-    assert verified.context_uri == "s3://bucket/test/context.tar.gz"
+    assert by_context[next(iter(by_context))].image == CANONICAL_IMAGE
+    assert by_context[next(iter(by_context))].context_sha256 == CONTEXT_SHA256
+    assert by_context[next(iter(by_context))].context_uri == "s3://bucket/test/context.tar.gz"
 
 
 def test_verify_binding_accepts_a_tagged_provenance_image(storage, hf, monkeypatch, tmp_path):
@@ -312,22 +365,22 @@ def test_verify_binding_accepts_a_tagged_provenance_image(storage, hf, monkeypat
         "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
         hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
     )
-    verified = verify_binding(
+    by_context, _ = verify_bindings(
         repo=REPO,
         revision=rewritten,
-        binding=binding(),
+        bindings=(binding(),),
         contexts_manifest=contexts_manifest(),
     )
-    assert verified.image == CANONICAL_IMAGE
+    assert by_context[next(iter(by_context))].image == CANONICAL_IMAGE
 
 
 def test_verify_binding_refuses_foreign_release_pin(storage):
     staged_fixtures(storage)
     with pytest.raises(ValueError, match="materialized from"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision="a" * 40,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=[{**contexts_manifest()[0], "release_repo": "open-athena/other-release"}],
         )
 
@@ -349,14 +402,14 @@ def test_verify_binding_accepts_provenance_chained_rewrite(storage, hf, monkeypa
         "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
         hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
     )
-    verified = verify_binding(
+    by_context, _ = verify_bindings(
         repo=REPO,
         revision=rewritten,
-        binding=binding(),
+        bindings=(binding(),),
         contexts_manifest=contexts_manifest(),
     )
-    assert verified.image == CANONICAL_IMAGE
-    assert verified.context_sha256 == CONTEXT_SHA256
+    assert by_context[next(iter(by_context))].image == CANONICAL_IMAGE
+    assert by_context[next(iter(by_context))].context_sha256 == CONTEXT_SHA256
 
 
 def test_verify_binding_refuses_chain_with_different_image(storage, hf, monkeypatch, tmp_path):
@@ -377,10 +430,10 @@ def test_verify_binding_refuses_chain_with_different_image(storage, hf, monkeypa
         hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
     )
     with pytest.raises(ValueError, match="different image"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision=rewritten,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=contexts_manifest(),
         )
 
@@ -403,10 +456,10 @@ def test_verify_binding_refuses_chain_with_different_context(storage, hf, monkey
         hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
     )
     with pytest.raises(ValueError, match="different context"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision=rewritten,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=[{**contexts_manifest()[0], SUPERSEDED_REWRITES_KEY: []}],
         )
 
@@ -448,14 +501,14 @@ def test_verify_binding_accepts_a_declared_superseded_rewrite_hop(storage, hf, m
             ],
         }
     ]
-    verified = verify_binding(
+    by_context, _ = verify_bindings(
         repo=REPO,
         revision=broken_head,
-        binding=binding(),
+        bindings=(binding(),),
         contexts_manifest=manifest,
     )
-    assert verified.image == CANONICAL_IMAGE
-    assert verified.context_sha256 == CONTEXT_SHA256
+    assert by_context[next(iter(by_context))].image == CANONICAL_IMAGE
+    assert by_context[next(iter(by_context))].context_sha256 == CONTEXT_SHA256
 
 
 def test_verify_binding_refuses_a_superseded_context_under_a_foreign_image(storage, hf, monkeypatch, tmp_path):
@@ -492,10 +545,10 @@ def test_verify_binding_refuses_a_superseded_context_under_a_foreign_image(stora
         }
     ]
     with pytest.raises(ValueError, match="different image"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision=broken_head,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=manifest,
         )
 
@@ -509,10 +562,10 @@ def test_verify_binding_refuses_a_malformed_superseded_declaration(storage):
         }
     ]
     with pytest.raises(ValueError, match="malformed"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision=REVISION,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=manifest,
         )
 
@@ -520,10 +573,10 @@ def test_verify_binding_refuses_a_malformed_superseded_declaration(storage):
 def test_verify_binding_refuses_changed_archive_bytes(storage):
     storage.write("s3://bucket/test/context.tar.gz", b"different bytes")
     with pytest.raises(ValueError, match="hashes to"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision=REVISION,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=contexts_manifest(),
         )
 
@@ -532,10 +585,10 @@ def test_verify_binding_refuses_missing_manifest_entry(storage):
     staged_fixtures(storage)
     manifest = [{**contexts_manifest()[0], "source_id": "TaskTrove:other"}]
     with pytest.raises(ValueError, match="exactly one expected"):
-        verify_binding(
+        verify_bindings(
             repo=REPO,
             revision=REVISION,
-            binding=binding(),
+            bindings=(binding(),),
             contexts_manifest=manifest,
         )
 
@@ -565,12 +618,22 @@ def test_declared_context_digests_ignores_per_row_mtime_noise():
 
 def test_rewrite_spec_clears_build_and_pins_image_everywhere():
     spec = task_spec("task-0")
-    rewritten, changed = rewrite_spec(spec, IMAGE, baked_setup=())
+    by_context = {
+        context_content_digest(docker_build()): VerifiedBinding(
+            source_id="TaskTrove:test-source",
+            image=CANONICAL_IMAGE,
+            context_uri="s3://bucket/test/context.tar.gz",
+            context_sha256=CONTEXT_SHA256,
+            context_digest=context_content_digest(docker_build()),
+            declared_context_sha256="",
+        )
+    }
+    rewritten, changed = rewrite_spec(spec, by_context, (), baked_setup=())
     assert "docker_build" in changed and "docker_image" in changed
     assert rewritten["environment_requirements"]["docker_build"] is None
-    assert rewritten["environment_requirements"]["docker_image"] == IMAGE
+    assert rewritten["environment_requirements"]["docker_image"] == CANONICAL_IMAGE
     assert rewritten["grader"]["environment"]["docker_build"] is None
-    assert rewritten["grader"]["environment"]["docker_image"] == IMAGE
+    assert rewritten["grader"]["environment"]["docker_image"] == CANONICAL_IMAGE
 
 
 def test_rewrite_spec_removes_only_the_baked_setup_commands():
@@ -579,9 +642,20 @@ def test_rewrite_spec_removes_only_the_baked_setup_commands():
         "mkdir -p /app",
         "(cd /app && apt-get update && apt-get install -y curl)",
     ]
+    by_context = {
+        context_content_digest(docker_build()): VerifiedBinding(
+            source_id="TaskTrove:test-source",
+            image=CANONICAL_IMAGE,
+            context_uri="s3://bucket/test/context.tar.gz",
+            context_sha256=CONTEXT_SHA256,
+            context_digest=context_content_digest(docker_build()),
+            declared_context_sha256="",
+        )
+    }
     rewritten, changed = rewrite_spec(
         spec,
-        IMAGE,
+        by_context,
+        (),
         baked_setup=(("(cd /app && apt-get update && apt-get install -y curl)"),),
     )
     assert "setup_commands" in changed
@@ -591,10 +665,20 @@ def test_rewrite_spec_removes_only_the_baked_setup_commands():
 def test_rewrite_spec_touches_nothing_when_already_pinned():
     spec = task_spec("task-0")
     spec["environment_requirements"]["docker_build"] = None
-    spec["environment_requirements"]["docker_image"] = IMAGE
+    spec["environment_requirements"]["docker_image"] = CANONICAL_IMAGE
     spec["grader"]["environment"]["docker_build"] = None
-    spec["grader"]["environment"]["docker_image"] = IMAGE
-    rewritten, changed = rewrite_spec(spec, IMAGE, baked_setup=())
+    spec["grader"]["environment"]["docker_image"] = CANONICAL_IMAGE
+    by_context = {
+        context_content_digest(docker_build()): VerifiedBinding(
+            source_id="TaskTrove:test-source",
+            image=CANONICAL_IMAGE,
+            context_uri="s3://bucket/test/context.tar.gz",
+            context_sha256=CONTEXT_SHA256,
+            context_digest=context_content_digest(docker_build()),
+            declared_context_sha256="",
+        )
+    }
+    rewritten, changed = rewrite_spec(spec, by_context, (), baked_setup=())
     assert changed == []
     assert rewritten == spec
 
@@ -624,7 +708,7 @@ def test_republish_writes_a_schema_valid_taskspec_pin(storage, hf, tmp_path, mon
     republish(
         repo=REPO,
         revision=REVISION,
-        binding=ImageBinding(source_id="TaskTrove:test-source", image=IMAGE),
+        bindings=(ImageBinding(source_id="TaskTrove:test-source", image=IMAGE),),
         contexts_manifest=contexts_manifest(),
         baked_setup=(),
         ruling="ruling-123",
@@ -653,7 +737,7 @@ def test_republish_commits_tasks_then_provenance(storage, hf):
     provenance = republish(
         repo=REPO,
         revision=REVISION,
-        binding=binding(),
+        bindings=(binding(),),
         contexts_manifest=contexts_manifest(),
         baked_setup=(),
         ruling="ruling-123",
@@ -707,7 +791,7 @@ def test_republish_is_idempotent_when_already_pinned(storage, hf, tmp_path, monk
     provenance = republish(
         repo=REPO,
         revision=REVISION,
-        binding=binding(),
+        bindings=(binding(),),
         contexts_manifest=contexts_manifest(),
         baked_setup=(),
         ruling="ruling-123",
@@ -718,3 +802,188 @@ def test_republish_is_idempotent_when_already_pinned(storage, hf, tmp_path, monk
     assert provenance["output_revision"] == REVISION
     assert provenance["head_revision"] == REVISION
     assert provenance["changed_fields"] == []
+
+
+def release_table_two_contexts() -> pa.Table:
+    """Three rows over two declared contexts: rows 0-1 share the first context, row 2 the second."""
+    builds = (docker_build(), second_docker_build())
+    rows = []
+    for index in range(3):
+        spec = task_spec(f"task-{index}")
+        build = builds[0] if index < 2 else builds[1]
+        spec["environment_requirements"]["docker_build"] = build
+        spec["grader"]["environment"]["docker_build"] = build
+        serialized = json.dumps(spec, separators=(",", ":"))
+        rows.append(
+            {
+                "id": f"task-{index}",
+                "path": f"task-{index}",
+                "task_spec": serialized,
+                "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+            }
+        )
+    return pa.Table.from_pylist(rows, schema=TASK_SCHEMA)
+
+
+def per_context_release(storage, monkeypatch, tmp_path):
+    """The two-context release staged with its per-context manifest and bindings."""
+    staged_fixtures(storage)
+    stage_context_archives(storage, per_context_manifest())
+    local = tmp_path / "tasks-two-contexts.parquet"
+    pq.write_table(release_table_two_contexts(), local)
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        lambda repo, filename, repo_type, revision: str(local),
+    )
+    monkeypatch.chdir(tmp_path)
+    return local
+
+
+def test_binding_line_parses_the_per_context_shape():
+    line = f"TaskTrove:test-source {context_content_digest(docker_build())} {IMAGE}"
+    binding = ImageBinding.parse(line)
+    assert binding.context_digest == context_content_digest(docker_build())
+
+
+def test_binding_line_two_members_stays_single_context():
+    line = f"TaskTrove:test-source {IMAGE}"
+    binding = ImageBinding.parse(line)
+    assert binding.context_digest is None
+
+
+def test_rewrite_binds_each_row_to_its_own_declared_context(storage, hf, monkeypatch, tmp_path):
+    per_context_release(storage, monkeypatch, tmp_path)
+    provenance = republish(
+        repo=REPO,
+        revision=REVISION,
+        bindings=per_context_bindings(),
+        contexts_manifest=per_context_manifest(),
+        baked_setup=(),
+        ruling="per-row-20261201",
+        repair_name="per-context-rewrite-test",
+        reason="each row binds its declared context",
+    )
+    tasks_path = hf.commits[0]["operations"][0][1]
+    rows = pq.read_table(tasks_path).to_pylist()
+    first, second = per_context_bindings()
+    for index, row in enumerate(rows):
+        spec = json.loads(row["task_spec"])
+        expected = first.image if index < 2 else second.image
+        assert spec["environment_requirements"]["docker_image"] == expected
+        assert spec["environment_requirements"]["docker_build"] is None
+        assert spec["grader"]["environment"]["docker_image"] == expected
+        assert spec["grader"]["environment"]["docker_build"] is None
+    assert provenance["bindings"][0]["context_digest"] == first.context_digest
+    assert provenance["bindings"][1]["context_digest"] == second.context_digest
+    assert {entry["docker_image"] for entry in provenance["bindings"]} == {first.image, second.image}
+
+
+def test_rewrite_binds_actor_and_grader_onto_their_own_contexts(storage, hf, monkeypatch, tmp_path):
+    """A row whose actor and grader declare different contexts pins two images."""
+    staged_fixtures(storage)
+    stage_context_archives(storage, per_context_manifest())
+    local = tmp_path / "tasks-split.parquet"
+    table = release_table_two_contexts()
+    records = table.to_pylist()
+    spec = json.loads(records[2]["task_spec"])
+    spec["environment_requirements"]["docker_build"] = docker_build()
+    records[2]["task_spec"] = json.dumps(spec, separators=(",", ":"))
+    records[2]["task_sha256"] = hashlib.sha256(records[2]["task_spec"].encode()).hexdigest()
+    pq.write_table(pa.Table.from_pylist(records, schema=TASK_SCHEMA), local)
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        lambda repo, filename, repo_type, revision: str(local),
+    )
+    monkeypatch.chdir(tmp_path)
+    republish(
+        repo=REPO,
+        revision=REVISION,
+        bindings=per_context_bindings(),
+        contexts_manifest=per_context_manifest(),
+        baked_setup=(),
+        ruling="per-row-20261201",
+        repair_name="per-context-rewrite-test",
+        reason="each row binds its declared context",
+    )
+    tasks_path = hf.commits[0]["operations"][0][1]
+    rows = pq.read_table(tasks_path).to_pylist()
+    split = json.loads(rows[2]["task_spec"])
+    first, second = per_context_bindings()
+    assert split["environment_requirements"]["docker_image"] == first.image
+    assert split["grader"]["environment"]["docker_image"] == second.image
+
+
+def test_rewrite_refuses_a_declared_context_no_binding_covers(storage, hf, monkeypatch, tmp_path):
+    per_context_release(storage, monkeypatch, tmp_path)
+    first, _ = per_context_bindings()
+    with pytest.raises(ValueError, match="no binding"):
+        republish(
+            repo=REPO,
+            revision=REVISION,
+            bindings=(first,),
+            contexts_manifest=per_context_manifest(),
+            baked_setup=(),
+            ruling="per-row-20261201",
+            repair_name="per-context-rewrite-test",
+            reason="each row binds its declared context",
+        )
+
+
+def test_rewrite_is_idempotent_through_its_own_per_context_output(storage, hf, monkeypatch, tmp_path):
+    """Re-running the rewrite onto its own output re-verifies without committing."""
+    per_context_release(storage, monkeypatch, tmp_path)
+    first_pass = republish(
+        repo=REPO,
+        revision=REVISION,
+        bindings=per_context_bindings(),
+        contexts_manifest=per_context_manifest(),
+        baked_setup=(),
+        ruling="per-row-20261201",
+        repair_name="per-context-rewrite-test",
+        reason="each row binds its declared context",
+    )
+    rows_revision = first_pass["output_revision"]
+    rows = pq.read_table(hf.commits[0]["operations"][0][1]).to_pylist()
+    pinned = tmp_path / "pinned.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=TASK_SCHEMA), pinned)
+    provenance_path = tmp_path / "own-provenance.json"
+
+    def download(repo, filename, repo_type, revision):
+        if filename == PROVENANCE_FILENAME:
+            if revision != rows_revision:
+                raise FileNotFoundError(f"no provenance at {revision}")
+            return str(provenance_path)
+        return str(pinned)
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        download,
+    )
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "bindings": [
+                    {
+                        "context_digest": binding.context_digest,
+                        "docker_image": binding.image,
+                    }
+                    for binding in per_context_bindings()
+                ],
+            }
+        )
+    )
+    second_pass = republish(
+        repo=REPO,
+        revision=rows_revision,
+        bindings=per_context_bindings(),
+        contexts_manifest=per_context_manifest(),
+        baked_setup=(),
+        ruling="per-row-20261201",
+        repair_name="per-context-rewrite-test",
+        reason="each row binds its declared context",
+    )
+    assert len(hf.commits) == 2
+    assert second_pass["changed_fields"] == []
+    assert second_pass["output_revision"] == rows_revision
+    assert second_pass["head_revision"] == rows_revision

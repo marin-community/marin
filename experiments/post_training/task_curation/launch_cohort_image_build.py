@@ -5,10 +5,20 @@
 
 Follows the landed launch-kaniko pattern (sealed regional builder, digest-pinned
 destination, credentials only via the secret-delivered Docker config): one GHCR
-package for the cohort conversion images, one tag per cohort; the job records
-each cohort's digest into a bindings manifest staged beside the contexts for the
-conversion's image-bindings input. Interactive priority per the operator
-directive.
+package for the cohort conversion images, one tag per DISTINCT declared
+context (the per-row binding ruling, 2026-12-01 — a release whose rows
+declare many contexts gets one build per context, and the rewrite binds
+each row onto its own context's image); the job records each context's
+digest into a bindings manifest staged beside the contexts for the rewrite's
+image-bindings input. Interactive priority per the operator directive.
+
+Kaniko cannot share one container across builds without hygiene: every
+build runs with ``--cleanup`` and the /kaniko stage roots are removed
+between builds (field-proven workaround for
+GoogleContainerTools/kaniko#2793), so one image's leftovers never leak into
+the next. The inline command carries one executor invocation per context;
+a source declaring more contexts than fit in one argv (SWE-Gym measures
+2,163) shards across sequential jobs, each building its slice.
 """
 
 import argparse
@@ -59,6 +69,60 @@ def describe_state(stdout: str) -> str | None:
     return None
 
 
+MAX_CONTEXTS_PER_JOB = 400
+"""The per-shard build cap: 400 executor invocations keep the inline command
+under the argv limit (each kaniko line measures ~250 bytes; 400 x 250 is
+~100 KB against ~128 KB single-argv limits) and a shard's failure retries
+without rebuilding what earlier shards already pushed."""
+
+
+def shard_contexts(contexts: list[dict]) -> list[list[dict]]:
+    """Split the contexts into per-job shards of at most ``MAX_CONTEXTS_PER_JOB``.
+
+    Each shard becomes one sequential Iris build job; every shard is
+    non-empty and the concatenation preserves the manifest's order.
+    """
+    if not contexts:
+        raise ValueError("No contexts to build")
+    return [contexts[offset : offset + MAX_CONTEXTS_PER_JOB] for offset in range(0, len(contexts), MAX_CONTEXTS_PER_JOB)]
+
+
+def context_tag(entry: dict) -> str:
+    """The destination tag for one context's image: prefix + source slug + digest head."""
+    slug = entry["source_id"].partition(":")[2].replace("/", "-").replace("@", "-").lower()
+    return f"{entry['tag_prefix']}-{slug[:32].rstrip('-')}-{entry['context_digest'][:12]}"
+
+
+def context_reference(entry: dict) -> str:
+    """The destination reference one context's build pushes to."""
+    return f"{PACKAGE}:{context_tag(entry)}"
+
+
+def build_lines(entries: list[dict], tag_prefix: str) -> list[str]:
+    """One kaniko invocation per context, with inter-build hygiene.
+
+    Kaniko cannot share one container across builds safely: every build runs
+    with ``--cleanup`` and the /kaniko stage roots are removed between builds
+    (GoogleContainerTools/kaniko#2793), so one image's leftovers never leak
+    into the next.
+    """
+    lines = []
+    for entry in entries:
+        entry = {**entry, "tag_prefix": tag_prefix}
+        destination = context_reference(entry)
+        lines.append(
+            f"/kaniko/executor --context={entry['context_uri']} --dockerfile={entry['dockerfile']} "
+            f"--destination={destination} "
+            "--custom-platform=linux/amd64 --single-snapshot --cache=false --compressed-caching=false "
+            "--reproducible --cleanup --image-name-with-digest-file=/tmp/digest.txt; "
+            "rc=$?; rm -rf /kaniko/*[0-9]* /kaniko/Dockerfile; mkdir -p /workspace; "
+            "[ $rc -eq 0 ] || exit $rc; "
+            f'echo "{entry["source_id"]} {entry["context_digest"]} {destination}@$(cat /tmp/digest.txt)" '
+            ">> /tmp/bindings.txt; "
+        )
+    return lines
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -71,8 +135,6 @@ def main() -> None:
     parser.add_argument("--tag-prefix", default="cohort")
     parser.add_argument("--job-name", default="atlas-taskspec-cohort-image-build")
     args = parser.parse_args()
-    job_name = args.job_name
-
     contexts = json.loads(Path(args.contexts_manifest).read_text())
     staged_manifest = args.context_root.rstrip("/") + "/contexts-manifest.json"
     subprocess.run(
@@ -80,76 +142,67 @@ def main() -> None:
         check=True,
         stdout=subprocess.DEVNULL,
     )
-
-    # The build plan is inline: kaniko reads the s3:// context archives directly
-    # (the executor image has no curl/tar and needs none), so the command carries
-    # one executor invocation per cohort with its s3 context and destination.
-    def cohort_tag(entry) -> str:
-        slug = entry["source_id"].partition(":")[2].replace("/", "-").replace("@", "-").lower()
-        return f"{args.tag_prefix}-{slug[:48].rstrip('-')}"
-
-    def cohort_reference(entry) -> str:
-        return f"{PACKAGE}:{cohort_tag(entry)}"
-
-    loop_lines = []
-    for entry in contexts:
-        destination = cohort_reference(entry)
-        digest_binding = f"{entry['source_id']} {destination}@$(cat /tmp/digest.txt)"
-        loop_lines.append(
-            f"/kaniko/executor --context={entry['context_uri']} --dockerfile={entry['dockerfile']} "
-            f"--destination={destination} "
-            "--custom-platform=linux/amd64 --single-snapshot --cache=false --compressed-caching=false "
-            "--reproducible --image-name-with-digest-file=/tmp/digest.txt; "
-            f'echo "{digest_binding}" >> /tmp/bindings.txt; '
-        )
-    command = (
-        "set -eu; "
-        # kaniko's snapshot denylist auto-detects mounted paths from
-        # /proc/self/mountinfo, and every Iris task mounts its workdir volume at
-        # /app — so writes under /app (the cohort Dockerfiles' WORKDIR and its
-        # COPY targets) silently vanish from the built image. The build runs
-        # privileged and unmounts /app first; the builder image carries no /app,
-        # so nothing else is exposed. Fail closed if the mount survives.
-        "cd /; umount /app; "
-        "grep -qs ' /app ' /proc/self/mountinfo && "
-        "{ echo '/app is still mounted; the snapshot denylist would drop it' >&2; exit 1; } || true; "
-        + " ".join(loop_lines)
-        + " cat /tmp/bindings.txt"
-    )
+    if not contexts:
+        raise SystemExit("the contexts manifest is empty; nothing to build")
+    missing = [entry for entry in contexts if entry.get("context_digest") is None]
+    if missing:
+        raise SystemExit(f"{len(missing)} manifest entries carry no context digest; restage with the per-context stager")
+    shards = shard_contexts(contexts)
 
     environment = {
         **os.environ,
         "ATLAS_GHCR_DOCKER_CONFIG": json.dumps({"auths": {"ghcr.io": {"auth": ghcr_auth_header()}}}),
     }
-    job_name = args.job_name
 
-    # The command is idempotent on its own output: a job that already ran and
-    # succeeded needs no resubmission — a resume completes its bindings. A job
-    # at any other state refuses (a failed build is a real signal; a retry
-    # takes a fresh job name).
-    describe = subprocess.run(
-        ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "describe", f"/benfeuer/{job_name}"],
-        env=environment,
-        capture_output=True,
-        text=True,
-    )
-    existing = describe_state(describe.stdout)
-    if existing == "succeeded":
-        print(f"build job already succeeded: /benfeuer/{job_name}")
-    elif existing is not None:
-        raise SystemExit(f"the build job {job_name} sits at {existing}; a retry takes a fresh job name")
-    else:
-        _submit(args, contexts, job_name, command, environment)
+    lines = []
+    for shard_index, shard in enumerate(shards):
+        job_name = args.job_name if len(shards) == 1 else f"{args.job_name}-{shard_index:03d}"
+        command = (
+            "set -eu; "
+            # kaniko's snapshot denylist auto-detects mounted paths from
+            # /proc/self/mountinfo, and every Iris task mounts its workdir volume at
+            # /app — so writes under /app (the cohort Dockerfiles' WORKDIR and its
+            # COPY targets) silently vanish from the built image. The build runs
+            # privileged and unmounts /app first; the builder image carries no /app,
+            # so nothing else is exposed. Fail closed if the mount survives.
+            "cd /; umount /app; "
+            "grep -qs ' /app ' /proc/self/mountinfo && "
+            "{ echo '/app is still mounted; the snapshot denylist would drop it' >&2; exit 1; } || true; "
+            + " ".join(build_lines(shard, args.tag_prefix))
+            + " cat /tmp/bindings.txt"
+        )
 
-    wait = ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", f"/benfeuer/{job_name}"]
-    wait_state = subprocess.run(wait, env=environment, capture_output=True, text=True)
-    if wait_state.returncode or wait_terminal_state(wait_state.stdout) != "succeeded":
-        print(wait_state.stdout[-2000:], file=sys.stderr)
-        raise SystemExit(f"the build job {job_name} did not succeed")
-    print(f"build job succeeded: /benfeuer/{job_name}")
+        # The command is idempotent on its own output: a job that already ran and
+        # succeeded needs no resubmission — a resume completes its bindings. A job
+        # at any other state refuses (a failed build is a real signal; a retry
+        # takes a fresh job name).
+        describe = subprocess.run(
+            ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "describe", f"/benfeuer/{job_name}"],
+            env=environment,
+            capture_output=True,
+            text=True,
+        )
+        existing = describe_state(describe.stdout)
+        if existing == "succeeded":
+            print(f"build job already succeeded: /benfeuer/{job_name}")
+        elif existing is not None:
+            raise SystemExit(f"the build job {job_name} sits at {existing}; a retry takes a fresh job name")
+        else:
+            _submit(args, shard, job_name, command, environment)
 
-    lines = [f"{entry['source_id']} {registry_binding(cohort_reference(entry))}" for entry in contexts]
-    bindings_path = Path("build") / f"{job_name}-bindings.txt"
+        wait = ["uv", "run", "--no-sync", "iris", "--cluster=marin", "job", "wait", f"/benfeuer/{job_name}"]
+        wait_state = subprocess.run(wait, env=environment, capture_output=True, text=True)
+        if wait_state.returncode or wait_terminal_state(wait_state.stdout) != "succeeded":
+            print(wait_state.stdout[-2000:], file=sys.stderr)
+            raise SystemExit(f"the build job {job_name} did not succeed")
+        print(f"build job succeeded: /benfeuer/{job_name}")
+        lines.extend(
+            f"{entry['source_id']} {entry['context_digest']} "
+            f"{registry_binding(context_reference({**entry, 'tag_prefix': args.tag_prefix}))}"
+            for entry in shard
+        )
+
+    bindings_path = Path("build") / f"{args.job_name}-bindings.txt"
     bindings_path.write_text("\n".join(lines) + "\n")
     upload = ["uv", "run", "--no-sync", "fsutil", "cp", str(bindings_path), args.bindings_uri]
     subprocess.run(upload, check=True, stdout=subprocess.DEVNULL)

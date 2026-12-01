@@ -1,27 +1,36 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Extract each accepted cohort's Docker build context for the regional image build.
+"""Extract each accepted cohort's Docker build contexts for the regional image build.
 
-The conversion releases carry per-task Docker build contexts; within a cohort
-the sampled tasks share one context (measured: jest-v5's 20 sampled tasks
-resolve to a single build). This module materializes each accepted cohort's
-context from one of its release rows, archives it, stages the archive to the
-regional bucket, and records the cohort-to-context manifest the Kaniko build
-job consumes. The build job digest-pins one registry image per cohort.
+The conversion releases carry per-task Docker build contexts. A cohort may
+share one context across its rows (measured: jest-v5's 20 sampled tasks
+resolve to a single build) or declare many distinct contexts crossing rows
+(the SWE trio shape: one context per repo-and-environment). This module
+materializes every DISTINCT context declared by the release's rows — keyed by
+content digest, so per-row mtime noise collapses — archives each, stages the
+archives to the regional bucket, and records the context manifest the Kaniko
+build job consumes (one build per distinct context; the per-row binding
+ruling, 2026-12-01). The build job digest-pins one registry image per
+context.
 """
 
 import argparse
 import json
 import logging
-from dataclasses import dataclass
+import shutil
+import subprocess
+import tarfile
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import DockerBuildContext, TaskSpec
 from taskcompendium.runtime.docker_build import materialize_docker_build
+
+from experiments.post_training.task_curation.rewrite_release_images import context_content_digest
 
 LOGGER = logging.getLogger(__name__)
 
@@ -29,6 +38,7 @@ LOGGER = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class CohortContext:
     source_id: str
+    context_digest: str
     release_repo: str
     release_revision: str
     context_uri: str
@@ -37,45 +47,63 @@ class CohortContext:
     files: tuple[str, ...]
 
 
-def cohort_context(source_id: str, release_repo: str, revision: str, workdir: Path) -> CohortContext:
-    """Materialize the cohort's build context from one release row and archive it."""
+def declared_builds(release_repo: str, revision: str) -> dict[str, DockerBuildContext]:
+    """Every distinct declared context, keyed by content digest, in first-seen row order.
+
+    Both the actor's and the grader's environments contribute: a row whose
+    two environments declare different contexts stages both. mtimes are
+    archival noise (see ``context_content_digest``), so rows sharing bytes
+    collapse to one context.
+    """
     path = Path(hf_hub_download(release_repo, "tasks.parquet", repo_type="dataset", revision=revision))
-    build = None
+    builds: dict[str, DockerBuildContext] = {}
     for row in pq_rows(path):
         task = TaskSpec.model_validate_json(row["task_spec"])
-        candidate = task.environment_requirements.docker_build
-        if candidate is not None:
-            build = candidate
-            break
-    if build is None:
+        for environment in (task.environment_requirements, task.grader.environment if task.grader else None):
+            if environment is None or environment.docker_build is None:
+                continue
+            build = environment.docker_build
+            digest = context_content_digest(build.model_dump(mode="json"))
+            builds.setdefault(digest, build)
+    if not builds:
         raise ValueError(f"No build context in {release_repo}@{revision[:12]} (a pinned image may already cover it)")
-    import shutil  # noqa: PLC0415
+    return builds
 
-    context_root = workdir / "context"
-    if context_root.exists():
+
+def cohort_contexts(source_id: str, release_repo: str, revision: str, workdir: Path) -> list[CohortContext]:
+    """Materialize and archive every distinct context the release declares."""
+    contexts = []
+    for index, (digest, build) in enumerate(declared_builds(release_repo, revision).items()):
+        context_root = workdir / f"context-{index}"
+        if context_root.exists():
+            shutil.rmtree(context_root)
+        source = materialize_docker_build(build, context_root)
+        context = source.context
+        archive = workdir / f"{slug(source_id)}-{index}.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            for member in sorted(context.rglob("*")):
+                tar.add(member, arcname=member.relative_to(context).as_posix())
+        archive_digest = file_sha256(StoragePath(str(archive)))
+        files = tuple(
+            member.relative_to(context).as_posix() for member in sorted(context.rglob("*")) if member.is_file()
+        )
+        dockerfile = next((name for name in files if name.lower() == "dockerfile"), None)
+        if dockerfile is None:
+            raise ValueError(f"The context carries no Dockerfile: {source_id} context {digest[:12]}")
+        contexts.append(
+            CohortContext(
+                source_id=source_id,
+                context_digest=digest,
+                release_repo=release_repo,
+                release_revision=revision,
+                context_uri="",  # assigned by the caller after staging
+                context_sha256=archive_digest,
+                dockerfile=dockerfile,
+                files=files,
+            )
+        )
         shutil.rmtree(context_root)
-    source = materialize_docker_build(build, context_root)
-    context = source.context
-    archive = workdir / f"{slug(source_id)}.tar.gz"
-    import tarfile  # noqa: PLC0415
-
-    with tarfile.open(archive, "w:gz") as tar:
-        for member in sorted(context.rglob("*")):
-            tar.add(member, arcname=member.relative_to(context).as_posix())
-    digest = file_sha256(StoragePath(str(archive)))
-    files = tuple(member.relative_to(context).as_posix() for member in sorted(context.rglob("*")) if member.is_file())
-    dockerfile = next((name for name in files if name.lower() == "dockerfile"), None)
-    if dockerfile is None:
-        raise ValueError(f"The context carries no Dockerfile: {source_id}")
-    return CohortContext(
-        source_id=source_id,
-        release_repo=release_repo,
-        release_revision=revision,
-        context_uri="",  # assigned by the caller after staging
-        context_sha256=digest,
-        dockerfile=dockerfile,
-        files=files,
-    )
+    return contexts
 
 
 def slug(source_id: str) -> str:
@@ -95,7 +123,7 @@ def main() -> None:
     )
     parser.add_argument("--workdir", type=Path, required=True, help="Local scratch for the contexts.")
     parser.add_argument("--context-root", required=True, help="The regional bucket root for the staged archives.")
-    parser.add_argument("--output", type=Path, required=True, help="The cohort-to-context manifest to write.")
+    parser.add_argument("--output", type=Path, required=True, help="The context manifest to write.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
 
@@ -105,31 +133,31 @@ def main() -> None:
         source_id = entry["source_id"]
         workdir = args.workdir / slug(source_id)
         workdir.mkdir(parents=True, exist_ok=True)
-        context = cohort_context(source_id, entry["release_repo"], entry["release_revision"], workdir)
-        uri = f"{args.context_root.rstrip('/')}/{slug(source_id)}/context.tar.gz"
-        archive_path = workdir / f"{slug(source_id)}.tar.gz"
-        import subprocess  # noqa: PLC0415
-
-        subprocess.run(
-            ["uv", "run", "--no-sync", "fsutil", "cp", str(archive_path), uri],
-            check=True,
-            stdout=subprocess.DEVNULL,
-        )
-        contexts.append(
-            {
-                "source_id": source_id,
-                "release_repo": context.release_repo,
-                "release_revision": context.release_revision,
-                "context_uri": uri,
-                "context_sha256": context.context_sha256,
-                "dockerfile": context.dockerfile,
-                "files": list(context.files),
-            }
-        )
-        LOGGER.info("staged %s (%d files, sha256 %s)", uri, len(context.files), context.context_sha256[:12])
+        staged = []
+        for index, context in enumerate(
+            cohort_contexts(source_id, entry["release_repo"], entry["release_revision"], workdir)
+        ):
+            uri = (
+                f"{args.context_root.rstrip('/')}/{slug(source_id)}/{context.context_digest[:12]}-{index}/context.tar.gz"
+            )
+            archive_path = workdir / f"{slug(source_id)}-{index}.tar.gz"
+            subprocess.run(
+                ["uv", "run", "--no-sync", "fsutil", "cp", str(archive_path), uri],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            staged.append({**asdict(context), "context_uri": uri})
+            LOGGER.info(
+                "staged %s (context %s, %d files, sha256 %s)",
+                uri,
+                context.context_digest[:12],
+                len(context.files),
+                context.context_sha256[:12],
+            )
+        contexts.extend(staged)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(contexts, indent=2) + "\n")
-    print(json.dumps({"staged": len(contexts)}, indent=1))
+    print(json.dumps({"staged": len(contexts), "sources": len(plan)}, indent=1))
 
 
 if __name__ == "__main__":

@@ -4,22 +4,35 @@
 """Republish a retained release with its build contexts resolved to digest-pinned images.
 
 The backend-image repair's second step (coordinator image-rewrite GO, ruling
-259a9715, 2026-11-30): a retained release whose rows declare an unresolved
-``docker_build`` context cannot execute — ``require_resolved_environment``
-refuses every machine spec — so the repair builds the context in-region
-(``launch_cohort_image_build``), then rewrites the release rows onto the built
-image's digest through this command. The tool generalizes the e2egit
-curl-repair-20261130a republish (commits 79ad0499/468be1f4) into a maintained,
-idempotent command:
+259a9715, 2026-11-30; per-row binding ruling, 2026-12-01): a retained release
+whose rows declare an unresolved ``docker_build`` context cannot execute —
+``require_resolved_environment`` refuses every machine spec — so the repair
+builds the context in-region (``launch_cohort_image_build``), then rewrites
+the release rows onto the built image's digest through this command. The tool
+generalizes the e2egit curl-repair-20261130a republish (commits
+79ad0499/468be1f4) into a maintained, idempotent command:
 
 - every row's actor AND grader ``environment_requirements`` moves from
   ``docker_build`` to the binding's digest-pinned ``docker_image``. The binding
   verifies end to end before any rewrite: the staged contexts manifest must
   name exactly this release pin, its recorded tarball digest must match the
-  staged archive's bytes, every rewritten row's declared context must share
-  one canonical digest (recorded in the provenance), and the bindings line
-  must name the same source. A mismatch anywhere refuses the rewrite — the
-  built image came from different bytes than the release declares;
+  staged archive's bytes, every rewritten row's declared context must be
+  covered by a binding, and the bindings line must name the same source. A
+  mismatch anywhere refuses the rewrite — the built image came from different
+  bytes than the release declares;
+- a release may declare MANY distinct contexts (the SWE trio shape: one
+  context per repo-and-environment, crossing rows). Each row binds its OWN
+  declared context digest to that context's built image — one build per
+  distinct context (2026-12-01 ruling) — so a row's actor and grader may pin
+  different images when they declare different contexts. A bindings line
+  names its context: ``<source_id> <context_digest> <pinned reference>``. The
+  landed single-context lines (``<source_id> <pinned reference>``) still bind
+  a release that declares exactly one context;
+- a row an earlier repair already pinned rebinds through the provenance
+  chain: its recorded image maps back to the context digest it was built
+  from, and re-pins onto that context's current binding. An image no earlier
+  hop records refuses — the repair never guesses which context a pinned row
+  came from;
 - ``task_sha256`` is recomputed for every rewritten row — the conversion
   layer verifies ``sha256(task_spec) == task_sha256`` on read, so stale hashes
   would refuse the release;
@@ -28,13 +41,13 @@ idempotent command:
 - ``--baked-setup`` removes setup commands the image baked in, verbatim by
   exact string; every other command survives;
 - ``repair-provenance.json`` lands beside the rows recording the changed
-  fields, the input and output release pins, the image digest, the declared
-  context digest and the ruling;
+  fields, the input and output release pins, every (context, image) binding,
+  and the ruling;
 - the rewrite commits to the SAME release repository as a new revision, so
   every prior revision stays byte-identical history.
 
-The command is idempotent: a release whose rows already carry the binding's
-digest with no ``docker_build`` re-verifies and prints the existing revision
+The command is idempotent: a release whose rows already carry the bindings'
+digests with no ``docker_build`` re-verifies and prints the existing revision
 without creating a new commit.
 """
 
@@ -59,6 +72,7 @@ STAGED_MANIFEST_FILENAME = "contexts-manifest.json"
 
 
 DOCKER_IMAGE_REFERENCE = re.compile(r"[^\s@]+@sha256:[0-9a-f]{64}")
+CONTEXT_DIGEST_PATTERN = re.compile(r"[0-9a-f]{64}")
 
 
 def canonical_image_reference(image: str) -> str:
@@ -83,22 +97,35 @@ class ImageBinding:
 
     source_id: str
     image: str
+    context_digest: str | None = None
+    """The declared context content digest the image was built from; ``None``
+    on a landed single-context line, which binds a release declaring exactly
+    one context."""
 
     @classmethod
     def parse(cls, line: str) -> "ImageBinding":
-        """Parse a bindings.txt line: ``<source_id> <pinned reference>``.
+        """Parse a bindings.txt line.
 
-        The launch CLI emits the pinned reference as the line's final member,
-        ending at the digest (its shape is ``<repo>:<tag>@<repo>@sha256:…``
-        when the destination carries a tag). The reference the TaskSpec
-        schema accepts is the canonical digest pin — ``<repo>@sha256:<64
-        hex>`` — so a tagged destination reduces to its canonical final
-        ``repo@sha256:digest`` member before use.
+        The per-context shape names the declared context the image was built
+        from: ``<source_id> <context_digest> <pinned reference>``. The landed
+        single-context shape ``<source_id> <pinned reference>`` still binds a
+        release that declares exactly one context. The launch CLI emits the
+        pinned reference as the line's final member, ending at the digest
+        (its shape is ``<repo>:<tag>@<repo>@sha256:…`` when the destination
+        carries a tag). The reference the TaskSpec schema accepts is the
+        canonical digest pin — ``<repo>@sha256:<64 hex>`` — so a tagged
+        destination reduces to its canonical final ``repo@sha256:digest``
+        member before use.
         """
         parts = line.split()
-        if len(parts) < 2:
+        if len(parts) not in (2, 3):
             raise ValueError(f"Malformed binding line: {line!r}")
-        return cls(source_id=parts[0], image=canonical_image_reference(parts[-1]))
+        context_digest = parts[1] if len(parts) == 3 and CONTEXT_DIGEST_PATTERN.fullmatch(parts[1]) else None
+        return cls(
+            source_id=parts[0],
+            image=canonical_image_reference(parts[-1]),
+            context_digest=context_digest,
+        )
 
 
 def read_bindings(path: str) -> tuple[ImageBinding, ...]:
@@ -121,53 +148,77 @@ class VerifiedBinding:
     image: str
     context_uri: str
     context_sha256: str
+    context_digest: str | None
     declared_context_sha256: str
 
 
-def verify_binding(
+def verify_bindings(
     *,
     repo: str,
     revision: str,
-    binding: ImageBinding,
-    contexts_manifest: dict,
-) -> VerifiedBinding:
-    """Verify the built image came from exactly this release's declared bytes.
+    bindings: tuple[ImageBinding, ...],
+    contexts_manifest: list,
+) -> tuple[dict[str, VerifiedBinding], tuple[tuple[str, str], ...]]:
+    """Verify every binding describes exactly this release's declared bytes.
 
-    The chain: the staged contexts manifest names the release pin the context
-    was materialized from; its recorded tarball digest matches the staged
-    archive's bytes; the bindings line names the manifest's source; the
-    manifest carries exactly one entry for that source. A rewrite may target
-    the original pin or any revision whose ``repair-provenance.json`` chains
-    back to it with the same context digest and image — that is what makes the
-    command idempotent rather than refusing its own output. A mismatch
-    anywhere means the image was built from different bytes than the release
-    declares, and the rewrite refuses.
+    The chain per binding: the staged contexts manifest names the release pin
+    the context was materialized from; its recorded tarball digest matches the
+    staged archive's bytes; the manifest carries exactly one entry for the
+    binding's source and context. A rewrite may target the original pin or any
+    revision whose ``repair-provenance.json`` chains back to it with an
+    accepted (context, image) pair set — that is what makes the command
+    idempotent rather than refusing its own output. A mismatch anywhere means
+    an image was built from different bytes than the release declares, and
+    the rewrite refuses.
+
+    Returns the verified bindings keyed by declared context digest (an empty
+    key for the single-context shape) and the chain's accepted (context,
+    image) pairs in content space. A binding without a context digest (a
+    landed single-context line) matches the manifest's only entry for its
+    source; the rewrite then requires the release to declare exactly one
+    context.
     """
-    entries = [entry for entry in contexts_manifest if entry.get("source_id") == binding.source_id]
-    if len(entries) != 1:
-        raise ValueError(
-            f"The staged contexts manifest carries {len(entries)} entries for {binding.source_id}; exactly one expected"
+    resolved = []
+    for binding in bindings:
+        candidates = [
+            entry
+            for entry in contexts_manifest
+            if entry.get("source_id") == binding.source_id
+            and (binding.context_digest is None or entry.get("context_digest") == binding.context_digest)
+        ]
+        if len(candidates) != 1:
+            raise ValueError(
+                f"The staged contexts manifest carries {len(candidates)} entries for {binding.source_id}"
+                f"{' context ' + binding.context_digest[:12] if binding.context_digest else ''}; exactly one expected"
+            )
+        resolved.append((candidates[0], binding))
+    for entry, _ in resolved:
+        if entry["release_repo"] != repo:
+            raise ValueError(
+                f"The staged context was materialized from {entry['release_repo']}; this rewrite targets {repo}"
+            )
+    accepted_pairs = resolve_rewrite_origin(repo, revision, resolved)
+    verified: dict[str, VerifiedBinding] = {}
+    for entry, binding in resolved:
+        archive = StoragePath(entry["context_uri"]).read_bytes()
+        staged_context_sha256 = hashlib.sha256(archive).hexdigest()
+        if entry["context_sha256"] != staged_context_sha256:
+            raise ValueError(
+                f"The staged archive hashes to {staged_context_sha256[:12]}; the manifest records "
+                f"{entry['context_sha256'][:12]}"
+            )
+        context_digest = binding.context_digest or entry.get("context_digest")
+        if context_digest is not None and context_digest in verified:
+            raise ValueError(f"Two bindings cover the same declared context {context_digest[:12]}")
+        verified[context_digest or ""] = VerifiedBinding(
+            source_id=binding.source_id,
+            image=binding.image,
+            context_uri=entry["context_uri"],
+            context_sha256=staged_context_sha256,
+            context_digest=context_digest,
+            declared_context_sha256="",
         )
-    entry = entries[0]
-    if entry["release_repo"] != repo:
-        raise ValueError(
-            f"The staged context was materialized from {entry['release_repo']}; this rewrite targets {repo}"
-        )
-    resolve_rewrite_origin(repo, revision, entry, binding)
-    archive = StoragePath(entry["context_uri"]).read_bytes()
-    staged_context_sha256 = hashlib.sha256(archive).hexdigest()
-    if entry["context_sha256"] != staged_context_sha256:
-        raise ValueError(
-            f"The staged archive hashes to {staged_context_sha256[:12]}; the manifest records "
-            f"{entry['context_sha256'][:12]}"
-        )
-    return VerifiedBinding(
-        source_id=binding.source_id,
-        image=binding.image,
-        context_uri=entry["context_uri"],
-        context_sha256=staged_context_sha256,
-        declared_context_sha256="",
-    )
+    return verified, accepted_pairs
 
 
 SUPERSEDED_REWRITES_KEY = "superseded_rewrites"
@@ -200,18 +251,56 @@ def _canonical_superseded_rewrites(entry: dict) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
-def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: ImageBinding) -> None:
+def record_pairs(provenance: dict) -> tuple[tuple[str, str], ...]:
+    """The (context digest, canonical image) pairs one provenance hop records.
+
+    A per-context rewrite records every binding it applied, so its hop
+    accepts a row pinned to any of its contexts' images. The landed
+    single-context shape recorded one pair and stays readable.
+    """
+    if "bindings" in provenance:
+        pairs = []
+        for recorded in provenance["bindings"]:
+            context = recorded["context_digest"]
+            if not isinstance(context, str) or CONTEXT_DIGEST_PATTERN.fullmatch(context) is None:
+                raise ValueError(f"The provenance hop records a malformed context digest: {context!r}")
+            pairs.append((context, canonical_image_reference(recorded["docker_image"])))
+        return tuple(pairs)
+    return ((provenance["context_sha256"], canonical_image_reference(provenance["docker_image"])),)
+
+
+def resolve_rewrite_origin(
+    repo: str, revision: str, resolved: list[tuple[dict, ImageBinding]]
+) -> tuple[tuple[str, str], ...]:
     """Accept the manifest's pin or any provenance-chained rewrite of it.
 
-    Each hop must record the manifest's staged context digest with the pinned
-    image the binding names — or a (context, image) pair the manifest
-    explicitly declares superseded, the record of a corrected-context rebuild
-    replacing an earlier defective build of this same release. A provenance
-    chain that reaches the manifest's release pin proves the rows this
-    rewrite targets were produced by this same repair. Anything else refuses.
+    Each hop must record a (context, image) pair set covered by this rewrite —
+    the manifest's staged contexts with the pinned images the bindings name,
+    a declared superseded pair (the record of a corrected-context rebuild
+    replacing an earlier defective build of this same release), or a pair an
+    earlier hop in this same walk already accepted. A provenance chain that
+    reaches the manifest's release pin proves the rows this rewrite targets
+    were produced by this same repair. Anything else refuses.
+
+    Returns the accepted (declared context digest, image) pairs in content
+    space, so the rewrite can attribute an already-pinned row onto its
+    context's binding. A landed single-context hop records its archive digest
+    rather than a content digest — those releases carry exactly one binding,
+    where attribution does not consult the pairs, so the walk accepts them
+    without translating.
     """
-    origin = entry["release_revision"]
-    superseded = _canonical_superseded_rewrites(entry)
+    origins = {entry["release_revision"] for entry, _ in resolved}
+    if len(origins) != 1:
+        raise ValueError(f"The staged contexts name {len(origins)} different release pins; exactly one expected")
+    origin = next(iter(origins))
+    accepted = set()
+    content_pairs = set()
+    for entry, binding in resolved:
+        accepted.add((entry["context_sha256"], binding.image))
+        if entry.get("context_digest") is not None:
+            accepted.add((entry["context_digest"], binding.image))
+            content_pairs.add((entry["context_digest"], binding.image))
+        accepted.update(_canonical_superseded_rewrites(entry))
     seen = set()
     current = revision
     while current != origin:
@@ -226,15 +315,17 @@ def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: Image
                 "provenance-carrying rewrite of it"
             ) from exc
         provenance = json.loads(Path(path).read_bytes())
-        recorded_context = provenance.get("context_sha256")
-        recorded_image = canonical_image_reference(provenance["docker_image"])
-        pair = (recorded_context, recorded_image)
-        if pair != (entry["context_sha256"], binding.image) and pair not in superseded:
-            if recorded_context == entry["context_sha256"] or recorded_context in {context for context, _ in superseded}:
+        pair_set = set(record_pairs(provenance))
+        if not pair_set <= accepted:
+            recorded_contexts = {context for context, _ in pair_set}
+            if recorded_contexts <= {context for context, _ in accepted}:
                 raise ValueError(f"Revision {current[:12]} was rewritten onto a different image than the binding pins")
             raise ValueError(f"Revision {current[:12]} was rewritten from a different context than the manifest staged")
+        accepted.update(pair_set)
+        if "bindings" in provenance:
+            content_pairs.update(pair_set)
         current = provenance["source_revision"]
-    return
+    return tuple(sorted(content_pairs))
 
 
 def row_json_style(serialized: str) -> str:
@@ -259,8 +350,25 @@ def serialize(document: dict, style: str) -> str:
     return json.dumps(document, ensure_ascii=False)
 
 
-def rewrite_spec(spec: dict, image: str, baked_setup: tuple[str, ...]) -> tuple[dict, list[str]]:
-    """Rewrite one task spec's environments onto the pinned image; return spec and changed fields."""
+def rewrite_spec(
+    spec: dict,
+    by_context: dict[str, VerifiedBinding],
+    accepted_pairs: tuple[tuple[str, str], ...],
+    baked_setup: tuple[str, ...],
+) -> tuple[dict, list[str]]:
+    """Rewrite one task spec's environments onto their own contexts' pinned images.
+
+    Each environment resolves through its OWN declared context: a
+    build-bearing environment binds the binding covering its declared content
+    digest; an already-pinned environment (an earlier repair of this same
+    release, chain-verified) attributes its image back through the walk's
+    accepted pairs onto that context's current binding. The repair never
+    guesses: an unattributable pinned image refuses.
+    """
+    image_contexts: dict[str, set[str]] = {}
+    for digest, image in accepted_pairs:
+        image_contexts.setdefault(image, set()).add(digest)
+    single = len(by_context) == 1
     changed = []
     requirements = [
         entry
@@ -268,6 +376,7 @@ def rewrite_spec(spec: dict, image: str, baked_setup: tuple[str, ...]) -> tuple[
         if entry is not None
     ]
     for environment in requirements:
+        image = _environment_image(environment, by_context, image_contexts, single)
         if environment.get("docker_build") is not None:
             environment["docker_build"] = None
             changed.append("docker_build")
@@ -280,6 +389,36 @@ def rewrite_spec(spec: dict, image: str, baked_setup: tuple[str, ...]) -> tuple[
                 environment["setup_commands"] = surviving
                 changed.append("setup_commands")
     return spec, sorted(set(changed))
+
+
+def _environment_image(
+    environment: dict,
+    by_context: dict[str, VerifiedBinding],
+    image_contexts: dict[str, set[str]],
+    single: bool,
+) -> str:
+    """The pinned image one environment rewrites onto; refuse an unattributable row."""
+    build = environment.get("docker_build")
+    if build is not None:
+        binding = by_context.get(context_content_digest(build))
+        if binding is None:
+            raise ValueError("The release declares a build context no binding covers")
+        return binding.image
+    image = environment.get("docker_image")
+    if image is None:
+        raise ValueError("The environment declares neither a build context nor a pinned image")
+    canonical = canonical_image_reference(image)
+    if canonical in {binding.image for binding in by_context.values()}:
+        return canonical
+    if single:
+        return next(iter(by_context.values())).image
+    contexts = image_contexts.get(canonical, set())
+    targets = {by_context[digest].image for digest in contexts if digest in by_context}
+    if contexts - by_context.keys() or len(targets) != 1:
+        raise ValueError(
+            f"An already-pinned environment's image {canonical} attributes to no single current binding; refusing"
+        )
+    return next(iter(targets))
 
 
 def context_content_digest(build: dict) -> str:
@@ -306,10 +445,9 @@ def context_content_digest(build: dict) -> str:
 def declared_context_digests(records: list[dict]) -> set[str]:
     """Every distinct declared context content across the release's rows and environments.
 
-    The rewritten release must have shared one context in content: a per-row
-    variety means the single-image binding cannot cover it, and the rewrite
-    refuses. Timestamps are excluded (see ``context_content_digest``) — only
-    material a Docker build consumes counts.
+    Timestamps are excluded (see ``context_content_digest``) — only material a
+    Docker build consumes counts. The rewrite requires every declared digest
+    to be covered by a binding.
     """
     digests = set()
     for record in records:
@@ -328,19 +466,26 @@ def republish(
     *,
     repo: str,
     revision: str,
-    binding: ImageBinding,
-    contexts_manifest: dict,
+    bindings: tuple[ImageBinding, ...],
+    contexts_manifest: list,
     baked_setup: tuple[str, ...],
     ruling: str,
     repair_name: str,
     reason: str,
 ) -> dict:
-    """Rewrite the release at ``revision`` onto the bound image and commit; idempotent."""
-    binding = ImageBinding(source_id=binding.source_id, image=canonical_image_reference(binding.image))
-    verified = verify_binding(
+    """Rewrite the release at ``revision`` onto the bound images and commit; idempotent."""
+    bindings = tuple(
+        ImageBinding(
+            source_id=binding.source_id,
+            image=canonical_image_reference(binding.image),
+            context_digest=binding.context_digest,
+        )
+        for binding in bindings
+    )
+    by_context, accepted_pairs = verify_bindings(
         repo=repo,
         revision=revision,
-        binding=binding,
+        bindings=bindings,
         contexts_manifest=contexts_manifest,
     )
     local = hf_hub_download(repo, TASKS_FILENAME, repo_type="dataset", revision=revision)
@@ -350,21 +495,28 @@ def republish(
         raise ValueError(f"Release {repo}@{revision[:12]} carries no task_spec column: {columns}")
     records = table.to_pylist()
     declared = declared_context_digests(records)
-    if len(declared) > 1:
-        raise ValueError(f"The release declares {len(declared)} distinct contexts; the single-image binding covers one")
-    verified = VerifiedBinding(
-        source_id=verified.source_id,
-        image=verified.image,
-        context_uri=verified.context_uri,
-        context_sha256=verified.context_sha256,
-        declared_context_sha256=next(iter(declared)) if declared else "",
-    )
+    if "" in by_context:
+        if len(declared) > 1:
+            raise ValueError(
+                f"The release declares {len(declared)} distinct contexts; the single-context binding covers one"
+            )
+        # The landed single-context shape names no context digest; the release's
+        # one declared digest keys the binding for the row rewrite.
+        if declared:
+            by_context = {next(iter(declared)): by_context[""]}
+    else:
+        uncovered = declared - set(by_context)
+        if uncovered:
+            raise ValueError(
+                f"The release declares {len(declared)} distinct contexts; {len(uncovered)} have no binding "
+                f"(first: {sorted(uncovered)[0][:12]})"
+            )
     styles = [row_json_style(record["task_spec"]) for record in records]
     rewritten = []
     changed_fields = []
     for record, style in zip(records, styles, strict=True):
         spec = json.loads(record["task_spec"])
-        spec, changed = rewrite_spec(spec, verified.image, baked_setup)
+        spec, changed = rewrite_spec(spec, by_context, accepted_pairs, baked_setup)
         changed_fields.extend(changed)
         serialized = serialize(spec, style)
         record["task_spec"] = serialized
@@ -373,7 +525,7 @@ def republish(
     task_count = len(records)
     if not changed_fields:
         provenance = _provenance(
-            verified=verified,
+            verified=by_context,
             input_revision=revision,
             output_revision=revision,
             changed_fields=[],
@@ -389,7 +541,7 @@ def republish(
     tasks_out = scratch / TASKS_FILENAME
     pq.write_table(pa.Table.from_pylist(rewritten, schema=table.schema), tasks_out, compression="zstd")
     provenance = _provenance(
-        verified=verified,
+        verified=by_context,
         input_revision=revision,
         output_revision=None,
         changed_fields=changed_fields,
@@ -401,7 +553,7 @@ def republish(
     rows_revision = api_commit(
         repo=repo,
         parent=revision,
-        message=f"{repair_name}: rewrite the build contexts to the digest-pinned image ({task_count} specs)",
+        message=f"{repair_name}: rewrite the build contexts to digest-pinned images ({task_count} specs)",
         files={TASKS_FILENAME: tasks_out},
     )
     provenance["output_revision"] = rows_revision
@@ -438,7 +590,7 @@ def api_commit(*, repo: str, parent: str, message: str, files: dict[str, Path]) 
 
 def _provenance(
     *,
-    verified: VerifiedBinding,
+    verified: dict[str, VerifiedBinding],
     input_revision: str,
     output_revision: str | None,
     changed_fields: list[str],
@@ -447,17 +599,27 @@ def _provenance(
     reason: str,
     task_count: int,
 ) -> dict:
+    single = next(iter(verified.values()))
     return {
         "repair": repair_name,
         "ruling": ruling,
         "reason": reason,
-        "source_id": verified.source_id,
+        "source_id": single.source_id,
         "source_revision": input_revision,
         "output_revision": output_revision,
-        "docker_image": verified.image,
-        "context_uri": verified.context_uri,
-        "context_sha256": verified.context_sha256,
-        "declared_context_sha256": verified.declared_context_sha256 or None,
+        "bindings": [
+            {
+                "context_digest": binding.context_digest,
+                "context_uri": binding.context_uri,
+                "context_sha256": binding.context_sha256,
+                "docker_image": binding.image,
+            }
+            for binding in sorted(verified.values(), key=lambda binding: binding.context_digest or "")
+        ],
+        "docker_image": single.image,
+        "context_uri": single.context_uri,
+        "context_sha256": single.context_sha256,
+        "declared_context_sha256": single.declared_context_sha256 or None,
         "changed_fields": sorted(set(changed_fields)),
         "task_count": task_count,
     }
@@ -483,8 +645,9 @@ def main() -> None:
     parser.add_argument("--reason", required=True, help="why the rewrite is safe (the provenance reason)")
     args = parser.parse_args()
     bindings = read_bindings(args.bindings)
-    if len(bindings) != 1:
-        raise SystemExit("This release carries exactly one cohort context; pass one binding")
+    sources = {binding.source_id for binding in bindings}
+    if len(sources) != 1:
+        raise SystemExit(f"All bindings must name one source; got {sorted(sources)}")
     configure_coreweave_s3()
     manifest_bytes = (
         Path(args.contexts_manifest).read_bytes()
@@ -496,7 +659,7 @@ def main() -> None:
     republish(
         repo=args.repo,
         revision=args.revision,
-        binding=bindings[0],
+        bindings=bindings,
         contexts_manifest=contexts_manifest,
         baked_setup=baked,
         ruling=args.ruling,
