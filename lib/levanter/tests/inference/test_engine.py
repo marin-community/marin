@@ -1,6 +1,9 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
+import math
+
 import equinox as eqx
 import haliax as hax
 import jax
@@ -112,3 +115,22 @@ def test_generate_decodes_through_short_context_limit(max_rounds):
         params = SeqDecodingParams.default()
         result = engine.generate([Request([1], request_id=0, decode_params=params, n_generations=1)])
     assert result.tokens == [[3] * 9]
+
+
+def test_generate_commits_stopped_and_live_decode_rows():
+    engine = _build_service()
+    params = SeqDecodingParams.default()
+    stop = hax.named(jnp.array([[3, 3]], dtype=jnp.int32), ("stop_seq", "position"))
+    result = engine.generate(
+        [
+            Request([1, 2], 0, dataclasses.replace(params, stop_tokens=stop), 1),
+            Request([1], 1, dataclasses.replace(params, max_num_tokens=jnp.int32(4)), 1),
+        ]
+    )
+
+    assert result.tokens == [[3, 3], [3, 3, 3]]
+    assert result.total_generated == 5
+    assert result.logprobs is not None
+    score = 1 - math.log(math.e + 9)
+    for tokens, scores in zip(result.tokens, result.logprobs, strict=True):
+        assert scores == pytest.approx([score] * len(tokens))

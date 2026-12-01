@@ -716,7 +716,7 @@ def _run_generation_loop(
         )
 
         # Update decode state with the freshly sampled tokens (also enqueues them)
-        decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
+        decode_state = decode_state.update_decode_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
 
         # Update the gen_state with all the new components
         new_gen_state = dataclasses.replace(gen_state, cache=cache, decode_state=decode_state)

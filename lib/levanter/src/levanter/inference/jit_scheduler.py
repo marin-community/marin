@@ -889,22 +889,71 @@ class DecodeState(eqx.Module):
             0, num_new_tokens, body, (tokens, logprobs, counts, pos_ids, fins, should_purge)
         )
 
-        # TODO: we want to purge new_tokens of any sequences that have finished, to avoid re-processing them
-        # easiest is to set the purge mask inside the loop above (based on fins)
-        # jax.debug.print("should_purge: {}", should_purge)
-        # jax.debug.print("before {} {} {} {}", local_slot_ids, new_tokens, pos_ids, num_new_tokens)
-        local_slot_ids = purge(local_slot_ids, should_purge)
-        new_tokens = purge(new_tokens, should_purge)
-        pos_ids = purge(pos_ids, should_purge)
-        num_new_tokens_to_queue = hax.sum((~should_purge).astype(jnp.int32)).scalar()
-
-        # Enqueue tokens and their corresponding position ids into the queue
-        new_tqueue = self.tqueue.enqueue_tokens(new_tokens, local_slot_ids, pos_ids, num_new_tokens_to_queue)
+        new_tqueue = self._enqueue_sampled_tokens(new_tokens, local_slot_ids, pos_ids, should_purge)
 
         new_sequences = dataclasses.replace(sequences, seq_lens=counts)
 
         return dataclasses.replace(
             self, tokens=tokens, logprobs=logprobs, sequences=new_sequences, tqueue=new_tqueue, finished=fins
+        )
+
+    def update_decode_tokens(
+        self,
+        new_tokens: NamedArray,
+        local_slot_ids: NamedArray,
+        new_log_probs: NamedArray,
+        num_new_tokens: jnp.ndarray,
+    ) -> "DecodeState":
+        """Commit one sampled token per sequence from a packed decode step."""
+        slots = local_slot_ids.array
+        valid = (jnp.arange(slots.size) < num_new_tokens) & is_valid(slots) & (slots < self.max_seqs)
+        safe_slots = jnp.where(valid, slots, 0)
+        write_slots = jnp.where(valid, slots, self.max_seqs)
+        positions = self.seq_lens.array[safe_slots]
+        values = new_tokens.array
+        finished = positions + 1 >= self.max_num_tokens.array[safe_slots]
+        if self.stop_tokens is not None:
+            width = self.stop_tokens.axis_size("position")
+            offsets = positions[:, None] + 1 - width + jnp.arange(width)
+            previous = self.tokens.array.at[safe_slots[:, None], offsets].get(
+                mode="fill", fill_value=INVALID, wrap_negative_indices=False
+            )
+            tail = previous.at[:, -1].set(values)
+
+            def matches_stop(tail_row, stop_rows):
+                return is_stop_signal(
+                    hax.named(tail_row, "position"), hax.named(stop_rows, ("stop_seq", "position"))
+                ).array
+
+            finished |= jax.vmap(matches_stop)(tail, self.stop_tokens.array[safe_slots])
+
+        tokens = self.tokens.array.at[write_slots, positions].set(values, mode="drop")
+        logprobs = self.logprobs
+        if logprobs is not None:
+            scores = logprobs.array.at[write_slots, positions].set(new_log_probs.array, mode="drop")
+            logprobs = hax.named(scores, logprobs.axes)
+        lengths = self.seq_lens.array.at[write_slots].set(positions + 1, mode="drop")
+        flags = self.finished.array.at[write_slots].set(finished, mode="drop")
+        queue = self._enqueue_sampled_tokens(
+            new_tokens, local_slot_ids, hax.named(positions, "position"), hax.named(~valid | finished, "position")
+        )
+        return dataclasses.replace(
+            self,
+            tokens=hax.named(tokens, self.tokens.axes),
+            logprobs=logprobs,
+            sequences=dataclasses.replace(self.sequences, seq_lens=hax.named(lengths, self.seq_lens.axes)),
+            tqueue=queue,
+            finished=hax.named(flags, self.finished.axes),
+        )
+
+    def _enqueue_sampled_tokens(
+        self, tokens: NamedArray, slots: NamedArray, positions: NamedArray, should_purge: NamedArray
+    ) -> "TokenQueue":
+        return self.tqueue.enqueue_tokens(
+            purge(tokens, should_purge),
+            purge(slots, should_purge),
+            purge(positions, should_purge),
+            hax.sum((~should_purge).astype(jnp.int32)).scalar(),
         )
 
     def is_finished(self, slot_id: jnp.ndarray) -> jnp.ndarray:
