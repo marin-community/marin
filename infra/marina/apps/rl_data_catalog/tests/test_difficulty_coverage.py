@@ -28,6 +28,7 @@ from infra.marina.apps.rl_data_catalog.load_difficulty import (
     load_measurements,
     publish_coverage,
 )
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.difficulty import difficulty_table_summary
 from infra.marina.apps.rl_data_catalog.server.difficulty_coverage import (
     CoverageStatus,
@@ -37,7 +38,6 @@ from infra.marina.apps.rl_data_catalog.server.difficulty_coverage import (
     document_digest,
     source_coverage,
 )
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 
 RELEASE = DatasetRelease(
     repo="open-athena/example-retained",

@@ -35,7 +35,7 @@ from experiments.post_training.task_curation.release_stages.manifest import (
     sealed_contract_rows,
 )
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 
 CATALOG_STAGE_SUFFIX = "catalog-staging"

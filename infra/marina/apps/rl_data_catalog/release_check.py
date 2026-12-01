@@ -61,13 +61,14 @@ from .release_browser import (
 from .release_curriculum import curriculum_invariants
 from .release_evidence import (
     SqlQuery,
-    catalog_state,
+    catalog_selections,
     projected_contract_inventory,
     projected_duplicate_inventory,
     projected_sources,
+    seal_release_selection,
     selected_license_receipts,
     stored_duplicate_groups,
-    verify_preservation,
+    verify_selection_preservation,
 )
 from .release_gateway import CandidateApi, bounded_read_query
 from .release_receipts import (
@@ -942,12 +943,21 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         )
         if reader.candidate_api is not None:
             resources.callback(reader.candidate_api.close)
-        receipt.gate = "catalog-history-baseline"
-        before = catalog_state(query)
+        receipt.gate = "catalog-selection-baseline"
+        before = catalog_selections(query)
+        load_id = before.selected.load_id
+        if baseline:
+            verify_selection_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
         if args.identity_measurement:
-            selected = [row for row in before["identity_selection"] if row["load_id"] == before["selected"]["load_id"]]
-            if selected != [{"load_id": before["selected"]["load_id"], "measurement_id": args.identity_measurement}]:
+            selected = [row.measurement_id for row in before.identity_selection if row.load_id == load_id]
+            if selected != [args.identity_measurement]:
                 raise ValueError("Selected overlap evidence differs from the explicitly pinned measurement")
+        if receipt.phase != "preflight":
+            receipt.gate = "catalog-selection-seal"
+            if revision != details["current_version"]:
+                raise ValueError("Only the current app revision can seal the selected loads")
+            seal_release_selection(query, before)
+            receipt.sealed_loads = True
         actual = reader.get("api/sources")
         if package or args.refresh_snapshot:
             expected = projected_duplicate_inventory(
@@ -955,12 +965,12 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
                     projected_sources(
                         actual,
                         counts,
-                        license_receipts=selected_license_receipts(query, before["selected"]["load_id"]),
+                        license_receipts=selected_license_receipts(query, load_id),
                     ),
                     query,
                 ),
                 query,
-                before["selected"]["load_id"],
+                load_id,
             )
         else:
             if baseline is None:
@@ -973,7 +983,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         receipt.gate = "curriculum-api-invariants"
         receipt.api_invariants = curriculum_invariants(reader.get, reader.get("api/curriculum/releases")["releases"])
         lifecycle = reader.get("api/source-statuses")
-        database = query(LIFECYCLE_SELECT, {"load_id": before["selected"]["load_id"]})["rows"][0]
+        database = query(LIFECYCLE_SELECT, {"load_id": load_id})["rows"][0]
         if (
             require_lifecycle_counts(lifecycle) != database["counts"]
             or reader.get("api/sources")["counts"] != database["counts"]
@@ -986,9 +996,8 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             receipt.api_invariants["curriculum_latency"] = curriculum_latency(
                 reader, reader.get("api/curriculum/releases")["releases"]
             )
-        stored_groups = stored_duplicate_groups(query, before["selected"]["load_id"])
+        stored_groups = stored_duplicate_groups(query, load_id)
         if baseline:
-            verify_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
             provenance = reader.get("bundled-model-provenance.json")
             if provenance != baseline.package:
                 raise ValueError("Hosted package provenance differs from the checked preflight package")
@@ -1037,10 +1046,10 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             )
             if receipt.browser["inventory_sha256"] != baseline.browser["inventory_sha256"]:
                 raise ValueError("Hosted oracle inventory differs from the preflight input")
-        receipt.gate = "catalog-history-readback"
-        after = catalog_state(query)
-        receipt.gate = "history-preservation"
-        verify_preservation(before, after)
+        receipt.gate = "catalog-selection-readback"
+        after = catalog_selections(query)
+        receipt.gate = "selection-preservation"
+        verify_selection_preservation(before, after)
         receipt.evidence_after = after
         receipt.gate = "production-version-after"
         production_after = app_details(args.service_url, PRODUCTION_APP_ID, session)

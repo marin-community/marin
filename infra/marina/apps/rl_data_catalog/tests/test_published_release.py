@@ -137,6 +137,7 @@ def publication(tmp_path, monkeypatch):
                 "phase": phase,
                 "passed": True,
                 "revision": 1,
+                "sealed_loads": phase != "preflight",
                 "target": {"id": public.applet_id},
                 "package": package_provenance if phase == "preflight" else None,
                 "inputs": {"proposed_catalog_load_id": "proposed-is-not-the-actual-import"},

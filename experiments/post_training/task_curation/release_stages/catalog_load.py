@@ -91,10 +91,10 @@ from infra.marina.apps.rl_data_catalog.load_reviews import (
     prepare_content_review,
 )
 from infra.marina.apps.rl_data_catalog.load_reviews import ensure_tables as load_review_ensure_tables
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.parallel_history import retain_prior_assessments_parallel
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
 from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 
 CATALOG_DISPLAY_POLICY = CatalogDisplayPolicy.PREVIEW

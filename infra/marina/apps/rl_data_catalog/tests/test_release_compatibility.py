@@ -56,6 +56,7 @@ from experiments.post_training.task_curation.release_stages.published_release im
     PublishedRelease,
 )
 from experiments.post_training.task_curation.tests.admission_fixtures import load_fixture_catalog
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.release_gateway import (
     GatewayConnection,
     GatewayServices,
@@ -65,7 +66,6 @@ from infra.marina.apps.rl_data_catalog.release_gateway import (
     require_read_only,
 )
 from infra.marina.apps.rl_data_catalog.server.app import create_api
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_counts import NO_ORACLE_POLICY_SHA256
 from infra.marina.tests.test_rl_data_catalog import (
     catalog_backend_map,

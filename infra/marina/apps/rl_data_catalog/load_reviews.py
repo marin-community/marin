@@ -35,6 +35,7 @@ from infra.marina.apps.rl_data_catalog.role_projection import ManifestReference,
 from infra.marina.apps.rl_data_catalog.server.cohort_summaries import materialize_cohort_summaries
 from infra.marina.apps.rl_data_catalog.server.content_access import content_is_withheld
 from infra.marina.apps.rl_data_catalog.server.evidence_content import pack_content
+from infra.marina.apps.rl_data_catalog.server.load_seals import LoadKind
 from infra.marina.apps.rl_data_catalog.server.restrictions import declaration_restriction
 from infra.marina.apps.rl_data_catalog.server.review_content import task_request_evidence
 
@@ -542,31 +543,43 @@ def load_content_reviews(
     "--mapping", type=(str, str), metavar="URI SHA256", help="Immutable original-batch mapping for a FULL assembly."
 )
 @click.option("--source-id", required=True)
+@click.option("--load-id", required=True, help="Unsealed catalog load to stage the review into.")
 @click.option("--app-id", required=True)
 @click.option("--url", default=DEFAULT_MARINA_URL)
 @click.option("--receipt", type=click.Path(path_type=Path), required=True)
 def main(
-    artifact: tuple[str, str], mapping: tuple[str, str] | None, source_id: str, app_id: str, url: str, receipt: Path
+    artifact: tuple[str, str],
+    mapping: tuple[str, str] | None,
+    source_id: str,
+    load_id: str,
+    app_id: str,
+    url: str,
+    receipt: Path,
 ) -> None:
     if receipt.exists():
         raise click.ClickException("Choose a new receipt path")
-    configure_coreweave_s3()
     query = applet_query(url, app_id)
-    source = query(
-        "SELECT s.load_id,s.declaration FROM atlas_sources s JOIN atlas_current c USING(load_id) "
-        "WHERE c.name='latest' AND s.id=:source",
-        {"source": source_id},
-    )["rows"][0]
+    sources = query(
+        "SELECT s.declaration, COALESCE(seal.sealed, FALSE) AS sealed FROM atlas_sources s "
+        "LEFT JOIN atlas_load_seals seal ON seal.kind=:kind AND seal.load_id=s.load_id "
+        "WHERE s.load_id=:load AND s.id=:source",
+        {"kind": LoadKind.CATALOG, "load": load_id, "source": source_id},
+    )["rows"]
+    if not sources:
+        raise click.ClickException(f"Catalog load {load_id} has no source {source_id}")
+    if sources[0]["sealed"]:
+        raise click.ClickException(f"Catalog load {load_id} is sealed. Stage the review into a new load.")
+    configure_coreweave_s3()
     staged = stage_content_reviews(
         ManifestReference(uri=artifact[0], sha256=artifact[1]),
-        source["declaration"],
+        sources[0]["declaration"],
         8,
         ManifestReference(uri=mapping[0], sha256=mapping[1]) if mapping else None,
     )
-    result = load_content_reviews(staged, source["load_id"], source_id, query)
+    result = load_content_reviews(staged, load_id, source_id, query)
     receipt.write_text(
         json.dumps(
-            {"source_id": source_id, "load_id": source["load_id"], "counts": result, "review": staged["receipt"]},
+            {"source_id": source_id, "load_id": load_id, "counts": result, "review": staged["receipt"]},
             indent=2,
         )
         + "\n"

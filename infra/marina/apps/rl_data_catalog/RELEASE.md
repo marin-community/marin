@@ -132,7 +132,7 @@ Preflight and hosted invocations run these blocking gates and exit nonzero on fa
 | Curriculum API invariants | Every selected/previous release × TRAIN/EVAL/all × exported confidence level × domain reconciles outcomes to its denominator and aggregate counts to source vectors. Display projections agree with the recorded cutoffs; every taxonomy node, including empty nodes, is present and capability labels differ from their subjects. Parents include their children plus remainder. |
 | Browser pass | Preflight: representative (below). Hosted: the full sweep. Post-publish: the families whose content changed since the hosted sweep, in full. Representative: one selected release, Use and measured domain per layout loads the confidence control and sampled-task list. One Evidence/Backends presentation and each authored page family pass geometry and readability checks, with screenshots. |
 | Status keyboard access | Every reason summary and evidence link stays visible when reached with Tab, including deep rows and opened explanations, at all release widths in both themes. |
-| Catalog and archive preservation | Code-only releases retain selected catalog/curriculum pointers and source declarations. Every previously retained assessment and packet content checksum remains unchanged by immutable pipeline/task identity, even if an intended catalog refresh copies history to a new load ID. |
+| Selection preservation | Code-only releases retain their catalog, curriculum and identity selections. Postgres protects the sealed catalog and curriculum rows. |
 | Production hold | Production's actual revision matches the explicit hold both before and after checking. |
 | Hosted revision | The post-release API, package provenance and oracle inventory match the preflight baseline; the same browser and preservation gates pass against the immutable revision URL. |
 
@@ -209,18 +209,30 @@ from their subjects. Source geometry is checked after column resizing as well as
 at automatic widths. Package verification compares every tracked packaged input
 against the landed cut, applying only the preview preparation transformations.
 
-Preflight and hosted verification check history before and after browser work
-as blocking gates. Retained packet checksums execute in bounded groups of pipeline keys, preserving all
-distinct task/content variants across loads. Failure receipts identify whether
-the baseline or final readback failed and retain the failing SQL and parameter
-bindings. Database timeouts fail the release check, including those
-after page checks finish.
+Release checks read the selected load IDs before and after browser work. Hosted
+verification seals the selected catalog and curriculum before reading their
+contents. Postgres requires those seals for publication. The migration seals
+existing publications at their stored state. Correct sealed data by staging and
+publishing a new load.
 
-Code-only history checks also checksum stored source fingerprints, duplicate
-groups, identity survey records and pair reviews. Recomputing display groups from
-those records must preserve their archived bytes. A filtered-out canonical source
-leaves its eligible group members unfolded; the checker rejects sibling folding
-without the canonical representative.
+The seals enforce the write rules for normal loaders. Marina's writable SQL
+endpoint runs as the app's table owner and accepts schema changes. Treat access
+to that endpoint as schema administration. Restricting routine writers requires
+a separate database role with data privileges and no table ownership.
+
+Keep publication records and quality provenance online. The [retention command](../../../../experiments/post_training/task_curation/release_stages/README.md#prune-archived-atlas-loads)
+removes bulky task and review payloads for superseded sealed loads after
+verifying an S3 archive. It protects selected loads and catalog loads with live
+audit samples. A pruned load cannot be selected again.
+
+Add schema changes as numbered modules under [migrations](migrations/), each
+with an `upgrade(connection)` function. Atlas records applied migrations in its
+own schema. Marina runs pending upgrades in the transaction that activates the
+new app revision. The baseline freezes the existing DDL and view definitions.
+Add a new migration when changing a table or view.
+
+A filtered-out canonical source leaves its eligible group members unfolded.
+The checker rejects sibling folding without the canonical representative.
 
 The non-blocking full evidence sweep selects a source for each observed combination of
 Quality, Result, provisional status, filtration state, actor safety, Use and
@@ -289,11 +301,11 @@ uv run python -m infra.marina.apps.rl_data_catalog.load_identity \
 The loader compares immutable fingerprint inputs, population counts, sample
 hashes and seeds against the frozen catalog. It excludes reviews touching
 current empty populations, retains the full survey reference and records that
-exclusion. Any other input mismatch aborts selection. Repeating an identical
-load is safe; conflicting stored reviews fail. Pass
-`--identity-measurement "$SURVEY_SHA256"` to the preflight checker to require that
-exact measurement. Its selected pointer and every archived review checksum are
-then covered by the hosted baseline.
+exclusion. Any other input mismatch aborts selection. Postgres freezes the set
+of stored reviews when the measurement is selected. Repeating an identical load
+is safe. Pass
+`--identity-measurement "$SURVEY_SHA256"` to bind the preflight and hosted checks
+to that selected measurement.
 
 The release identity composer reads target pair reviews from the targets' pinned
 registry documents. It preserves a fresh review only when both endpoints match
@@ -418,7 +430,7 @@ For a single selected panel or observation, the maintained loader commands are:
 ```bash
 uv run python -m infra.marina.apps.rl_data_catalog.load_reviews \
   --artifact "$REVIEW_URI" "$REVIEW_SHA256" --source-id "$SOURCE_ID" \
-  --app-id "$PREVIEW_APP_ID" --receipt "$ARTIFACTS/review-load.json"
+  --load-id "$STAGING_LOAD_ID" --app-id "$PREVIEW_APP_ID" --receipt "$ARTIFACTS/review-load.json"
 uv run python -m infra.marina.apps.rl_data_catalog.load_rollouts \
   --measurement-id "$MEASUREMENT_ID" --app-id "$PREVIEW_APP_ID" \
   --receipt "$ARTIFACTS/rollout-load.json"
@@ -430,8 +442,8 @@ with each shard's `--index URI SHA256`, the frozen `--load-id`, service URL,
 `--auth-token-secret` (an Iris-delivered secret file name), worker count and an
 immutable receipt URI. The bulk loader is restricted to the private preview app.
 
-Large imports run regionally. Review panels use an additive selection table;
-stored declarations, old assessment keys and packet bytes remain intact. Rollout
+Large imports run regionally. Stage review panels into an unsealed load before
+hosted verification. Review panels use an additive selection table. Rollout
 references come from each measurement's hashed aggregate, including ancestor
 attempt receipts; never derive opaque trial paths from source names. Only named
 transcript and verifier files are staged from trial archives. Trial configuration

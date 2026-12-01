@@ -46,6 +46,59 @@ Completed census, embedding and catalog artifacts retain their addresses.
 Repository-relative pins (for example the registry index under `plans/`) resolve
 from the checkout root: run `atlas-release` from the checkout.
 
+## Archive the Atlas app snapshot
+
+Run the archive command against the database containing the verified Atlas load
+pair. Use a read-only libpq connection, a PostgreSQL client compatible with the
+server, and the private S3 prefix for the release. The working directory must
+have room for one compressed dump.
+
+```bash
+PGSERVICE=atlas-reader uv run python -m experiments.post_training.task_curation.release_stages.archive_snapshot \
+  --app-id "$ATLAS_APP_ID" --catalog-load-id "$CATALOG_LOAD_ID" \
+  --curriculum-load-id "$CURRICULUM_LOAD_ID" --work-dir "$RELEASE_WORK_DIR" \
+  --output-root "$PRIVATE_RELEASE_ROOT/atlas-snapshot"
+```
+
+The dump captures the entire app schema in one PostgreSQL snapshot, including
+task packets, raw reviews, reviewer batch chunks and retained history. Before
+upload, the command checks the selected load IDs in the dump itself. Keep the
+printed object reference with the release and verify its digest before restoring
+into a separate database. The command does not change the running app.
+
+## Prune archived Atlas loads
+
+Plan retention by import date or explicit load ID. The plan reports the reason
+for each load that must stay online. The current catalog and curriculum, the
+previous curriculum, the current publication, and catalog loads with audit
+samples stay online. Unsealed staging loads are outside this archived retention
+path.
+
+```bash
+PGSERVICE=atlas-reader uv run python -m experiments.post_training.task_curation.release_stages.prune_loads \
+  --app-id "$ATLAS_APP_ID" --before "$RETENTION_CUTOFF"
+```
+
+Archive the app schema after installing the retention migration and keep the
+JSON output from `archive_snapshot`. One archive can cover several older loads.
+Keep its object under the release backup policy for the required restore window.
+Use a database-owner connection with privileges on the app schema to apply the
+reviewed IDs. The command downloads and verifies the archive and checks that it
+contains the named sealed loads before opening the deletion transaction.
+
+```bash
+PGSERVICE=atlas-owner uv run python -m experiments.post_training.task_curation.release_stages.prune_loads \
+  --app-id "$ATLAS_APP_ID" --catalog-load-id "$OLD_CATALOG_LOAD_ID" \
+  --curriculum-load-id "$OLD_CURRICULUM_LOAD_ID" --archive-ref "$ATLAS_ARCHIVE_REF" \
+  --work-dir "$RELEASE_WORK_DIR" --apply
+```
+
+Postgres rechecks eligibility while holding the selection locks. It deletes the
+task and review payloads and records the archive reference in the same
+transaction. Publication manifests, declarations, assessment headers and
+quality summaries stay online. An archived load cannot be selected. To read its
+payloads, restore the referenced dump into a separate database.
+
 ## Correct a sealed build-route census
 
 For a census measured under the wrong build policy, use `census-route-correction`
@@ -617,8 +670,11 @@ missing admission evidence or copied back from the canonical receipt.
 
 ### Published projection audit
 
-The declaration audit resolves the immutable `atlas_publication_current` manifest,
-then checks that manifest's pinned catalog checksums and full curriculum rows.
+The declaration audit resolves the immutable `atlas_publication_current` manifest
+and reads the database seals for its catalog and curriculum load IDs. Install the
+Atlas app migration before running this version of the declaration audit. The
+migration seals existing publications and rejects future changes to their
+protected rows.
 An active `atlas_current` load that differs from the published load is reported as
 in flight. It does not redefine the published baseline or change selection timing.
 Post-cut declarations retain their own receipt-family and admission checks and are

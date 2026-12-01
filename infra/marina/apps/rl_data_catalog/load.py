@@ -55,6 +55,7 @@ from experiments.post_training.task_curation.review_quality import quality_resul
 from experiments.post_training.task_curation.source_status import served_snapshot_sources
 from infra.marina.apps.rl_data_catalog.historical_assessments import retain_prior_assessments
 from infra.marina.apps.rl_data_catalog.load_counts import staged_row_count
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import CURRICULUM_ANALYZE_SETTINGS, SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID
 from infra.marina.apps.rl_data_catalog.server import consumer as consumer_policy
 from infra.marina.apps.rl_data_catalog.server.admission import (
@@ -72,7 +73,6 @@ from infra.marina.apps.rl_data_catalog.server.filtration import filtration
 from infra.marina.apps.rl_data_catalog.server.licensing import license_lifecycle, license_registry_key
 from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
 from infra.marina.apps.rl_data_catalog.server.quality import Quality, quality_display, review_completeness
-from infra.marina.apps.rl_data_catalog.server.schema import CURRICULUM_ANALYZE_SETTINGS, SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCountEvidence, SourceCounts
 
 MAX_BATCH_BYTES = 1_000_000

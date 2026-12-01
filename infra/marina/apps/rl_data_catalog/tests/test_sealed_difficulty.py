@@ -15,10 +15,10 @@ from experiments.post_training.task_curation.difficulty.state import CatalogSour
 from experiments.post_training.task_curation.tests.test_difficulty_seal import attempt
 from infra.marina.apps.rl_data_catalog.load import LOAD_ENSURED_TABLES
 from infra.marina.apps.rl_data_catalog.load_difficulty_seal import load_difficulty_seal
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server import sealed_difficulty
 from infra.marina.apps.rl_data_catalog.server.difficulty import table_difficulty
 from infra.marina.apps.rl_data_catalog.server.difficulty_coverage import difficulty_coverage
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.sealed_difficulty import sealed_difficulty_summary
 from infra.marina.apps.rl_data_catalog.tests.test_difficulty_coverage import declaration
 

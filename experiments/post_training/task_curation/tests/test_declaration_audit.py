@@ -383,7 +383,7 @@ def test_published_mismatch_cannot_be_waived(waived_audit_cli, monkeypatch, caps
         declaration_audit,
         "audit_serving_projections",
         lambda *args: declaration_audit.PublishedProjectionAudit(
-            ("published catalog source_checksum differs from its sealed verification",), (), (), "lagging", "lagging"
+            ("published catalog load is unsealed",), (), (), "lagging", "lagging"
         ),
     )
     with pytest.raises(SystemExit, match="1 mismatches"):
