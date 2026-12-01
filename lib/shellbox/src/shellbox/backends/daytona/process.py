@@ -31,10 +31,10 @@ from shellbox.process_framing import (
 )
 from shellbox.process_session import BoundedByteBuffer, StreamProcessSession, own_cleanup
 
-# The provider image need not have Shellbox installed. Supply the shared codec
-# explicitly before executing the bridge's normal, importable source.
 SIGNAL_EXIT_CODE = 128
 """Exit codes from here on mean a signal ended the process, which is not the bridge's own failure."""
+# The provider image need not have Shellbox installed. Supply the shared codec
+# explicitly before executing the bridge's normal, importable source.
 BRIDGE_SOURCE = (
     "import sys, types\n"
     "_package = types.ModuleType('shellbox')\n"

@@ -1578,7 +1578,7 @@ async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
     episodes = []
 
     async def run_pi(context, complete):
-        episodes.append(context.run_id)
+        episodes.append(context.rollout_id)
         if len(episodes) == 1:
             # Like a terminal session, the agent's cleanup runs a command on the machine after the failure.
             context.cleanup.push("agent_session", lambda: context.machine.run(Command(("tmux", "kill-server"))))
