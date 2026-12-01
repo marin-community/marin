@@ -65,6 +65,7 @@ from .release_evidence import (
     projected_contract_inventory,
     projected_duplicate_inventory,
     projected_sources,
+    seal_release_selection,
     selected_license_receipts,
     stored_duplicate_groups,
     verify_selection_preservation,
@@ -926,10 +927,18 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         receipt.gate = "catalog-selection-baseline"
         before = catalog_selections(query)
         load_id = before.selected.load_id
+        if baseline:
+            verify_selection_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
         if args.identity_measurement:
             selected = [row.measurement_id for row in before.identity_selection if row.load_id == load_id]
             if selected != [args.identity_measurement]:
                 raise ValueError("Selected overlap evidence differs from the explicitly pinned measurement")
+        if receipt.phase != "preflight":
+            receipt.gate = "catalog-selection-seal"
+            if revision != details["current_version"]:
+                raise ValueError("Only the current app revision can seal the selected loads")
+            seal_release_selection(query, before)
+            receipt.sealed_loads = True
         actual = reader.get("api/sources")
         if package or args.refresh_snapshot:
             expected = projected_duplicate_inventory(
@@ -970,7 +979,6 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             )
         stored_groups = stored_duplicate_groups(query, load_id)
         if baseline:
-            verify_selection_preservation(baseline.evidence_before, before, refresh_snapshot=args.refresh_snapshot)
             provenance = reader.get("bundled-model-provenance.json")
             if provenance != baseline.package:
                 raise ValueError("Hosted package provenance differs from the checked preflight package")

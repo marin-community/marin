@@ -191,6 +191,17 @@ def catalog_selections(query: SqlQuery) -> CatalogSelections:
     )
 
 
+def seal_release_selection(query: SqlQuery, selections: CatalogSelections) -> None:
+    """Freeze the selected load pair before verification reads its contents."""
+    curricula = [row.load_id for row in selections.curriculum if row.name == "latest"]
+    if len(curricula) != 1 or curricula[0] is None:
+        raise ValueError("Atlas has no selected curriculum load to seal")
+    query(
+        "SELECT atlas_seal_release_selection(:catalog, :curriculum)",
+        {"catalog": selections.selected.load_id, "curriculum": curricula[0]},
+    )
+
+
 def verify_selection_preservation(
     before: CatalogSelections, after: CatalogSelections, *, refresh_snapshot: str | None = None
 ) -> None:

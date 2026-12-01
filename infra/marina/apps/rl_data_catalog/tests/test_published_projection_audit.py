@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from click.testing import CliRunner
 from marina.applets import validate_query
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
@@ -17,10 +18,15 @@ from sqlalchemy.exc import DBAPIError
 from experiments.post_training.task_curation.published_projection_audit import audit_published_projections
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.history_staging import Query
+from infra.marina.apps.rl_data_catalog import load_reviews
 from infra.marina.apps.rl_data_catalog.migrate import apply_migrations
-from infra.marina.apps.rl_data_catalog.release_evidence import catalog_selections, verify_selection_preservation
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.release_evidence import (
+    catalog_selections,
+    seal_release_selection,
+    verify_selection_preservation,
+)
 from infra.marina.apps.rl_data_catalog.server.load_seals import SEALED_LOAD_SQLSTATE
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 
 
 @dataclass(frozen=True)
@@ -135,20 +141,26 @@ def test_postgres_rejects_published_mutations(published_cut, mutation):
 def test_sealing_a_load_fences_older_writer_snapshots(published_cut):
     query = published_cut.query
     query("INSERT INTO atlas_packets VALUES ('staging', 'pipeline', 'task', 'draft')", {})
+    query("UPDATE atlas_current SET load_id='staging' WHERE name='latest'", {})
+    query("UPDATE curriculum_current SET load_id='staging' WHERE name='latest'", {})
+    publication = (
+        "INSERT INTO atlas_published_releases VALUES "
+        "('new-manifest', 'next', 'fixture', 2, 'staging', 'staging', '{}')"
+    )
+    with pytest.raises(DBAPIError) as error:
+        query(publication, {})
+    assert error.value.orig.args[0]["C"] == SEALED_LOAD_SQLSTATE
     with published_cut.engine.connect().execution_options(isolation_level="REPEATABLE READ") as writer:
         writer.exec_driver_sql(f'SET LOCAL search_path TO "{published_cut.schema}"')
         assert writer.exec_driver_sql("SELECT packet FROM atlas_packets WHERE load_id='staging'").scalar() == "draft"
-        query(
-            "INSERT INTO atlas_published_releases VALUES "
-            "('new-manifest', 'next', 'fixture', 2, 'staging', 'staging', '{}')",
-            {},
-        )
+        seal_release_selection(query, catalog_selections(query))
         with pytest.raises(DBAPIError) as error:
             writer.exec_driver_sql("UPDATE atlas_packets SET packet='changed' WHERE load_id='staging'")
         assert error.value.orig.args[0]["C"] == "40001"
     with pytest.raises(DBAPIError) as error:
         query("UPDATE atlas_packets SET packet='changed' WHERE load_id='staging'", {})
     assert error.value.orig.args[0]["C"] == SEALED_LOAD_SQLSTATE
+    query(publication, {})
 
 
 def test_release_selection_preservation(published_cut):
@@ -207,3 +219,27 @@ def test_release_pointers_require_existing_targets(published_cut, statement):
     with pytest.raises(DBAPIError) as error:
         published_cut.query(statement, {})
     assert error.value.orig.args[0]["C"] == "23503"
+
+
+def test_review_loader_rejects_a_sealed_target_before_reading_artifacts(published_cut, tmp_path, monkeypatch):
+    monkeypatch.setattr(load_reviews, "applet_query", lambda *_args: published_cut.query)
+    receipt = tmp_path / "review-receipt.json"
+    result = CliRunner().invoke(
+        load_reviews.main,
+        [
+            "--artifact",
+            str(tmp_path / "absent-review.json"),
+            "0" * 64,
+            "--source-id",
+            "Marin:one",
+            "--load-id",
+            "published",
+            "--app-id",
+            "fixture",
+            "--receipt",
+            str(receipt),
+        ],
+    )
+    assert result.exit_code == 1
+    assert "Catalog load published is sealed" in result.output
+    assert not receipt.exists()

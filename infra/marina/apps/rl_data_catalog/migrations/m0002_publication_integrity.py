@@ -17,6 +17,7 @@ CATALOG_TABLES = (
     "atlas_duplicate_reviews",
     "atlas_assessments",
     "atlas_packets",
+    "atlas_review_current",
     "atlas_source_lifecycle",
     "atlas_source_count_evidence",
 )
@@ -113,11 +114,40 @@ LOAD_SEAL_STATEMENTS = (
     $$
     """,
     f"""
-    CREATE FUNCTION atlas_seal_published_loads()
+    CREATE FUNCTION atlas_seal_release_selection(catalog_id TEXT, curriculum_id TEXT)
+    RETURNS void LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
+    BEGIN
+        PERFORM FROM atlas_current c JOIN atlas_loads l USING (load_id)
+        WHERE c.name = 'latest' AND c.load_id = catalog_id FOR SHARE OF c;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Atlas catalog selection changed before sealing'
+                USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
+        END IF;
+        PERFORM FROM curriculum_current c JOIN curriculum_loads l USING (load_id)
+        WHERE c.name = 'latest' AND c.load_id = curriculum_id FOR SHARE OF c;
+        IF NOT FOUND THEN
+            RAISE EXCEPTION 'Atlas curriculum selection changed before sealing'
+                USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
+        END IF;
+        PERFORM atlas_seal_load('{LoadKind.CATALOG}', catalog_id);
+        PERFORM atlas_seal_load('{LoadKind.CURRICULUM}', curriculum_id);
+    END;
+    $$
+    """,
+    f"""
+    CREATE FUNCTION atlas_require_publication_seals()
     RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
     BEGIN
-        PERFORM atlas_seal_load('{LoadKind.CATALOG}', NEW.catalog_load_id);
-        PERFORM atlas_seal_load('{LoadKind.CURRICULUM}', NEW.curriculum_load_id);
+        IF EXISTS (
+            SELECT FROM (
+                VALUES ('{LoadKind.CATALOG}', NEW.catalog_load_id), ('{LoadKind.CURRICULUM}', NEW.curriculum_load_id)
+            ) AS expected(kind, load_id)
+            LEFT JOIN atlas_load_seals s USING (kind, load_id)
+            WHERE s.sealed IS DISTINCT FROM TRUE
+        ) THEN
+            RAISE EXCEPTION 'Atlas publication requires sealed catalog and curriculum loads'
+                USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
+        END IF;
         RETURN NULL;
     END;
     $$
@@ -127,8 +157,8 @@ LOAD_SEAL_STATEMENTS = (
     FOR EACH ROW EXECUTE FUNCTION atlas_guard_seal_update()
     """,
     """
-    CREATE TRIGGER atlas_seal_published_loads AFTER INSERT ON atlas_published_releases
-    FOR EACH ROW EXECUTE FUNCTION atlas_seal_published_loads()
+    CREATE TRIGGER atlas_require_publication_seals AFTER INSERT ON atlas_published_releases
+    FOR EACH ROW EXECUTE FUNCTION atlas_require_publication_seals()
     """,
     f"""
     SELECT atlas_seal_load(kind, load_id) FROM (

@@ -225,6 +225,8 @@ def checker_document(ref: ArtifactRef, phase: str, inputs: PublishedReleaseInput
         raise ValueError(f"Published release {phase} checker receipt did not pass")
     if phase != "preflight" and checker.get("revision") != inputs.public.revision:
         raise ValueError(f"Published release {phase} checker targeted another revision")
+    if phase != "preflight" and checker.get("sealed_loads") is not True:
+        raise ValueError(f"Published release {phase} checker must verify sealed loads")
     return checker
 
 

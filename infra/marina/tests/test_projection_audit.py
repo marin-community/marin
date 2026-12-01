@@ -10,7 +10,7 @@ from marina.applets import validate_query
 from sqlalchemy import create_engine, text
 
 from experiments.post_training.task_curation import ensure_current_projections
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 
 
 def test_pin_audit_projects_active_identity_under_the_gateway_bound(database_url, monkeypatch):

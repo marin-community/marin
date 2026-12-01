@@ -14,9 +14,9 @@ from sqlalchemy import create_engine, text
 from infra.marina.apps.rl_data_catalog.historical_assessments import retain_prior_assessments
 from infra.marina.apps.rl_data_catalog.load import TABLE_COLUMNS, insert_rows
 from infra.marina.apps.rl_data_catalog.load_counts import STAGED_COUNT_BATCH, staged_row_count
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.parallel_history import CHECKPOINT_TABLE, retain_prior_assessments_parallel
 from infra.marina.apps.rl_data_catalog.server.cohort_summaries import materialize_cohort_summaries
-from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 
 COMMITTED_PREFIX_ROWS = 13
 

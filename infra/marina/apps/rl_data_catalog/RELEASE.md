@@ -208,15 +208,17 @@ from their subjects. Source geometry is checked after column resizing as well as
 at automatic widths. Package verification compares every tracked packaged input
 against the landed cut, applying only the preview preparation transformations.
 
-Preflight and hosted verification read the selected load IDs before and after
-browser work. Postgres seals the catalog and curriculum named in each publication
-record. The release migration also seals existing publications. Correct
-published data by staging and publishing a new load.
+Release checks read the selected load IDs before and after browser work. Hosted
+verification seals the selected catalog and curriculum before reading their
+contents. Postgres requires those seals for publication. The migration seals
+existing publications at their stored state. Correct sealed data by staging and
+publishing a new load.
 
 Add schema changes as numbered modules under [migrations](migrations/), each
 with an `upgrade(connection)` function. Atlas records applied migrations in its
 own schema. Marina runs pending upgrades in the transaction that activates the
-new app revision.
+new app revision. The baseline freezes the existing DDL and view definitions.
+Add a new migration when changing a table or view.
 
 A filtered-out canonical source leaves its eligible group members unfolded.
 The checker rejects sibling folding without the canonical representative.
@@ -417,7 +419,7 @@ For a single selected panel or observation, the maintained loader commands are:
 ```bash
 uv run python -m infra.marina.apps.rl_data_catalog.load_reviews \
   --artifact "$REVIEW_URI" "$REVIEW_SHA256" --source-id "$SOURCE_ID" \
-  --app-id "$PREVIEW_APP_ID" --receipt "$ARTIFACTS/review-load.json"
+  --load-id "$STAGING_LOAD_ID" --app-id "$PREVIEW_APP_ID" --receipt "$ARTIFACTS/review-load.json"
 uv run python -m infra.marina.apps.rl_data_catalog.load_rollouts \
   --measurement-id "$MEASUREMENT_ID" --app-id "$PREVIEW_APP_ID" \
   --receipt "$ARTIFACTS/rollout-load.json"
@@ -429,8 +431,8 @@ with each shard's `--index URI SHA256`, the frozen `--load-id`, service URL,
 `--auth-token-secret` (an Iris-delivered secret file name), worker count and an
 immutable receipt URI. The bulk loader is restricted to the private preview app.
 
-Large imports run regionally. Review panels use an additive selection table;
-stored declarations, old assessment keys and packet bytes remain intact. Rollout
+Large imports run regionally. Stage review panels into an unsealed load before
+hosted verification. Review panels use an additive selection table. Rollout
 references come from each measurement's hashed aggregate, including ancestor
 attempt receipts; never derive opaque trial paths from source names. Only named
 transcript and verifier files are staged from trial archives. Trial configuration

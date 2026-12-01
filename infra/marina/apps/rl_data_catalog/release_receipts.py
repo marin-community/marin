@@ -88,6 +88,7 @@ class ReleaseReceipt:
     preview_base_version: int | None = None
     commands: list[CommandResult] = field(default_factory=list)
     package: dict[str, Any] | None = None
+    sealed_loads: bool = False
     evidence_before: CatalogSelections | None = None
     evidence_after: CatalogSelections | None = None
     expected_sources: dict[str, Any] | None = None

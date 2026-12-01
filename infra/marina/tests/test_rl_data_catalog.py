@@ -149,10 +149,10 @@ from infra.marina.apps.rl_data_catalog.load_difficulty import load_measurements,
 from infra.marina.apps.rl_data_catalog.load_identity import load_identity
 from infra.marina.apps.rl_data_catalog.load_reviews import load_content_reviews
 from infra.marina.apps.rl_data_catalog.load_rollouts import load_rollouts
+from infra.marina.apps.rl_data_catalog.migrations.m0001_baseline import CURRICULUM_ANALYZED_TABLES, SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID, PRODUCTION_APP_ID, prepare_preview
 from infra.marina.apps.rl_data_catalog.release_curriculum import check_curriculum_document
 from infra.marina.apps.rl_data_catalog.release_evidence import (
-    catalog_selections,
     projected_duplicate_inventory,
     stored_duplicate_groups,
 )
@@ -172,7 +172,6 @@ from infra.marina.apps.rl_data_catalog.server.evidence_content import pack_conte
 from infra.marina.apps.rl_data_catalog.server.methods import rl_variant
 from infra.marina.apps.rl_data_catalog.server.quality import result
 from infra.marina.apps.rl_data_catalog.server.review_content import task_request_evidence
-from infra.marina.apps.rl_data_catalog.server.schema import CURRICULUM_ANALYZED_TABLES, SCHEMA_SQL
 from infra.marina.apps.rl_data_catalog.server.source_counts import SourceCounts
 from infra.marina.apps.rl_data_catalog.server.source_identity import canonical_source_id
 from infra.marina.apps.rl_data_catalog.tests.contamination_fixtures import contamination_declarations
@@ -3573,13 +3572,10 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
                 "source": evidence["sources"][0]["id"],
             },
         )
-    before = catalog_selections(catalog_query)
+    catalog_query("SELECT atlas_seal_load('catalog', :load)", {"load": template["load_id"]})
     first = load_identity(reference, catalog_query)
     assert first["excluded_empty_sources"] == ["Marin:empty"]
     assert load_identity(reference, catalog_query) == first
-    after = catalog_selections(catalog_query)
-    assert before.selected == after.selected
-    assert before.curriculum == after.curriculum
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:
         rows = {row["id"]: row for row in client.get("/sources").json()["sources"]}
         assert rows["AI-MO:numina_math"]["duplicate_group"] is None
