@@ -1,15 +1,20 @@
 # PostgreSQL dispatch claims
 
-Revision 7 makes dispatch execution authority independent of Iris receipt PRs
-#12483–#12485 and their controller rollout. PostgreSQL owns the active worker
-epoch; Iris supplies compute. Migration 0004 adds this protocol without changing
-migrations 0001–0003. The implementation has disposable-PostgreSQL coverage;
-production transport, owner recovery and authority installation remain unpassed.
+Dispatch execution authority is independent of Iris receipt PRs #12483–#12485
+and their controller rollout. PostgreSQL owns the active worker epoch through
+`atlas_ledger.aggregate_head.fencing_token`, the only epoch/lease head; Iris
+supplies compute. The schema installs through the numbered migration runner
+(`migrations/m####_*.py`, recorded in `atlas_ledger.schema_migrations`), with
+`m0001` a frozen snapshot. The implementation has disposable-PostgreSQL
+coverage; production transport, owner recovery and authority installation
+remain unpassed.
 
 An intent pins one stage's inputs, code and work identity. A generation is one
-submitted job name for that intent; retrying creates the next name. An epoch
-identifies the process that won a generation's claim. The work lease predates
-launch; the dispatch lease governs the winning process and its heartbeats.
+submitted job name for that intent; retrying creates the next name. A native
+attempt is the provider's task slot (`replica:attempt`) and attempt UID; the
+attempt index binds as integers. The work lease predates launch; the dispatch
+lease governs the winning process and its heartbeats. The claim epoch mirrors
+the work head's `fencing_token` exactly after every claim, takeover and retry.
 
 ## Submission and startup
 
@@ -22,10 +27,17 @@ provider RPC follows that commit.
 
 A prepared claim submitter must run `claimed_command.run_claimed_command` before
 starting the sealed task argv. Its control binding authenticates the exact
-request, generation and job name. The first operation is a conditional database
-claim. Each process generates a distinct incarnation UUID. Exactly one process
-wins `RUNNING` and a higher `claim_epoch`; losers return before spawning the task.
-A transport retry by the same incarnation returns its original claim.
+request, generation and job name. The native attempt identity comes from the
+simulated provider fields `IRIS_TASK_ID` (`job/replica:attempt`) and
+`IRIS_ATTEMPT_UID`; the authority transport must verify it natively before the
+production cutover. The first operation is a conditional database claim. Each
+process generates a distinct incarnation UUID. Exactly one process wins
+`RUNNING` at the head token plus one. A same-attempt duplicate loses with the
+DUPLICATE outcome (exit 79 through the wrapper entrypoint) before spawning any
+task work and without touching the head. A strictly higher attempt of the same
+task slot supersedes a live lease: the head token advances by one, the old
+holder's renewal returns zero rows, and its fenced writes roll back. A transport
+retry by the same incarnation and attempt returns its original claim.
 
 The worker renews every 300 seconds. A lease lasts 1,800 seconds on the database
 clock. Renewal cannot revive an expired lease. If renewal fails, the wrapper
@@ -69,7 +81,8 @@ A submitted generation also has a 1,800-second start deadline. Reconciliation
 records `FAILED` for an unstarted or expired request. `retry_dispatch_claim`
 creates the next submitted generation; its deterministic job name is the base
 name followed by `-retry-<generation>` after generation 1. A delayed old job
-cannot claim the new generation. The next winner receives a higher epoch.
+cannot claim the new generation. The next winner receives the next head
+`fencing_token`.
 
 Authority commands drive reconciliation now. The planned durable owner is the
 release pipeline's in-region root-job workflow, extended to call this reconciler
@@ -89,12 +102,14 @@ reservations; exhaustion refuses another launch before the RPC.
 
 ## Acceptance and remaining integration
 
-Real PostgreSQL tests cover concurrent claim exclusion, expiry and higher-epoch
-retry, stale and commit-time-expired write rollback, duplicate exit before child
-work, heartbeat renewal, unstarted submission expiry, command replay, committed
-completion recovery, ambiguous RPC retries and budget refusal. Provider-boundary
-substitutes in these tests are labelled by their fixture type. They do not prove
-native Iris acceptance.
+Real PostgreSQL tests cover concurrent claim exclusion, native preemption of a
+live lease by a strictly higher attempt, lower/equal/cross-task attempt
+refusal, same-attempt duplicate exit 79 with an unchanged head token, expiry
+and higher-token retry, stale and commit-time-expired write rollback, heartbeat
+renewal, unstarted submission expiry, command replay, committed completion
+recovery (after a first claim and after a takeover), ambiguous RPC retries and
+budget refusal. Provider-boundary substitutes in these tests are labelled by
+their fixture type. They do not prove native Iris acceptance.
 
 The private us-central1 authority and its authenticated typed transport remain
 separate deployment work. A CoreWeave worker must receive no PostgreSQL

@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import text
 
 from finestore.atlas.commands import FinishStage, StageFinished
+from finestore.atlas.dispatch_fencing import command_fencing_token
 from finestore.atlas.evidence import ReceiptEvidence
 from finestore.atlas.execution_store import (
     ExecutionConflict,
@@ -101,7 +102,7 @@ def finish_stage(transaction: CommandTransaction, command: FinishStage) -> Stage
                 "command_request_id": command.context.request_id,
                 "reuse_key": command.reuse_key,
                 "work_item_id": command.lease.work_item_id,
-                "fencing_token": command.lease.fencing_token,
+                "fencing_token": command_fencing_token(command),
                 "owner": command.lease.owner,
             },
         )
