@@ -39,6 +39,7 @@ without creating a new commit.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -51,7 +52,6 @@ import pyarrow.parquet as pq
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.identity import canonical_sha256
 
 PROVENANCE_FILENAME = "repair-provenance.json"
 TASKS_FILENAME = "tasks.parquet"
@@ -246,11 +246,34 @@ def rewrite_spec(spec: dict, image: str, baked_setup: tuple[str, ...]) -> tuple[
     return spec, sorted(set(changed))
 
 
-def declared_context_digests(records: list[dict]) -> set[str]:
-    """Every distinct declared context digest across the release's rows and environments.
+def context_content_digest(build: dict) -> str:
+    """The content identity of one declared build: what a Docker build would consume.
 
-    The rewritten release must have shared one context: a per-row variety
-    means the single-image binding cannot cover it, and the rewrite refuses.
+    File modification timestamps are archival noise — every row of a converted
+    cohort carries its own — while the bytes, paths and modes a build consumes
+    are identical across those rows. The digest therefore covers exactly the
+    build-relevant material, so a context shared in content counts as one
+    however many distinct mtimes the rows record.
+    """
+    files = sorted(
+        (
+            resource["path"],
+            hashlib.sha256(base64.b64decode(resource["source"]["content_base64"], validate=True)).hexdigest(),
+            resource.get("mode"),
+        )
+        for resource in build.get("files") or ()
+    )
+    directories = sorted((entry["path"], entry["mode"]) for entry in build.get("empty_directories") or ())
+    return hashlib.sha256(json.dumps([files, directories], separators=(",", ":")).encode()).hexdigest()
+
+
+def declared_context_digests(records: list[dict]) -> set[str]:
+    """Every distinct declared context content across the release's rows and environments.
+
+    The rewritten release must have shared one context in content: a per-row
+    variety means the single-image binding cannot cover it, and the rewrite
+    refuses. Timestamps are excluded (see ``context_content_digest``) — only
+    material a Docker build consumes counts.
     """
     digests = set()
     for record in records:
@@ -261,7 +284,7 @@ def declared_context_digests(records: list[dict]) -> set[str]:
         ):
             build = environment.get("docker_build") if environment else None
             if build is not None:
-                digests.add(canonical_sha256(build))
+                digests.add(context_content_digest(build))
     return digests
 
 

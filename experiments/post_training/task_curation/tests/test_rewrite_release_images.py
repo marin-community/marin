@@ -442,6 +442,20 @@ def test_declared_context_digests_requires_one_shared_context():
     assert len(declared_context_digests(records)) == 2
 
 
+def test_declared_context_digests_ignores_per_row_mtime_noise():
+    """Timestamps differ per converted row; the content a build consumes does not.
+
+    The inferredbugs release declares one shared context in content across
+    9,659 rows, each carrying its own mtime_ns — the guard must not refuse it.
+    """
+    records = release_table().to_pylist()
+    for index, record in enumerate(records):
+        spec = json.loads(record["task_spec"])
+        spec["environment_requirements"]["docker_build"]["files"][0]["mtime_ns"] = 1773706393624318100 + index
+        record["task_spec"] = json.dumps(spec, separators=(",", ":"))
+    assert len(declared_context_digests(records)) == 1
+
+
 def test_rewrite_spec_clears_build_and_pins_image_everywhere():
     spec = task_spec("task-0")
     rewritten, changed = rewrite_spec(spec, IMAGE, baked_setup=())
