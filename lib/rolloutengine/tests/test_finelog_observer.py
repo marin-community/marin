@@ -271,6 +271,26 @@ async def test_an_interrupted_task_attempt_records_the_failed_operation():
     assert ended.error == repr(ConnectionError("inference server unavailable"))
 
 
+async def test_attempts_of_one_engine_carry_their_own_retry():
+    async def agent(context, complete) -> None:
+        await complete(Prompt((QUESTION,), OPTIONS))
+
+    client = FakeClient()
+    log = FinelogRolloutLog(client)
+    engine = RolloutEngine({}, {"agent": AgentHarness(agent)})
+    for retry in range(2):
+        observer = FinelogObserver(log, replace(SCOPE, retry_index=retry), content_fraction=1.0)
+        await engine.run_task(
+            rollout_spec(arithmetic_task(), harness="agent"),
+            ReplayModel([{"role": "assistant", "content": "12"}]).complete,
+            rollout_id=f"attempt-{retry}",
+            observer=observer,
+        )
+
+    rows = client.tables[EVENTS_NAMESPACE].rows
+    assert {(row.rollout_id, row.retry_index) for row in rows} == {("attempt-0", 0), ("attempt-1", 1)}
+
+
 async def test_content_fraction_captures_whole_task_attempts():
     client = FakeClient()
     log = FinelogRolloutLog(client)

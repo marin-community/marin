@@ -72,7 +72,8 @@ class RolloutScope:
     ``group_id`` names the rollout group: the repetitions of one task that the loop dispatched together.
     ``repetition_index`` numbers the task attempt's repetition in that group, and ``retry_index`` counts the
     earlier attempts of the same repetition, from 0. The attempt whose result the loop kept has the highest
-    ``retry_index`` of its ``(group_id, repetition_index)``.
+    ``retry_index`` of its ``(group_id, repetition_index)``. These three differ for each task attempt, so give
+    each attempt its own observer through ``RolloutEngine.run_task(..., observer=...)``.
 
     ``run_id`` names the experiment run; the rows' ``rollout_id`` names one task attempt within it.
     """

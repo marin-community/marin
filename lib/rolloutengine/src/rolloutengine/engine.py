@@ -112,6 +112,7 @@ class RolloutEngine:
         *,
         rollout_id: str | None = None,
         verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
+        observer: RolloutObserver | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
 
@@ -122,11 +123,13 @@ class RolloutEngine:
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
         ``verifier``, if supplied, acquires the verifier machine from the prepared spec; the caller owns its cleanup.
+        ``observer``, if supplied, receives this attempt's events in place of the engine's observer, so an observer
+        can describe one attempt, such as its rollout group and retry.
         """
         self.check(spec)
         harness = self.harnesses[spec.harness]
         rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
-        events = _EventDelivery(self.observer, rollout_id, spec.task.id)
+        events = _EventDelivery(self.observer if observer is None else observer, rollout_id, spec.task.id)
         attempt = _Attempt(
             spec,
             harness,
