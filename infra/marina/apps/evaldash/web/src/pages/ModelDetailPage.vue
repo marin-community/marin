@@ -3,8 +3,8 @@ import { computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useApi } from '@/composables/useApi'
 import { onViewRefresh } from '@/composables/useRefresh'
-import { formatCoverage, formatInterval, formatScore, formatTimestamp, objectStoreUrl } from '@/utils/formatting'
-import { fleetBest, isPartialCoverage } from '@/utils/panel'
+import { formatInterval, formatScore, formatTimestamp, objectStoreUrl } from '@/utils/formatting'
+import { ALL_COHORTS, UNVERSIONED_COHORT, cellCoverageLabel, fleetBest, isPartialCoverage } from '@/utils/panel'
 import { isSmokeEval } from '@/constants'
 import { INTERVAL_KIND, type Meta, type MissingCell, type ModelDetail, type ModelRun, type Panel, type PanelCell } from '@/types/api'
 import EvalRail from '@/components/charts/EvalRail.vue'
@@ -15,7 +15,13 @@ const props = defineProps<{ model: string }>()
 const router = useRouter()
 const route = useRoute()
 
-const { data, loading, error, refresh } = useApi<ModelDetail>(() => `api/models/${encodeURIComponent(props.model)}`)
+const selectedCohort = computed(() => {
+  const selected = route.query.cohort
+  return (typeof selected === 'string' && selected) || meta.value?.default_cohort || ALL_COHORTS
+})
+const { data, loading, error, refresh } = useApi<ModelDetail>(
+  () => `api/models/${encodeURIComponent(props.model)}?cohort=${encodeURIComponent(selectedCohort.value)}`,
+)
 const { data: panel, refresh: refreshPanel } = useApi<Panel>(() => 'api/panel?include_archived=1')
 const { data: meta, refresh: refreshMeta } = useApi<Meta>(() => 'api/meta')
 
@@ -25,8 +31,11 @@ onMounted(() => {
   refreshMeta()
 })
 watch(
-  () => props.model,
-  refresh,
+  () => [props.model, selectedCohort.value],
+  () => {
+    data.value = null
+    refresh()
+  },
 )
 onViewRefresh(() => {
   refresh()
@@ -38,10 +47,10 @@ onViewRefresh(() => {
 // Cohort scope lives in the URL, including the unversioned and all-runs views.
 const ALL = '__all__'
 const scope = computed<string | null>(() => {
-  const selected = route.query.cohort
-  if (selected === 'all') return ALL
-  if (selected === 'unversioned') return null
-  return typeof selected === 'string' && selected ? selected : (meta.value?.default_cohort ?? data.value?.current_version ?? null)
+  const cohort = selectedCohort.value
+  if (cohort === ALL_COHORTS) return ALL
+  if (cohort === UNVERSIONED_COHORT) return null
+  return cohort
 })
 watch(
   [() => data.value?.model, () => meta.value?.default_cohort, () => route.query.cohort, () => props.model],
@@ -53,7 +62,7 @@ watch(
 )
 
 function selectCohort(version: string | null) {
-  router.push({ query: { ...route.query, cohort: version === ALL ? 'all' : (version ?? 'unversioned') } })
+  router.push({ query: { ...route.query, cohort: version === ALL ? ALL_COHORTS : (version ?? UNVERSIONED_COHORT) } })
 }
 
 // Benchmarks this model has runs for, in the panel's column order where known (no smoke).
@@ -113,11 +122,11 @@ function onPick(task: string) {
   if (runId) router.push(`/runs/${runId}/samples`)
 }
 
-const cohortLabel = computed(() => (scope.value === ALL ? 'all runs' : (scope.value ?? 'unversioned')))
+const cohortLabel = computed(() => (scope.value === ALL ? 'all runs' : (scope.value ?? UNVERSIONED_COHORT)))
 const location = computed(() => data.value?.location ?? null)
 
 function coverageNote(cell: PanelCell): string {
-  return isPartialCoverage(cell) ? formatCoverage(cell.coverage) : ''
+  return isPartialCoverage(cell) ? cellCoverageLabel(cell) : ''
 }
 </script>
 
@@ -164,7 +173,7 @@ function coverageNote(cell: PanelCell): string {
             "
             @click="selectCohort(c.version)"
           >
-            {{ c.version ?? 'unversioned' }}
+            {{ c.version ?? UNVERSIONED_COHORT }}
           </button>
           <button
             class="font-mono text-xs px-2.5 py-1 rounded border"

@@ -6,7 +6,6 @@ import time
 from collections import defaultdict, deque
 from collections.abc import Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import asdict
 from datetime import datetime
 from uuid import uuid4
 
@@ -31,9 +30,7 @@ from harbor.metrics.factory import MetricFactory
 from harbor.metrics.mean import Mean
 from harbor.models.benchmark import (
     BenchmarkMetadata,
-    SOTOPIA_PRIMARY_METRIC,
     reward_benchmark_metadata,
-    sotopia_benchmark_metadata,
 )
 from harbor.models.dataset.paths import DatasetPaths
 from harbor.environments.factory import EnvironmentFactory
@@ -64,6 +61,7 @@ from harbor.models.trial.result import TrialResult
 from harbor.registry.client import RegistryClientFactory
 from harbor.archive import open_archive
 from harbor.telemetry.observer import (
+    TelemetryRuntime,
     bind_telemetry,
     record_job_terminal,
     shutdown_telemetry,
@@ -600,7 +598,7 @@ class Job:
             )
 
     @staticmethod
-    async def _resolve_task_configs(config: JobConfig) -> list[TaskConfig]:
+    async def resolve_task_configs(config: JobConfig) -> list[TaskConfig]:
         task_configs, _ = await Job._resolve_task_configs_and_metadata(config)
         return task_configs
 
@@ -644,20 +642,6 @@ class Job:
         if not task_configs:
             raise ValueError("Either datasets or tasks must be provided.")
 
-        if any(
-            agent.name == "sotopia"
-            or agent.import_path == "harbor.agents.installed.sotopia:SotopiaAgent"
-            for agent in config.agents
-        ):
-            if len(config.agents) != 1 or len(metadata) != 1:
-                raise ValueError(
-                    "SOTOPIA correction requires one agent and one dataset per job"
-                )
-            if config.sotopia_cohort is None:
-                raise ValueError(
-                    "SOTOPIA correction requires an explicit sotopia_cohort"
-                )
-            metadata = [sotopia_benchmark_metadata(item) for item in metadata]
         return task_configs, tuple(metadata)
 
     def _init_trial_configs(self):
@@ -667,7 +651,6 @@ class Job:
                 trials_dir=self.job_dir,
                 artifact_authority=self.config.artifact_authority,
                 agent=agent_config,
-                user_agent=self.config.user_agent,
                 timeout_multiplier=self.config.timeout_multiplier,
                 agent_timeout_multiplier=self.config.agent_timeout_multiplier,
                 verifier_timeout_multiplier=self.config.verifier_timeout_multiplier,
@@ -723,20 +706,10 @@ class Job:
 
     @staticmethod
     def _is_resume_retryable_result(trial_result: TrialResult) -> bool:
-        """True if this on-disk trial result should be RE-RUN on a fresh resume.
+        """Return whether a saved trial needs another attempt on resume.
 
-        Results without confirmed teardown and final timestamps are incomplete
-        regardless of their score or exception type. Confirmed results use the shared
-        :func:`harbor_config.errors.is_resume_retryable` taxonomy. Kept separate
-        from :meth:`_is_cancelled_result`, which drives cancelled-specific
-        progress bookkeeping (``n_cancelled_trials``); this predicate is only
-        the resume-level "re-run vs keep" decision and defaults to include BOTH
-        CancelledError and SandboxBuildFailedError.
-
-        Also re-runs legacy ``BadRequestError`` results whose payload is the
-        exact context-budget-exhausted signal (see
-        :data:`_BAD_REQUEST_MAX_TOKENS_ZERO_SIGNAL`) — those predate
-        :class:`ContextManagementInfrastructureError` but are the same failure.
+        Missing completion or finish timestamps, retryable failures, and
+        historical zero-budget BadRequestError results need a fresh attempt.
         """
         if trial_result.completion is None or trial_result.finished_at is None:
             return True
@@ -1096,21 +1069,12 @@ class Job:
             job_uid=self._id,
             job_name=self.config.job_name,
         )
-        if telemetry is not None:
-            hook = trial_hook(telemetry)
-            for event in TrialEvent:
-                self._trial_queue.add_hook(event, hook)
-        archive = open_archive(self.config.archive, trials_dir=self.job_dir)
-        if archive is not None:
-            self._trial_queue.add_hook(TrialEvent.END, archive.on_trial_end)
         try:
-            with bind_telemetry(telemetry):
-                result = await self._run_job()
-                # Rebuild canonical archive rows from the selected final results,
-                # including resumed trials; native retry attempts stay preserved.
-                if archive is not None:
-                    await archive.finalize(result.trial_results)
-                    await asyncio.to_thread(archive.seal)
+            if telemetry is not None:
+                hook = trial_hook(telemetry)
+                for event in TrialEvent:
+                    self._trial_queue.add_hook(event, hook)
+            result = await self._run_job_with_archive(telemetry)
         except BaseException as error:
             record_job_terminal(telemetry, error)
             raise
@@ -1118,9 +1082,36 @@ class Job:
             record_job_terminal(telemetry)
             return result
         finally:
+            release = asyncio.create_task(
+                asyncio.to_thread(shutdown_telemetry, telemetry)
+            )
+            cancellation: asyncio.CancelledError | None = None
+            while not release.done():
+                try:
+                    await asyncio.shield(release)
+                except asyncio.CancelledError as error:
+                    cancellation = error
+            release.result()
+            if cancellation is not None:
+                raise cancellation
+
+    async def _run_job_with_archive(
+        self, telemetry: TelemetryRuntime | None
+    ) -> JobResult:
+        archive = open_archive(self.config.archive, trials_dir=self.job_dir)
+        try:
+            if archive is not None:
+                self._trial_queue.add_hook(TrialEvent.END, archive.on_trial_end)
+            with bind_telemetry(telemetry):
+                result = await self._run_job()
+                # Canonical archive rows use the selected results, including resumed trials.
+                if archive is not None:
+                    await archive.finalize(result.trial_results)
+                    await asyncio.to_thread(archive.seal)
+            return result
+        finally:
             if archive is not None:
                 await asyncio.to_thread(archive.close)
-            await asyncio.to_thread(shutdown_telemetry, telemetry)
 
     async def _run_job(self) -> JobResult:
         try:
@@ -1236,29 +1227,6 @@ class Job:
 
             self._job_result.stats = final_stats
             self._job_result.trial_results = combined_trial_results
-
-            if any(
-                item.primary_metric == SOTOPIA_PRIMARY_METRIC
-                for item in self.benchmark_metadata
-            ):
-                # SOTOPIA's statistical dependencies are optional for other Harbor jobs.
-                from harbor.metrics.sotopia import correct_sotopia
-
-                model = self.config.agents[0].model_name_without_provider
-                if model is None:
-                    raise ValueError("SOTOPIA correction requires a model name")
-                assert self.config.sotopia_cohort is not None
-                evidence = correct_sotopia(
-                    combined_trial_results,
-                    model=model,
-                    cohort=self.config.sotopia_cohort,
-                    trials_dir=self.job_dir,
-                )
-                dataset = self.benchmark_metadata[0].task
-                self._job_result.canonical_metrics[dataset] = evidence.canonical_metrics
-                self._job_result.metric_evidence[dataset] = asdict(evidence)
-                for stats in self._job_result.stats.evals.values():
-                    stats.metrics.append(evidence.canonical_metrics)
 
             finished_at = datetime.now()
             self._job_result.finished_at = finished_at

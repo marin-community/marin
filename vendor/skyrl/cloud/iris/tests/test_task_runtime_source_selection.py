@@ -8,13 +8,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from cloud.iris import task_runtime
 from marinskyrl.environment_contract import DEBUG_ARTIFACT_DIR_ENV
-
-pytestmark = pytest.mark.usefixtures("iris_ray_ports")
-
 
 def test_training_driver_starts_from_the_immutable_runtime_checkout(monkeypatch) -> None:
     observed: dict[str, object] = {}
@@ -42,7 +37,7 @@ def test_training_driver_starts_from_the_immutable_runtime_checkout(monkeypatch)
     }
 
 
-def test_head_returns_driver_abort_when_failure_artifact_upload_blocks(tmp_path, monkeypatch) -> None:
+def test_head_returns_driver_abort_when_failure_artifact_upload_blocks(tmp_path, monkeypatch, iris_ray_ports) -> None:
     upload_started = threading.Event()
     release_upload = threading.Event()
 
@@ -70,7 +65,7 @@ def test_head_returns_driver_abort_when_failure_artifact_upload_blocks(tmp_path,
     result = []
 
     def run_head():
-        result.append(_run_head_script(args, "import os; os.abort()", monkeypatch))
+        result.append(_run_head_driver(args, "abort", monkeypatch, iris_ray_ports))
 
     runtime_thread = threading.Thread(target=run_head)
     runtime_thread.start()
@@ -95,6 +90,8 @@ def _runtime_args(
         ray_spill_backend=task_runtime.RaySpillBackend.LOCAL,
         ray_spill_dir=str(tmp_path / "spill"),
         cluster_join_timeout=1,
+        ray_labels={},
+        role_topology=None,
         driver_liveness_timeout=liveness_timeout,
     )
 
@@ -105,7 +102,7 @@ def _isolate_head_runtime(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(task_runtime, "FAILURE_ARTIFACT_TIMEOUT", 2)
     monkeypatch.setattr(task_runtime, "_num_tasks", lambda: 1)
     monkeypatch.setattr(task_runtime, "_own_ip", lambda: "127.0.0.1")
-    monkeypatch.setattr(task_runtime, "ray_start_head", lambda *_args: None)
+    monkeypatch.setattr(task_runtime, "ray_start_head", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(task_runtime, "ray_stop", lambda: None)
     monkeypatch.setattr(task_runtime.signal, "signal", lambda *_args: None)
     monkeypatch.setattr(task_runtime, "training_driver_env", lambda _ifname: {"SKYRL_HOME": str(tmp_path)})
@@ -119,16 +116,15 @@ def _isolate_head_runtime(tmp_path: Path, monkeypatch) -> None:
     )
 
 
-def _run_head_script(args: SimpleNamespace, script: str, monkeypatch) -> int:
+def _run_head_driver(args: SimpleNamespace, behavior: str, monkeypatch, ports) -> int:
     def launch(_config_path, environment):
         # run_head starts the liveness clock when launch returns. Hold the return until the
         # child interpreter has started so its startup time, which is unbounded on a loaded
         # host, is not charged against the test's short liveness windows.
         ready_read, ready_write = os.pipe()
-        handshake = f"import os\nos.write({ready_write}, b'r')\nos.close({ready_write})\n"
         try:
             process = task_runtime.subprocess.Popen(
-                [sys.executable, "-c", handshake + script],
+                [sys.executable, "-I", "-m", "cloud.iris.tests.watchdog_driver", behavior, str(ready_write)],
                 env=environment,
                 start_new_session=True,
                 stdout=task_runtime.subprocess.PIPE,
@@ -142,30 +138,18 @@ def _run_head_script(args: SimpleNamespace, script: str, monkeypatch) -> int:
         return process
 
     monkeypatch.setattr(task_runtime, "launch_training_driver", launch)
-    return task_runtime.run_head(args, Path("/tmp/unused-launch-config.yaml"))
+    return task_runtime.run_head(args, Path("/tmp/unused-launch-config.yaml"), ports=ports)
 
 
-def test_head_kills_a_silent_driver_and_records_the_stall_reason(tmp_path, monkeypatch) -> None:
+def test_head_kills_a_silent_driver_and_records_the_stall_reason(tmp_path, monkeypatch, iris_ray_ports) -> None:
     _isolate_head_runtime(tmp_path, monkeypatch)
     rendezvous_dir = tmp_path / "rendezvous"
     (rendezvous_dir / "term_artifacts").mkdir(parents=True)
-    script = """
-import os
-import signal
-import threading
-
-def block_abort(*_args):
-    while True:
-        print("[fd-monitor] process is still allocated", flush=True)
-        threading.Event().wait(0.01)
-
-signal.signal(signal.SIGABRT, block_abort)
-print("training started", flush=True)
-os.kill(os.getpid(), signal.SIGABRT)
-"""
-
-    exit_code = _run_head_script(
-        _runtime_args(tmp_path, liveness_timeout=0.1, rendezvous_dir=str(rendezvous_dir)), script, monkeypatch
+    exit_code = _run_head_driver(
+        _runtime_args(tmp_path, liveness_timeout=0.1, rendezvous_dir=str(rendezvous_dir)),
+        "stall",
+        monkeypatch,
+        iris_ray_ports,
     )
 
     artifacts = list((rendezvous_dir / "term_artifacts").glob("*.txt"))
@@ -174,30 +158,16 @@ os.kill(os.getpid(), signal.SIGABRT)
     assert "driver stalled" in artifacts[0].read_text()
 
 
-def test_head_keeps_a_driver_alive_while_it_emits_progress(tmp_path, monkeypatch) -> None:
+def test_head_keeps_a_driver_alive_while_it_emits_progress(tmp_path, monkeypatch, iris_ray_ports) -> None:
     _isolate_head_runtime(tmp_path, monkeypatch)
     # The driver runs well past the liveness window, but no single silence exceeds it.
-    script = """
-import threading
-
-for phase in range(6):
-    print(f"completed phase {phase}", flush=True)
-    threading.Event().wait(0.05)
-"""
-
-    exit_code = _run_head_script(_runtime_args(tmp_path, liveness_timeout=0.2), script, monkeypatch)
+    exit_code = _run_head_driver(_runtime_args(tmp_path, liveness_timeout=0.2), "progress", monkeypatch, iris_ray_ports)
 
     assert exit_code == 0
 
 
-def test_head_allows_a_silent_driver_when_the_watchdog_is_disabled(tmp_path, monkeypatch) -> None:
+def test_head_allows_a_silent_driver_when_the_watchdog_is_disabled(tmp_path, monkeypatch, iris_ray_ports) -> None:
     _isolate_head_runtime(tmp_path, monkeypatch)
-    script = """
-import threading
-
-threading.Event().wait(0.1)
-"""
-
-    exit_code = _run_head_script(_runtime_args(tmp_path, liveness_timeout=0), script, monkeypatch)
+    exit_code = _run_head_driver(_runtime_args(tmp_path, liveness_timeout=0), "silent", monkeypatch, iris_ray_ports)
 
     assert exit_code == 0

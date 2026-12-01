@@ -7,8 +7,7 @@ diff. It reads beyond the diff and reports design findings. With `--comment`,
 it maintains one overview comment and may create one new top-level comment
 with follow-up findings. Otherwise it is read-only.
 
-Run it at the exact head named by the caller. Review agent-generated pull
-requests; they are the population where structural findings concentrate.
+Run it at the exact head named by the caller, including for agent-generated PRs.
 
 ## Load the context
 
@@ -26,11 +25,10 @@ requests; they are the population where structural findings concentrate.
    overview supplies the previous findings and last reviewed sha. A rebase
    or force-push does not change which comment to edit. When the last
    reviewed sha still names a commit on the PR branch, diff it against the
-   head. Stop without posting or editing when that delta is under 100 changed
-   lines, touches only fixtures, generated files, or documentation, or
-   consists only of commits whose subject starts with `Deslop`. If the sha
-   is unavailable or no longer on the branch, do a full review and replace
-   the same overview. With no overview, perform a first review. On re-review,
+   head. Recheck open findings and trace the delta's effects on the whole
+   design. A mechanical change may need only a brief update. On a first
+   review, rebase or other non-ancestor history, review the full diff
+   against the PR's own merge base. On re-review,
    carry earlier finding numbers forward, mark each resolved, open, or
    changed, and assign new numbers above the largest previously used number.
 4. Read root `AGENTS.md`, every `AGENTS.md` that scopes a changed path, and
@@ -52,25 +50,35 @@ requests; they are the population where structural findings concentrate.
    `gh pr list --state open --limit 100 --json number,title,files`, then keep
    PRs whose `files[].path` intersects the changed paths.
 
-## Answer the questions
+## Review the design from the caller's side
 
-Answer each question for the whole change. A finding must name a file and
-line, the concrete consequence, and the concrete replacement. Omit anything
-without a named replacement.
+For a change to an interface or its ownership, give a fresh read-only
+reviewer the requested behavior, pinned base and head, scoped repository
+instructions and the text of [design review](design.md) from the same rubric
+revision you used. It forms its own judgment from the code and returns
+findings while you check the implementation. Keep proposed verdicts and
+prior review comments out of its inputs. The main reviewer owns all
+posting and telemetry. If the runtime cannot start an independent reviewer,
+work through the design review before the implementation audit and record
+the missing independent pass under evidence and limits.
+
+Verify the returned claims against the callers, reconcile them with the
+implementation findings, and lead with the decision that most needs the
+author's attention. Scale a follow-up to the interfaces the delta affects.
+
+## Check the implementation
 
 1. **Fit.** For each new helper, type, flag, module, or dependency, name the
    existing repository concept that could carry it. Search `lib/*/src`, the
    nearest `AGENTS.md`, and sibling modules. Cite the existing `def` or class
    by path. Respect dependency direction: `iris`/`haliax` to
-   `levanter`/`zephyr` to `marin`.
-2. **Better abstraction.** Name one construct that deletes surface the PR
-   added and cite the lines it deletes. The recurring shapes are an enum plus
-   a wrapper that re-derives what the type already decides, an always-truthy
-   wrapper around an optional value, a nested conditional that a lookup table
-   replaces, an alias or re-export, a helper duplicated with one branch
-   changed, boolean dispatch where separate classes fit, a compatibility shim
-   where the callers are all in-repo, and parameters threaded through layers
-   that only forward them.
+   `levanter`/`zephyr` to `marin`. Check responsibility and cohesion: entry
+   points should compose reusable work implemented by its owning library.
+   Code that changes for the same reason should have a clear owner; flag
+   scattered case handling or modules that mix unrelated responsibilities
+   when they force callers to understand or coordinate those details.
+2. **Better abstraction.** Check the design review's alternative against the
+   implementation. Cite the sites that establish the tradeoff.
 3. **Consequences outside the diff.** For every new config or dataclass
    instance, read the base defaults and ask whether a critical parameter
    (memory, timeout, user, network, version, region) is satisfied by a silent
@@ -79,6 +87,12 @@ without a named replacement.
    is encoded as a legitimate value (zero reward, empty result, `None`, a
    default) that a caller cannot distinguish from a real outcome. For every
    new environment read, check whether planning or dry-run paths reach it.
+   Check that producers and consumers agree on the meaning of shared data
+   and that each fact has one authoritative definition. Flag semantics
+   inferred from names or re-derived independently when they can disagree.
+   Trace hidden preparation and side effects across boundaries: does a
+   component take on work or policy that belongs to its caller or another
+   stage, changing what callers must know or control?
 4. **Hidden tests.** For every test under a skipped marker, decide whether it
    would pass. Read its parametrization, fixtures, and the code it calls.
    `uv run pytest --collect-only -q <path>` catches collection errors; the
@@ -88,7 +102,12 @@ without a named replacement.
 5. **Claims versus evidence.** For each claim and principle noted from the
    body, cite the code, test, or artifact that proves it, or state that
    nothing does. Flag identity or version bumps that rest on unproven claims
-   and code that contradicts a principle the body states.
+   and code that contradicts a principle the body states. Check whether
+   mocks or fakes bypass the contract being claimed. Exercise the affected
+   public interfaces together through the smallest safe real implementation
+   when that can resolve a suspected mismatch. Follow `TESTING.md` and scoped
+   safety limits; record an unavailable check as a limitation, not evidence
+   of failure.
 6. **Related pull requests.** Check whether each open PR touching the same
    paths deletes, duplicates, or depends on this change. Report only a
    conflict, dependency, or overlap that requires action. Recommend folding
@@ -101,12 +120,18 @@ without a named replacement.
    matrices that one parametrized test replaces.
 8. **Scope.** Separate what the title promises from what the diff does. Flag
    evidence files nothing reads, scripts inside library packages, one-shot
-   machinery in reusable code, and unrelated changes riding along.
+   machinery in reusable code, and unrelated changes riding along. Assess
+   whether tests and documentation help establish or use the behavior:
+   inventories of declarations and implementation details can leave callers'
+   actual questions unanswered.
 
 Validate every finding against the code. Do not report style preferences,
 speculative failures, or pre-existing problems the PR did not touch. A finding
-that a hunk-scoped reviewer or the lint catalog would report belongs to them;
-report it here only when the whole-change view changes its conclusion.
+already reported on this head can be cited briefly. Include material issues
+you verified even when another review lane could have found them.
+A structural finding must show the current obstacle or contract violation,
+its consequence, a concrete replacement, and evidence from the affected code
+or a reproduction. A different organization alone is not a finding.
 
 ## Review overview
 
@@ -283,7 +308,7 @@ head immediately before writing. If the head no longer matches the requested
 head, write nothing and report the stale review; the launcher cannot cancel
 a Loom session already running. If a bot-authored overview marker already
 names this head or a later commit on the branch, write nothing.
-Keep the stale-head and small-delta gates from Load the context.
+Use the previous overview and delta as described in Load the context.
 
 ### Create or edit the overview
 

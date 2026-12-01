@@ -28,6 +28,7 @@ from typing import Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, PlainSerializer, field_validator, model_validator
+from rigging.port_lease import DYNAMIC_TCP_PORTS
 from rigging.secrets import (
     as_secret_spec,
     is_secret_reference,
@@ -36,6 +37,7 @@ from rigging.secrets import (
 from rigging.timing import Duration
 
 from iris.cluster.egress import parse_egress_rules
+from iris.cluster.platforms.k8s.constants import DEFAULT_SANDBOX_RUNTIME_CLASS
 from iris.cluster.platforms.k8s.coreweave_topology import TopologyMode
 from iris.cluster.tpu_topology import TPU_FAMILY_VARIANT_PREFIX, get_tpu_topology, tpu_variant_name
 from iris.cluster.types import (
@@ -50,7 +52,6 @@ from iris.cluster.types import (
     availability_key,
     parse_memory_string,
 )
-from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE
 from iris.rpc import job_pb2
 
 logger = logging.getLogger(__name__)
@@ -453,9 +454,8 @@ class WorkerConfig(_Config):
     docker_image: str = ""
     host: str = "0.0.0.0"
     port: int = 10001
-    # Task named-port allocation range (end exclusive); see
-    # DEFAULT_TASK_PORT_RANGE for why it sits below the ephemeral floor.
-    port_range: str = f"{DEFAULT_TASK_PORT_RANGE[0]}-{DEFAULT_TASK_PORT_RANGE[1]}"
+    # Task port range, end exclusive.
+    port_range: str = f"{DYNAMIC_TCP_PORTS.start}-{DYNAMIC_TCP_PORTS.stop}"
     worker_id: str = ""  # auto-generated if empty
     controller_address: str = ""
     cache_dir: str = "/dev/shm/iris"
@@ -519,6 +519,7 @@ class CoreweaveControllerConfig(_Config):
     service_name: str = ""  # K8s Service name for discovery
     scale_group: str = ""  # scale group whose NodePool runs the controller
     hostname: str = ""  # pins node-local controller state across restarts
+    storage_credentials_ref: str | None = None  # deploy-only reference to the S3 key pair
     # IngressClass the operator-managed federation ingress binds to; see
     # scripts/install_cw_network.py and docs/coreweave.md.
     ingress_class: str = "traefik"
@@ -737,6 +738,7 @@ class KubernetesProviderConfig(_Config):
     kubeconfig: str = ""  # empty = in-cluster auth
     kube_context: str = ""  # kubeconfig context to bind to; empty = the file's current-context
     service_account: str = ""
+    sandbox_runtime_class: str = Field(default=DEFAULT_SANDBOX_RUNTIME_CLASS, min_length=1)
     host_network: bool = False
     cache_dir: str = ""  # hostPath base for cache mounts (default: "/cache")
     cache_max_age: DurationField | None = None  # enables cache reclamation
@@ -846,6 +848,12 @@ class ClusterFinelogConfig(_Config):
     """
 
     config: str = ""  # finelog deploy-config name; iris derives /system/log-server from it
+    # Copy the controller DB's jobs, job_config, tasks and task_attempts rows to
+    # iris.controller_db__*. Set false to stop the copy if it slows the controller;
+    # it takes effect when the controller restarts, and the controller still emits
+    # iris_controller_write_lock_held_seconds to compare against. See
+    # docs/observability-rows.md.
+    controller_rows: bool = True
 
 
 # ---------------------------------------------------------------------------

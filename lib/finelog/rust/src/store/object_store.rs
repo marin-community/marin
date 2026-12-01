@@ -19,6 +19,7 @@ pub use provider::is_remote_object_store;
 pub use remote::{build_remote_object_store, RemoteObjectStore};
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::errors::StatsError;
 use crate::proto::finelog::stats::ObjectRef as ProtoObjectRef;
@@ -291,24 +292,11 @@ pub trait ObjectStore: Send + Sync {
         self.cached_path(reference).await
     }
 
-    /// Resolve an input using the cache when present, otherwise its backing
-    /// scan location. The admission state pins any returned cache path.
-    async fn scan_source(
-        &self,
-        reference: &ObjectReference,
-        query: &QueryCacheAdmission,
-    ) -> Result<ScanSource, StatsError> {
-        if let Some(path) = self.pin_cached_path(reference, &query.pins).await? {
-            return Ok(ScanSource::Local(path));
-        }
-        if let Some(url) = self.remote_scan_url(&reference.id) {
-            self.warm_query(reference, query);
-            return Ok(ScanSource::Remote(url));
-        }
-        Err(StatsError::Internal(format!(
-            "object store has no scan source for {:?}",
-            reference.id.as_str()
-        )))
+    /// A view of this store whose cache reads do not queue behind query reads.
+    /// `None` when the store has no separate limiter; the caller then reads
+    /// through the store itself.
+    fn maintenance_reads(&self) -> Option<Arc<dyn ObjectStore>> {
+        None
     }
 
     /// Consider an optional fill after a query cache miss. Reuse history and

@@ -11,7 +11,7 @@ from taskcompendium.models import CONVERSATION_ANSWERS, TaskSpec
 from taskcompendium.submission import conversation_messages
 
 from rolloutengine.harness.core import HarnessContext, ModelSession
-from rolloutengine.models import Prompt, RolloutLimits
+from rolloutengine.models import ContextRecovery, Prompt, RolloutLimits
 
 EXACT_CHAT_HARNESS = "exact_chat"
 
@@ -20,11 +20,13 @@ EXACT_CHAT_HARNESS = "exact_chat"
 class ExactChatHarness:
     """Keep the task conversation unchanged and use the caller's sampling options."""
 
+    context_recovery = ContextRecovery.NEVER
+
     options: dict[str, Any] = field(default_factory=dict)
 
     def check(self, task: TaskSpec, limits: RolloutLimits) -> None:
         unsupported = tuple(
-            feature for feature in unsupported_direct_chat_features(task) if feature != "grader.environment"
+            feature for feature in unsupported_direct_chat_features(task) if feature != "grader.placement"
         )
         if unsupported:
             raise ValueError(f"Exact chat cannot satisfy: {', '.join(unsupported)}")

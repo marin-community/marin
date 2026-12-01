@@ -166,6 +166,37 @@ flowchart TD
     STORE -.-> RS
 ```
 
+## Evaluation references
+
+The shared decontamination Bloom requires the nine AA benchmarks and the
+`atlas-benchmark-references-v1` supplement: all 210 selected Micro210 tasks,
+SWE-bench full/Verified/Lite test splits (2,294/500/300), and 120 long-loop
+holdouts. Micro210 protects its selected instances at revision `4564ed08`;
+it does not provide full coverage of each upstream benchmark. TaskSpec
+references use supplied system/user text; SWE references use problem statements.
+Grader code, solutions and image bytes are excluded.
+
+GCS runs read the supplement through `mirror://`. The first Bloom build in a
+region with missing files fetches them from a Marin bucket with the release and
+caches them in the region. The GCS release is available in `gs://marin-us-west4`.
+CoreWeave runs read the release from the shared `s3://marin-us-east-02a/marin`
+prefix. The Bloom checks the source pins, artifact hashes, and record counts
+before indexing the references.
+
+To publish a new supplement version, run
+`python -m experiments.datakit.decontam.pinned_references` on a CPU worker with
+the `cpu` and `datakit` extras and the publication bucket as `MARIN_PREFIX`.
+Use one Marin data bucket for GCS readers and the shared prefix for CoreWeave
+readers. Preparation reads the long-loop holdout source using CoreWeave storage
+credentials and writes the manifest after all reference files. Run the reference
+pipeline with `--target decon-bloom` to build the new Bloom. Existing marks
+require a rebuild to use the new version.
+
+The earlier broader release remains evidence for these benchmark additions:
+[`release-validation.json`](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Fdatakit%2Fbloom%2F_combined_fixed_3a94b52b%2Frelease-validation.json)
+at `s3://marin-us-east-02a/marin/datakit/bloom/_combined_fixed_3a94b52b/release-validation.json`.
+It also contains separate LMH replacements and is not the benchmark-only release.
+
 ## Testbed samples
 
 Each testbed sample is a tree of already-normalized sources named

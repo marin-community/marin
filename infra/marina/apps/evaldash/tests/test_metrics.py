@@ -4,19 +4,29 @@
 """The evaldash panel and comparison views: cross-cohort selection, coverage filtering, qualified
 aggregates, and head-to-head difference intervals."""
 
-from dataclasses import asdict
 
 import pytest
+from evaldash import app as evaldash_app
 from evaldash.app import MemoryRecordStore
-from evaldash.metrics import build_comparison, build_meta, build_model_detail, build_panel, eval_suites, panel_request
-from marin.evaluation.eval_policy import EVALCHEMY_COMMIT
-from marin.evaluation.eval_policy_sources import POLICY_SOURCE_DIGESTS
-from marin.evaluation.eval_stats import Completeness, MissingPolicy
-from marin.evaluation.model_config import GenerationConfig, ModelConfig, ServeConfig
-from marin.evaluation.model_identity import model_config_digest
-from marin.evaluation.records import (
+from evaldash.metrics import (
+    ALL_COHORTS,
+    build_comparison,
+    build_meta,
+    build_model_detail,
+    build_panel,
+    eval_suites,
+    panel_request,
+)
+from evalrecords.eval_policy import EVALCHEMY_COMMIT
+from evalrecords.eval_policy_sources import POLICY_SOURCE_DIGESTS, SEPTEMBER_24_VERSION
+from evalrecords.eval_stats import Completeness, MissingPolicy
+from evalrecords.model_identity import model_config_digest
+from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
+    CuratedAgentRef,
+    CuratedRef,
+    CuratedSettings,
     EvalchemyRef,
     EvalRef,
     EvalRunRecord,
@@ -24,14 +34,60 @@ from marin.evaluation.records import (
     HarborRef,
     HardwareRef,
     MetricKind,
+    ModelAgentConfig,
     ModelConfigRef,
+    ModelGenerationConfig,
     ModelRef,
+    ModelResourceConfig,
+    ModelServeConfig,
     Provenance,
+    ResolvedEvaluationSelection,
     RunStatus,
     TaskCoverage,
+    TaskMachineSettings,
 )
+from starlette.testclient import TestClient
 
 ITEMS = 1000
+
+
+def _model_config(
+    *,
+    name: str,
+    location: str,
+    revision: str | None = None,
+    max_model_len: int | None = None,
+    max_gen_toks: int | None = None,
+    chat_template_kwargs: dict[str, bool | str] | None = None,
+) -> ModelConfigRef:
+    """The model configuration a launch stores when the model YAML sets only these fields."""
+    return ModelConfigRef(
+        name=name,
+        location=location,
+        revision=revision,
+        tokenizer=None,
+        apply_chat_template=True,
+        resource_hint=ModelResourceConfig(hbm_gb=None, gpu={}, cpu=None, memory=None, disk=None),
+        serve=ModelServeConfig(
+            backend="vllm",
+            tensor_parallel_size=None,
+            data_parallel_size=None,
+            max_model_len=max_model_len,
+            max_num_batched_tokens=None,
+            max_num_seqs=None,
+            hf_overrides=None,
+            limit_mm_per_prompt=None,
+            tool_call_parser=None,
+            reasoning_parser=None,
+            vllm_extra_args=(),
+            chat_template=None,
+            auto_overrides=True,
+        ),
+        generation=ModelGenerationConfig(
+            max_gen_toks=max_gen_toks, extra_gen_kwargs={}, chat_template_kwargs=chat_template_kwargs or {}
+        ),
+        agent=ModelAgentConfig(agent_kwargs={}),
+    )
 
 
 def _record(
@@ -164,9 +220,26 @@ def test_panel_can_be_pinned_to_one_cohort():
         _record("m", "mmlu", "v2", "2026-02-01T00:00:00+00:00", 0.70),
     ]
 
-    (row,) = build_panel(records, panel_request(cohort_version="v1"))["rows"]
+    (row,) = build_panel(records, panel_request(cohort="v1"))["rows"]
 
     assert row["cells"]["mmlu"]["value"] == pytest.approx(0.50)
+
+
+def test_unversioned_records_form_their_own_selectable_and_comparable_cohort():
+    records = [
+        _record("a", "mmlu", None, "2026-01-01T00:00:00+00:00", 0.40),
+        _record("b", "mmlu", None, "2026-01-02T00:00:00+00:00", 0.60),
+        _record("a", "mmlu", "v1", "2026-02-01T00:00:00+00:00", 0.90),
+    ]
+    request = panel_request(cohort="unversioned")
+
+    rows = {row["model"]: row for row in build_panel(records, request)["rows"]}
+    comparison = build_comparison(records, request, ("a", "b"))
+
+    assert rows["a"]["cells"]["mmlu"]["value"] == pytest.approx(0.40)
+    assert {cell["version"] for row in rows.values() for cell in row["cells"].values()} == {None}
+    assert comparison["shared"] == ["mmlu"]
+    assert build_meta(records)["versions"][-1] == "unversioned"
 
 
 @pytest.mark.parametrize("cohort", ["v1", "v2"])
@@ -180,7 +253,7 @@ def test_panel_rows_and_gap_explanations_stay_within_the_selected_cohort(cohort)
         _record("b", "math500", "v2", "2026-02-01T00:00:00+00:00", 0.8),
     ]
 
-    panel = build_panel(records, panel_request(cohort_version=cohort))
+    panel = build_panel(records, panel_request(cohort=cohort))
     rows = {row["model"]: row for row in panel["rows"]}
 
     assert set(rows) == ({"a", "failed", "zero"} if cohort == "v1" else {"a", "b", "failed", "zero"})
@@ -337,7 +410,7 @@ def test_model_history_keeps_legacy_alias_compatible_with_new_protocol():
         metric_kind=MetricKind.BINARY,
     )
 
-    detail = build_model_detail([legacy, declared], "m")
+    detail = build_model_detail([legacy, declared], "m", panel_request())
 
     assert detail is not None
     assert [point["run_id"] for point in detail["history"]["drop"]] == [legacy.run_id, declared.run_id]
@@ -644,7 +717,7 @@ def test_meta_reports_suites_facets_and_archived_models():
 
 
 def test_eval_suites_groups_known_evals_and_buckets_the_rest():
-    grouped = {group["suite"]: group["evals"] for group in eval_suites({"mmlu", "drop", "math500", "mystery"})}
+    grouped = {group["suite"]: group["evals"] for group in eval_suites({"mmlu", "drop", "math500", "mystery"}, {})}
 
     assert grouped["NLP"] == ["drop", "mmlu"]
     assert grouped["Chat / Math"] == ["math500"]
@@ -735,15 +808,9 @@ def test_comparison_honours_the_benchmark_selection_it_was_asked_for():
 
 def test_policy_comparison_excludes_wrong_mode_and_groups_model_yamls():
     def policy_run(thinking: bool, config_thinking: bool, created_at: str, name: str = "same-name") -> EvalRunRecord:
-        record = _record(name, "math500", "eval-policy-2026-09-24-verified", created_at, 0.5)
-        model_config = ModelConfigRef.model_validate(
-            asdict(
-                ModelConfig(
-                    name=name,
-                    location="org/model",
-                    generation=GenerationConfig(chat_template_kwargs={"enable_thinking": config_thinking}),
-                )
-            )
+        record = _record(name, "math500", SEPTEMBER_24_VERSION, created_at, 0.5)
+        model_config = _model_config(
+            name=name, location="org/model", chat_template_kwargs={"enable_thinking": config_thinking}
         )
         return record.model_copy(
             update={
@@ -751,7 +818,7 @@ def test_policy_comparison_excludes_wrong_mode_and_groups_model_yamls():
                 "provenance": record.provenance.model_copy(update={"eval_runtime": EVALCHEMY_COMMIT}),
                 "evaluation": record.evaluation.model_copy(
                     update={
-                        "source_digest": POLICY_SOURCE_DIGESTS["eval-policy-2026-09-24-verified"]["math500"],
+                        "source_digest": POLICY_SOURCE_DIGESTS[SEPTEMBER_24_VERSION]["math500"],
                         "tasks": (EvalTaskRef(name="MATH500", num_fewshot=0, generation=True),),
                         "evalchemy": EvalchemyRef(
                             apply_chat_template=True,
@@ -781,17 +848,64 @@ def test_policy_comparison_excludes_wrong_mode_and_groups_model_yamls():
         }
     )
     records = [first, second, invalid, other_invalid, previous_cohort, smoke]
-    request = panel_request(cohort_version="eval-policy-2026-09-24-verified", model_query="same-name")
+    request = panel_request(cohort=SEPTEMBER_24_VERSION, model_query="same-name")
     panel = build_panel(records, request)
 
     assert len(panel["rows"]) == 1
     assert panel["rows"][0]["model"] == "same-name"
     assert panel["rows"][0]["cells"]["math500"]["run_id"] == second.run_id
     assert [(item["run_id"], item["benchmark"]) for item in panel["policy_rejections"]] == [(invalid.run_id, "math500")]
-    detail = build_model_detail([first, second, invalid], "same-name")
+    detail = build_model_detail([first, second, invalid], "same-name", request)
     assert detail is not None
     rejected_run = next(run for run in detail["runs"] if run["run_id"] == invalid.run_id)
     assert rejected_run["headline"] is None
+
+
+def test_policy_violations_only_exclude_runs_in_a_named_cohort():
+    policy = SEPTEMBER_24_VERSION
+    prior = [_record(model, "math500", "v1", "2026-09-24T00:00:00+00:00", 0.4) for model in ("a", "b")]
+    violating = [_record(model, "math500", policy, "2026-09-25T00:00:00+00:00", 0.6) for model in ("a", "b")]
+    records = prior + violating
+    newest = {record.model.name: record.run_id for record in violating}
+
+    panel = build_panel(records, panel_request())
+    comparison = build_comparison(records, panel_request(), ("a", "b"))
+
+    assert {row["model"]: row["cells"]["math500"]["run_id"] for row in panel["rows"]} == newest
+    assert panel["policy_rejections"] == []
+    assert {model: cell["run_id"] for model, cell in comparison["rows"][0]["cells"].items()} == newest
+    assert comparison["policy_rejections"] == []
+    assert "math500" in build_meta(violating)["evals"]
+
+    named_panel = build_panel(records, panel_request(cohort=policy))
+    named_comparison = build_comparison(records, panel_request(cohort=policy), ("a", "b"))
+
+    assert named_panel["rows"] == []
+    assert {item["run_id"] for item in named_panel["policy_rejections"]} == set(newest.values())
+    assert named_comparison["rows"] == []
+    assert {item["run_id"] for item in named_comparison["policy_rejections"]} == set(newest.values())
+
+    store = MemoryRecordStore()
+    store.refresh(records)
+    config = evaldash_app.EvaldashConfig.from_env({"EVALDASH_STORE": "local", "RECORDS_PREFIXES": " "})
+    api = evaldash_app.build_api(store, evaldash_app.NullClusterGateway(), config)
+    with TestClient(api.app) as client:
+        panel_rows = client.get("/panel", params={"cohort": ALL_COHORTS}).json()["rows"]
+        panel_cell = next(row for row in panel_rows if row["model"] == "a")["cells"]["math500"]
+        detail = client.get("/models/a", params={"cohort": ALL_COHORTS}).json()
+        history = client.get("/history", params={"model": "a", "task": "math500", "cohort": ALL_COHORTS}).json()
+
+        assert panel_cell["run_id"] == newest["a"]
+        assert next(run for run in detail["runs"] if run["run_id"] == newest["a"])["headline"]["value"] == 0.6
+        assert detail["history"]["math500"][-1]["run_id"] == newest["a"]
+        assert history["points"][-1]["run_id"] == newest["a"]
+
+        named_detail = client.get("/models/a", params={"cohort": policy}).json()
+        named_history = client.get("/history", params={"model": "a", "task": "math500", "cohort": policy}).json()
+        rejected = next(run for run in named_detail["runs"] if run["run_id"] == newest["a"])
+        assert rejected["headline"] is None
+        assert rejected["policy_violations"]
+        assert newest["a"] not in {point["run_id"] for point in named_history["points"]}
 
 
 def test_panel_groups_tau_context_override_with_other_evals_despite_archived_config_alias():
@@ -814,16 +928,8 @@ def test_panel_groups_tau_context_override_with_other_evals_despite_archived_con
                 )
             },
         )
-        config = ModelConfigRef.model_validate(
-            asdict(
-                ModelConfig(
-                    name="grug",
-                    location="org/grug",
-                    revision="1" * 40,
-                    serve=ServeConfig(max_model_len=context),
-                    generation=GenerationConfig(max_gen_toks=tokens),
-                )
-            )
+        config = _model_config(
+            name="grug", location="org/grug", revision="1" * 40, max_model_len=context, max_gen_toks=tokens
         )
         records.append(
             record.model_copy(
@@ -844,7 +950,7 @@ def test_panel_groups_tau_context_override_with_other_evals_despite_archived_con
     assert tau_model.config is not None
     store.set_model_archived(f"grug@{model_config_digest(tau_model.config)[:12]}", True, None)
 
-    panel = store.panel(panel_request(cohort_version="test-cohort"), None, False)
+    panel = store.panel(panel_request(cohort="test-cohort"), None, False)
 
     assert len(panel["rows"]) == 1
     assert panel["rows"][0]["model"] == "grug"
@@ -873,7 +979,157 @@ def test_compare_complete_panel_ignores_benchmarks_unique_to_unselected_models()
 def test_historical_policy_label_keeps_its_scores_for_marked_comparisons():
     historical = _record("a", "mmlu", "eval-policy-updated", "2026-09-25T01:00:00+00:00", 0.6)
 
-    panel = build_panel([historical], panel_request(cohort_version="eval-policy-updated"))
+    panel = build_panel([historical], panel_request(cohort="eval-policy-updated"))
 
     assert panel["rows"][0]["cells"]["mmlu"]["value"] == pytest.approx(0.6)
     assert panel["policy_rejections"] == []
+
+
+def test_comparison_keeps_protocol_variants_and_matches_historical_shots():
+    historical = [
+        _record("old", name, "historical", "2026-01-01", 0.6, num_fewshot=shots, metric="exact_match,flexible-extract")
+        for name, shots in (("gsm8k-0shot", 0), ("gsm8k", 5))
+    ]
+    native = []
+    for shots, created in ((0, "2026-02-01"), (5, "2026-03-01")):
+        record = _record(
+            "new",
+            f"configured-{shots}",
+            None,
+            created,
+            0.7,
+            num_fewshot=shots,
+            metric="exact_match,strict-match",
+            primary_metric="accuracy",
+            metric_kind=MetricKind.BINARY,
+            coverage={
+                f"configured-{shots}": TaskCoverage(
+                    n_benchmark=ITEMS, n_attempted=ITEMS, n_scored=ITEMS, n_correct=700, errors={}
+                )
+            },
+        )
+        reference = record.evaluation.model_copy(
+            update={
+                "mechanism": "curated",
+                "evalchemy": None,
+                "curated": CuratedRef(
+                    datasets=("fixture",),
+                    settings=CuratedSettings(),
+                    selection=ResolvedEvaluationSelection(
+                        benchmark="gsm8k", protocol="harness", num_fewshot=shots, prompt_format="completion"
+                    ),
+                ),
+            }
+        )
+        native.append(record.model_copy(update={"evaluation": reference}))
+    records = historical + native
+    comparison = build_comparison(records, panel_request(), ("old", "new"))
+    rows = {row["benchmark"]: row for row in comparison["rows"]}
+    for shots in (0, 5):
+        row = rows[f"gsm8k [harness; {shots}-shot; completion]"]
+        assert row["cells"]["old"]["value"] == 0.6
+        assert row["cells"]["new"]["value"] == 0.7
+        assert row["cells"]["new"]["num_fewshot"] == shots
+    assert len(rows) == 2
+    metadata = build_meta(records)
+    family = next(entry for entry in metadata["families"] if entry["family"] == "gsm8k")
+    assert set(family["variants"]) == set(rows)
+    selected = "gsm8k [harness; 0-shot; completion]"
+    request = panel_request(benchmarks=(selected,), cohort="historical")
+    panel = build_panel(records, request)
+    assert panel["rows"][0]["cells"][selected]["value"] == 0.6
+    assert panel["rows"][0]["missing"] == {}
+    assert panel["families"] == [{"family": "gsm8k", "variants": [selected], "default": selected}]
+    comparison = build_comparison(records, request, ("old",))
+    assert comparison["rows"][0]["benchmark"] == selected
+    detail = build_model_detail(records, "old", panel_request())
+    assert detail is not None
+    assert set(detail["history"]) == set(rows)
+
+
+def test_historical_harbor_and_curated_agent_scores_share_a_family_and_the_reward_metric():
+    dataset = "hf://DCAgent2/terminal_bench_2"
+    reward = BenchmarkMetricRef(
+        name="reward", source_name="mean_reward", kind=MetricKind.CONTINUOUS, higher_is_better=True
+    )
+    coverage = TaskCoverage(n_benchmark=89, n_attempted=89, n_scored=89)
+    harbor = _record("a", "tb2", None, "2026-01-01T00:00:00+00:00", 0.3)
+    harbor = harbor.model_copy(
+        update={
+            "evaluation": EvalRef(
+                name="tb2",
+                mechanism="harbor",
+                tasks=(
+                    EvalTaskRef(
+                        name=dataset,
+                        num_fewshot=None,
+                        benchmark=BenchmarkMetadataRef(
+                            schema_version=1,
+                            task=dataset,
+                            primary_metric="reward",
+                            metric_kind=MetricKind.CONTINUOUS,
+                            metrics=(reward,),
+                            n_benchmark=89,
+                            n_attempted=89,
+                        ),
+                    ),
+                ),
+                harbor=HarborRef(dataset=dataset, version="main", agent="terminus-2", env="daytona"),
+            ),
+            "metrics": {dataset: {"mean_reward": 0.3, "solved": 27.0, "total": 89.0}},
+            "canonical_metrics": {dataset: {"reward": 0.3, "reward_stderr": 0.05}},
+            "coverage": {dataset: coverage},
+        }
+    )
+    summary = {"reward": 0.4, "reward_stderr": 0.05, "solved": 0.4, "solved_stderr": 0.05}
+    curated = _record("b", "terminal-bench-2.0", None, "2026-02-01T00:00:00+00:00", 0.4)
+    curated = curated.model_copy(
+        update={
+            "evaluation": EvalRef(
+                name="terminal-bench-2.0",
+                mechanism="curated",
+                family="terminal-bench-2.0",
+                tasks=(
+                    EvalTaskRef(
+                        name="terminal-bench-2.0",
+                        num_fewshot=None,
+                        benchmark=BenchmarkMetadataRef(
+                            schema_version=1,
+                            task="terminal-bench-2.0",
+                            primary_metric="reward",
+                            metric_kind=MetricKind.CONTINUOUS,
+                            metrics=(
+                                reward.model_copy(update={"source_name": "reward"}),
+                                BenchmarkMetricRef(
+                                    name="solved", source_name="solved", kind=MetricKind.BINARY, higher_is_better=True
+                                ),
+                            ),
+                            n_benchmark=89,
+                            n_attempted=89,
+                        ),
+                    ),
+                ),
+                curated=CuratedRef(
+                    datasets=("terminal-bench-2.0@1",),
+                    settings=CuratedSettings(task_machine=TaskMachineSettings()),
+                    selection=ResolvedEvaluationSelection(benchmark="terminal-bench-2.0", protocol="terminus-2"),
+                    agent=CuratedAgentRef(
+                        harness="terminus-2", revision="1", max_input_tokens=32768, max_output_tokens=8192
+                    ),
+                ),
+            ),
+            "metrics": {"terminal-bench-2.0": summary},
+            "canonical_metrics": {"terminal-bench-2.0": summary},
+            "coverage": {"terminal-bench-2.0": coverage},
+        }
+    )
+    records = [harbor, curated]
+    column = "terminal-bench-2.0 [terminus-2]"
+
+    assert build_meta(records)["families"] == [{"family": "terminal-bench-2.0", "variants": ["tb2", column]}]
+    panel = build_panel(records, panel_request())
+    cells = {name: cell for row in panel["rows"] for name, cell in row["cells"].items()}
+    assert {name: (cell["metric"], cell["value"]) for name, cell in cells.items()} == {
+        "tb2": ("reward", 0.3),
+        column: ("reward", 0.4),
+    }

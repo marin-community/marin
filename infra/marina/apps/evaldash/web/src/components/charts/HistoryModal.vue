@@ -10,22 +10,22 @@
 import { computed, onMounted, onUnmounted, watch } from 'vue'
 import * as Plot from '@observablehq/plot'
 import { RouterLink } from 'vue-router'
-import { formatCoverage, formatInterval, formatScore, formatTimestamp, shortSha } from '@/utils/formatting'
+import { formatInterval, formatScore, formatTimestamp, shortSha } from '@/utils/formatting'
 import { useApi } from '@/composables/useApi'
-import { isPartialCoverage } from '@/utils/panel'
+import { cellCoverageLabel, isPartialCoverage } from '@/utils/panel'
 import { INTERVAL_KIND, type HistoryPoint, type HistoryResponse } from '@/types/api'
 import PlotFigure from '@/components/charts/PlotFigure.vue'
 import StatusChip from '@/components/shared/StatusChip.vue'
 
-const props = defineProps<{ model: string; task: string }>()
+const props = defineProps<{ model: string; task: string; cohort: string }>()
 const emit = defineEmits<{ close: [] }>()
 
 const { data, loading, error, refresh } = useApi<HistoryResponse>(
-  () => `api/history?model=${encodeURIComponent(props.model)}&task=${encodeURIComponent(props.task)}`,
+  () => `api/history?model=${encodeURIComponent(props.model)}&task=${encodeURIComponent(props.task)}&cohort=${encodeURIComponent(props.cohort)}`,
 )
 
 onMounted(refresh)
-watch(() => [props.model, props.task], refresh)
+watch(() => [props.model, props.task, props.cohort], refresh)
 
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape') emit('close')
@@ -87,7 +87,7 @@ const options = computed<Record<string, unknown>>(() => ({
 // completeness is unknown rather than a silent claim that nothing was lost.
 function coverageNote(point: HistoryPoint): string {
   if (point.interval_kind !== INTERVAL_KIND.IDENTIFIED) return 'coverage unreported'
-  return isPartialCoverage(point) ? formatCoverage(point.coverage) : 'complete'
+  return isPartialCoverage(point) ? cellCoverageLabel(point) : 'complete'
 }
 </script>
 
