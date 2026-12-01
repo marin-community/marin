@@ -56,6 +56,8 @@ MINERVA_SHOTS = 4
 MINERVA_PROFILE = "minerva_math"
 _WORD = re.compile(r"\S+")
 _NUMERIC_ANSWER = re.compile(r"-?\$?[\d,]*\.?\d+")
+_INTEGER = re.compile(r"-?\d+")
+_GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+")
 _FINAL_ANSWER_LINE = "\nFinal Answer:"
 
 
@@ -138,8 +140,18 @@ def redact_answer(text: str, answer: str) -> str:
 
 
 def redact_math_answer(text: str, answer: str) -> str:
-    """Like ``redact_answer``, but also masks an answer followed by a period that does not start a decimal."""
-    return re.sub(rf"(?<![\d.])(?:{_answer_pattern(answer)})(?!\d|\.\d)", REDACTION, text)
+    """Like ``redact_answer``, but also masks an answer followed by a period that does not start a decimal.
+
+    A list of integers such as ``1,3,5`` masks each element. A comma-grouped number such as ``2,125``,
+    where every group after the first has three digits, stays one number.
+    """
+    stripped = answer.strip()
+    parts = [part.strip() for part in stripped.split(",")]
+    if len(parts) > 1 and all(_INTEGER.fullmatch(part) for part in parts) and not _GROUPED.fullmatch(stripped):
+        pattern = "|".join(re.escape(part) for part in sorted(set(parts), key=len, reverse=True))
+    else:
+        pattern = _answer_pattern(answer)
+    return re.sub(rf"(?<![\d.])(?:{pattern})(?!\d|\.\d)", REDACTION, text)
 
 
 Redact = Callable[[str, str], str]

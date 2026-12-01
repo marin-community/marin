@@ -53,7 +53,7 @@ from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import HfSource, RecipeSource
 from experiments.post_training.task_curation.source import RlDataSource
 
-VERSION = "2026.11.30.1"
+VERSION = "2026.12.01"
 PROTOCOL = "hinted"
 GSM8K_POOL_FILE = "main/train-00000-of-00001.parquet"
 MATH500_SOURCE = HfSource("HuggingFaceH4/MATH-500", MATH500_REVISION, ("test.jsonl",), SourceFormat.JSONL)
