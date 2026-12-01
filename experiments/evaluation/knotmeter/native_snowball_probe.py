@@ -115,7 +115,7 @@ def main() -> None:
     parser.add_argument("--decode-experts", choices=("grouped", "separate", "split"), default="grouped")
     parser.add_argument("--decode-token-layout", choices=("packed", "replicated"), default="packed")
     parser.add_argument("--replicate-window-kv", action="store_true")
-    parser.add_argument("--kv-sharding", choices=("model", "expert"), default="model")
+    parser.add_argument("--kv-sharding", choices=("model", "expert", "expert_local"), default="model")
     parser.add_argument("--kv-append", choices=("separate", "fused"), default="separate")
     parser.add_argument("--kv-cache-contexts", type=int, default=1)
     parser.add_argument("--window-cache-pages", type=int, help="Separate capacity for sliding-window KV")

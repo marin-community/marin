@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import dataclasses
+from functools import partial
 
 import haliax as hax
 import jax
@@ -9,9 +10,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
+import levanter.grug.attention._token_local as local_attention
+import levanter.models.snowball as snowball_model
+from levanter.grug.attention._paged import _reference_attention
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
-from levanter.inference.jit_scheduler import SeqDecodingParams
+from levanter.inference.jit_scheduler import FinishReason, SeqDecodingParams
 from levanter.inference.snowball_engine_replay import generate_snowball_replay
 from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
 
@@ -93,3 +97,133 @@ def test_window_pool_matches_full_cache_across_eviction_and_reuse(window_capacit
             np.testing.assert_allclose(actual.logprobs, baseline.logprobs, rtol=1e-5, atol=1e-5)
         hybrid.reset()
         assert hybrid.generate([request(initial, 20)]).tokens == full.generate([request(initial, 20)]).tokens
+
+
+@pytest.mark.multidevice
+@pytest.mark.timeout(120)
+def test_rank_local_window_pool_matches_head_sharding_during_admission(monkeypatch):
+    if len(jax.devices()) < 2:
+        pytest.skip("Rank-local page allocation requires two logical devices")
+
+    # Use the reference at the GPU kernel boundary so the test exercises the
+    # same mesh, admission, cache updates, and sampling on CPU or accelerator.
+
+    def prefill(pages, q, length, page_ids, count, *, sm_scale, sliding_window):
+        return _reference_attention(
+            q,
+            pages,
+            length[None],
+            page_ids[None],
+            jnp.stack((0, count)),
+            jnp.int32(1),
+            sm_scale=sm_scale,
+            sliding_window=sliding_window,
+            soft_cap=None,
+        )
+
+    def decode(q, pages, page_ids, bounds, scale, *, max_splits):
+        del max_splits
+        position = jnp.arange(page_ids.shape[1] * pages.shape[1])
+        cache = pages[page_ids].reshape(q.shape[0], position.size, *pages.shape[2:]).astype(jnp.float32)
+        scores = jnp.einsum("thgd,tshd->thgs", q.astype(jnp.float32), cache[:, :, 0::2]) * scale
+        valid = (position >= bounds[:, :1]) & (position < bounds[:, 1:])
+        logits = jnp.where(valid[:, None, None, :], scores, -jnp.inf)
+        probabilities = jax.nn.softmax(jnp.where((bounds[:, 1] > 0)[:, None, None, None], logits, 0), axis=-1)
+        probabilities = jnp.where(valid[:, None, None, :], probabilities, 0)
+        return jnp.einsum("thgs,tshd->thgd", probabilities, cache[:, :, 1::2]).astype(q.dtype)
+
+    monkeypatch.setattr(local_attention, "_gpu_paged_prefill_sequence", prefill)
+    monkeypatch.setattr(
+        snowball_model, "token_local_paged_decode", partial(local_attention.token_local_paged_decode, kernel=decode)
+    )
+
+    config = SnowballConfig(
+        vocab_size=23,
+        hidden_dim=32,
+        intermediate_dim=16,
+        shared_expert_intermediate_dim=32,
+        num_layers=2,
+        num_experts=4,
+        num_experts_per_token=2,
+        num_heads=4,
+        num_kv_heads=2,
+        head_dim=8,
+        max_seq_len=64,
+        sliding_window=4,
+        inference_attention_implementation="reference",
+        inference_decode_implementation="unrolled_split_cache",
+        inference_max_unrolled_prefill_tokens=64,
+        inference_kv_sharding="expert",
+    )
+    serving = InferenceEngineConfig(
+        max_seq_len=64,
+        max_prefill_size=64,
+        max_pages=128,
+        page_size=2,
+        max_seqs=4,
+        max_seqs_in_prefill=4,
+        max_queued_tokens=4,
+        max_rounds=4,
+        compute_dtype=jnp.bfloat16,
+        prefix_cache="recent_prompts",
+        window_cache_max_pages=96,
+    )
+    rng = np.random.default_rng(44)
+    prompts = [rng.integers(0, 23, length).tolist() for length in (17, 9, 20, 14, 11, 10)]
+    prompts[-1] = prompts[0][:9] + [3]
+
+    def request(index):
+        prompt = prompts[index]
+        params = dataclasses.replace(
+            SeqDecodingParams.default(),
+            max_num_tokens=jnp.array(len(prompt) + 3 + index % 3),
+            key=jax.random.PRNGKey(index),
+        )
+        return Request(prompt, index, params, 1)
+
+    with jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        reference = SnowballLMHeadModel.init(hax.Axis("vocab", 23), config, key=jax.random.key(41))
+        reference = jax.tree.map(lambda weight: weight.astype(jnp.bfloat16), reference)
+        local_config = dataclasses.replace(
+            config, inference_attention_implementation="gpu", inference_kv_sharding="expert_local"
+        )
+        local = SnowballLMHeadModel.init(hax.Axis("vocab", 23), local_config, key=jax.random.key(41))
+        local = jax.tree.map(lambda weight: weight.astype(jnp.bfloat16), local)
+        baseline_engine = InferenceEngine.from_model_with_config(reference, None, serving)
+        local_engine = InferenceEngine.from_model_with_config(local, None, serving)
+        expected = [baseline_engine.generate([request(i)]) for i in range(6)]
+        pending = [request(i) for i in range(2, 6)]
+        completed = {}
+
+        def receive(capacity):
+            batch = pending[:capacity]
+            del pending[:capacity]
+            return batch
+
+        local_engine.generate_continuously(
+            [request(0), request(1)],
+            receive,
+            completed.__setitem__,
+            should_abort=lambda: False,
+            on_tokens=lambda *_: None,
+        )
+        assert sorted(completed) == list(range(6))
+        assert not pending
+        for i, baseline in enumerate(expected):
+            assert completed[i].tokens == baseline.tokens
+            assert completed[i].finish_reasons == baseline.finish_reasons
+            np.testing.assert_allclose(completed[i].logprobs, baseline.logprobs, atol=1e-4, rtol=1e-4)
+
+        streamed = []
+        aborted = {}
+        local_engine.generate_continuously(
+            [request(0)],
+            lambda _: (),
+            aborted.__setitem__,
+            should_abort=lambda: bool(streamed),
+            on_tokens=lambda *event: streamed.append(event),
+        )
+        assert aborted[0].finish_reasons == [FinishReason.ABORT]
+        reused = local_engine.generate([request(0)])
+        assert reused.tokens == expected[0].tokens
+        np.testing.assert_allclose(reused.logprobs, expected[0].logprobs, atol=1e-4, rtol=1e-4)

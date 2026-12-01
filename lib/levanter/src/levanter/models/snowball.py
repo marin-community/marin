@@ -58,6 +58,7 @@ from levanter.grug.attention import (
     ragged_paged_attention_append,
     token_validity_from_attention_mask,
 )
+from levanter.grug.attention._token_local import token_local_paged_decode, token_local_paged_prefill
 from levanter.grug.attention.fixed_schedule import (
     FixedScheduleSpec,
     fixed_schedule_attention,
@@ -529,7 +530,7 @@ class SnowballConfig(HFCompatConfig):
     inference_decode_implementation: Literal["scan", "unrolled", "unrolled_split_cache"] = "scan"
     inference_max_unrolled_prefill_tokens: int = 512
     inference_expert_implementation: SnowballDecodeExpertImplementation = "grouped"
-    inference_kv_sharding: Literal["model", "expert"] = "model"
+    inference_kv_sharding: Literal["model", "expert", "expert_local"] = "model"
     inference_decode_token_layout: Literal["packed", "replicated"] = "packed"
     inference_replicate_window_kv: bool = False
     inference_kv_append: SnowballKvAppendImplementation = "separate"
@@ -992,6 +993,7 @@ class SnowballAttention(eqx.Module):
         kv_append: SnowballKvAppendImplementation = "separate",
         max_active_tokens: int | None = None,
         replicated_token: bool = False,
+        prefill: bool = False,
     ) -> tuple[jax.Array, KvPageCache]:
         """Attend a flat batch of serving tokens with the June attention recipe."""
         cfg = self.cfg
@@ -1004,6 +1006,9 @@ class SnowballAttention(eqx.Module):
         q, k, v = self._project_qkv(
             x, disable_rope=use_long, position_ids=pos_ids[:, None], replicated_token=replicated_token
         )
+        if cfg.inference_kv_sharding == "expert_local":
+            out, cache = self._attend_local_pages(q, k[:, 0], v[:, 0], cache, batch_info, use_long, prefill)
+            return self._project_output(x, out.reshape(x.shape[0], 1, cfg.num_heads, head_dim), v), cache
         token_axis = batch_info.new_token_dests.axes[0].resize(x.shape[0])
         kv_axes = (token_axis, Axis("kv_head", kv_heads), Axis("head_size", head_dim))
         cache_k, cache_v = k[:, 0], v[:, 0]
@@ -1060,6 +1065,50 @@ class SnowballAttention(eqx.Module):
             out = reshard(out, output_spec)[:, : cfg.num_kv_heads]
         out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
         return self._project_output(x, out, v, replicated_token=replicated_token), cache
+
+    def _attend_local_pages(self, q, k, v, cache, batch, use_long, prefill):
+        heads = self.cfg.num_kv_heads
+        head_dim = self.cfg.inferred_head_dim
+        q = q.reshape(q.shape[0], heads, self.cfg.num_heads // heads, head_dim)
+        pages = cache.kv_pages.array
+        window = None if use_long else self.cfg.sliding_window
+        scale = head_dim**-0.5
+        if prefill:
+            out, pages = token_local_paged_prefill(
+                reshard(q, P()),
+                reshard(k, P()),
+                reshard(v, P()),
+                pages,
+                batch.page_indices.array,
+                batch.seq_lens.array,
+                batch.cu_q_lens.array,
+                batch.num_seqs,
+                batch.new_token_dests.array,
+                scale=scale,
+                sliding_window=window,
+                row_axes=_BATCH_AXES,
+            )
+        else:
+            ranks = _mesh_axis_size(_current_mesh(), "expert")
+            per_rank = pages.shape[0] // ranks
+            offsets = (jnp.arange(q.shape[0], dtype=jnp.int32) // (q.shape[0] // ranks)) * per_rank
+            indices = batch.page_indices.array - offsets[:, None]
+            indices = jnp.where((indices >= 0) & (indices < per_rank), indices, -1)
+            destinations = batch.new_token_dests.array - offsets * batch.page_size
+            rows = P(_BATCH_AXES)
+            out, pages = token_local_paged_decode(
+                reshard(q, rows),
+                reshard(k, rows),
+                reshard(v, rows),
+                pages,
+                reshard(indices, rows),
+                reshard(batch.seq_lens.array, rows),
+                reshard(destinations, rows),
+                scale=scale,
+                sliding_window=window,
+                row_axes=_BATCH_AXES,
+            )
+        return out, KvPageCache(hax.named(pages, cache.kv_pages.axes))
 
 
 def _fixed_shared_attention(
@@ -2256,8 +2305,11 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         page = self.initial_layer_cache(spec, dtype=dtype).kv_pages
         layer = Axis("layer", len(self.transformer.blocks))
         stacked = page.broadcast_axis(layer).rearrange((layer, ...))
-        kv_axis, _ = _inference_kv_layout(self.config)
-        pages = reshard(stacked.array, P(None, None, None, kv_axis, None))
+        if self.config.inference_kv_sharding == "expert_local":
+            pages = reshard(stacked.array, P(None, "expert"))
+        else:
+            kv_axis, _ = _inference_kv_layout(self.config)
+            pages = reshard(stacked.array, P(None, None, None, kv_axis, None))
         return StackedKvPageCache(hax.named(pages, stacked.axes))
 
     def initial_layer_cache(self, spec: PageTableSpec, *, dtype) -> KvPageCache:
@@ -2265,6 +2317,15 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
         cfg = self.config
+        if cfg.inference_kv_sharding == "expert_local":
+            axes = (
+                Axis("page", spec.num_pages),
+                Axis("slot", spec.page_size),
+                Axis("kv_head", 2 * cfg.num_kv_heads),
+                Axis("head_size", cfg.inferred_head_dim),
+            )
+            pages = jnp.zeros(tuple(axis.size for axis in axes), dtype=dtype, out_sharding=P("expert"))
+            return KvPageCache(hax.named(pages, axes))
         kv_axis, kv_head_count = _inference_kv_layout(cfg)
         kv_heads, head_size = Axis("kv_head", kv_head_count), Axis("head_size", cfg.inferred_head_dim)
         page = KvPageCache.init(spec, kv_heads, head_size, dtype=dtype).kv_pages
@@ -2401,7 +2462,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             out_sharding=P() if replicated_token else _activation_spec()
         )
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
-        token_valid = jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
+        local_decode = self.config.inference_kv_sharding == "expert_local" and sample_indices is None
+        token_valid = (
+            batch_info.seq_lens.array > 0 if local_decode else jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
+        )
         expert_implementation: SnowballDecodeExpertImplementation = "grouped"
         if expert_size > 1:
             if self.config.inference_expert_implementation == "separate" or (
@@ -2438,6 +2502,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                     kv_append=kv_append,
                     max_active_tokens=max_active_tokens,
                     replicated_token=replicated_token,
+                    prefill=sample_indices is not None,
                 )
             else:
                 attn_out, cache = jax.lax.cond(
@@ -2451,6 +2516,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                         kv_append=kv_append,
                         max_active_tokens=max_active_tokens,
                         replicated_token=replicated_token,
+                        prefill=sample_indices is not None,
                     ),
                     lambda _: block.attn.decode(
                         attn_in,
@@ -2461,6 +2527,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                         kv_append=kv_append,
                         max_active_tokens=max_active_tokens,
                         replicated_token=replicated_token,
+                        prefill=sample_indices is not None,
                     ),
                     operand=None,
                 )

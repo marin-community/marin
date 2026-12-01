@@ -971,6 +971,19 @@ def _handle_clones(
     return gen_state, outputs
 
 
+def _rank_order_decode_batch(batch: PageBatchInfo, order: jax.Array, slots: jax.Array) -> PageBatchInfo:
+    def take(array: NamedArray, padding: int) -> NamedArray:
+        return hax.named(array.array.at[order].get(mode="fill", fill_value=padding), array.axes)
+
+    return dataclasses.replace(
+        batch,
+        slot_ids=hax.named(slots, batch.slot_ids.axes),
+        page_indices=take(batch.page_indices, INVALID),
+        seq_lens=take(batch.seq_lens, 0),
+        new_token_dests=take(batch.new_token_dests, INVALID),
+    )
+
+
 @functools.partial(
     jax.jit,
     static_argnames=(
@@ -1039,6 +1052,19 @@ def _run_generation_loop(
             binfo = binfo.with_seq_capacity(max_sample_indices)
 
         gen_state, window_info = gen_state.remap_window_pages(decode_state.sequences, binfo)
+        order_by_rank = decode_state.page_table.ranks > 1
+        compact_slots = slot_ids
+        if order_by_rank:
+            # Slot ranges belong to expert ranks. Preserve holes until sampling completes.
+            rows = slot_ids.size
+            slots = jnp.arange(rows, dtype=jnp.int32)
+            order = jnp.full((rows,), rows, dtype=jnp.int32).at[slot_ids.array].set(slots, mode="drop")
+            tokens = hax.named(tokens.array.at[order].get(mode="fill", fill_value=0), tokens.axes)
+            pos_ids = hax.named(pos_ids.array.at[order].get(mode="fill", fill_value=0), pos_ids.axes)
+            slot_ids = hax.named(slots, slot_ids.axes)
+            binfo = _rank_order_decode_batch(binfo, order, slots)
+            assert window_info is not None
+            window_info = _rank_order_decode_batch(window_info, order, slots)
 
         # Decode logits and sample new tokens
         if routes is not None:
@@ -1073,7 +1099,7 @@ def _run_generation_loop(
         sample_packed_rows = (
             isinstance(model, SnowballLMHeadModel)
             and model.config.projection_implementation == "native"
-            and model.config.inference_kv_sharding == "expert"
+            and model.config.inference_kv_sharding in ("expert", "expert_local")
             and decode_state.max_seqs > 1
             and max_sample_indices == max_tokens_per_round
         )
@@ -1093,6 +1119,8 @@ def _run_generation_loop(
 
         temps = decode_state.temperature["seq", new_slot_ids]
         top_ps = decode_state.top_p["seq", new_slot_ids]
+        if order_by_rank:
+            top_ps = hax.where(hax.named(binfo.seq_lens.array > 0, "position"), top_ps, 1.0)
 
         if sample_packed_rows:
             new_tokens, log_probs, policy_logprobs = _sample_expert_shards(
@@ -1102,6 +1130,13 @@ def _run_generation_loop(
             new_tokens, log_probs, policy_logprobs = _sample_tokens(
                 sampler, logits_at_samples, temps, top_ps, prng_keys, return_policy_logprobs
             )
+
+        if order_by_rank:
+            new_tokens = new_tokens["position", compact_slots]
+            log_probs = log_probs["position", compact_slots]
+            if policy_logprobs is not None:
+                policy_logprobs = policy_logprobs["position", compact_slots]
+            new_slot_ids = compact_slots
 
         # Update decode state with the freshly sampled tokens (also enqueues them)
         decode_state = decode_state.update_tokens(new_tokens, new_slot_ids, log_probs, num_new_tokens)
@@ -1327,7 +1362,10 @@ class InferenceEngine:
         if config.window_cache_max_pages is not None:
             assert isinstance(model, SnowballLMHeadModel)
             window_pages = WindowPageMap.init(
-                decode_state.page_table.num_pages, config.window_cache_max_pages, model.config.sliding_window
+                decode_state.page_table.num_pages,
+                config.window_cache_max_pages,
+                model.config.sliding_window,
+                ranks=decode_state.page_table.ranks,
             )
         self.gen_state = GenState(cache=cache, decode_state=decode_state, window_pages=window_pages)
         self._initial_decode_state = decode_state
@@ -1374,6 +1412,26 @@ class InferenceEngine:
         """Build an engine using a EngineConfig for sizing knobs."""
         if isinstance(model, SnowballLMHeadModel) and model.config.inference_kv_sharding == "expert":
             axis_resources = {**(axis_resources or {}), "kv_head": "expert"}
+        ranks = 1
+        if isinstance(model, SnowballLMHeadModel) and model.config.inference_kv_sharding == "expert_local":
+            model_config = model.config
+            mesh = jax.sharding.get_abstract_mesh()
+            ranks = mesh.shape.get("expert", 1)
+            if ranks < 2 or any(mesh.shape.get(axis, 1) != 1 for axis in ("replica_dcn", "data", "model", "context")):
+                raise ValueError("Token-local Snowball KV requires an expert mesh with a single token shard per rank")
+            if (
+                model_config.inference_attention_implementation != "gpu"
+                or model_config.inference_decode_implementation != "unrolled_split_cache"
+                or model_config.inference_kv_append != "separate"
+                or model_config.inference_decode_token_layout != "packed"
+                or model_config.projection_implementation != "native"
+                or model_config.shared_attention_implementation != "native"
+                or config.compute_dtype != jnp.bfloat16
+                or config.window_cache_max_pages is None
+                or config.max_pages is None
+                or config.imputed_max_tokens_per_round != config.max_seqs
+            ):
+                raise ValueError("Token-local Snowball KV requires packed BF16 GPU decode and explicit split KV pools")
         if config.max_pages is None:
             inferred_pages = _infer_max_pages_from_hbm(model, config, axis_resources)
             config = dataclasses.replace(config, max_pages=int(inferred_pages))
@@ -1382,7 +1440,7 @@ class InferenceEngine:
 
         assert config.max_pages is not None
 
-        table = PageTable.init(config.max_pages, config.max_seqs, config.page_size, max_pages_per_seq)
+        table = PageTable.init(config.max_pages, config.max_seqs, config.page_size, max_pages_per_seq, ranks=ranks)
         cache: PageCache
         prefill_capacity = config.max_prefill_size or table.max_len_per_seq
         use_layer_caches = (
@@ -1399,12 +1457,18 @@ class InferenceEngine:
                 or model.config.projection_implementation != "native"
             ):
                 raise ValueError("Sliding-window KV requires split per-layer Snowball buffers and native projection")
-            min_window_pages = _window_working_set_pages(config, table, model.config.sliding_window, config.max_seqs)
+            min_window_pages = ranks * _window_working_set_pages(
+                config, table, model.config.sliding_window, table.slots_per_rank
+            )
             if not min_window_pages <= window_capacity < table.num_pages:
                 raise ValueError(f"Sliding-window KV capacity must be in [{min_window_pages}, {table.num_pages})")
         if use_layer_caches:
             assert isinstance(model, SnowballLMHeadModel)
-            allocate_layer = hax.named_jit(model.initial_layer_cache, axis_resources=axis_resources)
+            allocate_layer = (
+                eqx.filter_jit(model.initial_layer_cache)
+                if ranks > 1
+                else hax.named_jit(model.initial_layer_cache, axis_resources=axis_resources)
+            )
             layers = len(model.transformer.blocks)
             spec = table.spec()
             window_spec = spec if window_capacity is None else dataclasses.replace(spec, num_pages=window_capacity)
@@ -1523,14 +1587,15 @@ class InferenceEngine:
             np.add.at(refs, cached.pages, 1)
         return refs
 
-    def _reserved_page_usage(self, table: PageTable) -> tuple[int, np.ndarray]:
+    def _reserved_page_usage(self, table: PageTable) -> tuple[np.ndarray, np.ndarray]:
         shared = np.zeros(table.num_pages, dtype=bool)
-        private = 0
-        for reservation in self._page_reservations.values():
-            private += reservation.private_pages
+        private = np.zeros(table.ranks, dtype=np.int32)
+        for request_id, reservation in self._page_reservations.items():
+            slot = self.sequences[request_id][0]
+            private[slot // table.slots_per_rank] += reservation.private_pages
             if reservation.shared_pages is not None:
                 shared[reservation.shared_pages] = True
-        return private + int(np.count_nonzero(shared)), shared
+        return private + np.count_nonzero(shared.reshape(table.ranks, -1), axis=1), shared
 
     def _retain_batch_prompts(self, requests: Sequence[Request], replay: _SnowballReplayCollector | None) -> None:
         completed_prompts = []
@@ -1561,16 +1626,21 @@ class InferenceEngine:
         # Track ownership by entry so shared physical pages survive eviction of either prefix.
         after = self._retained_page_refs(table)
         reserved, shared = self._reserved_page_usage(table)
-        page_budget = table.num_pages - reserved
-        pinned = np.count_nonzero((after > 0) & ~shared)
-        while pinned > page_budget or len(self._cached_prompts) > self._retained_prompt_limit:
+        page_budget = table.pages_per_rank - reserved
+        pinned = np.count_nonzero(((after > 0) & ~shared).reshape(table.ranks, -1), axis=1)
+        while np.any(pinned > page_budget) or len(self._cached_prompts) > self._retained_prompt_limit:
             evict = 0
-            if pinned > page_budget:
-                # Prompts backed entirely by live pages consume no retention budget.
-                evict = next(i for i, cached in enumerate(self._cached_prompts) if not np.all(shared[cached.pages]))
+            if np.any(pinned > page_budget):
+                evict = next(
+                    i
+                    for i, cached in enumerate(self._cached_prompts)
+                    if pinned[cached.pages[0] // table.pages_per_rank]
+                    > page_budget[cached.pages[0] // table.pages_per_rank]
+                    and not np.all(shared[cached.pages])
+                )
             pages = self._cached_prompts.pop(evict).pages
             np.add.at(after, pages, -1)
-            pinned -= np.count_nonzero((after[pages] == 0) & ~shared[pages])
+            pinned[pages[0] // table.pages_per_rank] -= np.count_nonzero((after[pages] == 0) & ~shared[pages])
         self._refresh_window_prompt_tails()
         change = after - before
         if not np.any(change):
@@ -1588,36 +1658,45 @@ class InferenceEngine:
         retained_tail = (window_pages.window + page_size - 1) // page_size + 1
         mask = np.zeros(window_pages.logical_to_window.size, dtype=np.bool_)
         # Admission refreshes pins with all newly reserved slots before launching prefill.
-        working_set = _window_working_set_pages(
-            self.config, self.gen_state.decode_state.page_table, window_pages.window, len(self.local_map)
+        table = self.gen_state.decode_state.page_table
+        live = np.bincount(np.fromiter(self.local_map, dtype=np.int32) // table.slots_per_rank, minlength=table.ranks)
+        free = window_pages.window_to_logical.size // table.ranks - np.array(
+            [_window_working_set_pages(self.config, table, window_pages.window, int(count)) for count in live]
         )
-        free = window_pages.window_to_logical.size - working_set
         # Give recent prompts their terminal window before retaining earlier spans.
         for distance in range(0, self.config.window_cache_retained_spans * retained_tail, retained_tail):
             start = -(distance + retained_tail)
             stop = -distance if distance else None
             for prompt in reversed(self._cached_prompts):
                 if distance and not np.all(mask[prompt.pages[-retained_tail:]]):
-                    break
+                    if table.ranks == 1:
+                        break
+                    continue
                 span = prompt.pages[start:stop]
+                rank = prompt.pages[0] // table.pages_per_rank
                 cost = int(np.count_nonzero(~mask[span]))
-                if cost > free:
-                    break
+                if cost > free[rank]:
+                    if table.ranks == 1:
+                        break
+                    continue
                 mask[span] = True
-                free -= cost
+                free[rank] -= cost
         pins = jax.device_put(mask, window_pages.terminal_pins.sharding)
         window_pages = dataclasses.replace(window_pages, terminal_pins=pins)
         self.gen_state = dataclasses.replace(self.gen_state, window_pages=window_pages)
 
     def _matching_prompt_pages(
-        self, tokens: np.ndarray, window_residency: np.ndarray | None, *, require_routes: bool
+        self, tokens: np.ndarray, window_residency: np.ndarray | None, *, require_routes: bool, rank: int
     ) -> tuple[np.ndarray, tuple[_RequestRows, ...] | None]:
         pages = np.empty(0, dtype=np.int32)
         routes = None
         window_pages = self.gen_state.window_pages
         page_size = self.config.page_size
         tail_pages = 0 if window_pages is None else (window_pages.window + page_size - 1) // page_size
+        table = self.gen_state.decode_state.page_table
         for cached in reversed(self._cached_prompts):
+            if cached.pages[0] // table.pages_per_rank != rank:
+                continue
             if require_routes and cached.route_rows is None:
                 continue
             # Leave one query so prefill can compute next-token logits.
@@ -1690,8 +1769,9 @@ class InferenceEngine:
         offset = 0
         num_primary = 0
         total_new = 0
-        reserved, shared = self._reserved_page_usage(decode_state.page_table)
-        pages_left = decode_state.page_table.num_pages - reserved
+        table = decode_state.page_table
+        reserved, shared = self._reserved_page_usage(table)
+        pages_left = table.pages_per_rank - reserved
         window_pages = self.gen_state.window_pages
         window_residency = (
             None
@@ -1708,25 +1788,45 @@ class InferenceEngine:
                 break
 
             this_tokens = np.asarray(seq_tokens, dtype=np.int32)
-            pages = None
-            reused_routes = None
-            if prefix_pages is not None and self._cached_prompts:
-                pages, reused_routes = self._matching_prompt_pages(
-                    this_tokens, window_residency, require_routes=replay is not None
+            free_slots = {slot // table.slots_per_rank: i for i, slot in enumerate(self.free_slots)}
+            candidates = []
+            for rank, index in free_slots.items():
+                pages, reused_routes = (
+                    self._matching_prompt_pages(
+                        this_tokens, window_residency, require_routes=replay is not None, rank=rank
+                    )
+                    if prefix_pages is not None and self._cached_prompts
+                    else (None, None)
                 )
-            reused_pages = 0 if pages is None else len(pages)
-            private_pages = self._request_pages(request) - reused_pages if max_slots > 1 else 0
-            pages_needed = private_pages
-            if pages is not None:
-                pages_needed += int(np.count_nonzero(~shared[pages]))
-            if max_slots > 1 and pages_needed > pages_left:
+                reused_pages = 0 if pages is None else len(pages)
+                private_pages = self._request_pages(request) - reused_pages if max_slots > 1 else 0
+                pages_needed = private_pages
+                if pages is not None:
+                    pages_needed += int(np.count_nonzero(~shared[pages]))
+                if max_slots == 1 or pages_needed <= pages_left[rank]:
+                    candidates.append(
+                        (
+                            reused_pages,
+                            pages_left[rank],
+                            rank,
+                            index,
+                            pages,
+                            reused_routes,
+                            private_pages,
+                            pages_needed,
+                        )
+                    )
+            if not candidates:
                 break
+            reused_pages, _, rank, index, pages, reused_routes, private_pages, pages_needed = max(
+                candidates, key=lambda candidate: candidate[:2]
+            )
             reused = reused_pages * self.config.page_size
             end = offset + len(seq_tokens) - reused
             if end > max_prefill_size:
                 break
 
-            slot_id = self.free_slots.pop()
+            slot_id = self.free_slots.pop(index)
             queue_tokens[offset:end] = this_tokens[reused:]
             queue_slot_ids[offset:end] = slot_id
             queue_pos_ids[offset:end] = np.arange(reused, len(seq_tokens), dtype=np.int32)
@@ -1736,7 +1836,7 @@ class InferenceEngine:
                 self._page_reservations[rid] = _PageReservation(private_pages, pages)
                 if pages is not None:
                     shared[pages] = True
-                pages_left -= pages_needed
+                pages_left[rank] -= pages_needed
             if prefix_pages is not None and pages is not None and reused:
                 prefix_pages[total_new, : len(pages)] = pages
                 if replay is not None:
@@ -1882,6 +1982,8 @@ class InferenceEngine:
     ) -> GenerationResult:
         if not requests:
             return GenerationResult(tokens=[], logprobs=[], total_generated=0, finish_reasons=[])
+        if replay is not None and self.gen_state.decode_state.page_table.ranks > 1:
+            raise ValueError("Snowball route capture requires a head-sharded KV cache")
         if len({r.request_id for r in requests}) != len(requests):
             raise ValueError("Request IDs must be unique within a generation batch.")
         requests = [self._prepare_request(request) for request in requests]
@@ -1953,10 +2055,9 @@ class InferenceEngine:
             # Each active sequence contributes at most one queued token. Avoid running
             # the full decode graph when the live batch fits in a smaller bucket.
             active = len(self.local_map)
-            round_tokens = next(
-                (size for size in self.config.decode_bucket_sizes if size >= active),
-                self.config.imputed_max_tokens_per_round,
-            )
+            round_tokens = self.config.imputed_max_tokens_per_round
+            if self.gen_state.decode_state.page_table.ranks == 1:
+                round_tokens = next((size for size in self.config.decode_bucket_sizes if size >= active), round_tokens)
             replicated_single_token = (
                 active == 1
                 and self.config.max_seqs > 1
@@ -2059,7 +2160,7 @@ class InferenceEngine:
         )
         if (
             self.config.max_seqs > 1
-            and self._request_pages(request) > self.gen_state.decode_state.page_table.num_pages
+            and self._request_pages(request) > self.gen_state.decode_state.page_table.pages_per_rank
         ):
             raise ValueError("Request exceeds the KV pages available for generation")
         stop = request.decode_params.stop_tokens

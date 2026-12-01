@@ -12,7 +12,7 @@ import jax.numpy as jnp
 
 from levanter.inference.jit_scheduler import SequenceTable
 from levanter.inference.page_table import PageBatchInfo
-from levanter.inference.utils import INVALID
+from levanter.inference.utils import INVALID, purge_raw
 
 
 class WindowPageMap(eqx.Module):
@@ -23,19 +23,23 @@ class WindowPageMap(eqx.Module):
     next_slot: jax.Array
     terminal_pins: jax.Array
     window: int = eqx.field(static=True)
+    ranks: int = eqx.field(static=True, default=1)
 
     @staticmethod
-    def init(logical_pages: int, window_pages: int, window: int) -> "WindowPageMap":
+    def init(logical_pages: int, window_pages: int, window: int, *, ranks: int = 1) -> "WindowPageMap":
+        if ranks < 1 or logical_pages % ranks or window_pages % ranks:
+            raise ValueError("Window page capacities must divide evenly across KV ranks")
         return WindowPageMap(
             jnp.full(logical_pages, INVALID, jnp.int32),
             jnp.full(window_pages, INVALID, jnp.int32),
-            jnp.asarray(0, jnp.int32),
+            jnp.asarray(0, jnp.int32) if ranks == 1 else jnp.zeros(ranks, jnp.int32),
             jnp.zeros(logical_pages, jnp.bool_),
             window,
+            ranks,
         )
 
     def reset(self) -> "WindowPageMap":
-        return self.init(self.logical_to_window.size, self.window_to_logical.size, self.window)
+        return self.init(self.logical_to_window.size, self.window_to_logical.size, self.window, ranks=self.ranks)
 
     def remap(self, sequences: SequenceTable, batch: PageBatchInfo) -> tuple["WindowPageMap", PageBatchInfo]:
         """Allocate window pages for this batch's writes and translate its metadata."""
@@ -81,6 +85,8 @@ class WindowPageMap(eqx.Module):
         pinned = pinned.at[batch_pages].set(True, mode="drop")
 
         missing = jnp.zeros(global_pages, jnp.bool_).at[missing_pages].set(True, mode="drop")
+        if self.ranks > 1:
+            return self._allocate_rank_pages(pinned, missing)
         rank = jnp.arange(compact_pages, dtype=jnp.int32)
         ordered_slots = (rank + self.next_slot) % compact_pages
         owners = self.window_to_logical[ordered_slots]
@@ -97,3 +103,41 @@ class WindowPageMap(eqx.Module):
         reverse = self.window_to_logical.at[selected].set(new_owners, mode="drop")
         next_slot = (selected[count - 1] + 1) % compact_pages
         return dataclasses.replace(self, logical_to_window=placements, window_to_logical=reverse, next_slot=next_slot)
+
+    def _allocate_rank_pages(self, pinned: jax.Array, missing: jax.Array) -> "WindowPageMap":
+        logical_capacity = self.logical_to_window.size // self.ranks
+        window_capacity = self.window_to_logical.size // self.ranks
+        slots = jnp.arange(window_capacity, dtype=jnp.int32)
+        pages = jnp.arange(logical_capacity, dtype=jnp.int32)
+
+        def allocate(owner, forward, reverse, cursor, rank_pinned, rank_missing):
+            logical_start = owner * logical_capacity
+            window_start = owner * window_capacity
+            ordered = (slots + cursor) % window_capacity
+            logical_owners = reverse[ordered]
+            available = ~rank_pinned.at[logical_owners - logical_start].get(
+                mode="fill", fill_value=False, wrap_negative_indices=False
+            )
+            count = jnp.sum(rank_missing, dtype=jnp.int32)
+            count = eqx.error_if(count, count > jnp.sum(available), "Out of rank-local sliding-window KV pages")
+            new_pages = purge_raw(pages, ~rank_missing, max_nnz=window_capacity)
+            selected = jnp.where(slots < count, purge_raw(ordered, ~available, max_nnz=window_capacity), INVALID)
+
+            evicted = reverse.at[selected].get(mode="fill", fill_value=INVALID) - logical_start
+            forward = forward.at[evicted].set(INVALID, mode="drop", wrap_negative_indices=False)
+            forward = forward.at[new_pages].set(selected + window_start, mode="drop")
+            reverse = reverse.at[selected].set(new_pages + logical_start, mode="drop")
+            cursor = jnp.where(count > 0, (selected[jnp.maximum(count - 1, 0)] + 1) % window_capacity, cursor)
+            return forward, reverse, cursor
+
+        forward, reverse, cursor = jax.vmap(allocate)(
+            jnp.arange(self.ranks, dtype=jnp.int32),
+            self.logical_to_window.reshape(self.ranks, logical_capacity),
+            self.window_to_logical.reshape(self.ranks, window_capacity),
+            self.next_slot,
+            pinned.reshape(self.ranks, logical_capacity),
+            missing.reshape(self.ranks, logical_capacity),
+        )
+        return dataclasses.replace(
+            self, logical_to_window=forward.flatten(), window_to_logical=reverse.flatten(), next_slot=cursor
+        )
