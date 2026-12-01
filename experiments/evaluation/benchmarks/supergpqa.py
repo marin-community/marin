@@ -44,7 +44,7 @@ SAMPLE_MAX_UUID_SHA256 = "1873b9a34a36540a6b3e05faafb9a426c32923e157db3023a7ca2f
 """The 2,500th smallest ``uuid`` SHA-256 at ``SUPERGPQA_REVISION``."""
 
 
-def in_sample(data: dict, context: ConversionContext, *, max_uuid_sha256: str) -> bool:
+def in_sample(data: dict, _context: ConversionContext, *, max_uuid_sha256: str) -> bool:
     return hashlib.sha256(data["uuid"].encode()).hexdigest() <= max_uuid_sha256
 
 
