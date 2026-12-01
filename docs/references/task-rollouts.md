@@ -633,10 +633,17 @@ No end event is emitted when a token-contract error or cancellation propagates.
 
 ```python
 log = FinelogRolloutLog(client)
-scope = RolloutScope(run_id=run_id, run_attempt_id=run_attempt_id, phase="train", policy_step=policy_step)
 engine = RolloutEngine(machine_factories, harnesses)
-attempt = replace(scope, group_id=group_id, repetition_index=repetition_index, retry_index=retry_index)
-observer = FinelogObserver(log, attempt, content_fraction=1.0)
+scope = RolloutScope(
+    run_id=run_id,
+    run_attempt_id=run_attempt_id,
+    phase="train",
+    policy_step=policy_step,
+    group_id=group_id,
+    repetition_index=repetition_index,
+    retry_index=retry_index,
+)
+observer = FinelogObserver(log, scope, content_fraction=1.0)
 await engine.run_task(spec, model, rollout_id=unique_rollout_id, observer=observer)
 await asyncio.to_thread(log.flush, 60)
 ```
