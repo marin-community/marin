@@ -1008,18 +1008,6 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
-    "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1": [
-      {
-        "evidence": {
-          "expected": "measurement-receipt-set",
-          "kind": "missing-artifact",
-          "message": "The curl-repair-20261130a republish re-pinned the cohort to the repaired release (3bbc5a1d). What exists: the -f acceptance controls passed for both grader families (12 pytest-only head, 10 heavy tail, atlas-curl-repair-accept-curriculum-head/tail-20261130f) and the actor census staged at the new pin. What is missing: the dedup/lexical/grading/derived receipts at the new pin. Clears when the measurement chain seals at the rebuilt pin through atlas-repair; repair-census owns.",
-          "sha256": null,
-          "uri": null
-        },
-        "reason": "measurement-receipts-incomplete"
-      }
-    ],
     "TaskTrove:tasktrove-math_stack-qa": [
       {
         "evidence": {
