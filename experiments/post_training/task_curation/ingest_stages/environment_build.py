@@ -23,6 +23,7 @@ takes no declared context — resolve it. A ``docker_build`` environment without
 commands bakes the declared context alone.
 """
 
+import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -156,7 +157,13 @@ def compose_declared_context(environment: EnvironmentRequirements, files: Mappin
     if any("pip install" in command for command in environment.setup_commands):
         additions.append("ENV PIP_IGNORE_INSTALLED=1")
     for command in environment.setup_commands:
-        additions.append(f"RUN {command}")
+        # The runtime replays a declared setup as one ``sh -c`` script, and a
+        # converted native-cohort row's setup is a multi-line shell script
+        # (SWE-Lego's task-start bootstrap): a plain ``RUN <command>`` would let
+        # its continuation lines parse as Dockerfile instructions (the
+        # 2026-11-30 prepare failure, 'unknown instruction: for'). The exec
+        # array keeps the script one instruction.
+        additions.append(f"RUN {json.dumps(['sh', '-c', command])}")
     if additions:
         dockerfile = dockerfile + "\n".join(additions) + "\n"
     (directory / "Dockerfile").write_text(dockerfile)
@@ -202,7 +209,10 @@ def write_context(environment: EnvironmentRequirements, files: Mapping[str, byte
     for path in sorted(files):
         lines.append(f"COPY {mirrors[path]} {path}")
     for command in environment.setup_commands:
-        lines.append(f"RUN {command}")
+        # A declared setup replays as one ``sh -c`` script (a multi-line setup
+        # would otherwise let its continuation lines parse as Dockerfile
+        # instructions), so the RUN carries the exec array.
+        lines.append(f"RUN {json.dumps(['sh', '-c', command])}")
     if not environment.setup_commands:
         lines.append("RUN true")
     dockerfile = "\n".join(lines) + "\n"

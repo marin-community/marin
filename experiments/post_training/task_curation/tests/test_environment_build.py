@@ -11,6 +11,8 @@ the declared base and replays the declared setup commands verbatim, with the set
 lock files baked at the paths they install from.
 """
 
+import json
+
 import pytest
 from taskcompendium.models import (
     AnswerType,
@@ -109,7 +111,7 @@ def test_write_context_runs_apt_setups_noninteractive(tmp_path):
     )
     dockerfile = write_context(environment, {}, tmp_path)
     assert dockerfile.startswith(f"FROM {PINNED_BASE}\nARG DEBIAN_FRONTEND=noninteractive\n")
-    assert "RUN apt-get update && apt-get install -y python3 python3-pip" in dockerfile
+    assert 'RUN ["sh", "-c", "apt-get update && apt-get install -y python3 python3-pip"]' in dockerfile
     assert "ENV DEBIAN_FRONTEND" not in dockerfile
 
 
@@ -411,6 +413,31 @@ def test_the_actor_bake_context_stages_the_bootstrap_archive_at_its_raw_path():
     }
 
 
+def test_write_context_keeps_a_multiline_setup_one_instruction(tmp_path):
+    """A converted native-cohort row's setup is a multi-line shell script (SWE-Lego's
+    23-line task-start bootstrap): a plain ``RUN <command>`` lets its continuation lines
+    parse as Dockerfile instructions (the 2026-11-30 prepare failure, 'unknown
+    instruction: for'), so the setup rides as the ``sh -c`` exec array the runtime
+    itself replays."""
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_build=_declared_context(),
+        setup_commands=(
+            "set -euo pipefail\nfor d in /opt/miniconda3/envs/testbed /opt/conda/envs/testbed; do\n"
+            '  [ -d "$d" ] && echo "$d"\ndone',
+        ),
+    )
+    dockerfile = write_context(environment, {}, tmp_path / "context")
+    # The declared Dockerfile's own RUN lines (useradd, chmod) stay; the setup
+    # adds exactly one more, the exec array.
+    run_instructions = [line for line in dockerfile.splitlines() if line.startswith("RUN ")]
+    assert len(run_instructions) == 3
+    run = run_instructions[-1]
+    assert run.startswith('RUN ["sh", "-c",')
+    decoded = json.loads(run.removeprefix("RUN "))
+    assert decoded == ["sh", "-c", environment.setup_commands[0]]
+
+
 def test_write_context_composes_the_declared_context(tmp_path):
     """A docker_build-declared environment composes: the declared Dockerfile verbatim
     first, then the staged files at their absolute guest paths, then the declared setup
@@ -429,7 +456,7 @@ def test_write_context_composes_the_declared_context(tmp_path):
     assert "COPY setup_files/taskcompendium-source-input.zlib /setup_files/taskcompendium-source-input.zlib" in (
         dockerfile
     )
-    assert "RUN bash -c 'echo bootstrapping'" in dockerfile
+    assert 'RUN ["sh", "-c", "bash -c \'echo bootstrapping\'"]' in dockerfile
     assert (context / "Dockerfile").read_text() == dockerfile
     assert (context / "taskcompendium-shared/control.py").read_bytes() == declared["taskcompendium-shared/control.py"]
     assert (context / "setup_files/taskcompendium-source-input.zlib").read_bytes() == BOOTSTRAP_ARCHIVE
@@ -485,7 +512,7 @@ def test_bake_environment_bakes_both_roles_of_a_declared_context(monkeypatch) ->
     assert actor_entry["role"] == "actor" and actor_entry["identity"]
     assert actor_entry["image"] == BUILT
     assert pushed["bootstrap"] == BOOTSTRAP_ARCHIVE
-    assert "RUN bash -c 'echo bootstrapping'" in pushed["dockerfile"]
+    assert 'RUN ["sh", "-c", "bash -c \'echo bootstrapping\'"]' in pushed["dockerfile"]
     actor = task.environment_requirements
     assert actor.docker_image == BUILT
     assert actor.docker_build is None
