@@ -74,10 +74,18 @@ worker copies one shard eight files at a time with the per-object checks of
 `fsutil verified-copy`. Uploads use fixed 50 MiB parts and publish only when
 complete. Each upload's ETag is checked against the bytes read, and objects
 smaller than one part are read back and hashed. These checks prove that a
-destination object holds the bytes the worker read. That those bytes are what
-the source stores rests on HTTPS and the size check: the source ETag is compared
-before and after the copy, to catch a source that changed, and is not recomputed
-from the bytes. After every file in a shard
+destination object holds the bytes the worker read.
+
+The bytes read are also compared with the source's own ETag when that ETag is an
+MD5 of the content: a single upload, or a multipart upload whose part size the
+store reports. A mismatch fails the file. Every other file is copied and
+recorded as not checked against the source, with one of these reasons:
+`no_etag`, `etag_not_md5`, `encrypted`, `part_size_unavailable`, `uneven_parts`,
+or `recorded_before_check` for a shard copied before the check existed. For
+such a file, that the bytes read are what the source stores rests on HTTPS and
+the size check. The dry run prints how many source ETags are single uploads,
+multipart, or other; the completion record and the last line of output count
+the checked and unchecked files. After every file in a shard
 passes, the worker writes the shard's record under
 `<destination>.copy-status/shards/`. When all shards are done, the job checks
 every destination object's size and ETag against the records and writes

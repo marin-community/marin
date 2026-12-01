@@ -15,6 +15,7 @@ from click.testing import CliRunner
 from huggingface_hub import BucketFile
 from iris.rpc import job_pb2
 from rigging.filesystem.transfer import TransferError
+from rigging.fsutil.verified_copy import SourceCheck, SourceUncheckedReason, SourceVerification
 
 from scripts.ops.storage import copy_prefix
 from scripts.ops.storage.copy_prefix import (
@@ -22,6 +23,7 @@ from scripts.ops.storage.copy_prefix import (
     CopyShard,
     Progress,
     SourceFile,
+    _copy_job,
     _copy_shard,
     _pending_shards,
     destination_prefix,
@@ -29,6 +31,7 @@ from scripts.ops.storage.copy_prefix import (
     progress_line,
     shard_id,
     shard_is_copied,
+    source_etag_forms_line,
     source_files,
     storage_prefix,
     worker_resources,
@@ -190,6 +193,8 @@ def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_
     by_path = {item.path: item for item in record}
     assert by_path["nested/b.bin"].sha256 == hashlib.sha256(b"other made-up bytes").hexdigest()
     assert by_path["nested/b.bin"].destination_identity.startswith("xet_hash=")
+    # The made-up source is a local directory, which has no ETag to check the bytes against.
+    assert by_path["nested/b.bin"].source == SourceVerification(SourceCheck.UNCHECKED, SourceUncheckedReason.NO_ETAG)
     assert _pending_shards([shard], shard.destination_url) == []
 
     data_uploads = len([path for path in bucket.uploads if ".copy-status" not in path])
@@ -271,6 +276,68 @@ def test_an_object_store_shard_recorded_before_sha256_was_stored_still_counts_as
 
     (destination / "b").write_bytes(b"rewritten")
     assert _pending_shards([shard], str(destination)) == [shard]
+
+
+def test_a_finished_copy_counts_files_not_checked_against_the_source_in_its_record_and_last_line(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    def list_with_etags(url: str) -> dict[str, dict]:
+        root = Path(url)
+        return {
+            str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{path.read_bytes().hex()[:8]}"'}
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+
+    files = [SourceFile(name, 9, f"ETag=src-{name}") for name in ("a", "b", "c")]
+    monkeypatch.setattr(copy_prefix, "list_objects", list_with_etags)
+    monkeypatch.setattr(copy_prefix, "source_files", lambda url: files)
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    for file in files:
+        (destination / file.path).write_bytes(f"made-up {file.path}".encode())
+    etags = {path: entry["ETag"].strip('"') for path, entry in list_with_etags(str(destination)).items()}
+    shard = CopyShard(shard_id(files), "s3://src/p", str(destination), tuple(files))
+    records = tmp_path / "destination.copy-status" / "shards"
+    records.mkdir(parents=True)
+    # "a" was recorded before the source check existed; "b" matched; "c" could not be checked.
+    source_checks = {
+        "a": {},
+        "b": {"source_check": "matched", "source_unchecked_reason": None},
+        "c": {"source_check": "unchecked", "source_unchecked_reason": "uneven_parts"},
+    }
+    record = [
+        {
+            "path": f.path,
+            "size": f.size,
+            "source_identity": f.identity,
+            "destination_identity": f"etag={etags[f.path]}",
+            **source_checks[f.path],
+        }
+        for f in files
+    ]
+    (records / f"{shard.shard_id}.json").write_text(json.dumps(record))
+
+    _copy_job("s3://src/p", str(destination), max_workers=1)
+
+    completion = json.loads((tmp_path / "destination.copy-status" / "complete.json").read_text())
+    assert completion["source_checked_files"] == 1
+    assert completion["source_unchecked_files"] == 2
+    assert completion["source_unchecked_reasons"] == {"recorded_before_check": 1, "uneven_parts": 1}
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "checked against the source ETag: 1 files, not checked: 2 (recorded_before_check 1, uneven_parts 1)"
+    )
+
+
+def test_the_dry_run_line_counts_source_etags_by_how_they_can_be_checked() -> None:
+    files = [
+        SourceFile("a", 1, 'ETag="a925576942e94b2ef57a066101b48876"'),
+        SourceFile("b", 1, 'ETag="446feba4c1b5cc7ad93bf4d44a0e36ac-3"'),
+        SourceFile("c", 1, 'ETag="446feba4c1b5cc7ad93bf4d44a0e36ac-12"'),
+        SourceFile("d", 1, "ETag=composite"),
+    ]
+
+    assert source_etag_forms_line(files).startswith("source ETags: 1 single upload, 2 multipart, 1 other.")
 
 
 @pytest.mark.parametrize(

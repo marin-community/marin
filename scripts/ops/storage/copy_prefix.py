@@ -17,9 +17,11 @@ shard's ID hashes each file's key, size, and source ETag. Zephyr
 workers copy each shard with ``rigging.fsutil.verified_copy``: an upload in fixed parts
 publishes only when complete, and its size and ETag are checked against the streamed
 bytes; smaller objects are read back and hashed. Each source ETag is checked again after
-its copy. These checks prove that a destination object holds the bytes the worker read. That
-those bytes are what the source stores rests on HTTPS and the size check: the source ETag is
-compared before and after the copy, not recomputed from the bytes. A worker writes the
+its copy. These checks prove that a destination object holds the bytes the worker read. The
+bytes read are also compared with the source ETag when it is an MD5 of the content: a single
+upload, or a multipart upload whose part size the store reports. A mismatch fails the file.
+Every other file is copied and recorded as not checked against the source, with the reason;
+the completion record and the last line of output count them. A worker writes the
 shard's record under ``<destination>.copy-status/shards/``
 only after every file in the shard passes.
 
@@ -63,6 +65,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -94,7 +97,18 @@ from rigging.fsutil.huggingface import (
 )
 from rigging.fsutil.listing import metadata_listing_pages
 from rigging.fsutil.render import format_size
-from rigging.fsutil.verified_copy import ETAG_IDENTITY_PREFIX, copy_verified_object, object_etag, source_identity
+from rigging.fsutil.verified_copy import (
+    ETAG_IDENTITY_PREFIX,
+    EtagForm,
+    SourceCheck,
+    SourceVerification,
+    VerifiedObject,
+    copy_verified_object,
+    etag_form,
+    object_etag,
+    recorded_source_verification,
+    source_identity,
+)
 from zephyr import counters
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -181,6 +195,14 @@ class CopiedObject:
     destination_identity: str
     # SHA-256 of the bytes read from the source; absent from records written before it was added.
     sha256: str | None = None
+    # Whether the bytes read matched the source's ETag, and why not when that could not be checked.
+    # Absent from records written before the check existed, which count as unchecked.
+    source_check: str | None = None
+    source_unchecked_reason: str | None = None
+
+    @property
+    def source(self) -> SourceVerification:
+        return recorded_source_verification(self.source_check, self.source_unchecked_reason)
 
 
 def storage_prefix(url: str) -> str:
@@ -392,7 +414,15 @@ def _copy_to_object_store(shard: CopyShard) -> list[CopiedObject]:
         )
         counters.pipeline.update_counter("files_copied", 1)
         counters.pipeline.update_counter("bytes_copied", file.size)
-        return CopiedObject(file.path, file.size, file.identity, verified.destination_identity, verified.sha256)
+        return CopiedObject(
+            file.path,
+            file.size,
+            file.identity,
+            verified.destination_identity,
+            verified.sha256,
+            verified.source.check,
+            verified.source.reason,
+        )
 
     with ThreadPoolExecutor(max_workers=COPY_THREADS_PER_WORKER) as pool:
         # list() re-raises the first failure, so Zephyr retries the whole shard and no record is written.
@@ -407,8 +437,8 @@ def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
         # Source keys are opaque, so local files are named by position.
         local_names = {file.path: str(index) for index, file in enumerate(shard.files)}
 
-        def download(file: SourceFile) -> str:
-            verified = copy_verified_object(
+        def download(file: SourceFile) -> VerifiedObject:
+            return copy_verified_object(
                 source_fs,
                 f"{source_root}/{file.path}",
                 local_fs,
@@ -416,11 +446,10 @@ def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
                 expected_size=file.size,
                 expected_identity=file.identity,
             )
-            return verified.sha256
 
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=COPY_THREADS_PER_WORKER) as pool:
-            sha256 = dict(zip(local_names, pool.map(download, shard.files), strict=True))
+            read = dict(zip(local_names, pool.map(download, shard.files), strict=True))
         _report(f"shard {shard.shard_id}: read {len(shard.files)} files in {time.monotonic() - started:.0f}s")
 
         started = time.monotonic()
@@ -432,7 +461,13 @@ def _copy_to_bucket(shard: CopyShard) -> list[CopiedObject]:
     counters.pipeline.update_counter("bytes_copied", sum(file.size for file in shard.files))
     return [
         CopiedObject(
-            file.path, file.size, file.identity, f"{XET_IDENTITY_PREFIX}{xet_hashes[file.path]}", sha256[file.path]
+            file.path,
+            file.size,
+            file.identity,
+            f"{XET_IDENTITY_PREFIX}{xet_hashes[file.path]}",
+            read[file.path].sha256,
+            read[file.path].source.check,
+            read[file.path].source.reason,
         )
         for file in shard.files
     ]
@@ -466,18 +501,73 @@ def shard_is_copied(shard: CopyShard, record: Sequence[CopiedObject] | None, des
     return True
 
 
-def _pending_shards(shards: Sequence[CopyShard], destination_url: str) -> list[CopyShard]:
-    """Shards without a record, or with a destination object that no longer matches it."""
+def _shard_records(shards: Sequence[CopyShard], destination_url: str) -> dict[str, list[CopiedObject]]:
+    """Read every shard record that exists at the destination, keyed by shard ID."""
     recorded = shard_record_objects(destination_url, shards)
     with_record = [shard for shard in shards if shard.shard_id in recorded]
     with ThreadPoolExecutor(max_workers=RECORD_READ_THREADS) as pool:
         records = pool.map(lambda shard: _read_json(shard_record_url(destination_url, shard.shard_id)), with_record)
-        by_id = {
+        return {
             shard.shard_id: [CopiedObject(**item) for item in record]
             for shard, record in zip(with_record, records, strict=True)
         }
+
+
+def _unmatched_shards(
+    shards: Sequence[CopyShard], records: Mapping[str, Sequence[CopiedObject]], destination_url: str
+) -> list[CopyShard]:
+    """Shards without a record, or with a destination object that no longer matches it."""
+    with_record = [shard for shard in shards if shard.shard_id in records]
     destination = listed_objects(destination_url, (file.path for shard in with_record for file in shard.files))
-    return [shard for shard in shards if not shard_is_copied(shard, by_id.get(shard.shard_id), destination)]
+    return [shard for shard in shards if not shard_is_copied(shard, records.get(shard.shard_id), destination)]
+
+
+def _pending_shards(shards: Sequence[CopyShard], destination_url: str) -> list[CopyShard]:
+    return _unmatched_shards(shards, _shard_records(shards, destination_url), destination_url)
+
+
+@dataclass(frozen=True)
+class SourceCheckTotals:
+    """How many copied files were compared with the source's ETag, and why the others were not."""
+
+    checked_files: int
+    unchecked_reasons: Mapping[str, int]
+
+    @property
+    def unchecked_files(self) -> int:
+        return sum(self.unchecked_reasons.values())
+
+
+def source_check_totals(records: Iterable[Sequence[CopiedObject]]) -> SourceCheckTotals:
+    """Count the source checks recorded for every copied file."""
+    checked = 0
+    unchecked: Counter[str] = Counter()
+    for record in records:
+        for item in record:
+            if item.source.check is SourceCheck.MATCHED:
+                checked += 1
+            else:
+                unchecked[str(item.source.reason)] += 1
+    return SourceCheckTotals(checked, dict(sorted(unchecked.items())))
+
+
+def source_check_line(totals: SourceCheckTotals) -> str:
+    """One line saying how many files were checked against the source, and why the rest were not."""
+    line = f"checked against the source ETag: {totals.checked_files} files, not checked: {totals.unchecked_files}"
+    if not totals.unchecked_reasons:
+        return line
+    reasons = ", ".join(f"{reason} {count}" for reason, count in totals.unchecked_reasons.items())
+    return f"{line} ({reasons})"
+
+
+def source_etag_forms_line(files: Sequence[SourceFile]) -> str:
+    """Report, before any copy, how many source files can be checked against their ETag."""
+    forms = Counter(etag_form(file.identity) for file in files)
+    return (
+        f"source ETags: {forms[EtagForm.SINGLE]} single upload, {forms[EtagForm.MULTIPART]} multipart, "
+        f"{forms[EtagForm.OTHER]} other. Bytes read are checked against a single-upload ETag, and against a "
+        "multipart one when the store reports its part size; the rest are copied and counted as not checked"
+    )
 
 
 def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[CopyShard]]:
@@ -499,6 +589,7 @@ def _plan(source_url: str, destination_url: str) -> tuple[list[CopyShard], list[
     _report(f"source: {len(files)} files, {format_size(_shard_bytes(shards))} in {len(shards)} shards")
     _report(f"already copied and matching: {len(shards) - len(pending)} shards")
     _report(f"to copy: {len(pending)} shards, {format_size(_shard_bytes(pending))}")
+    _report(source_etag_forms_line(files))
     if is_hugging_face_url(destination_url):
         _report(existing_files_line(pending, destination_url))
     worker_disk = worker_resources(destination_url, pending).disk
@@ -625,7 +716,8 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
         with _progress_reports(shards, pending, destination_url):
             ctx.execute(Dataset.from_list(pending).map(_copy_shard))
 
-    remaining = _pending_shards(shards, destination_url)
+    records = _shard_records(shards, destination_url)
+    remaining = _unmatched_shards(shards, records, destination_url)
     if remaining:
         sample = ", ".join(file.path for file in remaining[0].files[:5])
         raise RuntimeError(
@@ -633,6 +725,7 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
             f"First shard {remaining[0].shard_id} holds {sample}"
         )
     total_files = sum(len(shard.files) for shard in shards)
+    totals = source_check_totals(records.values())
     _write_json(
         completion_record_url(destination_url),
         {
@@ -641,10 +734,14 @@ def _copy_job(source_url: str, destination_url: str, max_workers: int) -> None:
             "total_files": total_files,
             "total_bytes": _shard_bytes(shards),
             "shards": [shard.shard_id for shard in shards],
+            "source_checked_files": totals.checked_files,
+            "source_unchecked_files": totals.unchecked_files,
+            "source_unchecked_reasons": totals.unchecked_reasons,
             "completed_at": datetime.now(UTC).isoformat(),
         },
     )
     _report(f"verified {total_files} files at {destination_url}")
+    _report(source_check_line(totals))
 
 
 @click.command()

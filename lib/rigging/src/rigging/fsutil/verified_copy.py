@@ -41,7 +41,7 @@ ETAG_IDENTITY_PREFIX = "etag="
 # An S3 ETag is the MD5 of the content for a single upload, and ``<md5 of the part MD5s>-<parts>``
 # for a multipart upload. Any other shape is not derived from the content in a way we can repeat.
 _SINGLE_PART_ETAG = re.compile(r"[0-9a-f]{32}")
-_MULTIPART_ETAG = re.compile(r"[0-9a-f]{32}-([1-9][0-9]*)")
+_MULTIPART_ETAG = re.compile(r"[0-9a-f]{32}-[1-9][0-9]*")
 # Under these the ETag is not an MD5 of the stored bytes.
 _NON_MD5_ENCRYPTION = frozenset({"aws:kms", "aws:kms:dsse"})
 # Replies to ``HeadObject`` with ``PartNumber`` that mean the store does not offer it. A HEAD error has no
@@ -560,6 +560,27 @@ def copy_verified_object(
     return VerifiedObject(copied.sha256, identity, source)
 
 
+class EtagForm(StrEnum):
+    """What an S3 ETag says about how its object was uploaded."""
+
+    SINGLE = "single"
+    MULTIPART = "multipart"
+    OTHER = "other"
+
+
+def etag_form(identity: str | None) -> EtagForm:
+    """Classify a :func:`source_identity` string by the shape of its ETag; anything else is OTHER."""
+    key, _, value = (identity or "").partition("=")
+    etag = value.strip('"')
+    if key.lower() != "etag":
+        return EtagForm.OTHER
+    if _SINGLE_PART_ETAG.fullmatch(etag):
+        return EtagForm.SINGLE
+    if _MULTIPART_ETAG.fullmatch(etag):
+        return EtagForm.MULTIPART
+    return EtagForm.OTHER
+
+
 def _source_etag(
     source_fs: AbstractFileSystem, source_path: str, *, expected_size: int, expected_identity: str | None
 ) -> _SourceEtag:
@@ -568,12 +589,12 @@ def _source_etag(
     if not _is_s3(source_fs) or key.lower() != "etag":
         return _SourceEtag(None, unchecked=SourceUncheckedReason.NO_ETAG)
     etag = value.strip('"')
-    if _SINGLE_PART_ETAG.fullmatch(etag):
+    form = etag_form(expected_identity)
+    if form is EtagForm.SINGLE:
         return _SourceEtag(etag)
-    multipart = _MULTIPART_ETAG.fullmatch(etag)
-    if multipart is None:
+    if form is EtagForm.OTHER:
         return _SourceEtag(etag, unchecked=SourceUncheckedReason.ETAG_NOT_MD5)
-    parts = int(multipart.group(1))
+    parts = int(etag.rpartition("-")[2])
     try:
         first_part = _head_part(source_fs, source_path, 1)
     except OSError as error:
