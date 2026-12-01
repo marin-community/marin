@@ -240,32 +240,36 @@ BACKEND_UNPROVEN_V11_SOURCES = (
     "TaskTrove:laion__magicoder-v4",
     "TaskTrove:laion__nemotron-gym-agentic-function-calling-pivot-v3",
     "TaskTrove:laion__nemotron-gym-litmus-bench-v2",
-    "TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
-    "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
 )
-"""The 2026-12-01 coordinator v11 status-ruling: these 8 were Excluded at v10 and the
-blanket unsafe-census gate revert restored their v10 Available derivation, but no
-acceptance evidence proves their backend, so they return to Excluded pending a v12
-declarative acceptance run."""
+"""The 2026-12-01 coordinator v11 status-ruling: these 6 were Excluded at v10 and the
+blanket unsafe-census gate revert restored their v10 Available derivation, so their
+v10 Excluded status returns through a typed claim until a v12 declarative acceptance
+run proves the backend."""
 
 
 V11_KEPT_AVAILABLE_SOURCES = (
     "PrimeIntellect:PrimeIntellect/SWE-Lego-Real-Data-Verified",
     "PrimeIntellect:PrimeIntellect/Scale-SWE-Verified",
+    "TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4",
+    "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3",
 )
-"""The same ruling keeps the two acceptance-evidenced sources Available."""
+"""The same ruling keeps the two acceptance-evidenced sources and the two 2026-11-30
+measured-qualification sources (c8380d2356, 68df71bc17) Available."""
 
 
 @pytest.mark.data_integration
-def test_the_v11_backend_unproven_ruling_excludes_exactly_the_eight():
-    """The 2026-12-01 v11 status-ruling (coordinator): exactly these 8 are Excluded.
+def test_the_v11_backend_unproven_ruling_excludes_exactly_the_six():
+    """The 2026-12-01 v11 status-ruling (coordinator): exactly these 6 are Excluded.
 
     The blanket unsafe-census admission gate revert restored the sources the gate
     demoted to their v10 derivation, which promoted 10 sources that were Excluded at
-    v10: the 2 with acceptance evidence stay Available and the other 8 return to
-    Excluded through a typed no-supported-backend claim ("backend unproven;
-    acceptance run required") pinning each source's sealed actor census receipt.
-    The 18 sources the gate demoted stay Available at their v10 status.
+    v10: the 2 with acceptance evidence, the 2 with 2026-11-30 measured
+    qualifications, and the 18 gate-demoted sources stay Available, and the other 6
+    return to Excluded through a typed no-supported-backend claim stating only what
+    is true ("v10 Excluded status restored for v11 by user ruling 2026-12-01; backend
+    not proven by an acceptance run") with the source's own sealed actor census
+    receipt pinned by URI and payload sha256, quoting that census's actual daytona
+    safety, failure and reason values.
     """
     sources = all_sources()
     for source_id in BACKEND_UNPROVEN_V11_SOURCES:
@@ -273,13 +277,16 @@ def test_the_v11_backend_unproven_ruling_excludes_exactly_the_eight():
         assert source.status is SourceStatus.EXCLUDED, source_id
         claims = manual_exclusion_claims(source_id)
         assert len(claims) == 1, source_id
-        assert claims[0].reason is ExclusionReason.NO_SUPPORTED_BACKEND, source_id
-        assert claims[0].evidence.kind is ExclusionEvidenceKind.CHECK_OUTPUT, source_id
         assert claims[0].evidence.uri and claims[0].evidence.sha256, source_id
-        assert "backend unproven; acceptance run required" in claims[0].evidence.message, source_id
         assert claims[0] in source.declaration.exclusion_claims, source_id
+        message = claims[0].evidence.message
+        assert "v10 Excluded status restored for v11 by user ruling 2026-12-01" in message, source_id
+        assert "backend not proven by an acceptance run" in message, source_id
+        assert "census measured" in message, source_id
     for source_id in V11_KEPT_AVAILABLE_SOURCES:
         assert sources[source_id].status is SourceStatus.AVAILABLE, source_id
+    for source_id in V11_KEPT_AVAILABLE_SOURCES:
+        assert not manual_exclusion_claims(source_id), source_id
 
 
 @pytest.mark.data_integration

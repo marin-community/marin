@@ -481,7 +481,7 @@
         "evidence": {
           "expected": null,
           "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 479 TaskSpecs with daytona safety safe, 0 execution failures, and no unsafe reasons.",
           "sha256": "cd4892f307f8ec8ad747ce95f8cbe84cdfd66419dfa494aed96370b250a5595d",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/actor-census/5808e120a72416ed0f56/2026.11.12.4/.artifact.json"
         },
@@ -517,7 +517,7 @@
         "evidence": {
           "expected": null,
           "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 447 TaskSpecs with daytona safety safe, 0 execution failures, and no unsafe reasons.",
           "sha256": "d37f54f02879938a5daeca9c87c00620659f6c84a78b46b05ec510e2f8f24ca7",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/actor-census/a37af6aed4b58b418ea6/2026.11.12.4/.artifact.json"
         },
@@ -529,7 +529,7 @@
         "evidence": {
           "expected": null,
           "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 843 TaskSpecs with daytona safety unsafe (unbuilt_image) and 843 execution failures: 'Unresolved Docker build context must be built and pinned before execution' on both the agent and grader roles.",
           "sha256": "e43313cf3a8241d348716d0823bb3b915b2dbbdf13183b7c109c54bfc1940f13",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/9b400f339b1d09742f45/2026.11.26.1437/.artifact.json"
         },
@@ -541,7 +541,7 @@
         "evidence": {
           "expected": null,
           "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 4096 TaskSpecs with daytona safety safe, 0 execution failures, and no unsafe reasons.",
           "sha256": "8256ff0523a848851eb49c1e64f67269daf8956bcb3a3db20a67fb0951dfe60d",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/actor-census/09d2cb6910c273e42151/2026.11.12.4/.artifact.json"
         },
@@ -630,7 +630,7 @@
         "evidence": {
           "expected": null,
           "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 9579 TaskSpecs with daytona safety unsafe (unbuilt_image), 2 snapshots, and 9579 execution failures: 'Unresolved Docker build context must be built and pinned before execution' on both the agent and grader roles.",
           "sha256": "c774a68f8eaa44d815b27131ea97d1095c7f20f288e3787bd42d61bb4b141776",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/02676bdeec23d54f45d1/2026.11.26.1437/.artifact.json"
         },
@@ -810,21 +810,9 @@
         "evidence": {
           "expected": null,
           "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
+          "message": "v10 Excluded status restored for v11 by user ruling 2026-12-01; backend not proven by an acceptance run. The source's sealed actor census measured 5232 TaskSpecs with daytona safety unsafe (unbuilt_image) and 5232 execution failures: 'Unresolved Docker build context must be built and pinned before execution' on both the agent and grader roles.",
           "sha256": "268dc0ee33dff99baa0f39dc090914d4eab4fc64ca06e505700acf0ca0f3107e",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/de1e3d9442317cd613a5/2026.11.26.1437/.artifact.json"
-        },
-        "reason": "no-supported-backend"
-      }
-    ],
-    "TaskTrove:laion__nemotron-gym-math-advanced-calculations-v4": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
-          "sha256": "5f5391e10bc504f976f3c65d5d846db8361d1957c7a1973ef5ba655aa270cc82",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/d560ca817263834188cf/2026.11.26.1437/.artifact.json"
         },
         "reason": "no-supported-backend"
       }
@@ -862,18 +850,6 @@
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/within-source-dedup/2026.11.12.6/4fdbef24502dc5fc71e8/measurement.json"
         },
         "reason": "duplicate-of-source"
-      }
-    ],
-    "TaskTrove:laion__nemotron-gym-multichallenge-vanilla-v3": [
-      {
-        "evidence": {
-          "expected": null,
-          "kind": "check-output",
-          "message": "Excluded per the coordinator's v11 status-ruling (2026-12-01): the 2026-11-30 blanket unsafe-census admission gate revert restored the source's v10 Available derivation, but no acceptance evidence proves its backend - the sealed actor census measured the Daytona backend safe on the static model (0 execution failures, unbuilt-image never observed on this pin), yet no declarative acceptance run has ever executed the population. Backend unproven; acceptance run required. Queued for a v12 declarative acceptance run.",
-          "sha256": "d9e185e04c9769ad4d59f9f2c448f737d3cbe995ffd39ccfe4d1485111bfd1f2",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/projection-refresh/20261126-v1/actor-artifacts/rl-data/atlas/actor-census/b261dbbc7eb0b9966780/2026.11.26.1437/.artifact.json"
-        },
-        "reason": "no-supported-backend"
       }
     ],
     "TaskTrove:laion__nemotron-gym-qa-abstention-v4": [
