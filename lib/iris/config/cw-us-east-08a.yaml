@@ -129,6 +129,7 @@ auth:
     - principal:human-076
     - ravwojdyla@rav-openathena.iam.gserviceaccount.com
     - wg0420@princeton.edu
+    - percyliang@gmail.com
 
 kubernetes_provider:
   namespace: iris
