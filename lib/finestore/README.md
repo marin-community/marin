@@ -130,6 +130,16 @@ token = view.token
 A view pins one manifest. Commits and compactions that happen afterward do not change
 its results. Create a new view to observe a newer token.
 
+`ReadView.at(root, commit_id)` reads the immutable manifest named by that commit ID:
+
+```python
+past = ReadView.at("gs://bucket/purchases", token.commit_id)
+```
+
+FineStore itself never deletes data files, so a published commit stays readable unless
+a bucket lifecycle rule, such as a `ttl=Nd` prefix, removes its objects. An unknown or
+deleted commit raises `FileNotFoundError`.
+
 Each view caches the immutable byte ranges requested by Parquet, including footers
 and selected row-group columns, across all shard handles. The cache shares a
 64 MiB budget across tables and evicts the least recently used ranges when full.
@@ -427,6 +437,7 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `<export_root>/run-records`. The evaluations table stores scored task rows keyed by
 `(attempt_id, step, evaluation, task_id)`. The `evaluation_traces` table stores full
 evaluation turns keyed by `(attempt_id, step, evaluation, trace_index)`.
+Failed turns include structured failure identity and retry disposition.
 `iter_evaluation_traces` streams them by attempt, profile and step.
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,

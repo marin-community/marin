@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StrictInt, model_validator
 from rigging.filesystem.storage_path import prefix_join
+from rigging.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
@@ -219,6 +220,17 @@ class EvaluationTraceVerification(BaseModel):
     score_max: float
 
 
+class EvaluationTraceFailure(BaseModel):
+    """Task failure identity with only the structured retry fields."""
+
+    exception_type: str
+    category: ErrorCategory
+    cause_type: str | None
+    operation: str | None
+    provider_status_code: int | None
+    retry_disposition: RetryDisposition
+
+
 class EvaluationTraceRow(BaseModel):
     """One evaluation answer or intermediate turn, including its model and grader inputs."""
 
@@ -240,6 +252,7 @@ class EvaluationTraceRow(BaseModel):
     stop_reason: str | None
     exception_type: str | None
     error_treatment: str | None
+    failure: EvaluationTraceFailure | None = None
     env_class: str
     subset_id: str | None
     verification: EvaluationTraceVerification | None

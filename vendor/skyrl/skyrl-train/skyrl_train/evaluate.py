@@ -14,13 +14,14 @@ import numpy as np
 from finestore.rl.run_records import (
     EvaluationAnswerRow,
     EvaluationTaskRow,
+    EvaluationTraceFailure,
     EvaluationTraceRow,
     EvaluationTraceVerification,
     write_evaluations,
 )
 from finestore.rl.strata import TaskEvaluationIdentity
 from skyrl_train.task_inputs import TrajectoryMetadata
-from skyrl_train.trajectory_runners.types import TaskRequestBatch
+from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TaskRequestBatch
 
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_metric_prefix
@@ -353,8 +354,11 @@ def _iter_evaluation_traces(
     keep_verification = not _has_redaction(redact_fields, ("verification_result",))
     verifications = (batch.get("verification_results") or missing) if keep_verification else missing
     stop_reasons = batch.get("stop_reasons") or missing
-    exceptions = batch.get("exception_types") or missing
+    keep_exception_type = not _has_redaction(redact_fields, ("disposition.exception_type",))
+    exceptions = (batch.get("exception_types") or missing) if keep_exception_type else missing
     treatments = batch.get("error_treatments") or missing
+    keep_failure = keep_exception_type and not _has_redaction(redact_fields, ("failure",))
+    failures = (batch.get(ERROR_IDENTITIES_KEY) or missing) if keep_failure else missing
     for index, (metadata, uid, ordinal) in enumerate(
         zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
     ):
@@ -362,6 +366,7 @@ def _iter_evaluation_traces(
         response_ids = batch["response_ids"][index] if keep_transcript else None
         reward = batch["rewards"][index]
         verification = verifications[index]
+        failure = failures[index]
         yield EvaluationTraceRow(
             attempt_id=attempt_id,
             step=step,
@@ -381,6 +386,7 @@ def _iter_evaluation_traces(
             stop_reason=stop_reasons[index],
             exception_type=exceptions[index],
             error_treatment=treatments[index],
+            failure=EvaluationTraceFailure.model_validate(failure, from_attributes=True) if failure is not None else None,
             env_class=metadata.metric_class,
             subset_id=metadata.subset_id,
             verification=EvaluationTraceVerification.model_validate(verification, from_attributes=True)
