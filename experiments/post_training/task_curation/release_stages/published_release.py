@@ -28,6 +28,7 @@ from experiments.post_training.task_curation.release_stages.live_applet import l
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from infra.marina.apps.rl_data_catalog.load import ensure_tables
 from infra.marina.apps.rl_data_catalog.server.lifecycle import LIFECYCLE_SELECT
+from infra.marina.apps.rl_data_catalog.server.load_seals import SELECTED_LOAD_NAME
 
 
 class CanonicalEvidence(BaseModel):
@@ -240,7 +241,7 @@ class SelectedLoads:
 def selected_loads(checker: dict) -> SelectedLoads:
     observed = checker["evidence_after"]
     catalog = observed["selected"]
-    curriculum = [row for row in observed["curriculum"] if row["name"] == "latest"]
+    curriculum = [row for row in observed["curriculum"] if row["name"] == SELECTED_LOAD_NAME]
     if len(curriculum) != 1:
         raise ValueError("Published release requires one actual selected curriculum load")
     return SelectedLoads(catalog["load_id"], curriculum[0]["load_id"], catalog["snapshot_id"])
@@ -378,7 +379,7 @@ class PublishedLifecycle:
 
 
 def published_lifecycle(published: PublishedRelease) -> PublishedLifecycle | None:
-    """Read the frozen inventory and its evidence gaps for schema-versioned cuts."""
+    """Read the frozen inventory and its evidence gaps, or return None for a legacy cut."""
     if published.lifecycle_schema_version != 1:
         return None
     assert published.canonical.lifecycle is not None

@@ -12,3 +12,4 @@ class LoadKind(StrEnum):
 
 
 SEALED_LOAD_SQLSTATE = "23514"
+SELECTED_LOAD_NAME = "latest"

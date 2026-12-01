@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read-only release evidence and task-population accounting."""
+"""Atlas release evidence, selection seals, and task-population accounting."""
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
@@ -21,6 +21,7 @@ from .server.duplicate_folding import (
 from .server.filtration import filtration
 from .server.identity_measurements import IDENTITY_REVIEWS_SQL
 from .server.licensing import license_projection
+from .server.load_seals import SELECTED_LOAD_NAME
 from .server.source_counts import SourceCounts
 from .server.source_identity import canonical_source_id
 
@@ -177,9 +178,9 @@ def catalog_selections(query: SqlQuery) -> CatalogSelections:
              FROM (SELECT name, load_id, previous_load_id FROM curriculum_current) p) AS curriculum,
             (SELECT COALESCE(jsonb_agg(p ORDER BY load_id), '[]')
              FROM (SELECT load_id, measurement_id FROM atlas_identity_measurement_current) p) AS identity_selection
-        FROM atlas_current c JOIN atlas_loads l USING(load_id) WHERE c.name='latest'
+        FROM atlas_current c JOIN atlas_loads l USING(load_id) WHERE c.name=:selected
         """,
-        {},
+        {"selected": SELECTED_LOAD_NAME},
     )["rows"]
     if len(state) != 1:
         raise ValueError("Atlas has no unique selected catalog")
@@ -193,7 +194,7 @@ def catalog_selections(query: SqlQuery) -> CatalogSelections:
 
 def seal_release_selection(query: SqlQuery, selections: CatalogSelections) -> None:
     """Freeze the selected load pair before verification reads its contents."""
-    curricula = [row.load_id for row in selections.curriculum if row.name == "latest"]
+    curricula = [row.load_id for row in selections.curriculum if row.name == SELECTED_LOAD_NAME]
     if len(curricula) != 1 or curricula[0] is None:
         raise ValueError("Atlas has no selected curriculum load to seal")
     query(

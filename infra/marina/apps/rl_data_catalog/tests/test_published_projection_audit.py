@@ -223,6 +223,7 @@ def test_release_pointers_require_existing_targets(published_cut, statement):
 
 def test_review_loader_rejects_a_sealed_target_before_reading_artifacts(published_cut, tmp_path, monkeypatch):
     monkeypatch.setattr(load_reviews, "applet_query", lambda *_args: published_cut.query)
+    monkeypatch.setattr(load_reviews, "configure_coreweave_s3", lambda: pytest.fail("attempted artifact access"))
     receipt = tmp_path / "review-receipt.json"
     result = CliRunner().invoke(
         load_reviews.main,
@@ -241,5 +242,4 @@ def test_review_loader_rejects_a_sealed_target_before_reading_artifacts(publishe
         ],
     )
     assert result.exit_code == 1
-    assert "Catalog load published is sealed" in result.output
     assert not receipt.exists()

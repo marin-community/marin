@@ -5,7 +5,7 @@
 
 from sqlalchemy import Connection, text
 
-from ..server.load_seals import SEALED_LOAD_SQLSTATE, LoadKind  # noqa: TID252
+from ..server.load_seals import SEALED_LOAD_SQLSTATE, SELECTED_LOAD_NAME, LoadKind  # noqa: TID252
 
 OLD_ROWS = "old_rows"
 NEW_ROWS = "new_rows"
@@ -118,13 +118,13 @@ LOAD_SEAL_STATEMENTS = (
     RETURNS void LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
     BEGIN
         PERFORM FROM atlas_current c JOIN atlas_loads l USING (load_id)
-        WHERE c.name = 'latest' AND c.load_id = catalog_id FOR SHARE OF c;
+        WHERE c.name = '{SELECTED_LOAD_NAME}' AND c.load_id = catalog_id FOR SHARE OF c;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Atlas catalog selection changed before sealing'
                 USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
         END IF;
         PERFORM FROM curriculum_current c JOIN curriculum_loads l USING (load_id)
-        WHERE c.name = 'latest' AND c.load_id = curriculum_id FOR SHARE OF c;
+        WHERE c.name = '{SELECTED_LOAD_NAME}' AND c.load_id = curriculum_id FOR SHARE OF c;
         IF NOT FOUND THEN
             RAISE EXCEPTION 'Atlas curriculum selection changed before sealing'
                 USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
