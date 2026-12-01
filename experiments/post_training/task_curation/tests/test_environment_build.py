@@ -274,6 +274,73 @@ def test_the_probe_fails_closed_on_an_unreachable_registry(monkeypatch) -> None:
         environment_build.probe_anonymous_manifest(f"ghcr.example/marin-community/x@sha256:{'b' * 64}")
 
 
+class _HubHandler(httpx.MockTransport):
+    """Docker Hub's API host shaped like a registry: the manifest GET is challenged,
+    the anonymous token answers, and every request is recorded by path."""
+
+    def __init__(self, manifest_status: int = 200):
+        self.requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            if request.url.host == "registry-1.docker.io" and request.url.path.startswith("/v2/"):
+                if request.headers.get("authorization"):
+                    return httpx.Response(manifest_status, text="{}")
+                challenge = 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io"'
+                return httpx.Response(401, headers={"www-authenticate": challenge})
+            if request.url.host == "auth.docker.io" and request.url.path == "/token":
+                return httpx.Response(200, text='{"token": "anon"}')
+            raise AssertionError(f"unexpected request {request.url}")
+
+        super().__init__(handler)
+
+
+@pytest.mark.parametrize(
+    ("reference", "repository", "manifest"),
+    [
+        ("python:3.10-slim", "library/python", "3.10-slim"),
+        ("python", "library/python", "latest"),
+        ("bitnami/redis", "bitnami/redis", "latest"),
+        (f"docker.io/library/python@sha256:{'a' * 64}", "library/python", f"sha256:{'a' * 64}"),
+    ],
+)
+def test_the_probe_probes_docker_hub_bases_at_the_implicit_registry(probing_a_realm, reference, repository, manifest):
+    """The pymethods2test-rebuilt bake's measured failure: a Docker Hub base without
+    a registry host (``python:3.10-slim``) must not be parsed as ``https://host:tag``
+    (httpx refuses '3.10-slim' as a port). The default-registry rule sends the probe
+    to registry-1.docker.io, applies the implicit library/ namespace, and reads the
+    tag (or latest, or the digest) as the manifest reference."""
+    handler = _HubHandler()
+    probing_a_realm(handler)
+    assert environment_build.probe_anonymous_manifest(reference) is True
+    manifest_request = next(request for request in handler.requests if request.url.path.startswith("/v2/"))
+    assert manifest_request.url.path == f"/v2/{repository}/manifests/{manifest}"
+    assert manifest_request.url.host == "registry-1.docker.io"
+
+
+def test_manifest_target_splits_every_reference_shape():
+    """The probe's URL grammar covers the reference shapes the declared environments
+    carry: fully qualified registries with digests, Docker Hub's implicit forms with
+    and without tags, and port-suffixed private registries."""
+    cases = [
+        ("python:3.10-slim", ("registry-1.docker.io", "library/python", "3.10-slim")),
+        ("python", ("registry-1.docker.io", "library/python", "latest")),
+        ("bitnami/redis", ("registry-1.docker.io", "bitnami/redis", "latest")),
+        (
+            f"docker.io/library/python@sha256:{'a' * 64}",
+            ("registry-1.docker.io", "library/python", f"sha256:{'a' * 64}"),
+        ),
+        (
+            f"ghcr.example/marin-community/x@sha256:{'b' * 64}",
+            ("ghcr.example", "marin-community/x", f"sha256:{'b' * 64}"),
+        ),
+        ("registry.example:5000/org/img:v1", ("registry.example:5000", "org/img", "v1")),
+        ("localhost/img", ("localhost", "img", "latest")),
+    ]
+    for reference, expected in cases:
+        assert environment_build.manifest_target(reference) == expected
+
+
 def _setup_run(command: str) -> str:
     """The RUN instruction the bake writes for one declared setup command."""
     return f"RUN {json.dumps(['/bin/sh', '-c', SETUP_SHELL_DISPATCH, 'setup', command])}"

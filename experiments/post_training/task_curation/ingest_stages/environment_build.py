@@ -25,12 +25,12 @@ commands bakes the declared context alone.
 
 import json
 import re
-import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
+from iris.cluster.platforms.gcp.worker_bootstrap import docker_hub_repo_path, registry_host
 from iris.rpc import job_pb2
 from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
@@ -141,6 +141,45 @@ def declared_base(dockerfile: str) -> str:
     raise ValueError("The declared Dockerfile carries no FROM instruction")
 
 
+DOCKER_HUB_API_HOST = "registry-1.docker.io"
+"""Docker Hub's registry API host: the implicit default registry's images are
+probed (and mirrored) there, not at the docker.io web host."""
+
+
+def manifest_target(reference: str) -> tuple[str, str, str]:
+    """Split an image reference into (registry API host, repository, manifest reference).
+
+    Docker's default-registry rule (iris's ``registry_host``): the first
+    ``/``-segment is a registry host only when it looks like one; anything else
+    names Docker Hub, whose API host is ``registry-1.docker.io`` and whose official
+    single-name images live under the implicit ``library/`` namespace. A digest
+    after ``@`` is the manifest reference; otherwise a tag after the repository's
+    final colon is, and a reference with neither pulls ``latest``.
+    """
+    name, _, digest = reference.partition("@")
+    hub_path = docker_hub_repo_path(name)
+    if hub_path is not None:
+        return DOCKER_HUB_API_HOST, *_split_tag(hub_path, digest)
+    host = registry_host(name)
+    if host is None:
+        raise ValueError(f"the image reference {reference} names no registry")
+    return host, *_split_tag(name.split("/", 1)[1], digest)
+
+
+def _split_tag(path: str, digest: str) -> tuple[str, str]:
+    """The repository path with its tag stripped, and the manifest reference.
+
+    A tag rides the final path segment's colon (``library/python:3.10-slim``);
+    a repository path itself never carries a colon. No tag pulls ``latest``;
+    a digest after ``@`` overrides both.
+    """
+    last = path.rpartition("/")[2]
+    _, _, tag = last.rpartition(":")
+    if tag and ":" in last:
+        return path.rsplit(":", 1)[0], digest or tag
+    return path, digest or "latest"
+
+
 def probe_anonymous_manifest(reference: str) -> bool:
     """Whether the pinned base's manifest is anonymously readable at its registry.
 
@@ -155,10 +194,7 @@ def probe_anonymous_manifest(reference: str) -> bool:
     the prefetch job with the real pull credential is the step that decides
     whether the mirror itself can be made — this function never holds a credential.
     """
-    parsed = urllib.parse.urlparse(f"https://{reference.partition('@')[0]}")
-    registry = parsed.netloc
-    repository = reference.partition("@")[0].partition("/")[2]
-    manifest = reference.partition("@")[2]
+    registry, repository, manifest = manifest_target(reference)
     with httpx.Client(timeout=30, follow_redirects=True) as client:
         base = f"https://{registry}/v2/{repository}/manifests/{manifest}"
         headers = {"Accept": ", ".join(MANIFEST_TYPES)}
