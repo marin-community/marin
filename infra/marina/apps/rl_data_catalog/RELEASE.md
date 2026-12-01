@@ -214,6 +214,15 @@ contents. Postgres requires those seals for publication. The migration seals
 existing publications at their stored state. Correct sealed data by staging and
 publishing a new load.
 
+The seals enforce the write rules for normal loaders. Marina's writable SQL
+endpoint runs as the app's table owner and accepts schema changes. Treat access
+to that endpoint as schema administration. Restricting routine writers requires
+a separate database role with data privileges and no table ownership.
+
+Published loads remain available for release history. Unsealed staging loads
+can be deleted subject to their references. Once hosted verification seals a
+load, deleting it requires an explicit retention migration.
+
 Add schema changes as numbered modules under [migrations](migrations/), each
 with an `upgrade(connection)` function. Atlas records applied migrations in its
 own schema. Marina runs pending upgrades in the transaction that activates the
