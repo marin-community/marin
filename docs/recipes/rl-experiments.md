@@ -35,7 +35,7 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
-Mochi’s medium presets run two updates and its long presets run up to 10,000 updates.
+Mochi’s medium presets run two updates and its long presets run 120 updates.
 A preset ending in `-agentic` trains on agent tasks. Snowball's `train-long-checkpoint-eval` adds agent episodes to checkpoint evaluation.
 
 | Mochi preset | When to use it | Layout | Ran on GPU |

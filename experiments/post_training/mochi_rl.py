@@ -215,8 +215,8 @@ _AGENTIC_LIMITS = agentic_limits(
 _TRAIN_LONG = Preset(
     name="train-long",
     recipe=Recipe(layout=ONE_RACK, fixed_reply_tokens=None, config=_ONE_TURN),
-    updates=10_000,
-    measured=range(1, 10_001),
+    updates=120,
+    measured=range(1, 121),
     tasks_input="optional",
     accepts_settings=True,
     accepts_init=True,

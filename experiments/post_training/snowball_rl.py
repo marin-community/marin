@@ -189,7 +189,7 @@ P40 = Layout(
     host_disk="2TB",
     priority="interactive",
     coordinator_timeout_hours=72,
-    job_timeout_seconds=72 * 3600,
+    job_timeout_seconds=12 * 3600,
 )
 
 E8 = replace(
