@@ -88,6 +88,8 @@ meta instance/attributes/loom-session-slice >"${RUNTIME_DIR}/${SESSION_SLICE}"
 install -o root -g root -m 0644 "${RUNTIME_DIR}/${SESSION_SLICE}" "/etc/systemd/system/${SESSION_SLICE}"
 systemctl daemon-reload
 systemctl start "$SESSION_SLICE"
+meta instance/attributes/loom-session-io-check | install -m 0755 /dev/stdin "${RUNTIME_DIR}/check-session-io"
+"${RUNTIME_DIR}/check-session-io"
 
 ENV_FILE="${RUNTIME_DIR}/.env"
 umask 077
