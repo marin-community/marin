@@ -1531,20 +1531,19 @@ impl Store {
         Ok(())
     }
 
-    /// Settle a forwarding prefix and release every object-backed relay segment
-    /// wholly covered by it through one durable table-state publication.
-    pub async fn settle_forwarding(
+    /// Commit a hub-acknowledged prefix and retire its covered segments in the
+    /// local catalog. The table publisher checkpoints both in the same HEAD
+    /// revision, which can also include newer settlements or flushes.
+    pub fn settle_forwarding(
         &self,
         target: &str,
         namespace: &str,
         cursor: i64,
     ) -> Result<ForwardingSettlement, StatsError> {
         let runtime = self.tables.require(namespace)?;
-        let committed = self
-            .tables
-            .controller(namespace)
-            .commit(|| self.catalog.settle_forwarding(target, namespace, cursor))
-            .await?;
+        let committed = runtime.controller().commit_owing_publication(|| {
+            self.catalog.settle_forwarding(target, namespace, cursor)
+        })?;
         runtime.reconcile_settled_segments()?;
         Ok(committed.output)
     }

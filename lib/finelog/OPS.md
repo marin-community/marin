@@ -752,13 +752,17 @@ duration. Its final cursor can also cover trailing foreign-origin rows skipped
 after the batch timing line. A cold-read explanation requires a large `read_ms`;
 total turn time alone cannot establish it.
 
-The forwarding cursor and fully covered object-segment removals share one
-catalog transaction and one HEAD publication. Covered segments stop appearing
-in relay queries immediately after settlement. Their objects remain through the
-query and rollback retention window, then exact-release GC removes both the
-remote object and local cache copy. The generic 24-hour orphan grace applies to
-unselected uploads whose owning transaction is unknown, not to settled relay
-segments.
+The forwarding cursor and fully covered segment removals share a local catalog
+transaction. The next turn uses that cursor immediately. The table publisher
+checkpoints the cursor and removals together in HEAD and can group consecutive
+turns into one publication. On a cold recovery from object storage, the relay
+may replay the prefix acknowledged after its last published checkpoint. New
+rows still enter the forwarding scan at the configured durability watermark.
+
+Covered segments leave the relay's local query view at settlement. Their objects
+remain through HEAD publication and the query and rollback retention window.
+Exact-release GC then removes the remote object and local cache copy. The
+generic 24-hour orphan grace covers unselected uploads whose transaction is unknown.
 
 State collection uses the selected catalog and its checkpoint-folded release
 set. It lists historical catalog keys for age and selected-chain membership but

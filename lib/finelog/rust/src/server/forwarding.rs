@@ -40,7 +40,8 @@
 //!   requests of at most [`FORWARD_BATCH_BYTES`] unless one row alone exceeds the limit.
 //! - It advances a namespace's cursor after the hub acks the batch or permanently
 //!   rejects malformed content. A crash or retryable rejection re-forwards it
-//!   (at-least-once; tolerable for logs and append-only stats).
+//!   (at-least-once; tolerable for logs and append-only stats). Turns use the local
+//!   catalog cursor while the table publisher checkpoints it to object storage.
 //! - A backlog is only a cursor into durable table segments, not a separate in-memory
 //!   queue. The forwarder drains it without an age or row-count cap. It also skips a
 //!   batch the hub identifies as permanently invalid, so one poison row cannot wedge
@@ -610,10 +611,7 @@ where
                 "finelog forwarder: rows evicted before they were forwarded; skipping ahead"
             );
             cursor = resume_at;
-            if !self
-                .persist_cursor(name, starting_cursor, cursor, turn_started)
-                .await
-            {
+            if !self.persist_cursor(name, starting_cursor, cursor, turn_started) {
                 return ForwardTurn::Wait;
             }
         }
@@ -623,10 +621,7 @@ where
             // or the loop rereads them forever. Safe against a concurrent writer:
             // `scanned_through` is a captured bound, and later rows arrive with a later
             // watermark.
-            if !self
-                .persist_cursor(name, starting_cursor, batch.scanned_through, turn_started)
-                .await
-            {
+            if !self.persist_cursor(name, starting_cursor, batch.scanned_through, turn_started) {
                 return ForwardTurn::Wait;
             }
             return if batch.scanned_through < persisted {
@@ -680,15 +675,13 @@ where
                 }
                 Err(PushError::Stopping(e)) => {
                     tracing::warn!(namespace = name, cursor, error = %e, "finelog forwarder: push interrupted");
-                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started)
-                        .await;
+                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started);
                     return ForwardTurn::Wait;
                 }
                 Err(PushError::Retryable(e)) => {
                     progress.record_batch(name, OUTCOME_RETRYABLE_FAILURE);
                     tracing::warn!(namespace = name, cursor, error = %e, "finelog forwarder: push failed; retrying next sweep");
-                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started)
-                        .await;
+                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started);
                     return ForwardTurn::Wait;
                 }
                 Err(PushError::SchemaConflict(e)) => {
@@ -702,8 +695,7 @@ where
                         error = %e,
                         "finelog forwarder: batch conflicts with the hub schema; preserving the cursor and refreshing registration next sweep"
                     );
-                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started)
-                        .await;
+                    self.persist_accepted_prefix(name, starting_cursor, cursor, turn_started);
                     return ForwardTurn::Wait;
                 }
                 Err(PushError::Permanent(e)) => {
@@ -743,10 +735,7 @@ where
         if batch.complete_window && cursor < batch.scanned_through {
             cursor = batch.scanned_through;
         }
-        if !self
-            .persist_cursor(name, starting_cursor, cursor, turn_started)
-            .await
-        {
+        if !self.persist_cursor(name, starting_cursor, cursor, turn_started) {
             return ForwardTurn::Wait;
         }
         if cursor < persisted {
@@ -855,9 +844,8 @@ where
 
     /// Commit `cursor` and retire object-native relay segments it covers.
     ///
-    /// `false` leaves the previous durable cursor selected, so the next sweep
-    /// retries the same unsettled prefix.
-    async fn persist_cursor(
+    /// The next turn can use this local checkpoint while publication is owed.
+    fn persist_cursor(
         &self,
         name: &str,
         previous_cursor: i64,
@@ -868,7 +856,6 @@ where
         let settlement = match self
             .store
             .settle_forwarding(&self.config.target, name, cursor)
-            .await
         {
             Ok(settlement) => settlement,
             Err(e) => {
@@ -908,7 +895,7 @@ where
         true
     }
 
-    async fn persist_accepted_prefix(
+    fn persist_accepted_prefix(
         &self,
         name: &str,
         starting_cursor: i64,
@@ -916,8 +903,7 @@ where
         turn_started: Instant,
     ) {
         if cursor > starting_cursor {
-            self.persist_cursor(name, starting_cursor, cursor, turn_started)
-                .await;
+            self.persist_cursor(name, starting_cursor, cursor, turn_started);
         }
     }
 
