@@ -122,7 +122,7 @@ from iris.cluster.runtime.env import (
     TASK_OUTPUT_FINALIZING_STATUS,
     VENV_PATH,
     WORKDIR_MOUNT,
-    build_common_iris_env,
+    build_direct_task_env,
     cache_host_dirname,
     normalize_workdir_relative_path,
     render_setup_steps,
@@ -1038,29 +1038,18 @@ def _build_pod_manifest(
 
     termination_grace = resolve_termination_grace(Duration.from_ms(run_req.termination_grace.milliseconds))
 
-    # User env vars as base, then iris system env vars override.
-    iris_env = build_common_iris_env(
-        task_id=run_req.task_id,
-        attempt_id=run_req.attempt_id,
-        attempt_uid=run_req.attempt_uid,
-        num_tasks=run_req.num_tasks,
-        bundle_id=run_req.bundle_id,
+    combined = build_direct_task_env(
+        run_req,
+        cluster_env=config.task_env if isolation.include_cluster_env else {},
         controller_address=config.controller_address if isolation.include_controller_address else None,
         task_token=run_req.task_token if isolation.include_task_token else None,
-        environment=run_req.environment,
-        constraints=run_req.constraints,
-        ports=run_req.ports,
-        resources=run_req.resources if run_req.HasField("resources") else None,
         termination_grace=termination_grace,
     )
-    cluster_env = config.task_env if isolation.include_cluster_env else {}
     job_secrets = task_secret_values(run_req.environment)
     if config.require_coreweave_credentials and isolation.include_cluster_env:
         storage_error = validate_coreweave_credentials(job_secrets)
         if storage_error:
             raise PodManifestError(storage_error)
-    job_env = dict(run_req.environment.env_vars)
-    combined = {**cluster_env, **job_env, **iris_env}
     # Location comes from the dispatch backend, never from inherited or user env.
     combined.pop(IRIS_WORKER_REGION_ENV, None)
     if worker_region is not None:
@@ -1276,11 +1265,10 @@ def _build_pod_manifest(
     # finelog route exposes every job's logs, and the uploader needs the env
     # Secret's object-store keys and a route to the object store.
     sidecars = isolation.network in (TaskNetwork.CLUSTER, TaskNetwork.ALLOWLIST)
+    wire_task_id = combined["IRIS_TASK_ID"]
     init_containers: list[dict] = []
     if sidecars:
-        init_containers.append(
-            _build_logship_sidecar(iris_env["IRIS_TASK_ID"], config.controller_address, config.logship_image)
-        )
+        init_containers.append(_build_logship_sidecar(wire_task_id, config.controller_address, config.logship_image))
         volumes.append(
             {
                 "name": _LOGSHIP_VOLUME_NAME,
@@ -1307,8 +1295,8 @@ def _build_pod_manifest(
             storage_file = str(Path(STORAGE_SECRETS_DIR) / AWS_CREDENTIALS_FILENAME)
         containers.append(
             _build_output_uploader(
-                iris_env["IRIS_TASK_ID"],
-                iris_env.get("IRIS_ATTEMPT_UID", ""),
+                wire_task_id,
+                run_req.attempt_uid,
                 config.logship_image,
                 config.task_outputs,
                 config.task_env.get("MARIN_PREFIX"),

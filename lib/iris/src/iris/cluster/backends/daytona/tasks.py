@@ -70,7 +70,7 @@ from iris.cluster.controller.backend import (
 )
 from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.log_keys import classify_log_level
-from iris.cluster.runtime.env import build_common_iris_env, render_setup_steps, write_workdir_files
+from iris.cluster.runtime.env import build_direct_task_env, render_setup_steps, write_workdir_files
 from iris.cluster.runtime.sandbox import task_isolation
 from iris.cluster.secrets import task_secret_values
 from iris.cluster.types import AttemptUid, JobName
@@ -123,27 +123,15 @@ def sandbox_resources(resources: job_pb2.ResourceSpecProto) -> Resources:
 def task_environment(
     run_req: job_pb2.RunTaskRequest, *, controller_address: str, cluster_env: dict[str, str]
 ) -> dict[str, str]:
-    """The task's variables as a Kubernetes pod receives them: cluster, then job, then Iris system values."""
+    """Build the task environment and add the uploaded secret file paths."""
     isolation = task_isolation(run_req.container_profile, run_req.egress_policy)
-    iris_env = build_common_iris_env(
-        task_id=run_req.task_id,
-        attempt_id=run_req.attempt_id,
-        attempt_uid=run_req.attempt_uid,
-        num_tasks=run_req.num_tasks,
-        bundle_id=run_req.bundle_id,
+    combined = build_direct_task_env(
+        run_req,
+        cluster_env=cluster_env if isolation.include_cluster_env else {},
         controller_address=controller_address if controller_address and isolation.include_controller_address else None,
         task_token=run_req.task_token if isolation.include_task_token else None,
-        environment=run_req.environment,
-        constraints=run_req.constraints,
-        ports=run_req.ports,
-        resources=run_req.resources if run_req.HasField("resources") else None,
         termination_grace=resolve_termination_grace(Duration.from_ms(run_req.termination_grace.milliseconds)),
     )
-    combined = {
-        **(cluster_env if isolation.include_cluster_env else {}),
-        **dict(run_req.environment.env_vars),
-        **iris_env,
-    }
     secrets = task_secret_values(run_req.environment)
     if secrets:
         combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)

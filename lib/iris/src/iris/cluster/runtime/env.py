@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import posixpath
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from google.protobuf import json_format
@@ -357,3 +357,29 @@ def build_common_iris_env(
             env["IRIS_TASK_RESOURCES"] = resource_json
 
     return env
+
+
+def build_direct_task_env(
+    run_req: job_pb2.RunTaskRequest,
+    *,
+    cluster_env: Mapping[str, str],
+    controller_address: str | None,
+    task_token: str | None,
+    termination_grace: Duration,
+) -> dict[str, str]:
+    """Merge cluster defaults, job variables, and Iris system variables in precedence order."""
+    iris_env = build_common_iris_env(
+        task_id=run_req.task_id,
+        attempt_id=run_req.attempt_id,
+        attempt_uid=run_req.attempt_uid,
+        num_tasks=run_req.num_tasks,
+        bundle_id=run_req.bundle_id,
+        controller_address=controller_address,
+        task_token=task_token,
+        environment=run_req.environment,
+        constraints=run_req.constraints,
+        ports=run_req.ports,
+        resources=run_req.resources if run_req.HasField("resources") else None,
+        termination_grace=termination_grace,
+    )
+    return {**cluster_env, **dict(run_req.environment.env_vars), **iris_env}
