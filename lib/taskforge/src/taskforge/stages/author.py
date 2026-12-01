@@ -190,13 +190,13 @@ def author_tools(
 ) -> Mapping[str, Tool[object]]:
     """Bind the origin-dependent author tools onto the run-level author tool set."""
     task_path, controls_path = str(workdir / TASK_FILE), str(workdir / CONTROLS_FILE)
-    settings = lowering_settings(config.policy, workpiece.origin)
+    settings = lowering_settings(config.policy)
 
     def gate(submission: Submission) -> tuple[str, ...]:
         return config.submit_gate(submission, workpiece.origin)
 
     bound: tuple[Tool[object], ...] = (
-        GradeTool(task_path, resources.factories, settings),
+        GradeTool(task_path, workpiece.origin, resources.factories, settings),
         SubmitTool(gate, task_path, controls_path),
         *((ValidateTool(gate, task_path, controls_path),) if (Stage.AUTHOR, Returned) in config.transitions else ()),
     )

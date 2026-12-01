@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import override
 
 import pytest
+from lib.taskforge.tests.proposal_fakes import sample_proposal
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
@@ -37,6 +38,7 @@ from taskforge.lowering import (
     rollout_engine,
 )
 from taskforge.model.controls import Candidate, RewardBand
+from taskforge.model.workpiece import Generated
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
 from taskforge.resources.sandbox.factories import shellsim_factory
@@ -154,6 +156,7 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
     spec = lower_with_settings(
         task,
+        Generated(sample_proposal()),
         LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()),
         {"shellsim": shellsim_factory()},
     )

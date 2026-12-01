@@ -20,6 +20,8 @@ from taskforge.effects.log import EventLog
 from taskforge.lowering import InvalidTaskSpec, lower_with_settings, lowering_settings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
 from taskforge.model.llm import Completion
+from taskforge.model.proposal import TaskProposal
+from taskforge.model.workpiece import Generated
 from taskforge.policy import load_policy
 from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.grading import GradeCandidate, GradingResource
@@ -28,7 +30,7 @@ from taskforge.resources.judge import JudgeEngine
 from taskforge.wiring import install
 
 
-async def test_cancel_host_judge_cancels_recorded_inference() -> None:
+async def test_cancel_host_judge_cancels_recorded_inference(proposal: TaskProposal) -> None:
     entered, cancelled = asyncio.Event(), asyncio.Event()
 
     class BlockingInference(FakeInference):
@@ -45,7 +47,7 @@ async def test_cancel_host_judge_cancels_recorded_inference() -> None:
     client = BlockingInference(())
     task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
     spec = lower_with_settings(
-        task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
+        task, Generated(proposal), lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
     )
     engine = JudgeEngine(rollout_engine({}, command_timeout=None), ctx, client)
     operation = asyncio.create_task(GradingResource(engine, "judge").grade(GradeCandidate(spec, Candidate("Twelve"))))
@@ -60,13 +62,13 @@ async def test_cancel_host_judge_cancels_recorded_inference() -> None:
     assert len(client.requests) == 1
 
 
-async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry() -> None:
+async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry(proposal: TaskProposal) -> None:
     ctx = Context(log=EventLog())
     error = Restart("GLM exhausted availability window")
     client = FakeInference((error,))
     task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
     spec = lower_with_settings(
-        task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
+        task, Generated(proposal), lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
     )
     engine = JudgeEngine(rollout_engine({}, command_timeout=None), ctx, client)
     with pytest.raises(Restart) as caught:
@@ -77,7 +79,7 @@ async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry() -> N
 
 
 @pytest.mark.parametrize("rubric", ["reference", "checklist", "labels", "responses"])
-async def test_host_judge_records_inference_and_replays_without_provider(rubric: str) -> None:
+async def test_host_judge_records_inference_and_replays_without_provider(proposal: TaskProposal, rubric: str) -> None:
     # Full S 20261108: judge endpoint/model omissions held 11 authored tasks.
     labels = rubric in {"labels", "responses"}
     judge = JudgeSpec(
@@ -91,7 +93,9 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
     )
     task = arithmetic_task(grader=verifyit_package(judge).grader)
     policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})
-    spec = lower_with_settings(task, lowering_settings(policy), {}).model_copy(update={"trace": TraceMode.MESSAGES})
+    spec = lower_with_settings(task, Generated(proposal), lowering_settings(policy), {}).model_copy(
+        update={"trace": TraceMode.MESSAGES}
+    )
     history = ()
     for replay in (False, True):
         client = FakeInference(() if replay else (Completion("PASS" if labels else "SCORE: 1"),), identity="judge")
@@ -118,7 +122,7 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
 
 
 @pytest.mark.parametrize("script", [False, True])
-def test_disabled_and_script_judges_return_actionable_authored_rejection(script: bool) -> None:
+def test_disabled_and_script_judges_return_actionable_authored_rejection(proposal: TaskProposal, script: bool) -> None:
     judge = JudgeSpec(references=("12",))
     grader = (
         ScriptGrader(argv=("true",), placement=GraderMachine(environment=requirements(image=None)), judge=judge)
@@ -127,4 +131,4 @@ def test_disabled_and_script_judges_return_actionable_authored_rejection(script:
     )
     policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": ""})
     with pytest.raises(InvalidTaskSpec, match="host VerifyitGrader" if script else "policy judge.model"):
-        lower_with_settings(arithmetic_task(grader=grader), lowering_settings(policy), {})
+        lower_with_settings(arithmetic_task(grader=grader), Generated(proposal), lowering_settings(policy), {})

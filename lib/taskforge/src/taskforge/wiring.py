@@ -206,16 +206,15 @@ def build_resources(
 
 def submit_gate(
     submission: Submission,
-    origin: Origin | None = None,
+    origin: Origin,
     *,
     settings: LoweringSettings,
     factories: Mapping[str, MachineFactory],
 ) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
-    bound = settings if origin is None else replace(settings, origin=origin)
     try:
-        lower_with_settings(submission.task, bound, factories)
+        lower_with_settings(submission.task, origin, settings, factories)
     except InvalidTaskSpec as error:
         return (str(error),)
     except (ValueError, NotImplementedError) as error:

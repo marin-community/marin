@@ -40,7 +40,8 @@ from taskforge.lowering import (
     requirements,
 )
 from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, RewardBand
-from taskforge.model.workpiece import Repaired, Submission
+from taskforge.model.proposal import TaskProposal
+from taskforge.model.workpiece import Generated, Repaired, Submission
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy, resolution_lines
 from taskforge.resources.env import ReadFile
 from taskforge.resources.sandbox.factories import SANDBOX_SCHEDULING_TIMEOUT, shellsim_factory
@@ -55,7 +56,7 @@ from taskforge.wiring import submit_gate
         "registry.example.com/python@sha256:" + "a" * 64,
     ],
 )
-def test_grader_image_precheck_respects_available_host_factories(image: str | None) -> None:
+def test_grader_image_precheck_respects_available_host_factories(proposal: TaskProposal, image: str | None) -> None:
     task = arithmetic_task(
         grader=ScriptGrader(
             argv=("sh", "-c", "echo 1"),
@@ -65,14 +66,15 @@ def test_grader_image_precheck_respects_available_host_factories(image: str | No
             timeout=1,
         )
     )
+    origin = Generated(proposal)
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
     factories = {backend.value: AvailableFactory(backend) for backend in (Backend.GVISOR, Backend.SHELLSIM)}
     if image not in (None, GRADER_BASE_IMAGE):
         with pytest.raises(ValueError, match="grader image must be") as raised:
-            lower_with_settings(task, settings, factories)
+            lower_with_settings(task, origin, settings, factories)
         assert image in str(raised.value) and GRADER_BASE_IMAGE in str(raised.value)
     else:
-        lowered = lower_with_settings(task, settings, factories)
+        lowered = lower_with_settings(task, origin, settings, factories)
         assert lowered.verifier_machine is not None
         assert lowered.verifier_machine.backend == (Backend.SHELLSIM if image is None else Backend.GVISOR)
 
@@ -94,6 +96,7 @@ SOURCE_GRADER_IMAGE = "ghcr.io/marin-community/source-grader@sha256:" + "d" * 64
     ],
 )
 def test_source_images_admit_only_the_source_tasks_own_images(
+    proposal: TaskProposal,
     source_task_image: str | None,
     source_grader_image: str | None,
     task_image: str,
@@ -115,28 +118,30 @@ def test_source_images_admit_only_the_source_tasks_own_images(
     origin = (
         Repaired(Submission(container_task(source_task_image, source_grader_image), (), "source task"))
         if source_task_image is not None and source_grader_image is not None
-        else None
+        else Generated(proposal)
     )
     task = container_task(task_image, grader_image)
-    settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits(), origin=origin)
+    settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
     factories = {backend.value: AvailableFactory(backend) for backend in (Backend.GVISOR, Backend.SHELLSIM)}
     if refused is not None:
         with pytest.raises(InvalidTaskSpec, match=f"{refused} must be"):
-            lower_with_settings(task, settings, factories)
+            lower_with_settings(task, origin, settings, factories)
         return
-    lowered = lower_with_settings(task, settings, factories)
+    lowered = lower_with_settings(task, origin, settings, factories)
     assert lowered.task_machine is not None and lowered.task_machine.backend == Backend.GVISOR
     assert lowered.verifier_machine is not None and lowered.verifier_machine.backend == Backend.GVISOR
 
 
 @pytest.mark.parametrize("directory", [None, "/custom"])
-def test_missing_workdir_resolves_before_machine_creation(directory: str | None) -> None:
+def test_missing_workdir_resolves_before_machine_creation(proposal: TaskProposal, directory: str | None) -> None:
     declared = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=GRADER_BASE_IMAGE, working_directory=directory
     )
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     task = arithmetic_task(environment_requirements=declared.model_copy(update={"capabilities": ("shell",)}))
-    spec = lower_with_settings(task, lowering_settings(policy), {"gvisor": AvailableFactory(Backend.GVISOR)})
+    spec = lower_with_settings(
+        task, Generated(proposal), lowering_settings(policy), {"gvisor": AvailableFactory(Backend.GVISOR)}
+    )
     assert spec.task.environment_requirements.working_directory == (directory or "/workspace")
     assert spec.task_machine is not None
     with _machine_spec(spec.task.environment_requirements, spec.task_machine) as runtime:
@@ -145,7 +150,7 @@ def test_missing_workdir_resolves_before_machine_creation(directory: str | None)
         assert runtime.workdir == (directory or "")
 
 
-def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs() -> None:
+def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs(proposal: TaskProposal) -> None:
     memory_mb = 16384
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     policy = policy.overlaid({"sandbox.memory_mb": memory_mb})
@@ -158,17 +163,19 @@ def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs() -> N
         timeout=900,
     )
     task = arithmetic_task(grader=package, environment_requirements=requirements(image=GRADER_BASE_IMAGE))
-    spec = lower_with_settings(task, settings, {"gvisor": AvailableFactory(Backend.GVISOR)})
+    spec = lower_with_settings(task, Generated(proposal), settings, {"gvisor": AvailableFactory(Backend.GVISOR)})
     assert spec.task_machine is not None and spec.verifier_machine is not None
     assert spec.task_machine.memory_mb == spec.verifier_machine.memory_mb == memory_mb
     assert spec.task_machine.cpus == spec.verifier_machine.cpus == 1
     assert spec.limits.verifier_timeout == SANDBOX_SCHEDULING_TIMEOUT + 900
 
 
-def test_shellsim_binding_omits_host_cpu_allocation() -> None:
+def test_shellsim_binding_omits_host_cpu_allocation(proposal: TaskProposal) -> None:
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     task = arithmetic_task(environment_requirements=requirements(image=None))
-    spec = lower_with_settings(task, lowering_settings(policy), {"shellsim": ShellSimMachineFactory()})
+    spec = lower_with_settings(
+        task, Generated(proposal), lowering_settings(policy), {"shellsim": ShellSimMachineFactory()}
+    )
     assert spec.task_machine is not None and spec.task_machine.cpus is None
 
 
@@ -177,7 +184,7 @@ def test_shellsim_binding_omits_host_cpu_allocation() -> None:
 # a missing judge reference must return author feedback during parsing and programmatic preflight.
 @pytest.mark.parametrize("defect", ["shell", "final_action", "reference", "blank_reference", "checklist"])
 async def test_authored_interface_errors_return_tool_feedback(
-    tool_type: type[SubmitTool] | type[ValidateTool], defect: str
+    proposal: TaskProposal, tool_type: type[SubmitTool] | type[ValidateTool], defect: str
 ) -> None:
     task = arithmetic_task(
         answer_format=FinalAction(normal_submission=PlainText()), grader=NoGrader(reason="interface preflight")
@@ -209,10 +216,11 @@ async def test_authored_interface_errors_return_tool_feedback(
         )
         task = arithmetic_task().model_copy(update={"grader": grader})
         message = "needs non-empty criteria" if defect == "checklist" else "needs non-empty reference answers"
+    origin = Generated(proposal)
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
     factories = {"shellsim": AvailableFactory(Backend.SHELLSIM)}
     with pytest.raises(InvalidTaskSpec, match=message):
-        lower_with_settings(task, settings, factories)
+        lower_with_settings(task, origin, settings, factories)
     controls = (Control(Candidate("12"), RewardBand(Outcome.GRADED, 1), ControlKind.POSITIVE),)
     files = {"/task.json": task.model_dump_json().encode(), "/controls.json": CONTROLS.dump_json(controls)}
 
@@ -221,7 +229,9 @@ async def test_authored_interface_errors_return_tool_feedback(
 
     ctx = Context(log=EventLog())
     ctx.handle(ReadFile, read)
-    tool = tool_type(partial(submit_gate, settings=settings, factories=factories), "/task.json", "/controls.json")
+    tool = tool_type(
+        partial(submit_gate, origin=origin, settings=settings, factories=factories), "/task.json", "/controls.json"
+    )
     result = await tool(ctx, {})
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()

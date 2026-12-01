@@ -183,9 +183,9 @@ async def run_adversary(
                     )
                 )
             )
-            settings = lowering_settings(config.policy, workpiece.origin)
+            settings = lowering_settings(config.policy)
             bound: tuple[Tool[object], ...] = (
-                GradeTool(str(task_path), resources.factories, settings),
+                GradeTool(str(task_path), workpiece.origin, resources.factories, settings),
                 ReportTool(spec.task),
             )
             tools = {**config.tools[name], **{tool.schema.name: tool for tool in bound}}
@@ -249,10 +249,12 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     submission = workpiece.submission
     if submission is None:
         raise ValueError("Validation requires a submission")
-    settings = lowering_settings(config.policy, workpiece.origin)
+    settings = lowering_settings(config.policy)
     task = submission.task
     try:
-        spec = lower_with_settings(task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})
+        spec = lower_with_settings(task, workpiece.origin, settings, resources.factories).model_copy(
+            update={"trace": TraceMode.MESSAGES}
+        )
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(

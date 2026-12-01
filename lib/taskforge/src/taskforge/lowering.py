@@ -228,21 +228,15 @@ def _hosted_task(task: TaskSpec) -> TaskSpec:
 
 @dataclass(frozen=True, slots=True)
 class LoweringSettings:
-    """Machine settings, budgets, and optional workpiece origin constraints for lowering.
-
-    When ``origin`` is ``Repaired``, lowering admits only the source task's own container images and
-    requires the revision to keep the source task's ``id`` and ``source``. Leave ``origin`` as
-    ``None`` for run-level settings shared across workpieces.
-    """
+    """Machine settings and budgets shared by every lowering of a run."""
 
     task_machine: MachineSettings
     verifier_machine: MachineSettings
     limits: RolloutLimits
     judge_model: str = ""
-    origin: Origin | None = None
 
 
-def lowering_settings(policy: Policy, origin: Origin | None = None) -> LoweringSettings:
+def lowering_settings(policy: Policy) -> LoweringSettings:
     """Share machine selection and attempt budgets between author grading and validation."""
     limits = RolloutLimits(
         max_turns=None,
@@ -258,23 +252,17 @@ def lowering_settings(policy: Policy, origin: Origin | None = None) -> LoweringS
     if memory_mb <= 0:
         raise ValueError("sandbox.memory_mb must be positive")
     settings = replace(GRADING_MACHINE, limits=MachineLimits(memory_mb=memory_mb, cpus=1))
-    return LoweringSettings(
-        settings,
-        settings,
-        limits,
-        policy.setting("judge.model", str),
-        origin,
-    )
+    return LoweringSettings(settings, settings, limits, policy.setting("judge.model", str))
 
 
-def source_images(origin: Origin | None) -> tuple[str, ...]:
+def source_images(origin: Origin) -> tuple[str, ...]:
     """The container images a repaired task brings from its source; none for a generated task.
 
     These are the source task's and its grader's own images, the pinned image included when the source
     uses it: lowering admits exactly these for the task, so a revision cannot move it onto another image.
     """
     match origin:
-        case None | Generated():
+        case Generated():
             return ()
         case Repaired(source):
             task = source.task
@@ -283,14 +271,14 @@ def source_images(origin: Origin | None) -> tuple[str, ...]:
     return tuple(sorted(image for image in images if image is not None))
 
 
-def check_identity(task: TaskSpec, origin: Origin | None) -> None:
+def check_identity(task: TaskSpec, origin: Origin) -> None:
     """Refuse a revision that changes a source task's id or source, which join it back to its source.
 
     Raises:
         InvalidTaskSpec: ``origin`` is ``Repaired`` and ``task`` changed ``id`` or ``source``.
     """
     match origin:
-        case None | Generated():
+        case Generated():
             return
         case Repaired(source):
             original = source.task
@@ -301,7 +289,7 @@ def check_identity(task: TaskSpec, origin: Origin | None) -> None:
         )
 
 
-def check_images(task: TaskSpec, origin: Origin | None) -> None:
+def check_images(task: TaskSpec, origin: Origin) -> None:
     """Refuse a container image the workpiece's origin does not admit.
 
     A task from another source may use only its source's own images, the pinned image included only when
@@ -321,10 +309,10 @@ def check_images(task: TaskSpec, origin: Origin | None) -> None:
 
 
 def lower_with_settings(
-    task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, MachineFactory]
+    task: TaskSpec, origin: Origin, settings: LoweringSettings, factories: Mapping[str, MachineFactory]
 ) -> TaskRolloutSpec:
-    """Lower with shared budgets and only the machines the task requires."""
-    check_identity(task, settings.origin)
+    """Lower with shared budgets, workpiece origin constraints, and only the machines the task requires."""
+    check_identity(task, origin)
     check_authored(task)
     judge = judge_spec(task.grader)
     connection = None
@@ -340,7 +328,7 @@ def lower_with_settings(
         connection = JudgeConnection(
             "http://forge-judge.invalid/v1", "inference-effect", default_model=settings.judge_model
         )
-    check_images(task, settings.origin)
+    check_images(task, origin)
     timeout = verifier_timeout(task.grader)
     if judge is not None:
         timeout = max(timeout, settings.limits.model_turn_timeout or 0)

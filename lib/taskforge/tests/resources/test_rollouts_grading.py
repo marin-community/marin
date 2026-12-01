@@ -52,6 +52,8 @@ from taskforge.harness.protocol import ToolResult as ToolReply
 from taskforge.harness.tools.grade import GradeTool
 from taskforge.lowering import GRADING_MACHINE, LoweringSettings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
+from taskforge.model.proposal import TaskProposal
+from taskforge.model.workpiece import Generated
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
@@ -222,7 +224,7 @@ def test_a_failing_setup_command_is_the_tasks_evidence_not_a_retry() -> None:
 
 
 @pytest.mark.parametrize("path", ["answer.py", "/workspace/answer.py", "/elsewhere/answer.py"])
-async def test_grade_tool_stages_candidate_file_at_its_workspace_path(path: str) -> None:
+async def test_grade_tool_stages_candidate_file_at_its_workspace_path(proposal: TaskProposal, path: str) -> None:
     script = b"""
 from pathlib import Path
 staged = Path('/workspace/answer.py')
@@ -254,7 +256,7 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
         await ctx.emit(WriteFile(PurePosixPath("/workspace/answer.py"), b"print(12)"))
         await ctx.emit(WriteFile(PurePosixPath("/elsewhere/answer.py"), b"print(12)"))
         settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-        tool = GradeTool("/workspace/task.json", {"shellsim": shellsim_factory()}, settings)
+        tool = GradeTool("/workspace/task.json", Generated(proposal), {"shellsim": shellsim_factory()}, settings)
         result = await tool(ctx, {"reply": "12", "files": [path]})
         await ctx.drain()
     finally:
