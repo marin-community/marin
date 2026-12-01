@@ -439,6 +439,36 @@ def test_source_selection_applies_limit_at_declared_stage(corpus, tmp_path, limi
     assert len(decisions) == 5
 
 
+def test_fixed_source_rows_select_only_listed_rows_and_exclude_the_rest(corpus, tmp_path):
+    root, protocol = publish_cohort(corpus, tmp_path, CohortPolicy(order=CohortOrder.SHUFFLED))
+
+    def decisions(rows, limit=None):
+        return list(
+            select_cases(
+                root,
+                protocol,
+                dataset_id="colors",
+                context_window=1000,
+                max_tokens=20,
+                limit=limit,
+                tokenizer=CharacterTokenizer(),
+                source_rows=frozenset(rows),
+            )
+        )
+
+    ledger = decisions({"rows.jsonl:1", "rows.jsonl:4"})
+    assert [(decision.record.status, decision.record.reason) for decision in ledger] == [
+        ("excluded", "source_rows"),
+        ("selected", None),
+        ("excluded", "source_rows"),
+        ("excluded", "source_rows"),
+        ("selected", None),
+    ]
+    assert len([decision for decision in decisions({"rows.jsonl:1", "rows.jsonl:4"}, 1) if decision.case]) == 1
+    with pytest.raises(ValueError, match="no source rows"):
+        decisions({"rows.jsonl:1", "rows.jsonl:9"})
+
+
 def test_shuffled_selection_grows_a_fixed_sample_that_differs_from_source_order(corpus, tmp_path):
     root, protocol = publish_cohort(corpus, tmp_path, CohortPolicy(order=CohortOrder.SHUFFLED))
 

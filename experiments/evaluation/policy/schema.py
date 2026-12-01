@@ -32,7 +32,8 @@ class Policy:
     window if smaller. ``exclusions`` maps a (baseline, evaluation) pair to the reason it does not run.
 
     A patch names the released version it patches as ``base``: each evaluation whose inputs are unchanged apart
-    from the version keeps the base release's run.
+    from the version keeps the base release's run. ``evaluations_per_server`` is how many evaluations a model's
+    server runs at once; it schedules work and never changes a score.
     """
 
     version: str
@@ -41,6 +42,7 @@ class Policy:
     serving_window: int
     exclusions: Mapping[tuple[str, str], str] = field(default_factory=lambda: MappingProxyType({}))
     base: str | None = None
+    evaluations_per_server: int = 4
 
     def __post_init__(self) -> None:
         # The generic launcher also rejects unknown versions with this prefix.

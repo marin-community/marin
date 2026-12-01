@@ -24,9 +24,6 @@ from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.launch import EVALUATION_CONTROLLER_CLUSTER, LaunchSpec
 from experiments.evaluation.policy.schema import Policy
 
-# Evaluations each server runs at once; requests within each evaluation are concurrent already.
-EVALUATIONS_PER_SERVER = 4
-
 
 @dataclass(frozen=True)
 class PolicyModel:
@@ -191,7 +188,7 @@ def launch_specs(
             federated_cluster=federated_cluster,
             priority_band=priority_band,
             default_seed=None,
-            max_concurrent=EVALUATIONS_PER_SERVER,
+            max_concurrent=policy.evaluations_per_server,
             version=policy.version,
             cache_key=run_key(model, platform),
             run_suffixes={evaluation.name: run_suffixes[evaluation.name] for evaluation in group},

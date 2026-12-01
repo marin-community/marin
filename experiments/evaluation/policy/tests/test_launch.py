@@ -6,13 +6,14 @@
 from dataclasses import replace
 from types import MappingProxyType
 
+import click
 import pytest
 from evalrecords.records import EvaluationOverrides
 from iris.rpc import job_pb2
 from marin.evaluation.hardware import Platform
 
+from experiments.evaluation.policy.cli import _targets
 from experiments.evaluation.policy.launch import (
-    EVALUATIONS_PER_SERVER,
     evaluation_context,
     launch_specs,
     model_evaluations,
@@ -38,7 +39,7 @@ def test_a_model_runs_every_evaluation_on_one_server_at_the_policys_window(qwen)
     (spec,) = launch_specs(POLICY, plan, limit=20, priority_band=job_pb2.PRIORITY_BAND_BATCH, run_suffixes=suffixes)
     assert len(spec.evals) == len(POLICY.evaluations)
     assert spec.model.serve.max_model_len == POLICY.serving_window
-    assert spec.max_concurrent == EVALUATIONS_PER_SERVER
+    assert spec.max_concurrent == POLICY.evaluations_per_server
 
 
 def test_judges_with_different_keys_get_separate_servers():
@@ -101,3 +102,14 @@ def test_rewriting_an_object_store_checkpoint_changes_its_run_key(served, tmp_pa
     weights.write_bytes(b"retrained weights")
     after = policy_model(POLICY, checkpoint, baseline=False)
     assert run_key(before, Platform.GPU) != run_key(after, Platform.GPU)
+
+
+def test_a_checkpoint_serves_with_a_catalog_models_settings_under_its_own_name(served, tmp_path):
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    location = f"file://{tmp_path}"
+    (target,) = _targets(POLICY, (), False, None, location, QWEN_NAME, "qwen-step-100")
+    assert not target.baseline
+    assert (target.name, target.model.location) == ("qwen-step-100", location)
+    assert target.model.serve.tensor_parallel_size == POLICY.baseline(QWEN_NAME).serve.tensor_parallel_size
+    with pytest.raises(click.UsageError):
+        _targets(POLICY, (), False, None, location, QWEN_NAME, QWEN_NAME)

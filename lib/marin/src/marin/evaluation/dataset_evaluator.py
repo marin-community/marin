@@ -116,6 +116,7 @@ def runtime_config(
         chat_template=model.serve.chat_template,
         concurrency=settings.concurrency,
         source_limit=settings.source_limit,
+        source_rows=settings.source_rows,
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,

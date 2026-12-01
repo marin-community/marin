@@ -68,12 +68,13 @@ from experiments.evaluation.policy.versions import POLICIES
 
 logger = logging.getLogger(__name__)
 
-_COLUMNS = ("evaluation", "context", "output", "seed", "runs as", "think", "trials", "cap", "judge", "metric")
+_COLUMNS = ("evaluation", "items", "context", "output", "seed", "runs as", "think", "trials", "cap", "judge", "metric")
 
 
 @dataclass(frozen=True)
 class _Row:
     evaluation: str
+    items: str
     context: str
     output: str
     seed: str
@@ -101,6 +102,7 @@ def _row(model: PolicyModel, evaluation: EvaluationSelection) -> _Row:
     seed = evaluation.run.seed if evaluation.run.seed is not None else protocol.trials.seed
     return _Row(
         evaluation=evaluation.name,
+        items=str(len(evaluation.run.source_rows)) if evaluation.run.source_rows else "all",
         context=str(evaluation_context(model, evaluation)),
         output=str(evaluation.run.max_tokens or "-"),
         seed="unseeded" if seed is None else str(seed),
@@ -182,6 +184,13 @@ def _target_options(command: Callable) -> Callable:
             default=None,
             help="A model YAML, such as a training checkpoint's, to run in place of the policy's baselines.",
         ),
+        click.option(
+            "--checkpoint",
+            default=None,
+            help="A checkpoint's object-store path, served with --serve-like's settings under --name.",
+        ),
+        click.option("--serve-like", default=None, help="The catalog model whose settings serve --checkpoint."),
+        click.option("--name", "checkpoint_name", default=None, help="The model name of --checkpoint's runs."),
     )
     for option in reversed(options):
         command = option(command)
@@ -189,18 +198,37 @@ def _target_options(command: Callable) -> Callable:
 
 
 def _targets(
-    policy: Policy, model_names: tuple[str, ...], all_baselines: bool, model_config: Path | None
+    policy: Policy,
+    model_names: tuple[str, ...],
+    all_baselines: bool,
+    model_config: Path | None,
+    checkpoint: str | None,
+    serve_like: str | None,
+    checkpoint_name: str | None,
 ) -> tuple[PolicyModel, ...] | None:
-    """The models a command runs: named ones, every baseline, or a supplied model; None if none chosen."""
-    chosen = bool(model_names) + all_baselines + (model_config is not None)
+    """The models a command runs: named ones, every baseline, or a supplied model; None if none chosen.
+
+    A supplied model is a model YAML, or a checkpoint served with a catalog model's settings under its own name.
+    """
+    checkpoint_options = (checkpoint, serve_like, checkpoint_name)
+    if any(option is not None for option in checkpoint_options) and None in checkpoint_options:
+        raise click.UsageError("give --checkpoint with --serve-like and --name")
+    chosen = bool(model_names) + all_baselines + (model_config is not None) + (checkpoint is not None)
     if chosen > 1:
-        raise click.UsageError("name only one of --model, --baselines and --model-config")
+        raise click.UsageError("name only one of --model, --baselines, --model-config and --checkpoint")
     if chosen == 0:
         return None
     catalog = models()
     try:
-        if model_config is not None:
-            model = load_model_config(model_config)
+        if model_config is not None or checkpoint is not None:
+            if checkpoint is not None:
+                assert serve_like is not None and checkpoint_name is not None
+                if serve_like not in catalog:
+                    raise click.BadParameter(f"not in the model catalog: {serve_like}", param_hint="--serve-like")
+                model = replace(catalog[serve_like], name=checkpoint_name, location=checkpoint)
+            else:
+                assert model_config is not None
+                model = load_model_config(model_config)
             if model.name in catalog:
                 raise click.UsageError(f"{model.name} names a catalog model; give the supplied model its own name")
             return (policy_model(policy, model, baseline=False),)
@@ -417,6 +445,9 @@ def launch(
     model_names: tuple[str, ...],
     all_baselines: bool,
     model_config: Path | None,
+    checkpoint: str | None,
+    serve_like: str | None,
+    checkpoint_name: str | None,
     priority: str,
     evaluations: frozenset[str] | None,
     limit: int | None,
@@ -433,7 +464,7 @@ def launch(
     policy = POLICIES[version]
     # A supplied checkpoint's config is read from object storage while its model is resolved.
     configure_coreweave_s3()
-    targets = _targets(policy, model_names, all_baselines, model_config)
+    targets = _targets(policy, model_names, all_baselines, model_config, checkpoint, serve_like, checkpoint_name)
     if targets is None:
         raise click.UsageError("name --model, --baselines or --model-config")
     root = find_project_root()
@@ -493,7 +524,14 @@ def _status(runs: tuple[FoundRun, ...], expected: ExpectedRun, checkout: str) ->
 @_target_options
 @click.option("--limit", type=click.IntRange(min=1), default=20, show_default=True, help="Item limit of smoke runs.")
 def status(
-    version: str, model_names: tuple[str, ...], all_baselines: bool, model_config: Path | None, limit: int
+    version: str,
+    model_names: tuple[str, ...],
+    all_baselines: bool,
+    model_config: Path | None,
+    checkpoint: str | None,
+    serve_like: str | None,
+    checkpoint_name: str | None,
+    limit: int,
 ) -> None:
     """Print each evaluation's full and smoke run: its compliant run at any commit, else its newest run.
 
@@ -501,7 +539,9 @@ def status(
     """
     policy = POLICIES[version]
     configure_coreweave_s3()
-    targets = _targets(policy, model_names, all_baselines, model_config) or _targets(policy, (), True, None)
+    targets = _targets(
+        policy, model_names, all_baselines, model_config, checkpoint, serve_like, checkpoint_name
+    ) or _targets(policy, (), True, None, None, None, None)
     assert targets is not None
     root = find_project_root()
     checkout = source_checkout(root)
