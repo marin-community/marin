@@ -248,7 +248,6 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     )
 
     def __post_init__(self):
-        object.__setattr__(self, "bank_optimizer", BankOptimizer(self.bank_optimizer))
         extension = self.schedule_extension
         if extension is not None and extension.final_lr_ratio > self.min_lr_ratio:
             raise ValueError(
