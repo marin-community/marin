@@ -152,7 +152,7 @@ from infra.marina.apps.rl_data_catalog.load_rollouts import load_rollouts
 from infra.marina.apps.rl_data_catalog.prepare_preview import PREVIEW_APP_ID, PRODUCTION_APP_ID, prepare_preview
 from infra.marina.apps.rl_data_catalog.release_curriculum import check_curriculum_document
 from infra.marina.apps.rl_data_catalog.release_evidence import (
-    catalog_state,
+    catalog_selections,
     projected_duplicate_inventory,
     stored_duplicate_groups,
 )
@@ -3573,11 +3573,11 @@ def test_overlap_refresh_binds_frozen_inputs_and_preserves_legacy_reviews(catalo
                 "source": evidence["sources"][0]["id"],
             },
         )
-    before = catalog_state(catalog_query)
+    before = catalog_selections(catalog_query)
     first = load_identity(reference, catalog_query)
     assert first["excluded_empty_sources"] == ["Marin:empty"]
     assert load_identity(reference, catalog_query) == first
-    after = catalog_state(catalog_query)
+    after = catalog_selections(catalog_query)
     assert before.selected == after.selected
     assert before.curriculum == after.curriculum
     with TestClient(create_api(cast(AppletServices, CatalogServices(catalog_database)))) as client:

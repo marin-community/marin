@@ -9,7 +9,7 @@ from typing import Any
 
 from taskcompendium.source_fingerprints import DuplicateReview
 
-from .release_receipts import CatalogSelections
+from .release_receipts import CatalogLoadSelection, CatalogSelections, CurriculumLoadSelection, IdentityLoadSelection
 from .server.derived_contract import contract_projection
 from .server.duplicate_folding import (
     SourceStanding,
@@ -168,21 +168,27 @@ def stored_duplicate_groups(query: SqlQuery, load_id: str) -> list[dict[str, Any
     )
 
 
-def catalog_state(query: SqlQuery) -> CatalogSelections:
+def catalog_selections(query: SqlQuery) -> CatalogSelections:
     """Read the release selections in one database snapshot."""
     state = query(
         """
         SELECT jsonb_build_object('load_id', c.load_id, 'snapshot_id', l.snapshot_id) AS selected,
-            (SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY name), '[]') FROM curriculum_current p) AS curriculum,
-            (SELECT COALESCE(jsonb_agg(to_jsonb(p) ORDER BY load_id), '[]')
-             FROM atlas_identity_measurement_current p) AS identity_selection
+            (SELECT COALESCE(jsonb_agg(p ORDER BY name), '[]')
+             FROM (SELECT name, load_id, previous_load_id FROM curriculum_current) p) AS curriculum,
+            (SELECT COALESCE(jsonb_agg(p ORDER BY load_id), '[]')
+             FROM (SELECT load_id, measurement_id FROM atlas_identity_measurement_current) p) AS identity_selection
         FROM atlas_current c JOIN atlas_loads l USING(load_id) WHERE c.name='latest'
         """,
         {},
     )["rows"]
     if len(state) != 1:
         raise ValueError("Atlas has no unique selected catalog")
-    return CatalogSelections(**state[0])
+    row = state[0]
+    return CatalogSelections(
+        CatalogLoadSelection(**row["selected"]),
+        [CurriculumLoadSelection(**selection) for selection in row["curriculum"]],
+        [IdentityLoadSelection(**selection) for selection in row["identity_selection"]],
+    )
 
 
 def verify_preservation(
@@ -192,5 +198,5 @@ def verify_preservation(
     if refresh_snapshot is None:
         if before != after:
             raise ValueError("Atlas selections changed during a code-only release")
-    elif after.selected["snapshot_id"] != refresh_snapshot:
+    elif after.selected.snapshot_id != refresh_snapshot:
         raise ValueError("Selected catalog does not match the explicitly intended refresh")

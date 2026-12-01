@@ -13,6 +13,8 @@ class LoadKind(StrEnum):
     CURRICULUM = "curriculum"
 
 
+SEALED_LOAD_SQLSTATE = "23514"
+
 CATALOG_TABLES = (
     "atlas_loads",
     "atlas_sources",
@@ -51,7 +53,7 @@ LOAD_SEAL_STATEMENTS = (
         DO UPDATE SET sealed = TRUE WHERE NOT atlas_load_seals.sealed
     $$
     """,
-    """
+    f"""
     CREATE OR REPLACE FUNCTION atlas_guard_load_write()
     RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT AS $$
     DECLARE
@@ -75,30 +77,30 @@ LOAD_SEAL_STATEMENTS = (
             WHERE kind = TG_ARGV[0] AND load_id = affected_load FOR SHARE;
             IF is_sealed THEN
                 RAISE EXCEPTION 'Atlas % load % is sealed', TG_ARGV[0], affected_load
-                    USING ERRCODE = 'check_violation';
+                    USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
             END IF;
         END LOOP;
         RETURN NULL;
     END;
     $$
     """,
-    """
+    f"""
     CREATE OR REPLACE FUNCTION atlas_guard_seal_update()
     RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
         IF OLD.sealed OR NEW.kind <> OLD.kind OR NEW.load_id <> OLD.load_id THEN
-            RAISE EXCEPTION 'Atlas load seals are permanent' USING ERRCODE = 'check_violation';
+            RAISE EXCEPTION 'Atlas load seals are permanent' USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
         END IF;
         RETURN NEW;
     END;
     $$
     """,
-    """
+    f"""
     CREATE OR REPLACE FUNCTION atlas_reject_evidence_mutation()
     RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN
         RAISE EXCEPTION 'Atlas evidence in % rejects %', TG_TABLE_NAME, TG_OP
-            USING ERRCODE = 'check_violation';
+            USING ERRCODE = '{SEALED_LOAD_SQLSTATE}';
     END;
     $$
     """,
@@ -146,18 +148,24 @@ def install_load_seals(connection: Connection) -> None:
                         f"REFERENCING {transition} FOR EACH STATEMENT EXECUTE FUNCTION atlas_guard_load_write('{kind}')"
                     )
                 )
-    for table, events in (
-        ("atlas_load_seals", "DELETE OR TRUNCATE"),
-        ("atlas_lifecycle_loads", "UPDATE OR DELETE OR TRUNCATE"),
-        ("atlas_published_releases", "UPDATE OR DELETE OR TRUNCATE"),
-        ("atlas_derived_contracts", "UPDATE OR DELETE OR TRUNCATE"),
-        ("atlas_identity_measurements", "UPDATE OR DELETE OR TRUNCATE"),
-        ("atlas_identity_measurement_reviews", "UPDATE OR DELETE OR TRUNCATE"),
-        *((table, "TRUNCATE") for table in (*CATALOG_TABLES, *CURRICULUM_TABLES)),
+    for events, tables in (
+        ("DELETE OR TRUNCATE", ("atlas_load_seals",)),
+        (
+            "UPDATE OR DELETE OR TRUNCATE",
+            (
+                "atlas_lifecycle_loads",
+                "atlas_published_releases",
+                "atlas_derived_contracts",
+                "atlas_identity_measurements",
+                "atlas_identity_measurement_reviews",
+            ),
+        ),
+        ("TRUNCATE", (*CATALOG_TABLES, *CURRICULUM_TABLES)),
     ):
-        connection.execute(
-            text(
-                f"CREATE OR REPLACE TRIGGER atlas_reject_evidence_mutation BEFORE {events} ON {table} "
-                "FOR EACH STATEMENT EXECUTE FUNCTION atlas_reject_evidence_mutation()"
+        for table in tables:
+            connection.execute(
+                text(
+                    f"CREATE OR REPLACE TRIGGER atlas_reject_evidence_mutation BEFORE {events} ON {table} "
+                    "FOR EACH STATEMENT EXECUTE FUNCTION atlas_reject_evidence_mutation()"
+                )
             )
-        )

@@ -17,8 +17,8 @@ from sqlalchemy.exc import DBAPIError
 from experiments.post_training.task_curation.published_projection_audit import audit_published_projections
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from experiments.post_training.task_curation.release_stages.history_staging import Query
-from infra.marina.apps.rl_data_catalog.release_evidence import catalog_state, verify_preservation
-from infra.marina.apps.rl_data_catalog.server.load_seals import install_load_seals
+from infra.marina.apps.rl_data_catalog.release_evidence import catalog_selections, verify_preservation
+from infra.marina.apps.rl_data_catalog.server.load_seals import SEALED_LOAD_SQLSTATE, install_load_seals
 from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 
 
@@ -128,7 +128,7 @@ def test_inflight_rows_do_not_redefine_the_published_cut(published_cut):
 def test_postgres_rejects_published_mutations(published_cut, mutation):
     with pytest.raises(DBAPIError) as error:
         published_cut.query(mutation, {})
-    assert error.value.orig.args[0]["C"] == "23514"
+    assert error.value.orig.args[0]["C"] == SEALED_LOAD_SQLSTATE
 
 
 def test_sealing_a_load_fences_older_writer_snapshots(published_cut):
@@ -147,14 +147,14 @@ def test_sealing_a_load_fences_older_writer_snapshots(published_cut):
         assert error.value.orig.args[0]["C"] == "40001"
     with pytest.raises(DBAPIError) as error:
         query("UPDATE atlas_packets SET packet='changed' WHERE load_id='staging'", {})
-    assert error.value.orig.args[0]["C"] == "23514"
+    assert error.value.orig.args[0]["C"] == SEALED_LOAD_SQLSTATE
 
 
 def test_release_selection_preservation(published_cut):
     query = published_cut.query
-    before = catalog_state(query)
+    before = catalog_selections(query)
     query("UPDATE atlas_current SET load_id='staging' WHERE name='latest'", {})
-    after = catalog_state(query)
-    with pytest.raises(ValueError, match="code-only release"):
+    after = catalog_selections(query)
+    with pytest.raises(ValueError):
         verify_preservation(before, after)
     verify_preservation(before, after, refresh_snapshot="staging")

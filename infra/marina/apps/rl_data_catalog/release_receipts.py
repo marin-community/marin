@@ -45,10 +45,29 @@ class ReleaseFailure:
 
 
 @dataclass(frozen=True)
+class CatalogLoadSelection:
+    load_id: str
+    snapshot_id: str
+
+
+@dataclass(frozen=True)
+class CurriculumLoadSelection:
+    name: str
+    load_id: str | None
+    previous_load_id: str | None
+
+
+@dataclass(frozen=True)
+class IdentityLoadSelection:
+    load_id: str
+    measurement_id: str
+
+
+@dataclass(frozen=True)
 class CatalogSelections:
-    selected: dict[str, str]
-    curriculum: list[dict[str, str | None]]
-    identity_selection: list[dict[str, str]]
+    selected: CatalogLoadSelection
+    curriculum: list[CurriculumLoadSelection]
+    identity_selection: list[IdentityLoadSelection]
 
 
 @dataclass

@@ -131,7 +131,7 @@ Preflight and hosted invocations run these blocking gates and exit nonzero on fa
 | Curriculum API invariants | Every selected/previous release × TRAIN/EVAL/all × exported confidence level × domain reconciles outcomes to its denominator and aggregate counts to source vectors. Display projections agree with the recorded cutoffs; every taxonomy node, including empty nodes, is present and capability labels differ from their subjects. Parents include their children plus remainder. |
 | Browser pass | Preflight: representative (below). Hosted: the full sweep. Post-publish: the families whose content changed since the hosted sweep, in full. Representative: one selected release, Use and measured domain per layout loads the confidence control and sampled-task list. One Evidence/Backends presentation and each authored page family pass geometry and readability checks, with screenshots. |
 | Status keyboard access | Every reason summary and evidence link stays visible when reached with Tab, including deep rows and opened explanations, at all release widths in both themes. |
-| Catalog and archive preservation | Code-only releases retain their catalog, curriculum and identity selections. Postgres protects the sealed catalog and curriculum rows. |
+| Selection preservation | Code-only releases retain their catalog, curriculum and identity selections. Postgres protects the sealed catalog and curriculum rows. |
 | Production hold | Production's actual revision matches the explicit hold both before and after checking. |
 | Hosted revision | The post-release API, package provenance and oracle inventory match the preflight baseline; the same browser and preservation gates pass against the immutable revision URL. |
 

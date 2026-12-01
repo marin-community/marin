@@ -61,7 +61,7 @@ from .release_browser import (
 from .release_curriculum import curriculum_invariants
 from .release_evidence import (
     SqlQuery,
-    catalog_state,
+    catalog_selections,
     projected_contract_inventory,
     projected_duplicate_inventory,
     projected_sources,
@@ -924,11 +924,11 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         if reader.candidate_api is not None:
             resources.callback(reader.candidate_api.close)
         receipt.gate = "catalog-selection-baseline"
-        before = catalog_state(query)
-        load_id = before.selected["load_id"]
+        before = catalog_selections(query)
+        load_id = before.selected.load_id
         if args.identity_measurement:
-            selected = [row for row in before.identity_selection if row["load_id"] == load_id]
-            if selected != [{"load_id": load_id, "measurement_id": args.identity_measurement}]:
+            selected = [row.measurement_id for row in before.identity_selection if row.load_id == load_id]
+            if selected != [args.identity_measurement]:
                 raise ValueError("Selected overlap evidence differs from the explicitly pinned measurement")
         actual = reader.get("api/sources")
         if package or args.refresh_snapshot:
@@ -1020,7 +1020,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             if receipt.browser["inventory_sha256"] != baseline.browser["inventory_sha256"]:
                 raise ValueError("Hosted oracle inventory differs from the preflight input")
         receipt.gate = "catalog-selection-readback"
-        after = catalog_state(query)
+        after = catalog_selections(query)
         receipt.gate = "selection-preservation"
         verify_preservation(before, after)
         receipt.evidence_after = after
