@@ -126,7 +126,7 @@ class RLExperiment:
     gate: ArtifactStep[rl_gate.GateReport] | None = None
     inputs: RunInputs | None = None
     group_name: str = ""
-    # Nominal preset configuration, composed when the plan is validated.
+    # Nominal preset configuration; set only when build_experiment validates the plan.
     nominal_config: dict | None = None
 
 
@@ -324,7 +324,9 @@ def build_experiment(
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
     nominal_config = (
-        rl_gate.plan_config(preset, replace(spec, name=runs[0].name), runs[0], inputs) if validate_plan else None
+        rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
+        if validate_plan
+        else None
     )
     group_name = _run_name(
         preset,
@@ -1103,9 +1105,8 @@ def command(
         )
         assert run.inputs is not None
         preset_version = None
-        if from_launcher and (do_run or plan):
-            config = run.nominal_config
-            assert config is not None
+        config = run.nominal_config
+        if config is not None and (do_run or plan):
             preset_version = rl_gate.config_version(config)
             if do_run:
                 if issue is not None:

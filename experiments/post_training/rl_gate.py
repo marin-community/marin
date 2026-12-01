@@ -827,11 +827,12 @@ def compose_configs(paths: Sequence[str], *, validate_driver: bool = False) -> l
     return configs
 
 
-def plan_config(preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[SkyRLRun], inputs: RunInputs) -> dict:
-    """Validate a planned launch and return the nominal preset configuration for its inputs.
+def validated_preset_config(
+    preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[SkyRLRun], inputs: RunInputs
+) -> dict:
+    """Validate a planned launch and return ``compose_preset(preset, inputs)``.
 
-    One native process composes the planned launch and the nominal preset, so a plan loads SkyRL once.
-    The returned configuration is the one ``compose_preset(preset, inputs)`` returns.
+    Raises InvalidComparison when SkyRL cannot compose or validate either configuration.
     """
     # The artifact root supplies the storage reference before the initializer's export exists.
     model = spec.model
@@ -849,7 +850,8 @@ def plan_config(preset: presets.Preset, spec: SkyRLSpec, step: ArtifactStep[SkyR
         launch = root / "launch.yaml"
         launch.write_text(config.launch_config_yaml)
         (nominal,) = _write_preset_launches(root, preset, (inputs,))
-        # The driver check also covers the nominal document: same preset and inputs, other names.
+        # One native process composes both documents, so a plan imports SkyRL once. The driver
+        # check also covers the nominal document: same preset and inputs, other names.
         _, nominal_config = compose_configs([str(launch), nominal], validate_driver=True)
     return nominal_config
 
