@@ -13,6 +13,7 @@ from finestore.rl.curation import TaskFormat
 from taskcompendium.models import ScriptGrader, TaskSpec, VerifyitGrader
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
 from taskcompendium.pipeline.models import Controls, Converter, NormalizationChange, RawRow
+from taskcompendium.pipeline.task_format import cohort_row_task
 
 from experiments.post_training.task_curation.environment import Environment
 
@@ -124,3 +125,27 @@ def repair_canonical_row(
         ),
     )
     return repaired, changes
+
+
+def canonical_envelope_row(row: RawRow) -> RawRow:
+    """Unwrap one cohort-carrier envelope row into its canonical repair row.
+
+    The lowered-envelope releases publish each task inside the cohort carrier's
+    ``lowered_task_spec`` document; the canonical repair path reads the standard
+    ``task_spec``/``task_sha256`` columns. The unwrapped task re-serializes and its
+    digest re-records, so the repair's hash verification covers exactly the bytes
+    the release published.
+    """
+    task = cohort_row_task(row.data)
+    if task is None:
+        raise ValueError(f"envelope row {row.data.get('path', '?')!r} carries no parsable TaskSpec")
+    serialized = task.model_dump_json()
+    return RawRow(
+        row.id,
+        row.source,
+        {
+            "path": row.data["path"],
+            TASK_SPEC_COLUMN: serialized,
+            TASK_SHA256_COLUMN: hashlib.sha256(serialized.encode()).hexdigest(),
+        },
+    )
