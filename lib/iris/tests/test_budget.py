@@ -31,6 +31,7 @@ SYSTEM = job_pb2.PRIORITY_BAND_SYSTEM
 PRODUCTION = job_pb2.PRIORITY_BAND_PRODUCTION
 INTERACTIVE = job_pb2.PRIORITY_BAND_INTERACTIVE
 BATCH = job_pb2.PRIORITY_BAND_BATCH
+SCAVENGER = job_pb2.PRIORITY_BAND_SCAVENGER
 OPENATHENA_USER = "russell.power@openathena.ai"
 
 GiB = 1024**3
@@ -128,6 +129,7 @@ _UNLIMITED_DEFAULTS = UserBudgetDefaults(budget_limit=0, max_band=INTERACTIVE)
         (PRODUCTION, 10000, 5000, PRODUCTION),  # production never demoted
         (INTERACTIVE, 999999, 0, INTERACTIVE),  # limit=0 means unlimited
         (BATCH, 10000, 5000, BATCH),  # batch stays batch
+        (SCAVENGER, 10000, 5000, SCAVENGER),  # over budget never raises scavenger to batch
     ],
 )
 def test_effective_band(task_band, spend, limit, expected):
