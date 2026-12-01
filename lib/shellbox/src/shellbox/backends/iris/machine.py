@@ -97,6 +97,14 @@ IDLE_ENTRYPOINT = "trap 'exit 0' TERM INT; sleep infinity & wait"
 """Keeps the sandbox alive for exec while exiting promptly when Iris stops it."""
 DEFAULT_JOB_TTL = 6 * 60 * 60
 RPC_PADDING_SECONDS = 60
+# Grace between SIGTERM and SIGKILL when an in-container command timeout fires.
+TIMEOUT_KILL_AFTER = 5.0
+# Controller exec deadline beyond the command timeout: kill-after grace plus exec and RPC latency.
+TIMEOUT_BACKSTOP = 30.0
+# Extra host wait beyond the controller exec deadline so controller-side timeouts return cleanly first.
+HOST_BACKSTOP_PADDING = 5.0
+TIMEOUT_POLL_INTERVAL = 0.05
+SIGKILL_DRAIN_SECONDS = 5.0
 # How long ``close`` waits for admitted execs to end after it cancels the sandbox job.
 CLOSE_DRAIN_SECONDS = 60
 EXEC_SHED_BACKOFF = ExponentialBackoff(initial=0.5, maximum=10.0, factor=2.0)
@@ -162,6 +170,9 @@ DEAD_CONTAINER_MARKERS = (
 # The Kubernetes client raises this when the exec websocket upgrade gets no reply. The client sends the command in
 # the upgrade request, so the command may have run.
 EXEC_SETUP_FAILURE = "'NoneType' object has no attribute 'decode'"
+# Prefix Iris's Kubernetes exec service appends to stderr when its server-side exec timeout fires
+# without terminating the in-container process.
+K8S_EXEC_TIMEOUT_PREFIX = "Command timed out after "
 PARENT_TERMINATED = re.compile(r"Cannot submit job: parent job .+ has terminated \(state=JOB_STATE_\w+\)")
 
 
@@ -183,6 +194,170 @@ def _command_failure(response: controller_pb2.Controller.ExecInContainerResponse
     if lines and lines[-1].startswith(UNKNOWN_EXEC_STATUS):
         return _exec_status_detail(lines[-1])
     return response.error or None
+
+
+# Supervises a foreground command in its own process group when ``setsid`` is absent.
+# Mirrors the shell supervisor: SIGTERM -> kill_after -> SIGKILL across the entire process group,
+# confirming no live (non-zombie) members remain before emitting ``timed_out_marker``.
+PYTHON_TIMED_RUNNER = """
+import errno, os, signal, subprocess, sys, time
+from pathlib import Path
+limit, kill_after, poll, drain = float(sys.argv[1]), float(sys.argv[2]), float(sys.argv[3]), float(sys.argv[4])
+in_p, out_p, err_p = sys.argv[5], sys.argv[6], sys.argv[7]
+exited_m, timed_out_m = sys.argv[8], sys.argv[9]
+argv = sys.argv[10:]
+def group_alive(pgid, proc):
+    proc.poll()
+    if Path('/proc/1/stat').is_file():
+        for stat in Path('/proc').glob('[0-9]*/stat'):
+            try:
+                fields = stat.read_text().rsplit(') ', 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError, IndexError):
+                continue
+            if len(fields) >= 3 and fields[2] == str(pgid) and fields[0] != 'Z':
+                return True
+        return False
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+with open(in_p, 'rb') as fin, open(out_p, 'wb') as fout, open(err_p, 'wb') as ferr:
+    try:
+        proc = subprocess.Popen(argv, stdin=fin, stdout=fout, stderr=ferr, start_new_session=True)
+    except OSError as exc:
+        ferr.write(f'{argv[0]}: {exc.strerror or exc}\\n'.encode())
+        print(exited_m, flush=True)
+        sys.exit(127 if exc.errno == errno.ENOENT else 126)
+    try:
+        rc = proc.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + kill_after
+        while time.monotonic() < deadline and group_alive(proc.pid, proc):
+            time.sleep(poll)
+        if group_alive(proc.pid, proc):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            kill_deadline = time.monotonic() + drain
+            while time.monotonic() < kill_deadline and group_alive(proc.pid, proc):
+                time.sleep(poll)
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                pass
+        if not group_alive(proc.pid, proc):
+            print(timed_out_m, flush=True)
+        sys.exit(124)
+    print(exited_m, flush=True)
+    sys.exit(128 - rc if rc < 0 else rc)
+"""
+
+
+def _timed_script(
+    *,
+    exports: str,
+    cwd: str,
+    argv: tuple[str, ...],
+    stdin_path: str | None,
+    stdout_path: str,
+    stderr_path: str,
+    pgid_path: str,
+    timed_out_path: str,
+    timeout: float,
+    kill_after: float,
+    exited_marker: str,
+    timed_out_marker: str,
+    launch_failed_marker: str,
+) -> str:
+    """Wrap one command in an in-container process-group timeout supervisor.
+
+    Runs ``argv`` in the foreground inside a new session/process group (via ``setsid -w --`` /
+    ``setsid --``, or ``python3 -I`` ``start_new_session=True``) so ``SIGINT``/``SIGQUIT`` retain
+    default dispositions. On timeout, signals the entire process group (``TERM`` -> ``kill_after``
+    -> ``KILL``) and emits ``timed_out_marker`` only after confirming no live (non-zombie) members
+    remain. If neither reliable process-group launcher is present, runs ``argv`` directly so a
+    hang falls through to the backstop and closes the sandbox.
+    """
+    stdin_q = shlex.quote(stdin_path) if stdin_path is not None else "/dev/null"
+    out_q = shlex.quote(stdout_path)
+    err_q = shlex.quote(stderr_path)
+    pgid_q = shlex.quote(pgid_path)
+    to_q = shlex.quote(timed_out_path)
+    cwd_q = shlex.quote(cwd)
+    cmd = shlex.join(argv)
+    limit_str, kill_str = f"{timeout:g}", f"{kill_after:g}"
+    poll_str = f"{TIMEOUT_POLL_INTERVAL:g}"
+    kill_ticks = max(1, math.ceil(kill_after / TIMEOUT_POLL_INTERVAL))
+    drain_ticks = max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))
+    setsid_inner = f'printf "%s\\n" "$$" > "$1"; shift; exec "$@" < {stdin_q} > {out_q} 2> {err_q}'
+    setsid_args = f'sh -c {shlex.quote(setsid_inner)} shellbox-pgid {pgid_q} "$@"'
+    setsid_branch = (
+        "_group_alive() { g=$1; "
+        "if [ -r /proc/1/stat ]; then "
+        "for p in /proc/[0-9]*/stat; do r=; "
+        'if ! { while IFS= read -r l; do r=$r$l; done; } < "$p"; then [ ! -e "$p" ] && continue; return 0; fi; '
+        '[ "$r" ] || continue; r=${r##*) }; set -- $r; [ "$#" -ge 3 ] || return 0; '
+        '[ "$3" = "$g" ] && [ "$1" != Z ] && return 0; done; return 1; fi; '
+        'kill -0 -"$g" 2>/dev/null; }; '
+        "( done=0; spid=; "
+        'trap \'done=1; if [ -n "$spid" ]; then kill "$spid" 2>/dev/null; exit 0; fi\' TERM; '
+        '[ "$done" = 1 ] && exit 0; '
+        f"sleep {limit_str} & spid=$!; "
+        '[ "$done" = 1 ] && { kill "$spid" 2>/dev/null; exit 0; }; '
+        'wait "$spid" 2>/dev/null; spid=; '
+        "trap ':' TERM; "
+        '[ "$done" = 0 ] || exit 0; '
+        f": > {to_q}; "
+        f'i=0; while [ ! -s {pgid_q} ] && [ "$i" -lt 50 ]; do sleep 0.02; i=$((i + 1)); done; '
+        f'if read -r g < {pgid_q} 2>/dev/null && [ "$g" -gt 1 ] 2>/dev/null; then '
+        'kill -TERM -"$g" 2>/dev/null; '
+        f'i=0; while [ "$i" -lt {kill_ticks} ] && _group_alive "$g"; do sleep {poll_str}; i=$((i + 1)); done; '
+        'if _group_alive "$g"; then '
+        'kill -KILL -"$g" 2>/dev/null; '
+        f'i=0; while [ "$i" -lt {drain_ticks} ] && _group_alive "$g"; do sleep {poll_str}; i=$((i + 1)); done; '
+        "fi; fi ) </dev/null >/dev/null 2>&1 & tpid=$!; "
+        f'if [ "$_setsid_mode" = wait ]; then setsid -w -- {setsid_args}; else setsid -- {setsid_args}; fi; rc=$?; '
+        f'if [ ! -f {to_q} ]; then kill -TERM "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null; '
+        f"if [ ! -f {to_q} ]; then "
+        f"if [ -s {pgid_q} ]; then printf '%s\\n' {exited_marker}; else printf '%s\\n' {launch_failed_marker}; fi; "
+        'exit "$rc"; fi; fi; '
+        'wait "$tpid" 2>/dev/null; '
+        f'if read -r g < {pgid_q} 2>/dev/null && [ "$g" -gt 1 ] 2>/dev/null && ! _group_alive "$g"; then '
+        f"printf '%s\\n' {timed_out_marker}; fi; exit 124"
+    )
+    python_branch = (
+        f"python3 -I -c {shlex.quote(PYTHON_TIMED_RUNNER)} "
+        f"{limit_str} {kill_str} {poll_str} {SIGKILL_DRAIN_SECONDS:g} "
+        f'{stdin_q} {out_q} {err_q} {exited_marker} {timed_out_marker} "$@"'
+    )
+    direct_branch = f'"$@" < {stdin_q} > {out_q} 2> {err_q}; rc=$?; printf \'%s\\n\' {exited_marker}; exit "$rc"'
+    return (
+        f"{exports}\n"
+        f": > {out_q} && : > {err_q}\n"
+        f"cd {cwd_q} || {{ printf '%s\\n' {exited_marker}; exit 1; }}\n"
+        f"set -- {cmd}\n"
+        "_setsid_mode=\n"
+        "if command -v setsid >/dev/null 2>&1; then\n"
+        "if setsid -w -- sh -c true >/dev/null 2>&1; then _setsid_mode=wait; "
+        "elif setsid -- sh -c true >/dev/null 2>&1; then _setsid_mode=plain; fi\n"
+        "fi\n"
+        'if [ -n "$_setsid_mode" ]; then\n'
+        f"{setsid_branch}\n"
+        "elif command -v python3 >/dev/null 2>&1 && python3 -I -c '' >/dev/null 2>&1; then\n"
+        f"{python_branch}\n"
+        "else\n"
+        f"{direct_branch}\n"
+        "fi"
+    )
 
 
 # Kills processes started since the baseline and empties task roots, keeping mount points and
@@ -429,29 +604,62 @@ class IrisMachine:
             raise ValueError("Command argv is empty")
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
-        prefix = f"/tmp/.shellbox-{uuid.uuid4().hex}"
-        stdin_path, stdout_path, stderr_path = (f"{prefix}-{part}" for part in ("in", "out", "err"))
-        if command.stdin:
-            await self._upload_bytes(command.stdin, stdin_path)
+        if command.timeout is not None and command.timeout <= 0:
+            return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        run_id = uuid.uuid4().hex
+        prefix = f"/tmp/.shellbox-{run_id}"
+        stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path = (
+            f"{prefix}-{part}" for part in ("in", "out", "err", "pgid", "timedout")
+        )
         exports = "\n".join(
             f"export {key}={shlex.quote(value)}" for key, value in {**self.spec.env, **command.env}.items()
         )
         if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key) for key in {**self.spec.env, **command.env}):
             raise ValueError("Environment variable names must be shell identifiers")
-        script = (
-            f"{exports}\ncd {shlex.quote(command.cwd or self.spec.workdir)} || exit 1\n"
-            f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
-            f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
-        )
+        if command.stdin:
+            await self._upload_bytes(command.stdin, stdin_path)
+        exited_marker = f"SHELLBOX_EXITED_{run_id}"
+        timed_out_marker = f"SHELLBOX_TIMED_OUT_{run_id}"
+        launch_failed_marker = f"SHELLBOX_LAUNCH_FAILED_{run_id}"
+        cwd = command.cwd or self.spec.workdir
+        if command.timeout is not None:
+            script = _timed_script(
+                exports=exports,
+                cwd=cwd,
+                argv=command.argv,
+                stdin_path=stdin_path if command.stdin else None,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                pgid_path=pgid_path,
+                timed_out_path=timed_out_path,
+                timeout=command.timeout,
+                kill_after=TIMEOUT_KILL_AFTER,
+                exited_marker=exited_marker,
+                timed_out_marker=timed_out_marker,
+                launch_failed_marker=launch_failed_marker,
+            )
+            rpc_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
+            host_timeout: float | None = math.ceil(rpc_timeout) + HOST_BACKSTOP_PADDING
+        else:
+            script = (
+                f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n"
+                f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
+                f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
+            )
+            rpc_timeout = None
+            host_timeout = None
         # The command may be retried on this machine only when it was positively never sent: the connection was
         # refused before any request bytes were written, or the exec pool refused admission before its handler ran.
         #   dispatch  never connected, or admission refused  -> MachineUnavailable (retry)
         #             machine closed before admitting it     -> MachineTerminated
-        #             deadline                               -> TIMED_OUT, machine closed
+        #             backstop deadline                      -> TIMED_OUT, machine closed
         #             any other error                        -> unattributed outcome
         #   decide    reply without the command's exit status, including the WebSocket setup-failure text,
         #             which the Kubernetes client reports after an exec whose upgrade reply was lost
         #                                                    -> unattributed outcome
+        #             controller-side exec timeout or unconfirmed teardown
+        #                                                    -> TIMED_OUT, machine closed
+        #             confirmed in-container timeout         -> TIMED_OUT, partial output captured, machine kept open
         #   capture   guest helper failed or sandbox gone    -> GuestHelperFailed / MachineTerminated
         #             any other error                        -> CommandOutcomeUnknown
         #   cleanup   any error or nonzero exit              -> logged; outcome unchanged
@@ -459,8 +667,8 @@ class IrisMachine:
         try:
             try:
                 # An exec without a positive deadline falls back to the controller's short Kubernetes default.
-                sent = asyncio.to_thread(self._send, ["sh", "-c", script], command.timeout)
-                response = await asyncio.wait_for(sent, timeout=command.timeout)
+                sent = asyncio.to_thread(self._send, ["sh", "-c", script], rpc_timeout)
+                response = await asyncio.wait_for(sent, timeout=host_timeout)
             except TimeoutError:
                 await self.close()
                 return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
@@ -473,6 +681,25 @@ class IrisMachine:
             if (failure := _command_failure(response)) is not None:
                 gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
+            timed_out = False
+            if command.timeout is not None:
+                stdout_lines = response.stdout.splitlines()
+                controller_timed_out = any(
+                    line.startswith(K8S_EXEC_TIMEOUT_PREFIX) for line in response.stderr.splitlines()
+                )
+                if controller_timed_out:
+                    await self.close()
+                    return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+                if launch_failed_marker in stdout_lines:
+                    raise GuestHelperFailed(
+                        f"Iris command supervisor failed ({response.exit_code}): {response.stderr.strip()}"
+                    )
+                exited = exited_marker in stdout_lines and timed_out_marker not in stdout_lines
+                confirmed_timeout = timed_out_marker in stdout_lines
+                if not exited and not confirmed_timeout:
+                    await self.close()
+                    return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+                timed_out = confirmed_timeout
             try:
                 stdout, stdout_truncated = await self._download_bytes(stdout_path, command.output_limit_bytes)
                 stderr, stderr_truncated = await self._download_bytes(stderr_path, command.output_limit_bytes)
@@ -480,13 +707,15 @@ class IrisMachine:
                 raise  # Known outcomes: a broken guest helper holds, and a dead or OOM-killed sandbox keeps its kind.
             except Exception as error:
                 raise CommandOutcomeUnknown(f"The command ran; its output was lost: {error!r}") from error
+            if timed_out:
+                return Result(None, stdout, stderr, stdout_truncated, stderr_truncated, ExitReason.TIMED_OUT)
             return Result(response.exit_code, stdout, stderr, stdout_truncated, stderr_truncated, ExitReason.EXITED)
         except asyncio.CancelledError:
             await self.close()
             raise
         finally:
             if not self._closed:
-                paths = shlex.join((stdin_path, stdout_path, stderr_path))
+                paths = shlex.join((stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path))
                 try:
                     removed = await self._script(f"rm -f {paths}")
                 except Exception as error:

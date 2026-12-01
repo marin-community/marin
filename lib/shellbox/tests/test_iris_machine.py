@@ -5,14 +5,18 @@
 
 import asyncio
 import json
+import math
 import os
 import pwd
 import re
+import shlex
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import asdict, replace
 from errno import EACCES, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR
 from pathlib import Path
@@ -27,6 +31,8 @@ pytest.importorskip("iris")
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.client.workload_codec import task_status_from_proto
+from iris.cluster.platforms.k8s import service as k8s_service
+from iris.cluster.platforms.k8s.service import CloudK8sService
 from iris.cluster.types import JobName
 from iris.resources.state import TaskState
 from iris.rpc import job_pb2
@@ -39,6 +45,7 @@ from shellbox.machine import (
     Command,
     CommandOutcomeUnknown,
     ExecSetupFailed,
+    ExitReason,
     GuestHelperFailed,
     GuestPathError,
     MachineCancelled,
@@ -46,6 +53,7 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    Result,
     UnsupportedMachineSpec,
 )
 
@@ -631,7 +639,10 @@ def test_command_exec_carries_the_command_deadline(tmp_path):
     machine.rpc = Rpc()
     assert asyncio.run(machine.run(Command(("printf", "ok"), timeout=180.1))).stdout == b"ok"
     command = [request for request in requests if "printf ok" in request[0]]
-    assert [request[1:] for request in command] == [(181, (181 + iris_backend.RPC_PADDING_SECONDS) * 1000)]
+    expected_seconds = math.ceil(180.1 + iris_backend.TIMEOUT_BACKSTOP)
+    assert [request[1:] for request in command] == [
+        (expected_seconds, (expected_seconds + iris_backend.RPC_PADDING_SECONDS) * 1000)
+    ]
     asyncio.run(machine.close())
 
 
@@ -892,5 +903,371 @@ def test_directory_download_stays_recursive_and_helper_failures_are_typed(tmp_pa
         finally:
             await machine.close()
             await broken.close()
+
+    asyncio.run(scenario())
+
+
+def _write_setsid_shim(directory: Path, *, supports_wait: bool = True) -> Path:
+    """Write a ``setsid`` shim with GNU ``getopt`` option permutation (rejecting ``-c`` before ``--``)."""
+    directory.mkdir(exist_ok=True)
+    shim = directory / "setsid"
+    optstring = "wc" if supports_wait else "c"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import getopt, os, sys\n"
+        "try:\n"
+        f"    opts, args = getopt.gnu_getopt(sys.argv[1:], {optstring!r})\n"
+        "except getopt.GetoptError as exc:\n"
+        "    print(f'setsid: {exc}', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "if any(opt == '-c' for opt, _ in opts):\n"
+        "    print('setsid: TIOCSCTTY failed: Inappropriate ioctl for device', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "os.setsid()\n"
+        "os.execvp(args[0], args)\n"
+    )
+    shim.chmod(0o755)
+    return shim
+
+
+def _supervisor_rpc(tmp_path: Path, mode: str, extra_bin: Path | None = None) -> CountingRpc:
+    """Select the ``setsid`` or ``python3`` timeout supervisor regardless of host ``setsid`` availability."""
+    bins: list[str] = []
+    if extra_bin is not None:
+        bins.append(str(extra_bin))
+    if mode == "setsid":
+        if shutil.which("setsid") is None:
+            shim_dir = tmp_path / ".shim-setsid"
+            _write_setsid_shim(shim_dir, supports_wait=True)
+            bins.append(str(shim_dir))
+        prelude = f'PATH="{":".join(bins)}:$PATH"; export PATH; ' if bins else ""
+        return CountingRpc(prelude=prelude)
+    if mode == "python3":
+        path_prefix = f'PATH="{":".join(bins)}:$PATH"; export PATH; ' if bins else ""
+        return CountingRpc(prelude=path_prefix + "setsid() { return 127; }; ")
+    raise ValueError(f"Unknown supervisor mode: {mode}")
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+@pytest.mark.parametrize("mode", ["setsid", "python3"])
+def test_iris_command_timeout_preserves_machine_and_captures_partial_output(tmp_path: Path, mode: str) -> None:
+    machine, job = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
+
+    async def scenario() -> None:
+        try:
+            timed_out = await machine.run(
+                Command(
+                    ("sh", "-c", "printf partial-out; printf partial-err >&2; sleep 30"),
+                    timeout=0.15,
+                    output_limit_bytes=7,
+                )
+            )
+            assert timed_out == Result(None, b"partial", b"partial", True, True, ExitReason.TIMED_OUT)
+            assert not job.cancelled
+
+            follow_up = await machine.run(Command(("printf", "still alive"), timeout=5))
+            assert follow_up == Result(0, b"still alive", b"", False, False, ExitReason.EXITED)
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["setsid", "python3"])
+@pytest.mark.parametrize("hierarchy", ["direct", "grandchild"])
+def test_iris_command_timeout_kills_sigterm_ignoring_process_and_descendant(
+    tmp_path: Path, monkeypatch, mode: str, hierarchy: str
+) -> None:
+    monkeypatch.setattr(iris_backend, "TIMEOUT_KILL_AFTER", 0.2)
+    machine, job = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
+    pid_file = tmp_path / f"{mode}-{hierarchy}.pid"
+    if hierarchy == "direct":
+        cmd = f"trap '' TERM; printf stubborn; echo $$ > {shlex.quote(str(pid_file))}; sleep 30"
+    else:
+        # Direct shell dies on SIGTERM while its grandchild ignores SIGTERM; teardown must wait for the grandchild.
+        cmd = f"printf stubborn; " f"(trap '' TERM; sleep 30) & echo $! > {shlex.quote(str(pid_file))}; wait"
+
+    async def scenario() -> None:
+        try:
+            timed_out = await machine.run(Command(("sh", "-c", cmd), timeout=0.15))
+            assert timed_out == Result(None, b"stubborn", b"", False, False, ExitReason.TIMED_OUT)
+            assert not job.cancelled
+            stubborn_pid = int(pid_file.read_text().strip())
+            assert not _pid_is_alive(stubborn_pid)
+
+            follow_up = await machine.run(Command(("printf", "recovered"), timeout=5))
+            assert follow_up == Result(0, b"recovered", b"", False, False, ExitReason.EXITED)
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["setsid", "python3"])
+def test_iris_command_timeout_ignores_direct_only_timeout_binary(tmp_path: Path, monkeypatch, mode: str) -> None:
+    """A BusyBox-like ``timeout`` that only signals its direct child PID cannot break process-group teardown."""
+    monkeypatch.setattr(iris_backend, "TIMEOUT_KILL_AFTER", 0.2)
+    fake_bin = tmp_path / ".fake-busybox"
+    fake_bin.mkdir()
+    fake_timeout = fake_bin / "timeout"
+    # Passes `timeout -k <d> <d> true` like BusyBox timeout, but signals only its direct child PID.
+    fake_timeout.write_text(
+        f"#!{sys.executable}\n"
+        "import signal, subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        "if args[:1] == ['-k']: args = args[2:]\n"
+        "limit, cmd = float(args[0]), args[1:]\n"
+        "proc = subprocess.Popen(cmd)\n"
+        "try:\n"
+        "    sys.exit(proc.wait(timeout=limit))\n"
+        "except subprocess.TimeoutExpired:\n"
+        "    proc.send_signal(signal.SIGTERM)\n"
+        "    sys.exit(124)\n"
+    )
+    fake_timeout.chmod(0o755)
+    machine, job = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode, extra_bin=fake_bin))
+    child_pid_file = tmp_path / f"{mode}-child.pid"
+
+    async def scenario() -> None:
+        try:
+            timed_out = await machine.run(
+                Command(("sh", "-c", f"sleep 30 & echo $! > {shlex.quote(str(child_pid_file))}; wait"), timeout=0.15)
+            )
+            assert timed_out == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+            assert not job.cancelled
+            child_pid = int(child_pid_file.read_text().strip())
+            assert not _pid_is_alive(child_pid)
+
+            follow_up = await machine.run(Command(("printf", "ok"), timeout=5))
+            assert follow_up == Result(0, b"ok", b"", False, False, ExitReason.EXITED)
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["setsid", "python3"])
+def test_iris_timed_command_preserves_default_sigint_disposition(tmp_path: Path, mode: str) -> None:
+    machine, _ = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
+    probe = (
+        "import os, signal; "
+        "assert signal.getsignal(signal.SIGINT) is not signal.SIG_IGN; "
+        "assert signal.getsignal(signal.SIGQUIT) is not signal.SIG_IGN; "
+        "os.kill(os.getpid(), signal.SIGINT)"
+    )
+
+    async def scenario() -> None:
+        try:
+            result = await machine.run(Command((sys.executable, "-c", probe), timeout=5))
+            assert result.reason is ExitReason.EXITED
+            assert result.exit_code == 128 + signal.SIGINT
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_linux_procfs
+@pytest.mark.parametrize("mode", ["setsid", "python3"])
+def test_iris_timed_command_clears_sigint_and_sigquit_in_proc_status(tmp_path: Path, mode: str) -> None:
+    machine, _ = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
+
+    async def scenario() -> None:
+        try:
+            result = await machine.run(Command(("sh", "-c", "grep '^SigIgn:' /proc/self/status"), timeout=5))
+            assert result.reason is ExitReason.EXITED and result.exit_code == 0
+            sigign = int(result.stdout.decode().split()[1], 16)
+            assert (sigign & 0x6) == 0
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_iris_command_timeout_closes_machine_without_process_group_launcher(tmp_path: Path, monkeypatch) -> None:
+    """Without ``setsid`` or ``python3``, timeouts cannot confirm group teardown and must close the sandbox."""
+    monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
+    monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 0.05)
+    job = LocalJob()
+
+    class CancellableRpc(CountingRpc):
+        def exec_in_container(self, request, timeout_ms):
+            *shell, script = request.command
+            self.scripts.append(script)
+            command = [GUEST_SH if shell[0] == "sh" else shell[0], *shell[1:], self.prelude + script]
+            proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
+            )
+            finished = threading.Event()
+
+            def kill_on_cancel() -> None:
+                while not finished.is_set():
+                    if job.killed.wait(timeout=0.02):
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                        return
+
+            watcher = threading.Thread(target=kill_on_cancel, daemon=True)
+            watcher.start()
+            try:
+                stdout, stderr = proc.communicate(timeout=30)
+            finally:
+                finished.set()
+                watcher.join(timeout=5)
+            return SimpleNamespace(exit_code=proc.returncode, stdout=stdout, stderr=stderr, error="")
+
+    prelude = "timeout() { return 127; }; setsid() { return 127; }; python3() { return 127; }; "
+    machine, _ = local_machine(tmp_path, CancellableRpc(prelude=prelude), job=job)
+
+    async def scenario() -> None:
+        normal = await machine.run(Command(("printf", "works"), timeout=5))
+        assert normal == Result(0, b"works", b"", False, False, ExitReason.EXITED)
+        assert not job.cancelled
+
+        timed_out = await machine.run(Command(("sleep", "30"), timeout=0.05))
+        assert timed_out == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        assert job.cancelled
+        with pytest.raises(MachineTerminated, match="Machine is closed"):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("mode", ["setsid", "python3"])
+def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path: Path, mode: str) -> None:
+    machine, _ = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
+
+    async def scenario() -> None:
+        try:
+            exited_124 = await machine.run(Command(("sh", "-c", "printf done124; exit 124"), timeout=5))
+            assert exited_124 == Result(124, b"done124", b"", False, False, ExitReason.EXITED)
+
+            killed_137 = await machine.run(Command(("sh", "-c", "kill -9 $$"), timeout=5))
+            assert killed_137 == Result(137, b"", b"", False, False, ExitReason.EXITED)
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+def _k8s_controller_timeout_result(monkeypatch) -> SimpleNamespace:
+    """Produce a real ``CloudK8sService.exec`` timeout response so ``K8S_EXEC_TIMEOUT_PREFIX`` stays pinned."""
+
+    class OpenStream:
+        def run_forever(self, timeout=None):
+            del timeout
+
+        def read_stdout(self, timeout=0):
+            del timeout
+            return ""
+
+        def read_stderr(self, timeout=0):
+            del timeout
+            return ""
+
+        def is_open(self):
+            return True
+
+        def close(self):
+            pass
+
+    fake_kubernetes = SimpleNamespace(
+        stream=SimpleNamespace(stream=lambda *_args, **_kwargs: OpenStream()),
+        client=SimpleNamespace(CoreV1Api=lambda _client: SimpleNamespace(connect_get_namespaced_pod_exec=object())),
+    )
+    monkeypatch.setattr(k8s_service, "kubernetes", fake_kubernetes)
+    service = CloudK8sService(namespace="iris")
+    monkeypatch.setattr(service, "create_api_client", lambda: nullcontext(object()))
+    exec_result = service.exec("task-pod", ["sleep", "infinity"], container="task", timeout=30)
+    assert exec_result.stderr.startswith(iris_backend.K8S_EXEC_TIMEOUT_PREFIX)
+    return SimpleNamespace(exit_code=exec_result.returncode, stderr=exec_result.stderr)
+
+
+@pytest.mark.parametrize("source", ["host-backstop", "controller-timeout", "controller-timeout-after-marker"])
+def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch, source: str) -> None:
+    job = LocalJob()
+    if source == "host-backstop":
+        monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
+        monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 0.05)
+        rpc = HeldRpc(release=job.killed)
+    else:
+        k8s_timeout = _k8s_controller_timeout_result(monkeypatch)
+
+        def exec_in_container(request, timeout_ms):
+            del timeout_ms
+            stdout = ""
+            if source == "controller-timeout-after-marker":
+                match = re.search(r"SHELLBOX_TIMED_OUT_[0-9a-f]+", request.command[-1])
+                assert match is not None
+                stdout = f"{match.group(0)}\n"
+            return SimpleNamespace(exit_code=k8s_timeout.exit_code, stdout=stdout, stderr=k8s_timeout.stderr, error="")
+
+        rpc = SimpleNamespace(exec_in_container=exec_in_container)
+    machine, _ = local_machine(tmp_path, rpc, job=job)
+
+    async def scenario() -> None:
+        result = await machine.run(Command(("sleep", "30"), timeout=0.05))
+        assert result == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        assert job.cancelled
+        with pytest.raises(MachineTerminated, match="Machine is closed"):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("supports_wait", [True, False], ids=["util-linux-wait", "busybox-no-wait"])
+def test_iris_setsid_passes_double_dash_before_sh_flags(tmp_path: Path, supports_wait: bool) -> None:
+    """GNU ``setsid`` permutes options and rejects ``-c`` before ``--``; both ``-w --`` and ``--`` work."""
+    shim_dir = tmp_path / ".gnu-setsid"
+    _write_setsid_shim(shim_dir, supports_wait=supports_wait)
+    rpc = CountingRpc(prelude=f'PATH="{shim_dir}:$PATH"; export PATH; python3() {{ return 127; }}; ')
+    machine, job = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        try:
+            ok = await machine.run(Command(("sh", "-c", "printf ok"), timeout=5))
+            assert ok == Result(0, b"ok", b"", False, False, ExitReason.EXITED)
+
+            timed_out = await machine.run(Command(("sh", "-c", "printf partial; sleep 30"), timeout=0.15))
+            assert timed_out == Result(None, b"partial", b"", False, False, ExitReason.TIMED_OUT)
+            assert not job.cancelled
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_iris_setsid_launch_failure_raises_guest_helper_failed(tmp_path: Path) -> None:
+    """If ``setsid`` fails before starting the command, surface its diagnostic instead of a silent exit 1."""
+    shim_dir = tmp_path / ".failing-setsid"
+    shim_dir.mkdir()
+    shim = shim_dir / "setsid"
+    shim.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "if sys.argv[-1] == 'true':\n"
+        "    sys.exit(0)\n"
+        "print('setsid: TIOCSCTTY failed: Inappropriate ioctl for device', file=sys.stderr)\n"
+        "sys.exit(1)\n"
+    )
+    shim.chmod(0o755)
+    rpc = CountingRpc(prelude=f'PATH="{shim_dir}:$PATH"; export PATH; ')
+    machine, _ = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        try:
+            with pytest.raises(GuestHelperFailed, match="Inappropriate ioctl for device"):
+                await machine.run(Command(("sh", "-c", "printf ok"), timeout=5))
+        finally:
+            await machine.close()
 
     asyncio.run(scenario())
