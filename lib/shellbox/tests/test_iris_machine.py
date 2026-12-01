@@ -31,8 +31,10 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.client.workload_codec import task_status_from_proto
 from iris.cluster.types import JobName
+from iris.cluster.worker.service import WorkerServiceImpl
+from iris.cluster.worker.task_attempt import TaskAttempt
 from iris.resources.state import TaskState
-from iris.rpc import job_pb2
+from iris.rpc import job_pb2, worker_pb2
 from iris.rpc.async_adapter import BoundedThreadExecutor
 from rigging.timing import ExponentialBackoff
 from shellbox.backends.iris import machine as iris_backend
@@ -1108,13 +1110,22 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("source", ["host-backstop", "missing-marker", "truncated-exited-marker"])
+@pytest.mark.parametrize(
+    "source", ["host-backstop", "rpc-deadline-exceeded", "missing-marker", "truncated-exited-marker"]
+)
 def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch, source: str) -> None:
     job = LocalJob()
     if source == "host-backstop":
         monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
         monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 0.05)
         rpc = HeldRpc(release=job.killed)
+    elif source == "rpc-deadline-exceeded":
+
+        def exec_in_container(request, timeout_ms):
+            del request, timeout_ms
+            raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded")
+
+        rpc = SimpleNamespace(exec_in_container=exec_in_container)
     else:
 
         def exec_in_container(request, timeout_ms):
@@ -1128,6 +1139,43 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatc
 
         rpc = SimpleNamespace(exec_in_container=exec_in_container)
     machine, _ = local_machine(tmp_path, rpc, job=job)
+
+    async def scenario() -> None:
+        result = await machine.run(Command(("sleep", "30"), timeout=0.05))
+        assert result == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        assert job.cancelled
+        with pytest.raises(MachineTerminated, match="Machine is closed"):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
+def test_iris_worker_exec_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch) -> None:
+    """A worker-backed ``subprocess.TimeoutExpired`` RPC error closes the sandbox before host wait expires."""
+    monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
+    monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 5.0)
+    attempt = TaskAttempt.__new__(TaskAttempt)
+    attempt.task_id = JobName.from_string("/user/job/0")
+    attempt._container_handle = SimpleNamespace(container_id="proc-1")  # type: ignore[assignment]
+    provider = SimpleNamespace(
+        exec_in_container=lambda _task_id, command, timeout_seconds: attempt.exec_in_container(command, timeout_seconds)
+    )
+    worker_service = WorkerServiceImpl(provider)  # type: ignore[arg-type]
+    prelude = "setsid() { return 127; }; python3() { return 127; }; "
+
+    class WorkerRpc:
+        def exec_in_container(self, request, timeout_ms):
+            del timeout_ms
+            *shell, script = request.command
+            command = [GUEST_SH if shell[0] == "sh" else shell[0], *shell[1:], prelude + script]
+            worker_request = worker_pb2.Worker.ExecInContainerRequest(
+                task_id=request.task_id,
+                command=command,
+                timeout_seconds=request.timeout_seconds,
+            )
+            return worker_service.exec_in_container(worker_request, None)  # type: ignore[arg-type]
+
+    machine, job = local_machine(tmp_path, WorkerRpc())
 
     async def scenario() -> None:
         result = await machine.run(Command(("sleep", "30"), timeout=0.05))

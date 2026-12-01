@@ -31,7 +31,7 @@ from iris.resources.state import TaskState
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
 from iris.rpc.controller_connect import ControllerServiceClientSync
-from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSED
+from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSED, extract_error_details
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
@@ -136,6 +136,16 @@ def _exec_was_refused(error: BaseException) -> bool:
         and error.code == Code.RESOURCE_EXHAUSTED
         and error.message == EXEC_ADMISSION_REFUSED
     )
+
+
+def _exec_timed_out(error: BaseException) -> bool:
+    """The controller or worker timed out the exec RPC before the command returned an outcome."""
+    if not isinstance(error, ConnectError):
+        return False
+    if error.code == Code.DEADLINE_EXCEEDED:
+        return True
+    details = extract_error_details(error)
+    return details is not None and details.exception_type == "subprocess.TimeoutExpired"
 
 
 def _raise_if_unreachable(error: BaseException) -> None:
@@ -678,6 +688,9 @@ class IrisMachine:
             except Exception as error:
                 if _exec_was_refused(error) or never_connected(error):
                     raise MachineUnavailable(f"Iris exec was never sent: {error}") from error
+                if command.timeout is not None and _exec_timed_out(error):
+                    await self.close()
+                    return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
                 raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
             if (failure := _command_failure(response)) is not None:
                 gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
