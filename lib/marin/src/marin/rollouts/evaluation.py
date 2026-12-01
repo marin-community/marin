@@ -847,7 +847,12 @@ async def _score_rollout(
                 _permanent_api_error(cause)
                 or not (
                     isinstance(cause, RETRYABLE_ERRORS)
-                    or (isinstance(case.item.operation, AgentEpisode) and error.operation in HARNESS_OPERATIONS)
+                    or (
+                        isinstance(case.item.operation, AgentEpisode)
+                        and error.operation in HARNESS_OPERATIONS
+                        # A harness raises ValueError for a task it cannot run, which every pass would repeat.
+                        and not isinstance(cause, ValueError)
+                    )
                 )
             )
         ):
@@ -1148,7 +1153,7 @@ async def run_evaluation(
                     continue
                 transport = completion_model if isinstance(case.item.operation, TextGeneration) else model
                 assert transport is not None and selection.max_tokens is not None
-                name = f"{case.item.source_row} trial {trial}"
+                name = f"{protocol.benchmark} {selection.dataset[:12]} {case.item.source_row} trial {trial}"
                 with watch.running(name) if isinstance(case.item.operation, AgentEpisode) else nullcontext():
                     outcome = await _score_rollout(
                         case,

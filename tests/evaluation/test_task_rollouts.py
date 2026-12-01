@@ -1575,6 +1575,31 @@ async def test_one_episodes_unexpected_harness_error_leaves_the_other_episodes_r
     assert sorted(row["outcome"] for row in final) == ["graded", "graded", "graded", "infra_error"]
 
 
+@pytest.mark.asyncio
+async def test_a_task_the_harness_cannot_run_stops_the_run(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/a",), PiAgent())
+
+    async def run_pi(context, complete):
+        raise ValueError("The task has more than one user instruction")
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
+    )
+    with pytest.raises(ExceptionGroup) as failure:
+        await run_evaluation(
+            (corpus,),
+            str(tmp_path / "results"),
+            config,
+            model,
+            machine_factories={"shellsim": ShellSimMachineFactory()},
+            harnesses={"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+        )
+    assert failure.value.subgroup(ValueError) is not None
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 

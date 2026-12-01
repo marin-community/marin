@@ -42,22 +42,23 @@ class AttemptWatch:
 
     def __init__(self, age: float = REPORT_AGE):
         self._age = age
-        self._started: dict[str, float] = {}
+        self._started: dict[object, tuple[str, float]] = {}
 
     @contextmanager
     def running(self, attempt: str) -> Iterator[None]:
-        self._started[attempt] = time.monotonic()
+        entry = object()
+        self._started[entry] = (attempt, time.monotonic())
         try:
             yield
         finally:
-            del self._started[attempt]
+            del self._started[entry]
 
     def report(self) -> str | None:
         now = time.monotonic()
-        old = {name: now - started for name, started in self._started.items() if now - started >= self._age}
+        old = [(name, now - started) for name, started in self._started.values() if now - started >= self._age]
         if not old:
             return None
-        attempts = ", ".join(f"{name} ({elapsed / 60:.0f} min)" for name, elapsed in sorted(old.items()))
+        attempts = ", ".join(f"{name} ({elapsed / 60:.0f} min)" for name, elapsed in sorted(old))
         stacks = Counter(_await_chain(task) for task in asyncio.all_tasks())
         waits = "\n".join(f"  {count}x {chain}" for chain, count in stacks.most_common(MAX_REPORTED_STACKS))
         return f"Attempts in progress for a long time: {attempts}\nTasks wait at:\n{waits}"

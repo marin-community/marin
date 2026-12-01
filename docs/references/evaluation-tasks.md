@@ -340,7 +340,10 @@ An episode that reaches its turn, token, length, or agent deadline is graded on 
 completed. An attempt that fails before the harness starts, such as a failed machine
 build, provider call, or setup command, is an infrastructure failure, as are an expired
 attempt backstop, a terminated machine, and a deadline reached before the first model
-response. Other unexpected errors stop the run after saving their evidence.
+response. An agent harness's own error, in its setup or between model turns, is one too,
+except a `ValueError`, which reports a task the harness cannot run. Other unexpected errors
+stop the run after saving their evidence. The worker logs agent attempts that have run for
+45 minutes, with what its tasks are waiting on, every 15 minutes.
 
 Repeat the same command and output root to resume. Request concurrency may change
 without invalidating completed observations; model, source, selection and scoring
@@ -348,7 +351,7 @@ settings must remain identical. Completed logical attempts,
 including zero grades, are skipped. Infrastructure failures retry with the same
 row, trial, and seed and a new physical retry index. A completed model response
 is reused if only grading failed. Model failures make a fresh request. The CLI
-uses standard backoff between passes; each pass processes all supplied corpora before
+makes up to five passes, waiting one to fifteen minutes between them; each pass processes all supplied corpora before
 reporting retryable failures. Solver SDK retries are disabled. Verifyit handles
 judge HTTP retries separately under the source's transport policy.
 
