@@ -836,75 +836,12 @@ class DecodeState(eqx.Module):
 
     def update_tokens(
         self,
-        new_tokens: ht.i32[NamedArray, " position"],  # type: ignore
-        local_slot_ids: ht.i32[NamedArray, " position"],  # type: ignore
-        new_log_probs: ht.Float[NamedArray, " position"],  # type: ignore
-        num_new_tokens: jnp.ndarray | int,
-    ) -> "DecodeState":  # type: ignore
-        """
-        Update the tokens and (optional) log probabilities for the given local slot IDs,
-        and enqueue these tokens onto the pending TokenQueue.
-        """
-        tokens = self.tokens
-        logprobs = self.logprobs
-        sequences = self.sequences
-        counts = sequences.seq_lens
-        fins = self.finished
-
-        # We'll also compute per-token absolute position ids to feed into the TokenQueue.
-        pos_ids = hax.full_like(new_tokens, INVALID)
-        should_purge = hax.full_like(new_tokens, True, dtype=bool)
-
-        def body(i, state):
-            sid = local_slot_ids["position", i].scalar()
-
-            def update(state):
-                tkns, lps, cnts, pids, f, should_purge = state
-                pos = cnts["seq", sid].scalar()
-                tkns = tkns.at["seq", sid, "position", pos].set(new_tokens["position", i])
-                if lps is not None:
-                    lps = lps.at["seq", sid, "position", pos].set(new_log_probs["position", i])
-                cnts = cnts.at["seq", sid].add(1)
-                # completion checks
-                max_allowed = self.max_num_tokens["seq", sid].scalar()
-                len_done = (pos + 1) >= max_allowed
-                stop_done = False
-                if self.stop_tokens is not None:
-                    stop_len = self.stop_tokens.axis_size("position")
-                    row = tkns["seq", sid].array
-                    padded = jnp.concatenate([jnp.full((stop_len,), INVALID, dtype=jnp.int32), row])
-                    tail = jax.lax.dynamic_slice(padded, (pos + 1,), (stop_len,))
-                    stop_done = is_stop_signal(hax.named(tail, axis=("position",)), self.stop_tokens["seq", sid]).array
-                f = f.at["seq", sid].set(len_done | stop_done)
-                should_purge = should_purge.at["position", i].set(len_done | stop_done)
-
-                # record position id for this token in the outgoing queue payload
-                # pos here is the absolute position of this token in the sequence buffer
-                pids = pids.at["position", i].set(pos)
-                return tkns, lps, cnts, pids, f, should_purge
-
-            return jax.lax.cond(is_valid(sid), update, lambda s: s, state)
-
-        tokens, logprobs, counts, pos_ids, fins, should_purge = jax.lax.fori_loop(
-            0, num_new_tokens, body, (tokens, logprobs, counts, pos_ids, fins, should_purge)
-        )
-
-        new_tqueue = self._enqueue_sampled_tokens(new_tokens, local_slot_ids, pos_ids, should_purge)
-
-        new_sequences = dataclasses.replace(sequences, seq_lens=counts)
-
-        return dataclasses.replace(
-            self, tokens=tokens, logprobs=logprobs, sequences=new_sequences, tqueue=new_tqueue, finished=fins
-        )
-
-    def update_decode_tokens(
-        self,
         new_tokens: NamedArray,
         local_slot_ids: NamedArray,
         new_log_probs: NamedArray,
-        num_new_tokens: jnp.ndarray,
+        num_new_tokens: jnp.ndarray | int,
     ) -> "DecodeState":
-        """Commit one sampled token per sequence from a packed decode step."""
+        """Commit a batch of sampled tokens with one valid row per sequence slot."""
         slots = local_slot_ids.array
         valid = (jnp.arange(slots.size) < num_new_tokens) & is_valid(slots) & (slots < self.max_seqs)
         safe_slots = jnp.where(valid, slots, 0)
@@ -934,8 +871,12 @@ class DecodeState(eqx.Module):
             logprobs = hax.named(scores, logprobs.axes)
         lengths = self.seq_lens.array.at[write_slots].set(positions + 1, mode="drop")
         flags = self.finished.array.at[write_slots].set(finished, mode="drop")
-        queue = self._enqueue_sampled_tokens(
-            new_tokens, local_slot_ids, hax.named(positions, "position"), hax.named(~valid | finished, "position")
+        should_purge = hax.named(~valid | finished, "position")
+        queue = self.tqueue.enqueue_tokens(
+            purge(new_tokens, should_purge),
+            purge(local_slot_ids, should_purge),
+            purge(hax.named(positions, "position"), should_purge),
+            hax.sum((~should_purge).astype(jnp.int32)).scalar(),
         )
         return dataclasses.replace(
             self,
@@ -944,16 +885,6 @@ class DecodeState(eqx.Module):
             sequences=dataclasses.replace(self.sequences, seq_lens=hax.named(lengths, self.seq_lens.axes)),
             tqueue=queue,
             finished=hax.named(flags, self.finished.axes),
-        )
-
-    def _enqueue_sampled_tokens(
-        self, tokens: NamedArray, slots: NamedArray, positions: NamedArray, should_purge: NamedArray
-    ) -> "TokenQueue":
-        return self.tqueue.enqueue_tokens(
-            purge(tokens, should_purge),
-            purge(slots, should_purge),
-            purge(positions, should_purge),
-            hax.sum((~should_purge).astype(jnp.int32)).scalar(),
         )
 
     def is_finished(self, slot_id: jnp.ndarray) -> jnp.ndarray:
