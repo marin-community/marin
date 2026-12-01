@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "3d4f0c70932a151ee266669c83c8165e",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/3d4f0c70932a151ee266669c83c8165e00fc9014f1f9cefaa75c082477d9b079.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "7813814ad20dca4748d738e2f96def69e3c84321",
+    "sha256": "3d4f0c70932a151ee266669c83c8165e00fc9014f1f9cefaa75c082477d9b079"
+  },
+  "retired": [
+    {
+      "evidence_sha256": "c2e3d91c6a393aae9bea58b13213aebb20854f7a741507d4c15525c4049b9c79",
+      "reason": "execution-requirement-missing"
+    }
+  ],
+  "source_id": "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1"
+}

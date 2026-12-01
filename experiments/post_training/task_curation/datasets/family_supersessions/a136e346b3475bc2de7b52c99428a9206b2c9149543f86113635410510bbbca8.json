@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/nemotron-nvidia-nemotron-rl-agentic-terminal-pivot-v1-21a3a60d-retained-20261115-v1",
+      "dataset_revision": "dbf76f7cd4aa991180968f2a55c5440959e32ba6",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/nemotron-nvidia-nemotron-rl-agentic-terminal-pivot-v1-21a3a60d-retained-20261115-v1",
+  "old_output_revision": "dbf76f7cd4aa991180968f2a55c5440959e32ba6",
+  "predecessor_repository": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
+  "predecessor_revision": "749601f48a75f03d4068e5d2106ffed706f5fec7",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/3d4f0c70932a151ee266669c83c8165e00fc9014f1f9cefaa75c082477d9b079.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "7813814ad20dca4748d738e2f96def69e3c84321",
+    "sha256": "3d4f0c70932a151ee266669c83c8165e00fc9014f1f9cefaa75c082477d9b079"
+  },
+  "repair_output_repository": "open-athena/nemotron-nvidia-nemotron-rl-agentic-t-21a3a60d-retained-c2f4b7fbbb6abd8b2aa8946f96b0ee992553155c",
+  "repair_output_revision": "c773b32655fb1c59f4b4b1660aab9e97d7841043",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-001.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "e825abc1090467e2118358084b81648933f3dd9b358fe4e2cace3d57adf83db9"
+  },
+  "ruling_message_id": "3d4f0c70932a151ee266669c83c8165e",
+  "source_id": "Nemotron:nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1"
+}
