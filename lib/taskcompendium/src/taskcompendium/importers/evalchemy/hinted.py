@@ -56,6 +56,8 @@ MINERVA_SHOTS = 4
 MINERVA_PROFILE = "minerva_math"
 _WORD = re.compile(r"\S+")
 _NUMERIC_ANSWER = re.compile(r"-?\$?[\d,]*\.?\d+")
+_INTEGER = re.compile(r"-?\d+")
+_GROUPED = re.compile(r"-?\d{1,3}(?:,\d{3})+")
 _FINAL_ANSWER_LINE = "\nFinal Answer:"
 
 
@@ -138,8 +140,18 @@ def redact_answer(text: str, answer: str) -> str:
 
 
 def redact_math_answer(text: str, answer: str) -> str:
-    """Like ``redact_answer``, but also masks an answer followed by a period that does not start a decimal."""
-    return re.sub(rf"(?<![\d.])(?:{_answer_pattern(answer)})(?!\d|\.\d)", REDACTION, text)
+    """Like ``redact_answer``, but also masks an answer followed by a period that does not start a decimal.
+
+    A list of integers such as ``1,3,5`` masks each element. A comma-grouped number such as ``2,125``,
+    where every group after the first has three digits, stays one number.
+    """
+    stripped = answer.strip()
+    parts = [part.strip() for part in stripped.split(",")]
+    if len(parts) > 1 and all(_INTEGER.fullmatch(part) for part in parts) and not _GROUPED.fullmatch(stripped):
+        pattern = "|".join(re.escape(part) for part in sorted(set(parts), key=len, reverse=True))
+    else:
+        pattern = _answer_pattern(answer)
+    return re.sub(rf"(?<![\d.])(?:{pattern})(?!\d|\.\d)", REDACTION, text)
 
 
 Redact = Callable[[str, str], str]
@@ -411,3 +423,81 @@ def read_hinted_math(
 ) -> Iterator[dict[str, Any]]:
     documents = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     yield from math_rows(documents, method, source_row_prefix=source_row_prefix)
+
+
+# OlympiadBench (text-only English competition math) in the Minerva four-shot format.
+
+_BLANK_RUN = re.compile(r"\n{3,}")
+
+
+def olympiad_document(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One OlympiadBench row as a Minerva document: its first worked solution and its final answer.
+
+    The answer drops the LaTeX ``$`` delimiters and a trailing period. The grading document wraps it in
+    ``\\boxed{}`` so the Minerva scorer reads it as the reference answer.
+    """
+    answer = row["final_answer"][0].replace("$", "").strip().rstrip(".").strip()
+    return {
+        "problem": row["question"],
+        "solution": _BLANK_RUN.sub("\n\n", row["solution"][0]).strip(),
+        "answer": answer,
+        "unique_id": str(row["id"]),
+        "subject": row["subfield"],
+    }
+
+
+def olympiad_rows(
+    documents: Sequence[dict[str, Any]],
+    method: HintMethod,
+    *,
+    max_reference_chars: int,
+    source_row_prefix: str,
+) -> Iterator[dict[str, Any]]:
+    """Yield four-shot Minerva prompts for OlympiadBench, skipping problems whose solution exceeds the cap.
+
+    OlympiadBench solutions carry no boxed answer and often state the answer first, so the whole first
+    solution is the reference, and truncation hints redact the answer wherever it appears.
+    """
+    exemplar_documents = pinned_prompts()[MINERVA_PROFILE]
+    exemplars = minerva_exemplars()
+    for document in documents:
+        problem_id = document["unique_id"]
+        if len(document["solution"]) > max_reference_chars:
+            continue
+        target = HintedExample(
+            problem_id=problem_id,
+            question=document["problem"],
+            reference=document["solution"],
+            answer=document["answer"],
+            solution=document["solution"],
+        )
+        base = {
+            "document": document,
+            "profile": MINERVA_PROFILE,
+            "subject": document["subject"],
+            "num_fewshot": MINERVA_SHOTS,
+            "problem_id": problem_id,
+            "reference_id": f"{source_row_prefix}:{problem_id}",
+            "reference": target.reference,
+            "grading": {"document": {"solution": f"$\\boxed{{{document['answer']}}}$"}},
+            "hinted_scaling_laws_revision": HINTED_SCALING_LAWS_REVISION,
+        }
+        if method is HintMethod.NONE:
+            prompt = minerva_plain_prompt(document, exemplar_documents)
+            yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": 0.0, "hint_text": ""}
+            continue
+        yield from hinted_rows(base, target, exemplars, method, render=minerva_block, redact=redact_math_answer)
+
+
+def read_hinted_olympiad(
+    path: StoragePath,
+    context: ConversionContext,
+    *,
+    method: HintMethod,
+    max_reference_chars: int,
+    source_row_prefix: str,
+) -> Iterator[dict[str, Any]]:
+    documents = [olympiad_document(row) for row in parquet_documents(path)]
+    yield from olympiad_rows(
+        documents, method, max_reference_chars=max_reference_chars, source_row_prefix=source_row_prefix
+    )

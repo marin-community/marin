@@ -22,6 +22,8 @@ from taskcompendium.importers.evalchemy.hinted import (
     mask_words,
     math_reference,
     minerva_exemplars,
+    olympiad_document,
+    olympiad_rows,
     redact_answer,
     redact_math_answer,
     truncate_words,
@@ -188,3 +190,39 @@ def test_hinted_math_scorer_grades_answers_minerva_exact_match_cannot(reference,
     config = {"document": {"solution": rf"So the answer is $\boxed{{{reference}}}$."}}
     assert score("minerva_math_verify", config, minerva_reply(right)).reward == 1.0
     assert score("minerva_math_verify", config, minerva_reply(wrong)).reward == 0.0
+
+
+def test_math_redaction_masks_each_element_of_an_integer_list_answer():
+    # OlympiadBench lists answers like "1,3,5"; read as one comma-grouped number (135) nothing would be masked.
+    assert redact_math_answer("So n is 1, 3 or 5, never 13.", "1,3,5") == "So n is <mask>, <mask> or <mask>, never 13."
+    assert redact_math_answer("She paid 2,125 dollars.", "2,125") == "She paid <mask> dollars."
+
+
+def olympiad_row(solution: str, final_answer: str) -> dict:
+    return {
+        "id": 7,
+        "question": "Find all positive integers $n$ with the property.",
+        "solution": [solution, "An alternative solution."],
+        "final_answer": [final_answer],
+        "subfield": "Number Theory",
+    }
+
+
+def test_olympiad_rows_grade_a_dollar_wrapped_list_answer():
+    row = olympiad_row("The answers are $69$ and $84$. Indeed, each works.", "$69$,$84$.")
+    [unhinted] = olympiad_rows(
+        [olympiad_document(row)], HintMethod.NONE, max_reference_chars=10**6, source_row_prefix="o"
+    )
+    config = unhinted["grading"]
+    assert score("minerva_math_verify", config, minerva_reply("69, 84")).reward == 1.0
+    assert score("minerva_math_verify", config, minerva_reply("69, 85")).reward == 0.0
+
+
+def test_olympiad_truncation_hint_masks_an_answer_stated_first():
+    # OlympiadBench solutions often open with the answer, so even the shortest truncation hint would leak it.
+    row = olympiad_row("The answer is 2. We first show that two moves suffice, then that one does not.", "2")
+    rows = olympiad_rows(
+        [olympiad_document(row)], HintMethod.TRUNCATION, max_reference_chars=10**6, source_row_prefix="o"
+    )
+    shortest = next(row for row in rows if row["hint_level"] == 0.2)
+    assert shortest["hint_text"] == "The answer is <mask>."

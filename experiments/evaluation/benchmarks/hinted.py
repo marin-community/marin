@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Hinted GSM8K and MATH-500 base-model completion protocols (Hinted Scaling Laws, arXiv 2611.02270).
+"""Hinted GSM8K, MATH-500 and OlympiadBench base-model completion protocols (Hinted Scaling Laws, arXiv 2611.02270).
 
 Each task has an unhinted H = 0 protocol and one protocol per hint method covering
 H = 0.1, ..., 1.0. Every hinted item carries ``hint_method`` and ``hint_level`` groups, so the
@@ -10,11 +10,13 @@ reducer reports one score per level, such as ``hint_level=0.3/accuracy``. Every 
 trial counts follow the paper's Delphi runs (tatsu-lab/hinted-scaling-laws
 ``experiments/query_hinted_benchmarks``): temperature 0.4, top-p 1, top-k 1000 for hinted runs and
 disabled for H = 0, 512 output tokens, 64 trials at H = 0 and 32 at H > 0 on GSM8K. MATH-500,
-which the paper does not evaluate, uses the same sampling with a 1024-token output budget, 32
-trials at H = 0 and 16 at H > 0.
+and OlympiadBench, which the paper does not evaluate, use the same sampling with a 1024-token output
+budget, 32 trials at H = 0 and 16 at H > 0.
 
 References derive programmatically from the pinned sources. GSM8K (MIT) uses the first 256 test
-problems; MATH-500 (MIT) uses all 500 problems in the Minerva four-shot format.
+problems; MATH-500 (MIT) uses all 500 problems in the Minerva four-shot format. OlympiadBench
+(Apache-2.0) uses the text-only English competition math split, whose rows carry worked solutions;
+the curated OlympiadBench entry's bundled subset has none to hint from.
 """
 
 from dataclasses import replace
@@ -40,6 +42,7 @@ from taskcompendium.importers.evalchemy.hinted import (
     hinted_item,
     read_hinted_gsm8k,
     read_hinted_math,
+    read_hinted_olympiad,
 )
 from taskcompendium.pipeline.inputs import SourceFormat
 
@@ -53,7 +56,7 @@ from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import HfSource, RecipeSource
 from experiments.post_training.task_curation.source import RlDataSource
 
-VERSION = "2026.11.30.1"
+VERSION = "2026.12.01"
 PROTOCOL = "hinted"
 GSM8K_POOL_FILE = "main/train-00000-of-00001.parquet"
 MATH500_SOURCE = HfSource("HuggingFaceH4/MATH-500", MATH500_REVISION, ("test.jsonl",), SourceFormat.JSONL)
@@ -76,7 +79,14 @@ GSM8K_METRICS = (Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_bette
 MINERVA_METRICS = tuple(
     Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in ("math_verify,none", "exact_match,none")
 )
-MATH500_SCORER = "minerva_math_verify"
+MATH_SCORER = "minerva_math_verify"
+OLYMPIAD_REVISION = "91184b52131e7fc9455fef848035173aea8cc01a"
+OLYMPIAD_FILE = "OlympiadBench/OE_TO_maths_en_COMP/OE_TO_maths_en_COMP.parquet"
+OLYMPIAD_SOURCE = HfSource("Hothan/OlympiadBench", OLYMPIAD_REVISION, (OLYMPIAD_FILE,), SourceFormat.PARQUET)
+# Solutions up to this length keep every H=1 prompt within the 3,072 tokens a 4,096-token context leaves
+# beside the 1,024-token output budget (longest kept prompt: 3,015 tokens). The cap keeps 658 of 674 problems.
+OLYMPIAD_MAX_REFERENCE_CHARS = 5000
+OLYMPIAD_POPULATION = 658
 
 
 def hinted_protocol(
@@ -176,7 +186,7 @@ def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 ),
             ),
             inputs={},
-            scorer=MATH500_SCORER,
+            scorer=MATH_SCORER,
             grader=MATH_GRADER,
             protocol=hinted_protocol(
                 benchmark=f"math500-hinted-{method.value}",
@@ -193,5 +203,36 @@ def math500_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     ]
 
 
+def olympiad_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
+    return [
+        hinted_source(
+            name=f"olympiadbench-hinted-{method.value}",
+            source=replace(
+                OLYMPIAD_SOURCE,
+                read=partial(
+                    read_hinted_olympiad,
+                    method=method,
+                    max_reference_chars=OLYMPIAD_MAX_REFERENCE_CHARS,
+                    source_row_prefix=f"{OLYMPIAD_SOURCE.repo}@{OLYMPIAD_REVISION[:8]}",
+                ),
+            ),
+            inputs={},
+            scorer=MATH_SCORER,
+            grader=MATH_GRADER,
+            protocol=hinted_protocol(
+                benchmark=f"olympiadbench-hinted-{method.value}",
+                method=method,
+                trials=trials,
+                metrics=MINERVA_METRICS,
+                shots=MINERVA_SHOTS,
+                problems=OLYMPIAD_POPULATION,
+                stop=MINERVA_STOPS,
+                max_tokens=MATH_MAX_TOKENS,
+            ),
+        )
+        for method, trials in MATH500_TRIALS.items()
+    ]
+
+
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks([*gsm8k_sources(), *math500_sources()], PROTOCOL)
+    return fixed_benchmarks([*gsm8k_sources(), *math500_sources(), *olympiad_sources()], PROTOCOL)
