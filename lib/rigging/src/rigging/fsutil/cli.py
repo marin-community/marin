@@ -418,6 +418,10 @@ def verified_copy(source: str, destination: str, status_prefix: str | None, work
         f"verified {result.total_files} files ({result.total_bytes} bytes): "
         f"{result.copied_files} copied, {result.resumed_files} resumed"
     )
+    click.echo(
+        f"checked against the source ETag: {result.total_files - result.source_unchecked_files} files, "
+        f"not checked: {result.source_unchecked_files}"
+    )
     click.echo(result.manifest_url)
 
 

@@ -8,7 +8,9 @@
 import hashlib
 import json
 import logging
+import math
 import os
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -36,6 +38,17 @@ STAGING_SUFFIX = ".verified-copy-staging"
 MANIFEST_SCHEMA_VERSION = 1
 SHA256_IDENTITY_PREFIX = "sha256="
 ETAG_IDENTITY_PREFIX = "etag="
+# An S3 ETag is the MD5 of the content for a single upload, and ``<md5 of the part MD5s>-<parts>``
+# for a multipart upload. Any other shape is not derived from the content in a way we can repeat.
+_SINGLE_PART_ETAG = re.compile(r"[0-9a-f]{32}")
+_MULTIPART_ETAG = re.compile(r"[0-9a-f]{32}-([1-9][0-9]*)")
+# Under these the ETag is not an MD5 of the stored bytes.
+_NON_MD5_ENCRYPTION = frozenset({"aws:kms", "aws:kms:dsse"})
+# Replies to ``HeadObject`` with ``PartNumber`` that mean the store does not offer it. A HEAD error has no
+# body, so botocore reports the HTTP status as the code. Every other error propagates.
+_PART_NUMBER_UNSUPPORTED_CODES = frozenset(
+    {"NotImplemented", "501", "InvalidArgument", "InvalidRequest", "400", "MethodNotAllowed", "405"}
+)
 
 logger = logging.getLogger(__name__)
 
@@ -44,12 +57,48 @@ class VerifiedCopyError(ValueError):
     """A verified prefix copy cannot safely continue."""
 
 
+class SourceCheck(StrEnum):
+    """Whether the bytes read were compared with the source's own record of its content."""
+
+    MATCHED = "matched"
+    UNCHECKED = "unchecked"
+
+
+class SourceUncheckedReason(StrEnum):
+    """Why the bytes read could not be compared with the source's ETag."""
+
+    NO_ETAG = "no_etag"
+    ETAG_NOT_MD5 = "etag_not_md5"
+    ENCRYPTED = "encrypted"
+    PART_SIZE_UNAVAILABLE = "part_size_unavailable"
+    UNEVEN_PARTS = "uneven_parts"
+    RECORDED_BEFORE_CHECK = "recorded_before_check"
+
+
+@dataclass(frozen=True)
+class SourceVerification:
+    """The outcome of comparing the bytes read with the source's ETag.
+
+    Attributes:
+        reason: Why the comparison could not be made; None when it matched.
+    """
+
+    check: SourceCheck
+    reason: SourceUncheckedReason | None = None
+
+
+SOURCE_MATCHED = SourceVerification(SourceCheck.MATCHED)
+SOURCE_RECORDED_BEFORE_CHECK = SourceVerification(SourceCheck.UNCHECKED, SourceUncheckedReason.RECORDED_BEFORE_CHECK)
+
+
 @dataclass(frozen=True, order=True)
 class VerifiedFile:
     path: str
     size: int
     sha256: str
     source_identity: str | None
+    source_check: SourceCheck = SourceCheck.UNCHECKED
+    source_unchecked_reason: SourceUncheckedReason | None = SourceUncheckedReason.RECORDED_BEFORE_CHECK
 
 
 @dataclass(frozen=True)
@@ -59,6 +108,7 @@ class VerifiedCopyResult:
     resumed_files: int
     total_files: int
     total_bytes: int
+    source_unchecked_files: int
 
 
 @dataclass(frozen=True)
@@ -84,10 +134,27 @@ class VerifiedObject:
         destination_identity: ``etag=...`` when the destination reports an ETag, otherwise another
             provider checksum or version ID as ``<field>=...``, otherwise ``sha256=...`` of the
             copied bytes.
+        source: Whether the bytes read matched the source's ETag, or why that was not checked.
     """
 
     sha256: str
     destination_identity: str
+    source: SourceVerification
+
+
+@dataclass(frozen=True)
+class _SourceEtag:
+    """How to recompute a source ETag from the bytes read, or why that cannot be done.
+
+    Attributes:
+        part_size: Size of every part but the last for a multipart ETag; None for a single upload.
+        parts: Number of parts the ETag names; 1 for a single upload.
+    """
+
+    etag: str | None
+    part_size: int | None = None
+    parts: int = 1
+    unchecked: SourceUncheckedReason | None = None
 
 
 @dataclass(frozen=True)
@@ -95,6 +162,7 @@ class _CopiedFile:
     sha256: str
     size: int
     expected_etag: str | None
+    source_etag: str | None
 
 
 class _CopyDisposition(StrEnum):
@@ -116,6 +184,7 @@ class _ResumeMarker:
     size: int
     sha256: str
     staging_identity: str
+    source: SourceVerification = SOURCE_RECORDED_BEFORE_CHECK
 
 
 @dataclass(frozen=True)
@@ -158,8 +227,12 @@ class _MultipartEtag:
     def etag(self, total_size: int) -> str:
         if total_size < self.part_size:
             return self.current_hash.hexdigest()
+        return self.multipart_etag()
+
+    def multipart_etag(self) -> str:
+        """The ETag of a multipart upload of the bytes so far, even when they fit in one part."""
         part_hashes = [*self.part_hashes]
-        if self.current_size:
+        if self.current_size or not part_hashes:
             part_hashes.append(self.current_hash.digest())
         digest = hashlib.md5(b"".join(part_hashes), usedforsecurity=False).hexdigest()
         return f"{digest}-{len(part_hashes)}"
@@ -328,7 +401,7 @@ def _copy_or_resume(
     marker_path = _join_path(status_root, f"{hashlib.sha256(source.path.encode()).hexdigest()}.json")
     marker = _resume_marker(status_fs, marker_path)
     if source.identity is not None and marker is not None:
-        expected = VerifiedFile(source.path, source.size, marker.sha256, source.identity)
+        expected = _verified_file(source, marker.sha256, marker.source)
         if (
             marker.source_path == source.source_path
             and marker.source_identity == source.identity
@@ -353,7 +426,7 @@ def _copy_or_resume(
         expected_identity=source.identity,
     )
     staging_identity = copied.destination_identity
-    verified = VerifiedFile(source.path, source.size, copied.sha256, source.identity)
+    verified = _verified_file(source, copied.sha256, copied.source)
     _write_json_atomic(
         status_fs,
         marker_path,
@@ -365,6 +438,7 @@ def _copy_or_resume(
                 source.size,
                 copied.sha256,
                 staging_identity,
+                copied.source,
             )
         ),
     )
@@ -444,8 +518,10 @@ def copy_verified_object(
     object, and any object smaller than one part, is read back and hashed. A destination that
     fails a check is removed.
 
-    The destination is verified against the bytes read, not against the source's stored content:
-    the source identity is compared before and after the copy and is not recomputed from the bytes.
+    The bytes read are compared with the source's ETag when *expected_identity* is an S3 ETag
+    that is an MD5 of the content: a single upload, or a multipart upload whose part size the
+    store reports. A mismatch raises. Any other source is copied and reported as unchecked in
+    the result, with the reason.
 
     Args:
         expected_size: Source size recorded before the copy.
@@ -454,7 +530,8 @@ def copy_verified_object(
     Raises:
         VerifiedCopyError: If the source changed during the copy or the destination does not match.
     """
-    copied = _copy_with_hash(source_fs, source_path, destination_fs, destination_path)
+    source_etag = _source_etag(source_fs, source_path, expected_size=expected_size, expected_identity=expected_identity)
+    copied = _copy_with_hash(source_fs, source_path, destination_fs, destination_path, source_etag)
     if copied.size != expected_size:
         destination_fs.rm(destination_path)
         raise VerifiedCopyError(f"source size changed while copying {source_path}")
@@ -464,6 +541,11 @@ def copy_verified_object(
     if int(current_info.get("size") or 0) != expected_size or current_identity != expected_identity:
         destination_fs.rm(destination_path)
         raise VerifiedCopyError(f"source identity changed while copying {source_path}")
+    try:
+        source = _source_verification(source_fs, source_path, source_etag, copied, expected_size=expected_size)
+    except VerifiedCopyError:
+        destination_fs.rm(destination_path)
+        raise
     try:
         identity = _verify_destination(
             destination_fs,
@@ -475,7 +557,88 @@ def copy_verified_object(
     except VerifiedCopyError:
         destination_fs.rm(destination_path)
         raise
-    return VerifiedObject(copied.sha256, identity)
+    return VerifiedObject(copied.sha256, identity, source)
+
+
+def _source_etag(
+    source_fs: AbstractFileSystem, source_path: str, *, expected_size: int, expected_identity: str | None
+) -> _SourceEtag:
+    """Decide how the bytes read from *source_path* can be compared with its ETag."""
+    key, _, value = (expected_identity or "").partition("=")
+    if not _is_s3(source_fs) or key.lower() != "etag":
+        return _SourceEtag(None, unchecked=SourceUncheckedReason.NO_ETAG)
+    etag = value.strip('"')
+    if _SINGLE_PART_ETAG.fullmatch(etag):
+        return _SourceEtag(etag)
+    multipart = _MULTIPART_ETAG.fullmatch(etag)
+    if multipart is None:
+        return _SourceEtag(etag, unchecked=SourceUncheckedReason.ETAG_NOT_MD5)
+    parts = int(multipart.group(1))
+    try:
+        first_part = _head_part(source_fs, source_path, 1)
+    except OSError as error:
+        if _s3_error_code(error) not in _PART_NUMBER_UNSUPPORTED_CODES:
+            raise
+        return _SourceEtag(etag, unchecked=SourceUncheckedReason.PART_SIZE_UNAVAILABLE)
+    if _is_encrypted_without_md5(first_part):
+        return _SourceEtag(etag, unchecked=SourceUncheckedReason.ENCRYPTED)
+    part_size = int(first_part.get("ContentLength") or 0)
+    if first_part.get("PartsCount") != parts or part_size <= 0:
+        # A store that ignores PartNumber answers for the whole object and names no part count.
+        return _SourceEtag(etag, unchecked=SourceUncheckedReason.PART_SIZE_UNAVAILABLE)
+    if math.ceil(expected_size / part_size) != parts:
+        return _SourceEtag(etag, unchecked=SourceUncheckedReason.UNEVEN_PARTS)
+    return _SourceEtag(etag, part_size=part_size, parts=parts)
+
+
+def _source_verification(
+    source_fs: AbstractFileSystem,
+    source_path: str,
+    source_etag: _SourceEtag,
+    copied: _CopiedFile,
+    *,
+    expected_size: int,
+) -> SourceVerification:
+    """Compare the ETag recomputed from the bytes read with the source's, failing only a proven mismatch."""
+    if source_etag.unchecked is not None:
+        return SourceVerification(SourceCheck.UNCHECKED, source_etag.unchecked)
+    if copied.source_etag == source_etag.etag:
+        return SOURCE_MATCHED
+    if source_etag.part_size is None:
+        # A single upload's ETag is not an MD5 under some encryption; only the object's HEAD says so.
+        if _is_encrypted_without_md5(_head_part(source_fs, source_path, None)):
+            return SourceVerification(SourceCheck.UNCHECKED, SourceUncheckedReason.ENCRYPTED)
+    else:
+        # The first part's size does not prove that every part has it. Fail only when the last part
+        # is exactly what even parts leave over.
+        last_part = _head_part(source_fs, source_path, source_etag.parts)
+        even_remainder = expected_size - (source_etag.parts - 1) * source_etag.part_size
+        if int(last_part.get("ContentLength") or 0) != even_remainder:
+            return SourceVerification(SourceCheck.UNCHECKED, SourceUncheckedReason.UNEVEN_PARTS)
+    raise VerifiedCopyError(
+        f"bytes read from {source_path} do not match its ETag: "
+        f"read {copied.source_etag}, source reports {source_etag.etag}"
+    )
+
+
+def _head_part(source_fs: AbstractFileSystem, source_path: str, part_number: int | None) -> dict[str, Any]:
+    """``HeadObject`` for one part of an S3 object, or for the whole object when *part_number* is None."""
+    bucket, _, key = source_path.partition("/")
+    part = {} if part_number is None else {"PartNumber": part_number}
+    return cast(Any, source_fs).call_s3("head_object", Bucket=bucket, Key=key, **part)
+
+
+def _is_encrypted_without_md5(head: dict[str, Any]) -> bool:
+    return head.get("ServerSideEncryption") in _NON_MD5_ENCRYPTION or bool(head.get("SSECustomerAlgorithm"))
+
+
+def _s3_error_code(error: BaseException) -> str | None:
+    """The S3 error code of *error*, which s3fs keeps on the botocore error it wraps."""
+    for candidate in (error, error.__cause__):
+        response = getattr(candidate, "response", None)
+        if isinstance(response, dict):
+            return response.get("Error", {}).get("Code")
+    return None
 
 
 def _copy_with_hash(
@@ -483,12 +646,21 @@ def _copy_with_hash(
     source_path: str,
     destination_fs: AbstractFileSystem,
     destination_path: str,
+    source_etag: _SourceEtag,
 ) -> _CopiedFile:
     parent, separator, _ = destination_path.rpartition("/")
     if separator:
         destination_fs.makedirs(parent, exist_ok=True)
     digest = hashlib.sha256()
     multipart_etag = _MultipartEtag(S3_UPLOAD_PART_BYTES) if _has_fixed_s3_uploads(destination_fs) else None
+    source_md5 = None
+    source_parts = None
+    if source_etag.unchecked is None and source_etag.part_size is None:
+        source_md5 = hashlib.md5(usedforsecurity=False)
+    elif source_etag.unchecked is None and source_etag.part_size is not None:
+        # A source written in our own part size needs no second pass over the bytes.
+        shared = multipart_etag is not None and source_etag.part_size == S3_UPLOAD_PART_BYTES
+        source_parts = multipart_etag if shared else _MultipartEtag(source_etag.part_size)
     copied_size = 0
     is_s3 = _is_s3(destination_fs)
     destination_options: dict[str, int | bool] = {"autocommit": False} if is_s3 else {}
@@ -501,6 +673,10 @@ def _copy_with_hash(
                 digest.update(chunk)
                 if multipart_etag is not None:
                     multipart_etag.update(chunk)
+                if source_md5 is not None:
+                    source_md5.update(chunk)
+                if source_parts is not None and source_parts is not multipart_etag:
+                    source_parts.update(chunk)
                 destination.write(chunk)
                 copied_size += len(chunk)
             destination.close()
@@ -522,7 +698,12 @@ def _copy_with_hash(
     expected_etag = (
         multipart_etag.etag(copied_size) if multipart_etag is not None and copied_size >= S3_UPLOAD_PART_BYTES else None
     )
-    return _CopiedFile(digest.hexdigest(), copied_size, expected_etag)
+    read_etag = None
+    if source_md5 is not None:
+        read_etag = source_md5.hexdigest()
+    elif source_parts is not None:
+        read_etag = source_parts.multipart_etag()
+    return _CopiedFile(digest.hexdigest(), copied_size, expected_etag, read_etag)
 
 
 def _verify_destination(
@@ -577,6 +758,7 @@ def _resume_marker(filesystem: AbstractFileSystem, path: str) -> _ResumeMarker |
         return None
     try:
         data = _read_json(filesystem, path)
+        source = data.get("source") or {}
         return _ResumeMarker(
             source_path=str(data["source_path"]),
             source_identity=str(data["source_identity"]) if data.get("source_identity") is not None else None,
@@ -584,6 +766,7 @@ def _resume_marker(filesystem: AbstractFileSystem, path: str) -> _ResumeMarker |
             size=int(data["size"]),
             sha256=str(data["sha256"]),
             staging_identity=str(data["staging_identity"]),
+            source=recorded_source_verification(source.get("check"), source.get("reason")),
         )
     except (KeyError, TypeError, ValueError, VerifiedCopyError) as error:
         logger.warning("Ignoring invalid verified-copy resume marker %s: %s", path, error)
@@ -651,6 +834,12 @@ def _completion_manifest(data: dict[str, Any], source_url: str, destination_url:
                 size=int(item["size"]),
                 sha256=str(item["sha256"]),
                 source_identity=str(item["source_identity"]) if item.get("source_identity") is not None else None,
+                source_check=(
+                    recorded := recorded_source_verification(
+                        item.get("source_check"), item.get("source_unchecked_reason")
+                    )
+                ).check,
+                source_unchecked_reason=recorded.reason,
             )
             for item in data["files"]
         ]
@@ -672,6 +861,17 @@ def _completion_manifest(data: dict[str, Any], source_url: str, destination_url:
     if manifest.total_files != len(files) or manifest.total_bytes != sum(file.size for file in files):
         raise VerifiedCopyError("completion manifest totals do not match its file records")
     return manifest
+
+
+def _verified_file(source: _SourceFile, sha256: str, verification: SourceVerification) -> VerifiedFile:
+    return VerifiedFile(source.path, source.size, sha256, source.identity, verification.check, verification.reason)
+
+
+def recorded_source_verification(check: str | None, reason: str | None) -> SourceVerification:
+    """Read a stored source check; a record written before the check existed counts as unchecked."""
+    if check is None:
+        return SOURCE_RECORDED_BEFORE_CHECK
+    return SourceVerification(SourceCheck(check), SourceUncheckedReason(reason) if reason is not None else None)
 
 
 def _validate_completed_source(
@@ -763,4 +963,5 @@ def _result(
         resumed_files=resumed_files,
         total_files=len(files),
         total_bytes=sum(file.size for file in files),
+        source_unchecked_files=sum(file.source_check is SourceCheck.UNCHECKED for file in files),
     )
