@@ -4,6 +4,7 @@
 import click
 import pytest
 from click.testing import CliRunner
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from marin.experiment.tracking import tracking_options
 
 
@@ -47,7 +48,11 @@ def test_absent_tracking_flags_arrive_as_none():
 
 @pytest.mark.parametrize(
     "flags",
-    [["--tracking-category", "post-training"], ["--tracking-gh-issue", "#7"], ["--tracking-description", "x" * 1001]],
+    [
+        ["--tracking-category", "post-training"],
+        ["--tracking-gh-issue", "#7"],
+        ["--tracking-description", "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)],
+    ],
     ids=["category", "issue", "description"],
 )
 def test_a_bad_tracking_flag_is_a_usage_error(flags):
