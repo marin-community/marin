@@ -2625,19 +2625,24 @@ def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
         combine = jax.sharding.reshard(jnp.array([[0.25, 0.75], [0.5, 0.5]], dtype=jnp.bfloat16), token_spec)
         valid = jax.sharding.reshard(jnp.array([True, False]), P("expert"))
         gate_up = jnp.concatenate((w_gate, w_up), axis=-1) if packed else (w_gate, w_up)
-        decoded, counts = grug_moe.moe_mlp(
-            tokens,
-            indices,
-            combine,
-            gate_up,
-            w_down,
-            activation=ActivationFunctionEnum.relu,
-            token_valid=valid,
-            mesh=mesh,
-            capacity_factor=2.0,
-            implementation="selected_ep_decode",
-            report_capacity_overflow=True,
+        run = jax.jit(
+            functools.partial(
+                grug_moe.moe_mlp,
+                activation=ActivationFunctionEnum.relu,
+                mesh=mesh,
+                capacity_factor=2.0,
+                implementation="selected_ep_decode",
+                report_capacity_overflow=True,
+            )
         )
+        args = (tokens, indices, combine, gate_up, w_down)
+        lowered = run.lower(*args, token_valid=valid)
+        # Grouped ring produces the same numbers without slicing one down-projection matrix per route.
+        assert any(
+            "stablehlo.dynamic_slice" in line and "tensor<1x16x8xbf16>" in line
+            for line in lowered.as_text().splitlines()
+        )
+        decoded, counts = run(*args, token_valid=valid)
         assert int(counts.dropped) == 0
         assert int(counts.padding_skipped) == 2
 
