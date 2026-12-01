@@ -157,7 +157,9 @@ def convert(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportR
 INGEST_CONVERTER = RowConverterBinding(
     convert=convert,
     source_format=SourceFormat.PARQUET,
-    task_format=TaskFormat.TASKSPEC,
+    # The rows are native Harbor packages (the trial executes the package's own
+    # tests/test.sh); the regeneration only replaces their case files.
+    task_format=TaskFormat.HARBOR,
     expected_rejections=UNDER_FLOOR_CENSUS,
     # The rows' own build contexts and graders stand; no environment is rebuilt.
     grader=None,
