@@ -454,8 +454,10 @@ finished retry per logical trial and applies these reductions. Evaldash uses it 
 import raw FineStore stores; `experiments.evaluation.cli scores` prints the same
 result for a run. Its sample browser uses the same trial selection.
 The PostgreSQL reconciler checks both the producer record and the raw store version.
-Curation identities and the summary revision participate in dashboard protocol
-comparison when both records carry identities. The canonical curation graph records
+It rescores each known root at its next check when `SUMMARY_REVISION` or
+`SCORE_REVISION` changes. Curation identities and the summary revision participate
+in dashboard protocol comparison when both records carry identities; bumping only
+the score revision keeps earlier scores comparable. The canonical curation graph records
 the source, compiler, grader build, protocol and input overrides as `curation_identity`
 in the manifest. It excludes regional output paths, lock URLs and conversion timing.
 Physical manifest hashes still identify raw attempts and protect resume. Callers of
