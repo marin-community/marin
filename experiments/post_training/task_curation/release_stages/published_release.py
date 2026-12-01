@@ -367,16 +367,10 @@ def verified_publication(inputs: PublishedReleaseInputs) -> PublishedRelease:
     )
 
 
-def _published_lifecycle_rows(published: PublishedRelease) -> tuple[dict, list[str]]:
-    """The published lifecycle inventory's rows and its unbacked-evidence findings.
-
-    A published cut is immutable history: it may predate the evidence invariant
-    and can never be rewritten into compliance. The integrity comparison below
-    still runs over its rows; the evidence drift it carries is reported as
-    findings for the next cut to clear rather than raised here — a raise would
-    deadlock every landing against the currently published load until a new
-    cut publishes, and a new cut can only publish through a landing.
-    """
+def published_lifecycle(published: PublishedRelease) -> tuple[dict | None, list[str]]:
+    """Read the frozen inventory and report evidence gaps for the next cut."""
+    if published.lifecycle_schema_version != 1:
+        return None, []
     assert published.canonical.lifecycle is not None
     document = read_ref(published.canonical.lifecycle)
     findings: list[str] = []
@@ -390,8 +384,8 @@ def _published_lifecycle_rows(published: PublishedRelease) -> tuple[dict, list[s
 
 def verify_lifecycle_inventory(published: PublishedRelease, query: Query) -> list[str]:
     """Verify the published lifecycle rows and count provenance without moving selection."""
-    if published.lifecycle_schema_version == 1:
-        document, findings = _published_lifecycle_rows(published)
+    document, findings = published_lifecycle(published)
+    if document is not None:
         lifecycle = query(LIFECYCLE_SELECT, {"load_id": published.catalog_load_id})["rows"][0]
         provenance = query(
             "SELECT input_sha256 FROM atlas_lifecycle_loads WHERE load_id=:load_id",
@@ -404,8 +398,7 @@ def verify_lifecycle_inventory(published: PublishedRelease, query: Query) -> lis
         observed = lifecycle["sources"]
         if observed != document["sources"]:
             raise ValueError("Published lifecycle rows or counts differ from the immutable inventory")
-        return findings
-    return []
+    return findings
 
 
 def run_published_release(inputs: PublishedReleaseInputs, *, dry_run: bool, query: Query) -> dict:

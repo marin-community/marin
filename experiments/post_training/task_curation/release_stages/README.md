@@ -617,8 +617,11 @@ missing admission evidence or copied back from the canonical receipt.
 
 ### Published projection audit
 
-The declaration audit resolves the immutable `atlas_publication_current` manifest,
-then checks that manifest's pinned catalog checksums and full curriculum rows.
+The declaration audit resolves the immutable `atlas_publication_current` manifest
+and reads the database seals for its catalog and curriculum load IDs. Install the
+Atlas app migration before running this version of the declaration audit. The
+migration seals existing publications and rejects future changes to their
+protected rows.
 An active `atlas_current` load that differs from the published load is reported as
 in flight. It does not redefine the published baseline or change selection timing.
 Post-cut declarations retain their own receipt-family and admission checks and are

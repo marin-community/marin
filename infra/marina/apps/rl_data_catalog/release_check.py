@@ -923,7 +923,7 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
         )
         if reader.candidate_api is not None:
             resources.callback(reader.candidate_api.close)
-        receipt.gate = "catalog-history-baseline"
+        receipt.gate = "catalog-selection-baseline"
         before = catalog_state(query)
         if args.identity_measurement:
             selected = [row for row in before["identity_selection"] if row["load_id"] == before["selected"]["load_id"]]
@@ -1018,9 +1018,9 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
             )
             if receipt.browser["inventory_sha256"] != baseline.browser["inventory_sha256"]:
                 raise ValueError("Hosted oracle inventory differs from the preflight input")
-        receipt.gate = "catalog-history-readback"
+        receipt.gate = "catalog-selection-readback"
         after = catalog_state(query)
-        receipt.gate = "history-preservation"
+        receipt.gate = "selection-preservation"
         verify_preservation(before, after)
         receipt.evidence_after = after
         receipt.gate = "production-version-after"

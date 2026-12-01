@@ -48,6 +48,7 @@ from .identity_measurements import IDENTITY_REVIEWS_SQL, IDENTITY_SURVEY_SQL
 from .inventory_state import CachedInventory, inventory_input_key
 from .licensing import license_projection, license_registry_key
 from .lifecycle import LIFECYCLE_SELECT, lifecycle_projection
+from .load_seals import install_load_seals
 from .methods import variant_projection
 from .quality import intended_use, issue_rate, quality_display, result, review_coverage
 from .quality_evidence import full_review_records, quality_explanation
@@ -169,6 +170,7 @@ def migrate(connection: Connection) -> None:
     for statement in SCHEMA_SQL.split(";"):
         if statement.strip():
             connection.execute(text(statement))
+    install_load_seals(connection)
     connection.execute(text("DROP TABLE IF EXISTS curation_catalog"))
     connection.execute(
         text(

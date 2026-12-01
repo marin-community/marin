@@ -131,7 +131,7 @@ Preflight and hosted invocations run these blocking gates and exit nonzero on fa
 | Curriculum API invariants | Every selected/previous release × TRAIN/EVAL/all × exported confidence level × domain reconciles outcomes to its denominator and aggregate counts to source vectors. Display projections agree with the recorded cutoffs; every taxonomy node, including empty nodes, is present and capability labels differ from their subjects. Parents include their children plus remainder. |
 | Browser pass | Preflight: representative (below). Hosted: the full sweep. Post-publish: the families whose content changed since the hosted sweep, in full. Representative: one selected release, Use and measured domain per layout loads the confidence control and sampled-task list. One Evidence/Backends presentation and each authored page family pass geometry and readability checks, with screenshots. |
 | Status keyboard access | Every reason summary and evidence link stays visible when reached with Tab, including deep rows and opened explanations, at all release widths in both themes. |
-| Catalog and archive preservation | Code-only releases retain selected catalog/curriculum pointers and source declarations. Every previously retained assessment and packet content checksum remains unchanged by immutable pipeline/task identity, even if an intended catalog refresh copies history to a new load ID. |
+| Catalog and archive preservation | Code-only releases retain their catalog, curriculum and identity selections. Postgres protects the sealed catalog and curriculum rows. |
 | Production hold | Production's actual revision matches the explicit hold both before and after checking. |
 | Hosted revision | The post-release API, package provenance and oracle inventory match the preflight baseline; the same browser and preservation gates pass against the immutable revision URL. |
 
@@ -208,18 +208,13 @@ from their subjects. Source geometry is checked after column resizing as well as
 at automatic widths. Package verification compares every tracked packaged input
 against the landed cut, applying only the preview preparation transformations.
 
-Preflight and hosted verification check history before and after browser work
-as blocking gates. Retained packet checksums execute in bounded groups of pipeline keys, preserving all
-distinct task/content variants across loads. Failure receipts identify whether
-the baseline or final readback failed and retain the failing SQL and parameter
-bindings. Database timeouts fail the release check, including those
-after page checks finish.
+Preflight and hosted verification read the selected load IDs before and after
+browser work. Postgres seals catalog loads at lifecycle completion or selection
+and curriculum loads at selection. The release migration also seals existing
+published load pairs. Correct sealed data by staging and selecting a new load.
 
-Code-only history checks also checksum stored source fingerprints, duplicate
-groups, identity survey records and pair reviews. Recomputing display groups from
-those records must preserve their archived bytes. A filtered-out canonical source
-leaves its eligible group members unfolded; the checker rejects sibling folding
-without the canonical representative.
+A filtered-out canonical source leaves its eligible group members unfolded.
+The checker rejects sibling folding without the canonical representative.
 
 The non-blocking full evidence sweep selects a source for each observed combination of
 Quality, Result, provisional status, filtration state, actor safety, Use and

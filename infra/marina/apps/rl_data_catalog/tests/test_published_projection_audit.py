@@ -10,11 +10,13 @@ from uuid import uuid4
 import pytest
 from marina.applets import validate_query
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
 from experiments.post_training.task_curation.published_projection_audit import audit_published_projections
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal
 from infra.marina.apps.rl_data_catalog.load import served_declaration_projection
-from infra.marina.apps.rl_data_catalog.release_evidence import catalog_load_evidence
+from infra.marina.apps.rl_data_catalog.release_evidence import catalog_state, verify_preservation
+from infra.marina.apps.rl_data_catalog.server.load_seals import install_load_seals
 from infra.marina.apps.rl_data_catalog.server.schema import SCHEMA_SQL
 
 
@@ -40,7 +42,7 @@ def published_cut(database_url, tmp_path):
     alignment = {"source_id": "Marin:one", "task_count": 3, "assignments": [{"subject_id": "math", "count": 3}]}
     release = {"inventory": [declaration], "sources": [alignment]}
     release_ref = seal(str(tmp_path / "curriculum.json"), release)
-    for load in ("published", "in-flight"):
+    for load in ("published", "in-flight", "staging"):
         query(
             "INSERT INTO atlas_loads(load_id,catalog_root,snapshot_id,created_at) VALUES (:load,'fixture',:load,NOW())",
             {"load": load},
@@ -64,24 +66,19 @@ def published_cut(database_url, tmp_path):
             },
         )
     query("UPDATE atlas_current SET load_id='in-flight' WHERE name='latest'", {})
-    import_row = query(
-        "SELECT load_id,release_id,release_uri,md5(manifest::text) AS manifest_checksum "
-        "FROM curriculum_loads WHERE load_id='published'",
+    query(
+        "INSERT INTO atlas_published_releases VALUES "
+        "('manifest', 'release', 'fixture', 1, 'published', 'published', '{}')",
         {},
-    )["rows"]
-    checker = seal(
-        str(tmp_path / "checker.json"),
-        {
-            "passed": True,
-            "evidence_after": {
-                "archives": [catalog_load_evidence(query, "published")],
-                "releases": import_row,
-            },
-        },
     )
-    postpublish = seal(
-        str(tmp_path / "postpublish.json"), {"passed": True, "checker_receipt": checker.model_dump(mode="json")}
+    query(
+        "INSERT INTO atlas_packets VALUES ('published', 'pipeline', 'task', 'original')",
+        {},
     )
+    with engine.begin() as connection:
+        connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
+        install_load_seals(connection)
+
     declarations = seal(str(tmp_path / "declarations.json"), {"Marin:one": declaration})
     cut = SimpleNamespace(
         release=SimpleNamespace(
@@ -89,11 +86,10 @@ def published_cut(database_url, tmp_path):
             curriculum_load_id="published",
             lifecycle_schema_version=0,
             canonical=SimpleNamespace(declarations=declarations, composed_release=release_ref),
-            checks=SimpleNamespace(postpublish=postpublish),
         )
     )
     try:
-        yield cut, query, declaration
+        yield cut, query, declaration, engine, schema
     finally:
         with engine.begin() as connection:
             connection.exec_driver_sql(f'DROP SCHEMA "{schema}" CASCADE')
@@ -101,9 +97,9 @@ def published_cut(database_url, tmp_path):
 
 
 def test_inflight_rows_do_not_redefine_the_published_cut(published_cut):
-    cut, query, declaration = published_cut
-    query("UPDATE atlas_sources SET declaration='{}' WHERE load_id='in-flight'", {})
-    query("DELETE FROM curriculum_sources WHERE load_id='in-flight'", {})
+    cut, query, declaration, _, _ = published_cut
+    query("UPDATE atlas_sources SET declaration='{}' WHERE load_id='staging'", {})
+    query("DELETE FROM curriculum_sources WHERE load_id='staging'", {})
     current = {"Marin:one": {**declaration, "dataset_revision": "new"}, "Marin:intake": {"status": "Pending"}}
     result = audit_published_projections(cut, query, current, {}, "in-flight")
     assert result.findings == result.contract_gaps == ()
@@ -113,20 +109,44 @@ def test_inflight_rows_do_not_redefine_the_published_cut(published_cut):
 
 
 @pytest.mark.parametrize(
-    "mutation,expected",
+    "mutation",
     [
-        ("UPDATE atlas_sources SET declaration='{}' WHERE load_id='published'", "source_checksum"),
-        ("UPDATE curriculum_sources SET alignment='{}' WHERE load_id='published'", "alignment"),
-        ("DELETE FROM curriculum_sources WHERE load_id='published'", "missing"),
-        (
-            "UPDATE curriculum_loads SET manifest=jsonb_build_object('changed', TRUE) WHERE load_id='published'",
-            "import",
-        ),
+        "UPDATE atlas_sources SET declaration='{}' WHERE load_id='published'",
+        "UPDATE atlas_packets SET packet='changed' WHERE load_id='published'",
+        "UPDATE atlas_packets SET load_id='staging' WHERE load_id='published'",
+        "INSERT INTO atlas_packets VALUES ('published', 'pipeline', 'new', 'new')",
+        "DELETE FROM curriculum_sources WHERE load_id='published'",
+        "UPDATE curriculum_loads SET manifest=jsonb_build_object('changed', TRUE) WHERE load_id='published'",
+        "TRUNCATE atlas_packets",
+        "UPDATE atlas_load_seals SET sealed=FALSE WHERE load_id='published'",
     ],
 )
-def test_published_mutations_fail_even_with_a_newer_active_load(published_cut, mutation, expected):
-    cut, query, declaration = published_cut
-    query(mutation, {})
-    result = audit_published_projections(cut, query, {"Marin:one": declaration}, {}, "in-flight")
-    assert any(expected in finding for finding in result.findings)
-    assert result.pending_next_build == ()
+def test_postgres_rejects_published_mutations(published_cut, mutation):
+    _, query, _, _, _ = published_cut
+    with pytest.raises(DBAPIError, match="Atlas"):
+        query(mutation, {})
+
+
+def test_sealing_a_load_fences_older_writer_snapshots(published_cut):
+    _, query, _, engine, schema = published_cut
+    query("INSERT INTO atlas_packets VALUES ('staging', 'pipeline', 'task', 'draft')", {})
+    with engine.connect().execution_options(isolation_level="REPEATABLE READ") as writer:
+        writer.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
+        assert writer.exec_driver_sql("SELECT packet FROM atlas_packets WHERE load_id='staging'").scalar() == "draft"
+        query("INSERT INTO atlas_lifecycle_loads VALUES ('staging', 'inputs')", {})
+        with pytest.raises(DBAPIError, match="could not serialize access"):
+            writer.exec_driver_sql("UPDATE atlas_packets SET packet='changed' WHERE load_id='staging'")
+    with pytest.raises(DBAPIError, match="Atlas"):
+        query("UPDATE atlas_packets SET packet='changed' WHERE load_id='staging'", {})
+
+
+def test_release_selection_preservation(published_cut):
+    _, query, _, _, _ = published_cut
+    before = catalog_state(query)
+    query("UPDATE atlas_current SET load_id='staging' WHERE name='latest'", {})
+    after = catalog_state(query)
+    with pytest.raises(ValueError, match="code-only release"):
+        verify_preservation(before, after)
+    verify_preservation(before, after, refresh_snapshot="staging")
+    with pytest.raises(DBAPIError, match="Atlas"):
+        query("UPDATE atlas_sources SET declaration='{}' WHERE load_id='staging'", {})
