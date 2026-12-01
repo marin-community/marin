@@ -1,0 +1,31 @@
+{
+  "archived_pins": [
+    {
+      "converter_version": null,
+      "dataset_id": "open-athena/task-trove-dcagent-inferredbugs-sandboxes-verifier-2d30ecc2-retained-20261116-v1",
+      "dataset_revision": "f87d632aa643959bd0de2f28b9f24bdfe2e755bb",
+      "family": "retained release receipts"
+    }
+  ],
+  "kind": "atlas-common-input-family-supersession-v1",
+  "old_output_repository": "open-athena/task-trove-dcagent-inferredbugs-sandboxes-verifier-2d30ecc2-retained-20261116-v1",
+  "old_output_revision": "f87d632aa643959bd0de2f28b9f24bdfe2e755bb",
+  "predecessor_repository": "open-athena/dcagent__inferredbugs-sandboxes-verifier-2d30ecc2-taskspec-20261124g",
+  "predecessor_revision": "cd4bb8d62e207b5683553691f2ea693040a36eaf",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/1b472f1556853741d58fc33894d3f402c03ac17fc0249feda07b7ac1d3fa5156.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "e453ebf307c275629901671477dbbffe2312e63b",
+    "sha256": "1b472f1556853741d58fc33894d3f402c03ac17fc0249feda07b7ac1d3fa5156"
+  },
+  "repair_output_repository": "open-athena/task-trove-dcagent-inferredbugs-sandb-2d30ecc2-retained-079696254b65a7b9880a2cd41ca48ebc4e79a1c6",
+  "repair_output_revision": "a49b31f3b7bdb3f2dbbd9e5a4542f314fd70ab61",
+  "retained_receipt": {
+    "path": "experiments/post_training/task_curation/datasets/retained_release_receipts_structeval_20261127_b_v1/part-002.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "cf9124c5ce420fafed744c655ba0a046772d5473",
+    "sha256": "90ff03fed74acc2bb7c936c7639ba5dacd90da17ef019e9124d0cdd78d4b6c27"
+  },
+  "ruling_message_id": "1b472f1556853741d58fc33894d3f402",
+  "source_id": "TaskTrove:DCAgent__inferredbugs-sandboxes-verifier"
+}
