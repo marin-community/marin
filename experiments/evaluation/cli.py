@@ -267,10 +267,9 @@ def cli() -> None:
     "--description",
     default=None,
     help=(
-        "Free-text note on why this launch was run, kept in the evaluation records and, unless "
-        "--tracking-description is given, as the orchestrator job's description tag, which child jobs "
-        f"inherit; up to {MAX_JOB_DESCRIPTION_CHARS} characters. Copied to Finelog and kept permanently: "
-        "no credentials or sensitive content."
+        "Free-text note on why this launch was run, kept in the evaluation records and as the "
+        f"orchestrator job's description; up to {MAX_JOB_DESCRIPTION_CHARS} characters. Copied to "
+        "Finelog and kept permanently: no credentials or sensitive content."
     ),
 )
 @click.option(
@@ -338,7 +337,6 @@ def launch(
     priority: str | None,
     tracking_category: str | None,
     tracking_gh_issue: str | None,
-    tracking_description: str | None,
 ) -> None:
     """Submit evaluations against a shared candidate endpoint for MODEL."""
     selected_model = resolve_model_config(model, model_config)
@@ -385,7 +383,7 @@ def launch(
         retry_unscored_harbor_trials=retry_unscored_harbor_trials,
         version=version,
         description=description,
-        tracking=TrackingOptions(tracking_category, tracking_gh_issue, tracking_description),
+        tracking=TrackingOptions(tracking_category, tracking_gh_issue),
         resume_results_path=resume_results_path,
         run_id=run_id,
         policy_finalization=load_policy_finalization(policy_finalization_config) if policy_finalization_config else None,

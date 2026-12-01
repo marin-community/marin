@@ -71,7 +71,7 @@ from marin.evaluation.runner import (
 )
 from marin.evaluation.serving_config import resolved_serve_config
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, JUDGE_API_KEY
-from marin.evaluation.tracking import evaluation_job_tags, launch_tracking
+from marin.evaluation.tracking import check_description, evaluation_job_tags
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from marin.experiment.tracking import TrackingOptions
@@ -193,7 +193,7 @@ class LaunchSpec:
     version: str | None = None
     description: str | None = None
     tracking: TrackingOptions = field(default_factory=TrackingOptions)
-    """The launch's ``--tracking-*`` flags; ``description`` is the description tag where they give none."""
+    """The launch's ``--tracking-*`` tags for the orchestrator job; ``description`` is that job's description."""
     resume_results_path: str | None = None
     cache_key: str | None = None
     """Reuse evaluation records for this key and the same resolved configuration."""
@@ -414,8 +414,8 @@ def build_evaluation_batch(
     user: str,
 ) -> EvaluationBatch:
     """Resolve experiment names into one configurable evaluation batch."""
-    # Refuse a description the orchestrator's job tag cannot hold before planning.
-    tracking = launch_tracking(spec.tracking, spec.description)
+    # The description becomes the orchestrator job's; refuse one Iris cannot hold before planning.
+    check_description(spec.description)
     if spec.run_id is not None:
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec.run_id) is None:
             raise ValueError("--run-id must contain only letters, digits, dots, underscores, and hyphens")
@@ -593,7 +593,7 @@ def build_evaluation_batch(
         user=user,
         version=spec.version,
         description=spec.description,
-        tracking=tracking,
+        tracking=spec.tracking,
         rl_attempt=spec.rl_attempt,
         records_prefix=records_prefix,
         model=model,
@@ -790,6 +790,7 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         max_retries_failure=0,
         priority_band=batch.priority_band,
         tags=evaluation_job_tags(batch.tracking),
+        description=batch.description,
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
     return SubmittedEvaluationBatch(
