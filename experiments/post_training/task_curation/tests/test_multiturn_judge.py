@@ -164,12 +164,7 @@ def test_repair_refuses_missing_judge_files():
 
 @pytest.mark.parametrize("keeps_judge_files", [False, True])
 def test_repair_classifies_gated_rows_as_out_of_scope(keeps_judge_files):
-    """A row whose archive runs tests/deterministic_gate before the judge stays out with its record.
-
-    The gate's criteria are not among the semantic criteria the judge sees, so the judge alone
-    would pay a reply that fails the gate. Most gated rows also carry the judge files; the
-    pipeline resolves the source-defect rejection with the row's record.
-    """
+    """A row whose archive runs tests/deterministic_gate before the judge is rejected, with or without judge files."""
     task = archived_task()
     kept = tuple(
         resource

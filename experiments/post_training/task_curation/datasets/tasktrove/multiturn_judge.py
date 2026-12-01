@@ -66,17 +66,14 @@ def multiturn_checklist_task(
 
     The archived verifier package carries the judge configuration, the semantic criteria and
     the multiturn transcript; the prompt embeds the transcript and delivers to the response
-    file. Returns an ``ImportRejection`` when the archive grades through a deterministic gate,
-    the package lacks its judge files, the criteria are not YES/NO questions over a nonempty
-    transcript that fits the judge's context, every criterion expects NO, or the prompt's
-    delivery or embedded transcript cannot be rewritten exactly. ``environment`` selects
-    grading in a fresh machine that exports the judge endpoint; ``None`` grades in process.
+    file. Returns an ``ImportRejection`` when the judge alone cannot grade the row as the archive
+    does; its reason names the cause. ``environment`` selects grading in a fresh machine that
+    exports the judge endpoint; ``None`` grades in process.
     """
     verifier_paths = {resource.path for resource in task.resources.verifier}
     if "tests/deterministic_criteria.json" in verifier_paths:
-        # The archive's test.sh runs tests/deterministic_gate before the judge and scores a
-        # failed gate 0. The gate's criteria are not among the semantic criteria the judge
-        # sees, so a gated row stays out of this repair with this record.
+        # The archive's test.sh runs tests/deterministic_gate before the judge and scores a failed
+        # gate 0. The judge never sees the gate's criteria, so it would pay a reply that fails the gate.
         return source_defect(
             "deterministic_variant",
             "The archive grades through the deterministic gate (tests/deterministic_criteria.json + "
