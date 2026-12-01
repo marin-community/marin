@@ -488,18 +488,6 @@
         "reason": "no-supported-backend"
       }
     ],
-    "TaskTrove:laion__exp_rpt_codenet-python-v4": [
-      {
-        "evidence": {
-          "expected": "grader-defect-remeasurement-receipt",
-          "kind": "missing-artifact",
-          "message": "Only 3 hidden cases and whitespace-collapsing compare. Oracle present; regenerate 20+ cases per task.",
-          "sha256": null,
-          "uri": null
-        },
-        "reason": "grader-defect"
-      }
-    ],
     "TaskTrove:laion__exp_rpt_methods2test-large-v4": [
       {
         "evidence": {
