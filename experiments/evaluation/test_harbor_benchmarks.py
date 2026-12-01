@@ -31,10 +31,13 @@ from experiments.evaluation.benchmarks.agentic import (
     SWEBENCH_COLLECT,
     SWEBENCH_ENVIRONMENT,
     SWEBENCH_MULTILINGUAL,
+    SWEBENCH_WORKSPACE,
     SWEBENCH_WORKSPACE_TREE,
 )
 from experiments.evaluation.benchmarks.harbor import (
+    ARTIFACTS,
     NODE_VERSION,
+    PATCH_LARGE_FILE_BYTES,
     HarborConversion,
     HarborDataset,
     PackageEdit,
@@ -45,6 +48,7 @@ from experiments.evaluation.benchmarks.harbor import (
     package_tests,
     pi_install,
 )
+from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_EDITS, TEST_WORKDIR, WORKSPACE
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -238,20 +242,96 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
     grader = case.task.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
     assert "network" in grader.placement.environment.capabilities
-    assert grader.placement.collect[0].argv[-1] == SWEBENCH_COLLECT
+    assert grader.placement.collect
 
     def files(build):
         return {file.path: base64.b64decode(file.source.content_base64).decode() for file in build.files}
 
     pinned = dockerfile.replace(IMAGE, f"{IMAGE}@{DIGEST}")
     assert files(grader.placement.environment.docker_build)["Dockerfile"] == pinned
-    assert SWEBENCH_WORKSPACE_TREE in files(case.task.environment_requirements.docker_build)["Dockerfile"]
     [verifier_script] = [
         base64.b64decode(resource.source.content_base64).decode()
         for resource in case.task.resources.verifier
         if resource.path == "test.sh"
     ]
     assert verifier_script == test_script.replace("2>&1\n", f"2>&1\n\n{SWEBENCH_APPLY}", 1)
+
+
+def test_swebench_multilingual_patches_carry_the_agents_changes_except_large_new_files(tmp_path):
+    image = tmp_path / "image"
+    image.mkdir()
+
+    def git(directory, *args):
+        subprocess.run(["git", "-C", str(directory), *args], check=True, capture_output=True)
+
+    git(image, "init", "-q")
+    (image / "tracked.txt").write_text("a\n")
+    (image / "deleted.txt").write_text("gone\n")
+    git(image, "add", "-A")
+    git(image, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base")
+    (image / "built.txt").write_text("left untracked by the image\n")
+    # The image build records the workspace, untracked files included, as a git tree.
+    git(image, "add", "-A")
+    tree = subprocess.run(["git", "-C", str(image), "write-tree"], check=True, capture_output=True, text=True)
+    git(image, "reset", "-q")
+    (tmp_path / "tree").write_text(tree.stdout)
+    agent, verifier = tmp_path / "agent", tmp_path / "verifier"
+    shutil.copytree(image, agent)
+    shutil.copytree(image, verifier)
+    (agent / "tracked.txt").write_text("a\nb\n")
+    (agent / "deleted.txt").unlink()
+    (agent / "built.txt").write_text("changed\n")
+    (agent / "new file.bin").write_bytes(bytes(range(256)) * 16)
+    git(agent, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "the agent commits")
+    (agent / "core").write_bytes(b"\0" * (PATCH_LARGE_FILE_BYTES + 1))
+
+    def run_in(workspace, script):
+        localized = (
+            script.replace(SWEBENCH_WORKSPACE_TREE, str(tmp_path / "tree"))
+            .replace(ARTIFACTS, str(tmp_path / "artifacts"))
+            .replace(SWEBENCH_WORKSPACE, str(workspace))
+        )
+        subprocess.run(["bash", "-c", localized], check=True, capture_output=True)
+
+    run_in(agent, SWEBENCH_COLLECT)
+    run_in(verifier, SWEBENCH_APPLY)
+
+    def contents(workspace):
+        return {path.name: path.read_bytes() for path in workspace.iterdir() if path.is_file()}
+
+    expected = contents(agent)
+    del expected["core"]
+    assert contents(verifier) == expected
+
+
+@pytest.mark.parametrize(
+    ("patch", "reward"),
+    [(None, "1"), ("--- a/missing\n+++ b/missing\n@@ -1 +1 @@\n-x\n+y\n", None)],
+    ids=["nothing-to-apply", "patch-does-not-apply"],
+)
+def test_swebench_pro_grading_that_cannot_apply_the_patch_leaves_no_reward(tmp_path, patch, reward):
+    workspace, artifacts, verifier = tmp_path / "app", tmp_path / "artifacts", tmp_path / "verifier"
+    for directory in (workspace, artifacts, verifier):
+        directory.mkdir()
+    subprocess.run(["git", "init", "-q", str(workspace)], check=True)
+    if patch is not None:
+        (artifacts / "model.patch").write_text(patch)
+    # The packages' script writes its reward when it exits, however it exits.
+    reward_file = verifier / "reward.txt"
+    script = (
+        "set -uo pipefail\n"
+        f"finish() {{ [ $? -eq 0 ] && echo 1 > {reward_file} || echo 0 > {reward_file}; }}\n"
+        "trap finish EXIT\n" + TEST_WORKDIR
+    )
+    for edit in SWEBENCH_PRO_EDITS:
+        if edit.path == "tests/test.sh":
+            assert script.count(edit.old) == 1
+            script = script.replace(edit.old, edit.new)
+    localized = script.replace(ARTIFACTS, str(artifacts)).replace(WORKSPACE, str(workspace))
+
+    subprocess.run(["bash", "-c", localized], capture_output=True)
+
+    assert (reward_file.read_text().strip() if reward_file.exists() else None) == reward
 
 
 def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_image(

@@ -93,8 +93,6 @@ BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
 MARIN_NATIVE_CONFIG_TESTS = {
-    "tests/rl/test_rl_launch_documents.py": ("vendor/skyrl/", "lib/skyrlrecipe/"),
-    "experiments/post_training/curriculum_rl/test_launch.py": _NATIVE_CONFIG,
     "tests/rl/test_skyrl.py": (
         *_NATIVE_CONFIG,
         "vendor/skyrl/marinskyrl/checkpoint_paths.py",
@@ -164,8 +162,6 @@ EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
             ".github/actions/launch-loom-run/action.yaml",
             ".github/workflows/ops-codehealth-refinement.yaml",
             ".github/workflows/ops-fork-ferry.yaml",
-            ".github/workflows/ops-loom-holistic-review.yaml",
-            ".github/workflows/ops-loom-review.yaml",
         }
     ),
 }

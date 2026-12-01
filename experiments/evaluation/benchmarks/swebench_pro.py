@@ -13,27 +13,26 @@ from dataclasses import replace
 
 from taskcompendium.importers.harbor.package import JobSettings
 
-from experiments.evaluation.benchmarks.harbor import HarborDataset, PackageEdit, github_packages
+from experiments.evaluation.benchmarks.harbor import (
+    HarborDataset,
+    PackageEdit,
+    apply_patch,
+    collect_patch,
+    github_packages,
+)
 
-VERSION = "2026.11.26.2"
+VERSION = "2026.12.01"
 WORKSPACE_TREE = "/opt/marin/workspace-tree"
 """The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
-PATCH = "/logs/artifacts/model.patch"
 SETUP_TIMEOUT = 300
-GIT = "git -c safe.directory=/app"
+WORKSPACE = "/app"
+GIT = f"git -c safe.directory={WORKSPACE}"
 RECORD_WORKSPACE = (
-    f"mkdir -p /opt/marin && cd /app && {GIT} add -A && {GIT} write-tree > {WORKSPACE_TREE} && {GIT} reset -q"
+    f"mkdir -p /opt/marin && cd {WORKSPACE} && {GIT} add -A && {GIT} write-tree > {WORKSPACE_TREE} && {GIT} reset -q"
 )
-COLLECT_PATCH = (
-    f'set -e; cd /app; {GIT} add -A; mkdir -p /logs/artifacts; {GIT} diff --cached --binary "$(cat {WORKSPACE_TREE})"'
-    f" > {PATCH}"
-)
-APPLY_PATCH = (
-    f"if [ -s {PATCH} ] && ! {GIT} apply --binary {PATCH}; then\n"
-    "    echo \"The agent's changes do not apply to the task's workspace\"\n"
-    "    exit 1\n"
-    "fi\n"
-)
+COLLECT_PATCH = collect_patch(WORKSPACE, WORKSPACE_TREE)
+# The package's EXIT trap writes a zero reward on any failure, so a patch that cannot be applied clears it first.
+APPLY_PATCH = apply_patch(WORKSPACE, on_failure="{ trap - EXIT; exit 1; }")
 VERIFIER = '[verifier]\nnetwork_mode = "public"\ntimeout_sec = 3000.0\n'
 TEST_WORKDIR = (
     'cd /app 2>/dev/null || cd /testbed 2>/dev/null || { echo "ERROR: Neither /app nor /testbed exists"; exit 1; }\n'
