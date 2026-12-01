@@ -28,11 +28,16 @@ mkdir -p "$WORKDIR"
 cd "$WORKDIR"
 TARBALL="https://github.com/marin-community/marin/archive/$REVISION.tar.gz"
 curl -fsSL --retry 5 --retry-delay 5 -o "marin-$REVISION.tar.gz" "$TARBALL"
-tar -tzf "marin-$REVISION.tar.gz" > /dev/null
+# One full listing doubles as the integrity check and the archive-root source:
+# piping tar into head truncates the stream and SIGPIPE kills tar under
+# pipefail (the openswe acceptance 2026-12-01 attempt), so the root derives
+# from the captured listing instead.
+LISTING="$WORKDIR/marin-$REVISION.listing"
+tar -tzf "marin-$REVISION.tar.gz" > "$LISTING"
 tar -xzf "marin-$REVISION.tar.gz" -C "$WORKDIR"
 # GitHub names the archive root by the revision's resolved full sha; derive it
 # from the tarball instead of assuming the requested revision's spelling.
-TREE=$(tar -tzf "marin-$REVISION.tar.gz" | head -n1 | cut -d/ -f1)
+TREE=$(head -n1 "$LISTING" | cut -d/ -f1)
 test -f "$TREE/experiments/post_training/task_curation/acceptance_controls.py" \
   || { echo "acceptance: the extracted tree is missing the acceptance module" >&2; exit 1; }
 cd "$TREE"
