@@ -299,8 +299,10 @@ def stage_qualification(
         dedup_rows=dedup_rows,
     )
     if update.proposed.dedup is not None:
-        dedup_pointer = checkout / DEDUP_POINTER
-        dedup_pointer.write_text(update.proposed.dedup.model_dump_json(indent=2) + "\n")
+        # The dedup pointer's worktree write happens inside stage_update, after its
+        # pre-staging comparison: writing it here first would hand that check a file
+        # already holding the PROPOSED pointer, so every dedup-carrying repair (a
+        # fresh receipt changes the merged document) failed its own race gate.
         changed.append(DEDUP_POINTER)
     relative_root = Path("experiments/post_training/task_curation/ingest_stages/landing_proposals")
     registry_proposal = relative_root / f"{execution.policy.digest()}-registry.json"
