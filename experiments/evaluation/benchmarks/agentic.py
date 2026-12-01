@@ -306,7 +306,6 @@ SWEBENCH_MULTILINGUAL = HarborDataset(
         root="datasets/swebench_multilingual",
     ),
     version=VERSION,
-    count=300,
 )
 SWEBENCH_MULTILINGUAL_100_PACKAGES = frozenset(
     {
@@ -419,7 +418,6 @@ SWEBENCH_MULTILINGUAL_100 = replace(
     benchmark="swebench-multilingual-100",
     title="SWE-bench Multilingual, stratified 100",
     source=replace(SWEBENCH_MULTILINGUAL.source, packages=SWEBENCH_MULTILINGUAL_100_PACKAGES),
-    count=100,
     images=SWEBENCH_MULTILINGUAL.recipe,
 )
 BIXBENCH_PI = PiAgent(version="0.87.1", setup_timeout=360, compaction_reserve_tokens=2 * LONG_MAX_OUTPUT_TOKENS)
