@@ -123,8 +123,7 @@ class RolloutEngine:
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
         ``verifier``, if supplied, acquires the verifier machine from the prepared spec; the caller owns its cleanup.
-        ``observer``, if supplied, receives this attempt's events in place of the engine's observer, so an observer
-        can describe one attempt, such as its rollout group and retry.
+        ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
         self.check(spec)
         harness = self.harnesses[spec.harness]

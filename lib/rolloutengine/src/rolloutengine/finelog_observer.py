@@ -62,7 +62,7 @@ class ContentKind(StrEnum):
 
 @dataclass(frozen=True)
 class RolloutScope:
-    """Where a task attempt sits in its run. Every row of the task attempt carries these fields.
+    """Run and group fields written to every row of a task attempt.
 
     ``run_id`` and ``run_attempt_id`` are the ``run_id`` and ``attempt_id`` of ``marin.rollout_runs``: the
     experiment run and one execution of it. That table has the producer, the model and the job of a run.
@@ -71,11 +71,8 @@ class RolloutScope:
 
     ``group_id`` names the rollout group: the repetitions of one task that the loop dispatched together.
     ``repetition_index`` numbers the task attempt's repetition in that group, and ``retry_index`` counts the
-    earlier attempts of the same repetition, from 0. The attempt whose result the loop kept has the highest
-    ``retry_index`` of its ``(group_id, repetition_index)``. These three differ for each task attempt, so give
-    each attempt its own observer through ``RolloutEngine.run_task(..., observer=...)``.
-
-    ``run_id`` names the experiment run; the rows' ``rollout_id`` names one task attempt within it.
+    earlier attempts of the same repetition, from 0. Give each attempt its own observer through
+    ``RolloutEngine.run_task(..., observer=...)``.
     """
 
     run_id: str
