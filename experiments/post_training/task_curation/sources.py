@@ -742,11 +742,13 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
         for source_id, receipt in retained_records.items()
         if source_id in sources
     }
-    selected = {
-        source_id: (
-            source
-            if source_id in claim_carried
-            else bind_selected_source_content(
+    selected = {}
+    for source_id, source in sources.items():
+        if source_id in claim_carried:
+            selected[source_id] = source
+            continue
+        try:
+            selected[source_id] = bind_selected_source_content(
                 originals[source_id],
                 source,
                 samples.get(source_id),
@@ -755,9 +757,16 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
                 content_identity=content_identities.get(source_id),
                 retention_plan=retention_plans.get(source_id),
             )
-        )
-        for source_id, source in sources.items()
-    }
+        except ValueError as error:
+            # A registered repair admission supersedes the original-admission
+            # content bindings: a ruled drop or re-pin legitimately moves the
+            # measured state away from the pre-repair population the archived
+            # panels recorded. Fall back to the chained source — qualified_source
+            # re-binds the retained pin; every other source stays loud.
+            if source_id not in superseded:
+                raise
+            logger.info("Superseding %s's selected-content bindings: %s", source_id, error)
+            selected[source_id] = source
     license_receipts = read_license_receipts(LICENSE_RECEIPT_INDEX)
     # The typed license lineages from the reviewed ingest configs: a cohort's license
     # receipt is its tracked parent's reviewed receipt re-keyed to the cohort's
