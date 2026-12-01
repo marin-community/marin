@@ -9,11 +9,11 @@ import subprocess
 from collections.abc import Mapping
 from enum import StrEnum
 from typing import Protocol
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from rigging.tunnel import terminate_process_group
 
-from finestore.atlas.dispatch_claims import DispatchClaim
+from finestore.atlas.dispatch_claims import DispatchClaim, NativeAttempt
 from finestore.atlas.types import DispatchFence
 
 FENCE_ENVIRONMENT = "ATLAS_DISPATCH_FENCE"
@@ -26,16 +26,7 @@ DUPLICATE_EXIT_CODE = 79
 
 
 class ClaimControl(Protocol):
-    def claim(
-        self,
-        request_id: UUID,
-        generation: int,
-        job_name: str,
-        native_replica: int,
-        native_attempt: int,
-        native_attempt_uid: str,
-        incarnation_id: UUID,
-    ) -> DispatchClaim | None:
+    def claim(self, request_id: UUID, generation: int, job_name: str, native: NativeAttempt) -> DispatchClaim | None:
         """Authenticate the expected job and atomically grant one process claim."""
         ...
 
@@ -58,19 +49,19 @@ def outcome_exit_code(outcome: ClaimedCommandOutcome) -> int:
     return DUPLICATE_EXIT_CODE if outcome is ClaimedCommandOutcome.DUPLICATE else 0
 
 
-def native_attempt_identity(job_name: str) -> tuple[int, int, str]:
+def native_attempt_identity(job_name: str, environment: Mapping[str, str]) -> NativeAttempt:
     """Parse the simulated native task slot and attempt UID, or fail closed.
 
     The provider injects these into the task process environment; the sealed
-    child environment is separate.
+    child environment is separate, so the caller passes its source explicitly.
     """
-    task_id = os.environ.get(NATIVE_TASK_ENVIRONMENT, "")
-    attempt_uid = os.environ.get(NATIVE_ATTEMPT_UID_ENVIRONMENT, "")
+    task_id = environment.get(NATIVE_TASK_ENVIRONMENT, "")
+    attempt_uid = environment.get(NATIVE_ATTEMPT_UID_ENVIRONMENT, "")
     slot = task_id[len(job_name) + 1 :] if task_id.startswith(f"{job_name}/") else ""
     match = NATIVE_ATTEMPT_PATTERN.fullmatch(slot) if attempt_uid else None
     if match is None:
         raise RuntimeError(f"native attempt identity is missing or does not match {job_name}")
-    return int(match.group(1)), int(match.group(2)), attempt_uid
+    return NativeAttempt(replica=int(match.group(1)), attempt=int(match.group(2)), uid=attempt_uid)
 
 
 def run_claimed_command(
@@ -88,8 +79,8 @@ def run_claimed_command(
     or scheduler. The binding supplies the sealed command and declared environment;
     the control client carries authentication, never PostgreSQL credentials.
     """
-    native_replica, native_attempt, native_attempt_uid = native_attempt_identity(job_name)
-    held = control.claim(request_id, generation, job_name, native_replica, native_attempt, native_attempt_uid, uuid4())
+    native = native_attempt_identity(job_name, os.environ)
+    held = control.claim(request_id, generation, job_name, native)
     if held is None:
         return ClaimedCommandOutcome.DUPLICATE
     fence = held.fence()

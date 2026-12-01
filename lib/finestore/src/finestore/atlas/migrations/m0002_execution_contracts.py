@@ -673,6 +673,7 @@ $$;
 """,
 )
 
+
 def upgrade(connection: Connection) -> None:
     for statement in STATEMENTS:
         connection.exec_driver_sql(statement)

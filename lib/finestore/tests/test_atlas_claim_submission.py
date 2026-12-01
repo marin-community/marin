@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from finestore.atlas.claim_submission import ClaimedLaunch, submit_claimed
 from finestore.atlas.dispatch_claims import (
+    NativeAttempt,
     claim_dispatch,
     expire_dispatch_claims,
     request_dispatch,
@@ -62,9 +63,7 @@ def test_ambiguous_launch_retry_retains_allocations_and_one_claim(atlas_engine, 
         request,
         generation=1,
         job_name=values["scheduler_job"],
-        native_replica=0,
-        native_attempt=0,
-        native_attempt_uid="000000000000000a",
+        native=NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
         incarnation_id=uuid4(),
         actor=ACTOR,
     )
@@ -75,9 +74,7 @@ def test_ambiguous_launch_retry_retains_allocations_and_one_claim(atlas_engine, 
             request,
             generation=1,
             job_name=values["scheduler_job"],
-            native_replica=0,
-            native_attempt=0,
-            native_attempt_uid="000000000000000a",
+            native=NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
             incarnation_id=uuid4(),
             actor=ACTOR,
         )
@@ -179,9 +176,7 @@ def test_marker_before_rpc_death_expires_and_new_generation_can_launch(atlas_eng
             request,
             generation=1,
             job_name=submitted.job_name,
-            native_replica=0,
-            native_attempt=0,
-            native_attempt_uid="000000000000000a",
+            native=NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
             incarnation_id=uuid4(),
             actor=ACTOR,
         )
@@ -193,9 +188,7 @@ def test_marker_before_rpc_death_expires_and_new_generation_can_launch(atlas_eng
             request,
             generation=2,
             job_name=next_generation.job_name,
-            native_replica=0,
-            native_attempt=0,
-            native_attempt_uid="000000000000000a",
+            native=NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
             incarnation_id=uuid4(),
             actor=ACTOR,
         )

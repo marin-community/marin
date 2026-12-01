@@ -67,6 +67,7 @@ CREATE TRIGGER run_dispatch_fence BEFORE INSERT ON atlas_ledger.stage_completion
 """,
 )
 
+
 def upgrade(connection: Connection) -> None:
     for statement in STATEMENTS:
         connection.exec_driver_sql(statement)

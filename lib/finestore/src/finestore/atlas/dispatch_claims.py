@@ -6,7 +6,7 @@
 from enum import StrEnum
 from uuid import UUID
 
-from pydantic import AwareDatetime
+from pydantic import AwareDatetime, Field
 from sqlalchemy import Connection, Engine, text
 
 from finestore.atlas.types import DispatchFence, Record
@@ -22,6 +22,14 @@ class DispatchState(StrEnum):
 
 class DispatchClaimLost(RuntimeError):
     """The process no longer owns an unexpired dispatch claim."""
+
+
+class NativeAttempt(Record):
+    """The provider's task slot and attempt UID binding for one process claim."""
+
+    replica: int = Field(ge=0)
+    attempt: int = Field(ge=0)
+    uid: str = Field(min_length=1)
 
 
 class DispatchClaim(Record):
@@ -70,8 +78,7 @@ def request_dispatch(connection: Connection, request_id: UUID, *, actor: str) ->
     row = (
         connection.execute(
             text(
-                "SELECT c.*,atlas_ledger.dispatch_heartbeat_seconds() AS heartbeat_seconds "
-                "FROM atlas_ledger.dispatch_claim c WHERE request_id=:request AND actor=:actor"
+                _CLAIM_PROJECTION.format("atlas_ledger.dispatch_claim") + " WHERE request_id=:request AND actor=:actor"
             ),
             {"request": str(request_id), "actor": actor},
         )
@@ -83,15 +90,21 @@ def request_dispatch(connection: Connection, request_id: UUID, *, actor: str) ->
     return DispatchClaim.model_validate(dict(row))
 
 
+_CLAIM_PROJECTION = "SELECT c.*,atlas_ledger.dispatch_heartbeat_seconds() AS heartbeat_seconds FROM {} c"
+
+
+def _dispatch_claim_row(connection: Connection, function: str, values: dict) -> dict | None:
+    row = connection.execute(text(_CLAIM_PROJECTION.format(function)), values).mappings().one_or_none()
+    return dict(row) if row else None
+
+
 def claim_dispatch(
     engine: Engine,
     request_id: UUID,
     *,
     generation: int,
     job_name: str,
-    native_replica: int,
-    native_attempt: int,
-    native_attempt_uid: str,
+    native: NativeAttempt,
     incarnation_id: UUID,
     actor: str,
 ) -> DispatchClaim | None:
@@ -102,52 +115,39 @@ def claim_dispatch(
     supersedes a live lease; a same-attempt duplicate loses.
     """
     with engine.begin() as connection:
-        row = (
-            connection.execute(
-                text(
-                    "SELECT c.*,atlas_ledger.dispatch_heartbeat_seconds() AS heartbeat_seconds "
-                    "FROM atlas_ledger.claim_dispatch(:request,:generation,:job,:replica,:attempt,:uid,"
-                    ":incarnation,:actor) c"
-                ),
-                {
-                    "request": str(request_id),
-                    "generation": generation,
-                    "job": job_name,
-                    "replica": native_replica,
-                    "attempt": native_attempt,
-                    "uid": native_attempt_uid,
-                    "incarnation": str(incarnation_id),
-                    "actor": actor,
-                },
-            )
-            .mappings()
-            .one_or_none()
+        row = _dispatch_claim_row(
+            connection,
+            "atlas_ledger.claim_dispatch(:request,:generation,:job,:replica,:attempt,:uid,:incarnation,:actor)",
+            {
+                "request": str(request_id),
+                "generation": generation,
+                "job": job_name,
+                "replica": native.replica,
+                "attempt": native.attempt,
+                "uid": native.uid,
+                "incarnation": str(incarnation_id),
+                "actor": actor,
+            },
         )
-        return DispatchClaim.model_validate(dict(row)) if row else None
+        return DispatchClaim.model_validate(row) if row else None
 
 
 def renew_dispatch_claim(engine: Engine, fence: DispatchFence, *, actor: str) -> DispatchClaim:
     """Renew only the same live epoch and incarnation; never revive expiry."""
     with engine.begin() as connection:
-        row = (
-            connection.execute(
-                text(
-                    "SELECT c.*,atlas_ledger.dispatch_heartbeat_seconds() AS heartbeat_seconds "
-                    "FROM atlas_ledger.renew_dispatch_claim(:request,:epoch,:incarnation,:actor) c"
-                ),
-                {
-                    "request": str(fence.request_id),
-                    "epoch": fence.claim_epoch,
-                    "incarnation": str(fence.incarnation_id),
-                    "actor": actor,
-                },
-            )
-            .mappings()
-            .one_or_none()
+        row = _dispatch_claim_row(
+            connection,
+            "atlas_ledger.renew_dispatch_claim(:request,:epoch,:incarnation,:actor)",
+            {
+                "request": str(fence.request_id),
+                "epoch": fence.claim_epoch,
+                "incarnation": str(fence.incarnation_id),
+                "actor": actor,
+            },
         )
         if row is None:
             raise DispatchClaimLost("dispatch renewal lost its epoch or lease")
-        return DispatchClaim.model_validate(dict(row))
+        return DispatchClaim.model_validate(row)
 
 
 def expire_dispatch_claims(engine: Engine) -> tuple[UUID, ...]:
@@ -170,17 +170,11 @@ def expire_dispatch_claims(engine: Engine) -> tuple[UUID, ...]:
 
 def retry_dispatch_claim(engine: Engine, request_id: UUID, *, actor: str) -> DispatchClaim:
     with engine.begin() as connection:
-        row = (
-            connection.execute(
-                text(
-                    "SELECT c.*,atlas_ledger.dispatch_heartbeat_seconds() AS heartbeat_seconds "
-                    "FROM atlas_ledger.retry_dispatch_claim(:request,:actor) c"
-                ),
-                {"request": str(request_id), "actor": actor},
-            )
-            .mappings()
-            .one_or_none()
+        row = _dispatch_claim_row(
+            connection,
+            "atlas_ledger.retry_dispatch_claim(:request,:actor)",
+            {"request": str(request_id), "actor": actor},
         )
         if row is None:
             raise DispatchClaimLost("dispatch is not failed and retryable for this actor")
-        return DispatchClaim.model_validate(dict(row))
+        return DispatchClaim.model_validate(row)

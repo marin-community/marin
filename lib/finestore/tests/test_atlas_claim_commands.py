@@ -6,7 +6,12 @@ from uuid import uuid4
 
 import pytest
 from finestore.atlas.claim_control import PostgresClaimControl
-from finestore.atlas.dispatch_claims import claim_dispatch, expire_dispatch_claims, request_dispatch
+from finestore.atlas.dispatch_claims import (
+    NativeAttempt,
+    claim_dispatch,
+    expire_dispatch_claims,
+    request_dispatch,
+)
 from finestore.atlas.execution_reconciliation import ClaimReconciliation
 from finestore.atlas.execution_service import ExecutionService
 from finestore.atlas.finish_stage import finish_stage
@@ -44,9 +49,7 @@ def test_claimed_commands_commit_and_replay_after_dispatch_success(atlas_engine,
         submitted.request_id,
         generation=submitted.generation,
         job_name=submitted.job_name,
-        native_replica=0,
-        native_attempt=0,
-        native_attempt_uid="000000000000000a",
+        native=NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
         incarnation_id=uuid4(),
         actor=ACTOR,
     )
@@ -92,10 +95,7 @@ def test_committed_completion_recovers_without_job_exit_or_provider_read(atlas_e
         submitted.request_id,
         submitted.generation,
         submitted.job_name,
-        0,
-        0,
-        "000000000000000a",
-        uuid4(),
+        NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
     )
     assert held is not None and held.lease_expires_at is not None
     command = output_request(start, started.lease, tmp_path)
