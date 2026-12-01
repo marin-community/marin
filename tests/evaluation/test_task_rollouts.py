@@ -1222,6 +1222,68 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
         assert len(requests) == 9
 
 
+@dataclass
+class RecordedRolloutLog:
+    """Records the events each attempt's observer receives, keyed by its group, repetition and retry."""
+
+    events: dict[tuple[str, int, int], list[str]] = field(default_factory=dict)
+
+    def observer(self, *, group_id: str, repetition_index: int, retry_index: int):
+        received = self.events.setdefault((group_id, repetition_index, retry_index), [])
+
+        class Observer:
+            async def on_event(self, event):
+                received.append(type(event.payload).__name__)
+
+        return Observer()
+
+
+@pytest.mark.asyncio
+async def test_each_attempt_reports_its_group_trial_and_retry_to_the_rollout_log(
+    tmp_path, published_corpora, run_config
+):
+    requests = 0
+
+    def serve(_request):
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return httpx.Response(503, json={"error": {"message": "temporarily unavailable"}})
+        message = {"role": "assistant", "content": "red"}
+        response = {
+            "id": "generation-response",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "fixture",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        }
+        return httpx.Response(200, json=response)
+
+    output = str(tmp_path / "logged")
+    log = RecordedRolloutLog()
+    async with openai.AsyncOpenAI(
+        api_key="test",
+        base_url="http://fixture.test/v1",
+        max_retries=0,
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(serve)),
+    ) as client:
+        model = ChatModel(client, "fixture", 16)
+        with pytest.raises(EvaluationInfrastructureError):
+            await run_evaluation(published_corpora, output, run_config, model, machine_factories={}, rollout_log=log)
+        await run_evaluation(published_corpora, output, run_config, model, machine_factories={}, rollout_log=log)
+
+    attempts = [
+        (f"{row['dataset']}/{row['source_row']}", row["trial"], row["retry"])
+        for row in ReadView(output).iter_rows(ATTEMPTS_TABLE)
+        if row["phase"] == "started"
+    ]
+    assert sorted(log.events) == sorted(attempts)
+    assert len(attempts) == 9
+    assert [key[2] for key in attempts].count(1) == 1
+    assert all(events[0] == "AttemptStarted" and events[-1] == "AttemptEnded" for events in log.events.values())
+
+
 @pytest.mark.asyncio
 async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_path, mixed_corpora, run_config):
     corpus = next(root for root in mixed_corpora if evaluation_protocol(root)[0].operation == "chat_generation")

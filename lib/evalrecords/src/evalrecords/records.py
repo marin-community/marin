@@ -500,7 +500,7 @@ class CuratedSettings(BaseModel):
 
 
 # Request scheduling and how much of each task an attempt saves; neither changes a score.
-NON_SCORING_SETTINGS = frozenset({"concurrency", "task_evidence"})
+NON_SCORING_SETTINGS = frozenset({"concurrency", "task_evidence", "rollout_content_fraction"})
 # The launcher's request deadline bounds retryable infrastructure failures, not scored token or turn budgets.
 NON_SCORING_DEADLINES = frozenset({"model_turn_timeout", "total_turn_timeout", "attempt_timeout"})
 
