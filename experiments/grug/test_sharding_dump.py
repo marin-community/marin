@@ -51,7 +51,7 @@ def test_dump_grug_state_sharding_writes_json(tmp_path) -> None:
     )
     path = tmp_path / "run" / "artifacts" / "sharding.json"
 
-    dump_grug_state_sharding(state, path)
+    dump_grug_state_sharding(state, str(path))
 
     assert json.loads(path.read_text()) == {
         "params": {"['weight']": "P('data',)"},

@@ -27,17 +27,17 @@ def grug_state_sharding_dict(state: GrugStateWithSharding) -> dict[str, dict[str
     }
 
 
-def dump_grug_state_sharding(state: GrugStateWithSharding, path: str | Path) -> None:
+def dump_grug_state_sharding(state: GrugStateWithSharding, path: str) -> None:
     """Write Grug parameter and optimizer-state sharding specs as JSON."""
     output = grug_state_sharding_dict(state)
     serialized = json.dumps(output, indent=2, sort_keys=True)
     _ensure_parent_dir(path)
-    StoragePath(str(path)).write_text(serialized + "\n")
+    StoragePath(path).write_text(serialized + "\n")
 
 
 def dump_grug_state_sharding_artifact(state: GrugStateWithSharding, path: Path) -> None:
     """Write Grug sharding specs and log them to the active tracker."""
-    dump_grug_state_sharding(state, path)
+    dump_grug_state_sharding(state, str(path))
     current_tracker().log_artifact(path, name=GRUG_SHARDING_ARTIFACT_NAME, type="sharding")
 
 
@@ -79,7 +79,7 @@ def _sharding_spec(value: Any) -> str:
     return repr(sharding)
 
 
-def _ensure_parent_dir(path: str | Path) -> None:
-    parent = StoragePath(str(path)).parent
+def _ensure_parent_dir(path: str) -> None:
+    parent = StoragePath(path).parent
     if parent.key:
         parent.mkdirs()

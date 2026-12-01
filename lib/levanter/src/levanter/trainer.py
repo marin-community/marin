@@ -98,6 +98,10 @@ from levanter.utils.types import ComputeLossFunction, FilterSpec
 
 logger = pylogging.getLogger(__name__)
 
+# A URL scheme and a slash. pathlib turns "s3://bucket" into "s3:/bucket", which fsspec no longer treats as remote.
+# The scheme has two or more characters, so a Windows drive such as "C:/" does not match.
+URL_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]+:/")
+
 X = TypeVar("X")  # Input
 M = TypeVar("M")  # Model
 S = TypeVar("S", bound=TrainerState)  # State
@@ -1012,8 +1016,7 @@ class TrainerConfig:
         return self.per_device_parallelism * self.data_axis_size
 
     def __post_init__(self):
-        # pathlib turns "s3://bucket" into "s3:/bucket", so match the collapsed form too.
-        if re.match(r"[A-Za-z][A-Za-z0-9+.-]+:/", os.fspath(self.log_dir)):
+        if URL_SCHEME.match(os.fspath(self.log_dir)):
             raise ValueError(f"log_dir must be a local directory, got {os.fspath(self.log_dir)!r}")
         if self.wandb is not None:
             warnings.warn(
