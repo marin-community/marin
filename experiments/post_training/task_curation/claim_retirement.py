@@ -18,6 +18,16 @@ census measures the source's actor backend safe: a repair whose census still
 measures every role unbuilt (the stack-php 2026-11-30 fail-open, coordinator
 ruling 1a073261) has not repaired the claimed defect, so the claim survives
 and the landing keeps the source excluded pending the real fix.
+
+A closure-cited retirement retires one superseded reason beside a landed
+closure: a source whose ``duplicate-of-source`` closure stands (the parent
+stays Excluded through the keeper) may still carry an older
+``execution-requirement-missing`` row from the diagnosis that preceded the
+closure. The closure receipt already proves the population never ships, so
+the older defect row retires citing it (coordinator ruling ab9398a1, 2026-11-30:
+"the execution-requirement-missing claim retires SEPARATELY through the
+maintained route"). The retirement removes exactly the named reason — the
+closure row stays — and records which closure receipt authorized it.
 """
 
 import hashlib
@@ -66,6 +76,25 @@ def backend_unretired(measurement: DaytonaMeasurement) -> str | None:
 class RetiredClaim(BaseModel):
     reason: ExclusionReason
     evidence_sha256: str | None = None
+
+
+class ClosureCitedRetirement(BaseModel):
+    """One reason retired beside a landed closure, citing its receipt."""
+
+    kind: Literal["atlas-closure-claim-retirement-v1"] = "atlas-closure-claim-retirement-v1"
+    source_id: str
+    receipt_anchor: str = Field(pattern=r"^[0-9a-f]{32}$")
+    """The first 32 hex of the closure claim's evidence receipt digest: the
+    receipt that authorizes this workflow-automated retirement."""
+    closure_reason: ExclusionReason
+    retired: RetiredClaim
+
+    def encoded(self) -> bytes:
+        return (json.dumps(self.model_dump(mode="json"), indent=2, sort_keys=True) + "\n").encode()
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.encoded()).hexdigest()
 
 
 class ClaimRetirement(BaseModel):
@@ -137,6 +166,82 @@ def retire_claim(
                 evidence_sha256=claim.evidence.sha256 if claim.evidence else None,
             )
             for claim in parsed
+        ),
+    )
+    record_path = checkout / RECORD_DIRECTORY / (record.digest + ".json")
+    record_path.parent.mkdir(parents=True, exist_ok=True)
+    record_path.write_bytes(record.encoded())
+    return record
+
+
+def _without_reason(document: dict, source_id: str, reason: str) -> str:
+    """The document re-encoded with only the named reason's row removed.
+
+    The retirement landings remove rows surgically — a whole-document
+    ``sort_keys`` rewrite would reorder every source key and bury the decision
+    in churn. ``sort_keys=False`` preserves each surviving row's original key
+    order and the document's own claim ordering.
+    """
+    kept = [row for row in document["claims"][source_id] if row.get("reason") != reason]
+    document["claims"][source_id] = kept
+    return json.dumps(document, indent=2) + "\n"
+
+
+def retire_claim_against_closure(
+    checkout: Path,
+    source_id: str,
+    reason: ExclusionReason,
+    *,
+    closure_reason: ExclusionReason = ExclusionReason.DUPLICATE_OF_SOURCE,
+) -> ClosureCitedRetirement | None:
+    """Retire one superseded claim row beside a landed closure of the source.
+
+    The coordinator-ruled route for a source whose closure stands while an
+    older diagnosis row predates it: the closure's own evidence receipt
+    authorizes the retirement (its sha256 is the anchor), the named ``reason``
+    row leaves the checked-in claims document, and the closure row stays. The
+    retirement fails closed when the source carries no closure row of
+    ``closure_reason``, the named reason is absent, the named reason IS the
+    closure (nothing supersedes itself), or the closure's evidence is not a
+    receipt-backed claim. Returns ``None`` when the source carries no claims
+    row at all (nothing to retire).
+    """
+    document_path = checkout / CLAIMS_DOCUMENT_RELPATH
+    if not document_path.exists():
+        return None
+    document = json.loads(document_path.read_text())
+    rows = document["claims"]
+    if source_id not in rows:
+        return None
+    parsed = parse_claim_row(source_id, rows[source_id])
+    closure = next((claim for claim in parsed if claim.reason is closure_reason), None)
+    if closure is None:
+        raise ValueError(
+            f"Closure-cited retirement requires the source's landed {closure_reason.value} row: {source_id}"
+        )
+    if closure.evidence.sha256 is None:
+        # Unreachable through the checked-in document (a receipt-backed claim
+        # parses only with its payload digest): the guard keeps hand-written
+        # checkouts from mis-citing an uncheckable closure.
+        raise ValueError(f"Closure-cited retirement requires the closure's sealed receipt: {source_id}")
+    if reason is closure_reason:
+        raise ValueError(
+            f"Closure-cited retirement names the closure itself: {reason.value} on {source_id} supersedes nothing"
+        )
+    retired = next((claim for claim in parsed if claim.reason is reason), None)
+    if retired is None:
+        raise ValueError(f"Closure-cited retirement names a reason {source_id} does not carry: {reason.value}")
+    # The removal is surgical (the retirement landings never reorder the document):
+    # only the named reason's row leaves, byte-identical otherwise.
+    document_path.write_text(_without_reason(document, source_id, reason.value))
+    refresh_claims_document()
+    record = ClosureCitedRetirement(
+        source_id=source_id,
+        receipt_anchor=closure.evidence.sha256[:32],
+        closure_reason=closure_reason,
+        retired=RetiredClaim(
+            reason=retired.reason,
+            evidence_sha256=retired.evidence.sha256 if retired.evidence else None,
         ),
     )
     record_path = checkout / RECORD_DIRECTORY / (record.digest + ".json")
