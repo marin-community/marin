@@ -89,6 +89,20 @@ class DispatchSuspect(Record):
     reason_code: str
 
 
+def prune_settled_dispatch_history(engine: Engine, request_id: UUID) -> int:
+    """The deliberate maintenance prune of a settled dispatch's readback history.
+
+    Only non-immutable observation history is prunable, and only for a settled
+    claim with a terminal work head; the function fails closed otherwise.
+    """
+    with engine.begin() as connection:
+        pruned = connection.execute(
+            text("SELECT atlas_ledger.prune_settled_dispatch_history(:request)"),
+            {"request": str(request_id)},
+        ).scalar_one()
+        return int(pruned)
+
+
 def open_dispatch_suspects(engine: Engine) -> tuple[DispatchSuspect, ...]:
     """The suspect rows without closure; closure needs positive proof."""
     with engine.connect() as connection:

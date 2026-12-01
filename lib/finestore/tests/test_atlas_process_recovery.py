@@ -88,6 +88,7 @@ def test_next_command_records_final_retry_exhaustion_and_keeps_unknown_cost_rese
         work_item_id=request.work_item_id,
         fencing_token=1,
         target_cluster=request.dispatch.target_cluster,
+        owner="service:execution",
         scheduler_job_name=request.dispatch.scheduler_job_name,
     )
     FileScheduler(tmp_path / "scheduler").terminal(

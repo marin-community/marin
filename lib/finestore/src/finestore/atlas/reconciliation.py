@@ -28,6 +28,7 @@ class OpenDispatch(Record):
     work_item_id: UUID
     fencing_token: int
     target_cluster: str
+    owner: str
     scheduler_job_name: str
 
 
@@ -85,10 +86,12 @@ def reconcile_open_dispatches(engine: Engine, scheduler: DispatchScheduler, *, a
             for row in connection.execute(
                 text(
                     "SELECT i.id,i.execution_id,i.run_id,i.work_item_id,i.fencing_token,i.target_cluster,"
-                    "d.scheduler_job_name FROM atlas_ledger.dispatch_intent i "
+                    "i.owner,d.scheduler_job_name FROM atlas_ledger.dispatch_intent i "
                     "LEFT JOIN atlas_ledger.dispatch_descriptor d ON d.intent_id=i.id WHERE NOT EXISTS "
                     "(SELECT 1 FROM atlas_ledger.dispatch_observation o "
                     "JOIN atlas_ledger.dispatch_terminal_result t ON t.observation_id=o.id WHERE o.intent_id=i.id) "
+                    "AND NOT EXISTS (SELECT 1 FROM atlas_ledger.dispatch_claim c "
+                    "WHERE c.request_id=i.id AND c.state NOT IN ('SUBMITTED','RUNNING')) "
                     "ORDER BY i.id"
                 )
             ).mappings()
@@ -215,13 +218,14 @@ def _record_dispatch_observation(
                 rejection=observation,
                 actor=actor,
             )
-        if head.fencing_token != intent.fencing_token or head.state in TERMINAL_WORK_STATES:
+        if head.fencing_token < intent.fencing_token or head.owner != intent.owner or head.state in TERMINAL_WORK_STATES:
             return
         values |= {
             "event": str(uuid4()),
             "revision": head.revision,
             "previous": str(head.event_id) if head.event_id is not None else None,
             "state": head.state,
+            "fence": head.fencing_token,
             "terminal": WORK_EVENT_BY_OUTCOME[result.outcome],
         }
         connection.execute(
