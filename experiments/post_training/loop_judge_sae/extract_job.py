@@ -52,6 +52,12 @@ def main() -> None:
     parser.add_argument(
         "--max-batch-tokens", type=int, default=16384, help="padded positions per forward (memory bound)"
     )
+    parser.add_argument(
+        "--device-map",
+        action="store_true",
+        help="shard the model across all visible GPUs via accelerate device_map=auto "
+        "(required for FP8 checkpoints larger than one GPU, e.g. GLM-5.3-Flash)",
+    )
     parser.add_argument("--local-dir", default="/tmp/sae_extract")
     args = parser.parse_args()
 
@@ -95,6 +101,7 @@ def main() -> None:
         args.batch_windows,
         on_shard=upload_shard,
         max_batch_tokens=args.max_batch_tokens,
+        device_map="auto" if args.device_map else None,
     )
     merge_shards(
         shard_dir,

@@ -12,6 +12,7 @@ import torch
 from experiments.post_training.loop_judge_sae import post_filter, serialize, train_sae
 from experiments.post_training.loop_judge_sae.extract import (
     _batched_by_tokens,
+    _hc_stream_mean,
     load_model,
     sample_positions,
     shard_name,
@@ -181,7 +182,7 @@ def test_extract_shards_resumes_and_merges_to_final_format(tmp_path):
     _write_traces(traces_path, texts)
     shard_dir = tmp_path / "shards"
 
-    def _stub_load_model(model_name, device="cpu"):
+    def _stub_load_model(model_name, device="cpu", device_map=None):
         return FakeTokenizer(), RecordingInner("cpu"), 1
 
     original_load_model = extract_mod.load_model
@@ -256,7 +257,7 @@ def test_merge_shards_rejects_corpus_drift(tmp_path):
     _write_traces(traces_path, texts)
     shard_dir = tmp_path / "shards"
 
-    def _stub_load_model(model_name, device="cpu"):
+    def _stub_load_model(model_name, device="cpu", device_map=None):
         return FakeTokenizer(), RecordingInner("cpu"), 1
 
     original_load_model = extract_mod.load_model
@@ -338,6 +339,69 @@ def test_load_model_moves_model_to_requested_device():
     assert next(model.parameters()).device.type == "meta"
     assert hidden == 8
     assert plain_hidden == 8
+
+
+def test_load_model_falls_back_to_image_text_to_text_for_glm5_next():
+    """GLM-5.3-Flash (glm5_next) has no AutoModelForCausalLM mapping; the
+    loader must fall back to AutoModelForImageTextToText (the class that maps
+    to Glm5NextForConditionalGeneration) and still unwrap .model.language_model."""
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer  # noqa: PLC0415  # optional dep
+
+    class PlainConfig:
+        hidden_size = 8
+
+    class Inner(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.language_model = torch.nn.Linear(1, 1)
+            self.config = PlainConfig()
+
+    class Stub(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = WrapperConfigLike()
+            self.model = Inner()
+
+    class WrapperConfigLike:
+        text_config = PlainConfig()
+
+    def build(name, *a, **kw):
+        return Stub()
+
+    def build_tokenizer(name, *a, **kw):
+        return FakeTokenizer()
+
+    def raise_value_error(*a, **kw):
+        raise ValueError("Unrecognized configuration class for AutoModelForCausalLM")
+
+    original_causal = AutoModelForCausalLM.from_pretrained
+    original_imgtxt = AutoModelForImageTextToText.from_pretrained
+    original_tokenizer = AutoTokenizer.from_pretrained
+    AutoModelForCausalLM.from_pretrained = staticmethod(raise_value_error)  # type: ignore[assignment]
+    AutoModelForImageTextToText.from_pretrained = staticmethod(build)  # type: ignore[assignment]
+    AutoTokenizer.from_pretrained = staticmethod(build_tokenizer)  # type: ignore[assignment]
+    try:
+        _, inner, hidden = load_model("stub-glm", device="cpu")
+    finally:
+        AutoModelForCausalLM.from_pretrained = original_causal
+        AutoModelForImageTextToText.from_pretrained = original_imgtxt
+        AutoTokenizer.from_pretrained = original_tokenizer
+    # the inner model is the language_model (a Linear here), not the wrapper
+    assert isinstance(inner, torch.nn.Linear)
+    assert hidden == 8
+    assert next(inner.parameters()).device.type == "cpu"
+
+
+def test_hc_stream_mean_collapses_glm5_next_streams():
+    """GLM5Next per-layer hidden states are [b, seq, hc_mult, d]; the residual
+    used downstream must match the model's own head: unweighted stream mean.
+    Non-hyper-connection tensors pass through unchanged."""
+    hc = torch.arange(2 * 3 * 4 * 5, dtype=torch.float32).reshape(2, 3, 4, 5)
+    collapsed = _hc_stream_mean(hc)
+    assert collapsed.shape == (2, 3, 5)
+    assert torch.allclose(collapsed, hc.mean(dim=2))
+    plain = torch.arange(30, dtype=torch.float32).reshape(2, 3, 5)
+    assert torch.equal(_hc_stream_mean(plain), plain)
 
 
 def test_topk_sae_generator_device_matches_parameters():

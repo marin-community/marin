@@ -100,23 +100,56 @@ def windowed_token_ids(tokenizer, text: str, max_window: int, stride: int) -> li
     return windows
 
 
-def load_model(model_name: str, device: str = "cuda"):
+def _hc_stream_mean(hidden_states: "torch.Tensor") -> "torch.Tensor":
+    """Collapse hyper-connection streams, matching the model's own head.
+
+    GLM5Next emits per-layer hidden states as [b, seq, hc_mult, d] (the model's
+    `Glm5NextTextHyperHead` collapses them by unweighted mean); every other
+    supported architecture emits [b, seq, d] already. Applied when the extra
+    stream axis is present so downstream sampling sees one residual vector per
+    token, and the sampled representation is exactly what the model's own head
+    consumes.
+    """
+    if hidden_states.ndim == 4:
+        return hidden_states.mean(dim=2)
+    return hidden_states
+
+
+def load_model(model_name: str, device: str = "cuda", device_map: str | None = None):
     """Tokenizer + inner text model on `device` (full ForConditionalGeneration
     wrappers materialize [batch, seq, 262k-vocab] logits — ~17GB at batch 4 x
-    8192 — which OOMs an H100 and is never needed for hidden states)."""
+    8192 — which OOMs an H100 and is never needed for hidden states).
+
+    `device_map` (e.g. "auto") shards FP8 checkpoints too large for one GPU
+    across all visible devices (GLM-5.3-Flash is 328GB); when set, placement is
+    accelerate's business and `device` is ignored. Placement is logged either
+    way so a CPU fallback is visible in the first minutes of a run."""
     import torch  # noqa: PLC0415  # heavy GPU deps stay out of import-time
-    from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415  # optional
+    from transformers import (  # noqa: PLC0415  # optional
+        AutoModelForCausalLM,
+        AutoModelForImageTextToText,
+        AutoTokenizer,
+    )
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     # Right padding keeps real tokens at absolute positions; LEFT padding (the
     # generation-time default for many Gemma tokenizers) would misindex them.
     tokenizer.padding_side = "right"
-    model = AutoModelForCausalLM.from_pretrained(model_name, dtype=torch.bfloat16)
+    load_kwargs = {"dtype": torch.bfloat16}
+    if device_map is not None:
+        load_kwargs["device_map"] = device_map
+    try:
+        model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
+    except ValueError:
+        # glm5_next (GLM-5.3-Flash) has no CausalLM mapping; it lives under the
+        # ImageTextToText task class (Glm5NextForConditionalGeneration).
+        model = AutoModelForImageTextToText.from_pretrained(model_name, **load_kwargs)
     assert model is not None
     inner = getattr(model, "model", model)
     if hasattr(inner, "language_model"):
         inner = inner.language_model
-    model.to(device)
+    if device_map is None:
+        model.to(device)
     config = getattr(model.config, "text_config", None) or model.config
     hidden = config.hidden_size
     print(f"model loaded on {next(inner.parameters()).device}; hidden size {hidden}", flush=True)
@@ -135,6 +168,7 @@ def extract_shards(
     shard_traces: int = SHARD_TRACES,
     device: str = "cuda",
     max_batch_tokens: int = 16384,
+    device_map: str | None = None,
     on_shard=None,
 ) -> int:
     """Resumable extraction: one npz per `shard_traces` traces, written as soon
@@ -153,7 +187,7 @@ def extract_shards(
     import numpy as np  # noqa: PLC0415  # module is import-safe on CPU
     import torch  # noqa: PLC0415  # module is import-safe on CPU
 
-    tokenizer, inner, hidden = load_model(model_name, device)
+    tokenizer, inner, hidden = load_model(model_name, device, device_map=device_map)
 
     rows = [json.loads(line) for line in traces_path.read_text().splitlines()]
     print(f"extraction: {len(rows)} traces, model {model_name}, layers {layers}", flush=True)
@@ -196,7 +230,7 @@ def extract_shards(
                     out = inner(input_ids=input_ids, attention_mask=attention_mask, output_hidden_states=True)
                 lengths = attention_mask.sum(dim=1)
                 for layer in layers:
-                    states = out.hidden_states[layer]  # [b, seq, d]
+                    states = _hc_stream_mean(out.hidden_states[layer])  # [b, seq, (hc,) d] -> [b, seq, d]
                     for bi, (start_w, _w) in enumerate(batch):
                         length = int(lengths[bi])
                         positions = sample_positions(length, sample_every)
