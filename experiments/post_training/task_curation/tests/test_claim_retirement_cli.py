@@ -144,12 +144,11 @@ def test_the_retirement_is_a_noop_without_the_document(tmp_path):
 
 
 def test_the_checked_in_openmathreasoning_row_still_parses():
-    """The real source's row keeps parsing through the shared registry interface after any
-    retirement landing shifts the document."""
+    """The real source's row keeps parsing through the shared registry interface: after the
+    ruling ab9398a1 retirement, exactly the duplicate-of-source closure row remains."""
     claims = manual_exclusion_claims(SOURCE)
     reasons = {claim.reason for claim in claims}
-    assert ExclusionReason.EXECUTION_REQUIREMENT_MISSING in reasons
-    assert ExclusionReason.DUPLICATE_OF_SOURCE in reasons
+    assert reasons == {ExclusionReason.DUPLICATE_OF_SOURCE}
 
 
 def test_the_retirement_tolerates_a_second_closure_row():
