@@ -113,6 +113,10 @@ A bucket file has no ETag, so the checks differ from a CoreWeave destination:
 - A worker copies one shard's files to its own disk first, with the same
   source checks, so each worker's disk request is its largest shard plus 8 GiB.
   The dry run prints the largest file and that disk size.
+- Each worker gets 32 GB of memory instead of 8 GB. With 8 GB, workers were
+  killed for memory while uploading a shard. 32 GB is a first setting chosen for
+  headroom, not a measured need; a run's `memory_peak_mb` in the `iris.task`
+  Finelog table shows what the upload takes.
 - The worker computes each file's Xet hash from the bytes on its disk, uploads
   the files, and requires the bucket to list each one with that size and hash.
   A file that already has them is not uploaded again. A bucket file with other

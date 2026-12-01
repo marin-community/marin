@@ -107,6 +107,9 @@ DEFAULT_MAX_WORKERS = 50
 WORKER_RESOURCES = ResourceConfig(cpu=2, ram="8g", disk="10g")
 # A worker copying to Hugging Face holds one whole shard on disk; this is the room left over.
 BUCKET_WORKER_SPARE_DISK_GIB = 8
+# The Xet upload of a shard pushed 8 GB workers to their limit and got them killed. 32 GB is a first
+# setting chosen for headroom, not a measured need: the limit cut the measurement off.
+BUCKET_WORKER_RAM = "32g"
 # Hugging Face rejects a single file above this size.
 BUCKET_MAX_FILE_BYTES = 500 * 10**9
 HF_SCHEME = "hf"
@@ -512,11 +515,15 @@ def existing_files_line(pending: Sequence[CopyShard], destination_url: str) -> s
 
 
 def worker_resources(destination_url: str, pending: Sequence[CopyShard]) -> ResourceConfig:
-    """Worker resources for the copy; a Hugging Face copy needs disk for its largest pending shard."""
+    """Worker resources for the copy.
+
+    A Hugging Face copy needs disk for its largest pending shard and more memory for the upload.
+    """
     if not is_hugging_face_url(destination_url) or not pending:
         return WORKER_RESOURCES
     largest_shard = max(_shard_bytes([shard]) for shard in pending)
-    return replace(WORKER_RESOURCES, disk=f"{math.ceil(largest_shard / 1024**3) + BUCKET_WORKER_SPARE_DISK_GIB}g")
+    disk = f"{math.ceil(largest_shard / 1024**3) + BUCKET_WORKER_SPARE_DISK_GIB}g"
+    return replace(WORKER_RESOURCES, ram=BUCKET_WORKER_RAM, disk=disk)
 
 
 @dataclass(frozen=True)
