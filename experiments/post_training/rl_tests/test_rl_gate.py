@@ -690,9 +690,10 @@ def test_reused_native_composer_matches_fresh_process(selection, native_composer
         path = tmp_path / f"{name}.yaml"
         path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
         paths.append(str(path))
+    monkeypatch.setattr(gate, "run_skyrl_cpu", native_composer.run_skyrl_cpu)
+    gate.compose_configs(paths[:1])
     monkeypatch.setenv("SKYRL_RUN_ID", "reused-composer-fixture")
 
-    monkeypatch.setattr(gate, "run_skyrl_cpu", native_composer.run_skyrl_cpu)
     reused = gate.compose_configs(paths, validate_driver=True)
     monkeypatch.setattr(gate, "run_skyrl_cpu", run_skyrl_cpu)
     assert gate.compose_configs(paths, validate_driver=True) == reused
