@@ -37,7 +37,7 @@ run_phase() {
   local attempt=0 rc=0
   while :; do
     echo "=== $name attempt $attempt start $(date -u +%FT%T)"
-    XLA_FLAGS="$flags" srun_with_startup_retry "$name.attempt$attempt" \
+    XLA_FLAGS="$flags" srun_with_hang_recovery "$name.attempt$attempt" \
       $PY -m experiments.amd.june_67b_a2b.rehearsal --log-dir "$LOCAL_LOGS/$name-jsonlogs" --data-root "$DATA" \
         --validation-root "$VAL" --output-root "$OUT" ${STEPS:+--steps "$STEPS"} "$@"
     rc=$?
