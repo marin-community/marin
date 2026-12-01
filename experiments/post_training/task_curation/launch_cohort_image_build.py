@@ -183,7 +183,7 @@ def _submit(args: argparse.Namespace, contexts: list[dict], job_name: str, comma
         "--priority",
         "interactive",
         "--container-profile",
-        "privileged",
+        "container_profile_privileged",
         "--job-name",
         job_name,
         "--secret-behavior",
