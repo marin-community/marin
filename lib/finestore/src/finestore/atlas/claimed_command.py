@@ -3,6 +3,7 @@
 
 """Claim before launching task work and renew only inside the owning job."""
 
+import logging
 import os
 import re
 import signal
@@ -15,9 +16,12 @@ from typing import Protocol
 from uuid import UUID
 
 from rigging.tunnel import terminate_process_group
+from sqlalchemy.exc import SQLAlchemyError
 
 from finestore.atlas.dispatch_claims import DispatchClaim, DispatchClaimLost, NativeAttempt
 from finestore.atlas.types import DispatchFence
+
+logger = logging.getLogger(__name__)
 
 FENCE_ENVIRONMENT = "ATLAS_DISPATCH_FENCE"
 # Simulated provider fields until the authority transport verifies native identity.
@@ -79,10 +83,11 @@ def native_attempt_identity(job_name: str, environment: Mapping[str, str]) -> Na
 
 
 def _terminate_child(process: subprocess.Popen, stop_lock: threading.Lock, grace_seconds: float) -> None:
-    """Stop the child process group once; the lock excludes racing finalizers.
+    """Stop the child process group once; the kill itself holds ``stop_lock``.
 
     PID reuse cannot redirect the kill: the group is addressed while ``poll``
-    proves the child has not been reaped, and both waiters hold the same lock.
+    proves the child has not been reaped. The watcher's plain ``process.wait()``
+    needs no lock; only the terminating side holds it.
     """
     with stop_lock:
         if process.poll() is not None:
@@ -131,13 +136,22 @@ def _run_renewals(
             reasons.append(StopReason.CLAIM_LOST)
             stop.set()
             return
-        except Exception:
+        except (OSError, TimeoutError, SQLAlchemyError) as error:
+            # Transient transport or database trouble: retry within the lease.
+            logger.warning("dispatch renewal retrying within the lease: %s", error)
             expiry = held.lease_expires_at
             if expiry is None or datetime.now(UTC) >= expiry:
                 reasons.append(StopReason.RENEWAL_FAILED)
                 stop.set()
                 return
             continue
+        except Exception as error:
+            # A programming error will not heal; fail closed immediately.
+            logger.exception("dispatch renewal failed closed")
+            reasons.append(StopReason.RENEWAL_FAILED)
+            stop.set()
+            _ = error
+            return
 
 
 def run_claimed_command(
@@ -180,13 +194,21 @@ def run_claimed_command(
         )
         watcher.start()
         renewals.start()
-        stop.wait()
+        try:
+            stop.wait()
+        except BaseException:
+            # A supervisor signal must not leave the child group running.
+            stop.set()
+            _terminate_child(process, stop_lock, termination_grace_seconds)
+            raise
         stop_reason = reasons[0] if reasons else StopReason.CHILD_EXITED
         if stop_reason in (StopReason.CLAIM_LOST, StopReason.RENEWAL_FAILED):
             _terminate_child(process, stop_lock, termination_grace_seconds)
             if stop_reason is StopReason.CLAIM_LOST:
                 control.superseded(fence)
             raise DispatchClaimLost(f"dispatch claim lost ({stop_reason.value}); child terminated")
+        stop.set()
+        renewals.join(timeout=termination_grace_seconds)
         exit_code = process.returncode
         if exit_code != 0:
             control.fail(fence, exit_code)

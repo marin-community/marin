@@ -355,6 +355,21 @@ def test_duplicate_job_exits_before_its_task_process(
     assert not (tmp_path / "task-work-process").exists()
 
 
+def wait_for_running_claim(engine: Engine, request: DispatchClaim, timeout: float = 15.0) -> None:
+    """Wait until the request's claim is RUNNING; never race the wrapper's start."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with engine.connect() as connection:
+            state = connection.execute(
+                text("SELECT state FROM atlas_ledger.dispatch_claim WHERE request_id=:request"),
+                {"request": str(request.request_id)},
+            ).scalar_one()
+        if state == "RUNNING":
+            return
+        time.sleep(0.1)
+    raise AssertionError("the wrapper never claimed RUNNING within the timeout")
+
+
 def test_takeover_kills_the_superseded_child_and_the_winner_completes(
     atlas_engine: Engine, atlas_case: AtlasFixture, tmp_path, monkeypatch
 ):
@@ -456,7 +471,8 @@ def test_expired_lease_kills_the_child_and_confirms_the_loss(
             argv=(
                 sys.executable,
                 "-c",
-                "import time; time.sleep(30)",
+                "import time; time.sleep(30); open(sys.argv[1], 'w').write('late')",
+                str(marker),
             ),
             environment={},
             renewal_interval=1,
@@ -464,12 +480,13 @@ def test_expired_lease_kills_the_child_and_confirms_the_loss(
         )
     )
     child.start()
-    time.sleep(2)
+    wait_for_running_claim(atlas_engine, submitted)
     with atlas_engine.begin() as connection:
         set_dispatch_clock(connection, datetime.now(UTC) + timedelta(minutes=35))
     child.join(timeout=30)
     assert not child.is_alive()
-    assert not marker.exists()
+    assert not marker.exists(), "the child must die before it can write its marker"
+
     with atlas_engine.connect() as connection:
         assert (
             connection.execute(
@@ -504,7 +521,7 @@ def test_sigterm_ignored_child_dies_within_the_kill_grace(
         )
     )
     wrapper.start()
-    time.sleep(2)
+    wait_for_running_claim(atlas_engine, submitted)
     with atlas_engine.begin() as connection:
         set_dispatch_clock(connection, datetime.now(UTC) + timedelta(minutes=35))
     wrapper.join(timeout=30)

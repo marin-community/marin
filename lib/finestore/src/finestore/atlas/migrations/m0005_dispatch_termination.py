@@ -33,6 +33,8 @@ CREATE FUNCTION atlas_ledger.confirm_superseded_dispatch(
 ) RETURNS TEXT LANGUAGE plpgsql AS $$
 DECLARE reason TEXT;
 BEGIN
+    -- Serialize against a concurrent takeover of the same request.
+    PERFORM atlas_ledger.lock_dispatch_request(request);
     -- The cited incarnation must have held a live RUNNING claim event.
     IF NOT EXISTS (SELECT 1 FROM atlas_ledger.dispatch_claim_event e
         WHERE e.request_id=request AND e.claim_epoch=epoch
@@ -51,8 +53,9 @@ BEGIN
     IF atlas_ledger.dispatch_has_completion(request,epoch,incarnation) THEN
         RAISE EXCEPTION 'committed completion must be reconciled as success' USING ERRCODE='23514';
     END IF;
+    -- A later epoch took over even if it already reached a terminal state.
     IF EXISTS (SELECT 1 FROM atlas_ledger.dispatch_claim c
-        WHERE c.request_id=request AND c.state='RUNNING' AND c.claim_epoch>epoch) THEN
+        WHERE c.request_id=request AND c.claim_epoch>epoch) THEN
         reason := 'superseded_by_native_attempt';
     ELSE
         reason := 'lease_lost';

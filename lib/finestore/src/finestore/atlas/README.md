@@ -47,12 +47,11 @@ require explicit operational approval before provisioning.
 ## Schema installation
 
 `schema.apply_migrations(connection)` requires an explicit PostgreSQL transaction.
-It takes a transaction-scoped migration lock, installs the ordered SQL resources,
-and records each migration's digest. Reinstall verifies those digests. A changed
-installed migration or an unknown newer migration is refused. Migration 2 adds
-dispatch contracts, budget accounting and output roles while preserving the
-foundation migration. Migration 3 adds an immutable marker before external
-submission. Earlier migration resources are unchanged. The installer creates no roles,
+It takes a transaction-scoped migration lock, applies each numbered `m####_*.py`
+module's `upgrade(connection)` once, and records each migration's digest.
+Reinstall verifies those digests. A changed installed migration or an unknown
+newer migration is refused. The frozen modules carry the pre-authority schema
+and the work-authority slice. The installer creates no roles,
 credentials, serving-table updates or current-catalog pointer changes.
 Migration 2 refuses unresolved dispatch intents from migration 1 rather than
 inventing their missing descriptors. Resolve them under their original execution
