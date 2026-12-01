@@ -67,6 +67,1883 @@
         "task_id": "tasks.parquet:6356"
       }
     ],
+    "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4": [
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1086"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1116"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1125"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1126"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1152"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1167"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1175"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1179"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1208"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1224"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1291"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1295"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1324"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1353"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1379"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1394"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1413"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1429"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:143"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1430"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1477"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:150"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1510"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1511"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1565"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1566"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1579"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:16"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1604"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1647"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1659"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1668"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1689"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:17"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1733"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1775"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1792"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:181"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1822"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1844"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1860"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1868"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1886"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1899"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1910"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1918"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1938"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:1964"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:20"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:226"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:23"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:250"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:282"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:287"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:29"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:320"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:36"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:403"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:510"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:513"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:556"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:571"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:591"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:595"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:61"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:612"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:651"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:662"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:703"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:735"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:760"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:764"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:768"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:797"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:802"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:862"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:91"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:985"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/deterministic_variant",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:988"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/no_positive_criterion",
+        "ruling": "Coordinator ruling 2026-11-30 (PR #12505, carried into this improve): the repair refuses two row groups as typed source defects \u2014 every row whose package carries tests/deterministic_criteria.json is a 'deterministic_variant' (53 served rows: a rubric whose criteria the archive's deterministic gate, not the judge, must decide) and every row whose semantic criteria all expect NO is a 'no_positive_criterion' (27 served rows: a vacuous rubric an empty reply passes). Both receipts' population blocks record the identical 80-row ruled set (53 + 27) in the served pin's positional space, derived through each served row's source.row back-reference; archive position 1098 is gated but was never served (inert, not ruled). The rows are excluded from the qualification and drop from the candidate without replacement.",
+        "task_id": "tasks.parquet:996"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1020"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1054"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1074"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1087"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1108"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1111"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:114"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1275"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1285"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1298"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1314"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1342"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1452"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1518"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1539"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1553"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1611"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1680"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1725"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1791"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1849"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1908"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1922"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1931"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1936"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:1971"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:225"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:298"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:318"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:332"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:333"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:433"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:503"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:505"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:594"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:632"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:646"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:652"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:789"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:814"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:829"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:83"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:88"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:922"
+      },
+      {
+        "evidence": [
+          {
+            "sha256": "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json"
+          },
+          {
+            "sha256": "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json"
+          }
+        ],
+        "reason": "grader/empty-reply-passes",
+        "ruling": "Coordinator ruling 2026-12-01 (option a, message 945111fa, pre-ruled in eb7bb8cbd5): the improve's claimed-row control scope runs the empty arm on every kept row and must score 0 \u2014 a row scoring >0 on an empty reply is a vacuous-rubric defect. Two independent pre-measurement runs over the full kept population (1,901 rows each, the repair's judge settings at the candidate's 150,000-character context limit) found 30 and 31 defects; this row scored >0 in at least one run. The union of both runs is 45 rows (2.37% of the kept population, under the 10% escalation threshold of 190), disjoint from the 80 typed rows. The two sealed receipts are the evidence. The row is excluded in the same ruling as the 80 and drops from the candidate without replacement.",
+        "task_id": "tasks.parquet:984"
+      }
+    ],
     "TaskTrove:smartie-swesmith-admitted": [
       {
         "evidence": [

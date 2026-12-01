@@ -138,3 +138,50 @@ def test_exhausting_the_population_refuses(monkeypatch):
     selected = [row for row in rows if json.loads(row["task_spec"])["id"] == "task-1-script"]
     applied = apply_ruled_exclusions(SOURCE, rows, selected)[1]
     assert applied[0]["replacement"] == "task-2-script"
+
+
+MULTITURNCHAT_SOURCE = "TaskTrove:laion__nemotron-gym-instruction-following-multiturnchat-v4"
+"""The multiturnchat improve's ruled source (DESIGN section 2.4)."""
+
+MULTITURNCHAT_RECEIPTS = (
+    (
+        "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-1.json",
+        "25e76494888c7f93d346fe1ec65774b594a42ce37b08af3e4fa748230c34ac93",
+    ),
+    (
+        "s3://marin-us-east-02a/marin/rl-data/atlas/improve/multiturnchat/empty-pre-measurement/run-2.json",
+        "ea78050769ba797ff931ad459adb9f3e7ac47f9e1bc3bef99ab151f409c43f38",
+    ),
+)
+"""The two sealed empty-arm pre-measurement receipts the 2026-12-01 ruling cites."""
+
+
+def test_the_multiturnchat_ruling_carries_exactly_the_measured_125_rows():
+    """The 2026-12-01 multiturnchat ruling: 80 typed rows + 45 empty-reply-passes rows.
+
+    The 80 typed rows (53 deterministic_variant + 27 no_positive_criterion) are the
+    converter's own typed refusals (PR #12505, coordinator ruling 2026-11-30), measured
+    in the served pin's positional space by both pre-measurement receipts' population
+    blocks. The 45 empty-reply-passes rows are the union of both runs' empty-arm
+    defects (30 + 31, 16 shared; 2.37% of the 1,901 kept rows, under the 10%
+    escalation threshold), disjoint from the 80. Every entry cites both sealed
+    receipts pinned by URI and payload sha256.
+    """
+    entries = ruled_exclusions.load_ruled_exclusions(MULTITURNCHAT_SOURCE)
+    assert len(entries) == 125
+    by_reason: dict[str, set[str]] = {}
+    for entry in entries:
+        by_reason.setdefault(entry.reason, set()).add(entry.task_id)
+        assert (entry.evidence[0].uri, entry.evidence[0].sha256) == MULTITURNCHAT_RECEIPTS[0]
+        assert (entry.evidence[1].uri, entry.evidence[1].sha256) == MULTITURNCHAT_RECEIPTS[1]
+    assert {reason: len(rows) for reason, rows in by_reason.items()} == {
+        "grader/deterministic_variant": 53,
+        "grader/no_positive_criterion": 27,
+        "grader/empty-reply-passes": 45,
+    }
+    # The empty-pass rows are disjoint from the typed rows.
+    assert not by_reason["grader/empty-reply-passes"] & (
+        by_reason["grader/deterministic_variant"] | by_reason["grader/no_positive_criterion"]
+    )
+    # Every locator is a served-pin positional locator.
+    assert all(entry.startswith("tasks.parquet:") for entry in by_reason["grader/empty-reply-passes"])
