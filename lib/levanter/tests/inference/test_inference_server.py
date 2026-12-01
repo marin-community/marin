@@ -754,6 +754,7 @@ def _assert_grpc_policy_fence(stub, server):
     assert (second.policy_id, second.model_version) == ("policy-b", 2)
 
 
+@pytest.mark.timeout(120)
 def test_grpc_snowball_generation_replays_exact_expert_routes(local_gpt2_tokenizer):
     cfg = SnowballConfig(
         vocab_size=48,
