@@ -43,7 +43,7 @@ class RolloutLog:
     content_fraction: float
 
     def observer(self, *, group_id: str, repetition_index: int, retry_index: int) -> FinelogObserver:
-        """An observer for one task attempt, which ``RolloutEngine.run_task(..., observer=...)`` takes."""
+        """Write one task attempt's rows: its rollout group, its repetition in that group, and its earlier retries."""
         scope = replace(self.scope, group_id=group_id, repetition_index=repetition_index, retry_index=retry_index)
         return FinelogObserver(self.log, scope, content_fraction=self.content_fraction)
 
