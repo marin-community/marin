@@ -79,7 +79,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_JOB_LIST_LIMIT = 50
 _SYSTEM_PRIORITY_NAME = "system"
 _SYSTEM_REASON_PATTERN = re.compile(r"\b(?:hero|finelog|iris)\b", re.IGNORECASE)
-_FINELOG_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
+_FINELOG_NOTICE = "This is copied to Finelog; do not include sensitive content."
 
 
 def _remote_client(ctx: click.Context) -> IrisClient:
@@ -1083,7 +1083,7 @@ Examples:
     type=click.Choice(list(JOB_CATEGORIES)),
     default=None,
     help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-    + _FINELOG_RETENTION,
+    + _FINELOG_NOTICE,
 )
 @click.option(
     "--tracking-gh-issue",
@@ -1091,14 +1091,14 @@ Examples:
     default=None,
     callback=_normalize_gh_issue,
     help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_RETENTION,
+    "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_NOTICE,
 )
 @click.option(
     "--description",
     type=str,
     default=None,
     help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
-    "not inherit it. " + _FINELOG_RETENTION,
+    "not inherit it. " + _FINELOG_NOTICE,
 )
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",

@@ -10,9 +10,9 @@ sensitive content in them.
 
 ## Category
 
-The kind of work, from a fixed list; `iris job run` and the controller refuse
-any other value. On a root job it is what the whole job tree is for. A child job
-that sets no category takes its parent's.
+Choose one of the categories below; `iris job run` and the controller refuse
+any other value. Child jobs inherit the category of their parent if one isn't
+provided.
 
 - `pre-training`: base or MoE language-model training.
 - `sft`: supervised and preference fine-tuning (SFT, DPO).
@@ -40,7 +40,7 @@ parent's. To read a job tree's purpose, read the root job's description.
 
 ## GitHub issue
 
-When the job is for a GitHub issue, pass it with
+When a GitHub issue is being used to track the work for a job, pass it with
 `--tracking-gh-issue https://github.com/<owner>/<repo>/issues/<n>` or the short
 form `--tracking-gh-issue <owner>/<repo>#<n>`, which the CLI stores as the URL.
 The controller refuses any other form, such as `#1234` or a pull request link.
