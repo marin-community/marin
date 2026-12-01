@@ -134,6 +134,13 @@ version drift as task failure. Same checker, same grader script, one older toolc
 
 TERMINUS_GRADER_PACKAGES = Environment(requirements=("openapi-schema-validator==0.6.3",))
 
+TERMINUS_TOOLCHAIN_GRADER_PACKAGES = replace(TERMINUS_GRADER_PACKAGES, dockerfile=HERE / "toolchain_host.Dockerfile")
+"""The TERMINUS grader packages composed as a toolchain image: the same compiled lock with the
+worker's host programs baked in, so a lock-only grader role matching the TERMINUS lock binds
+through lock_satisfied_by_image and image backends (Daytona) can host it — the composed variant
+``matched_environment`` finds for a lock whose worker-placement declaration matches only
+``TERMINUS_GRADER_PACKAGES``."""
+
 POLARIS_GRADER_PACKAGES = Environment(requirements=("sympy==1.13.3", "pylatexenc==2.10"))
 
 TOOLCHAIN_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "toolchain_host.Dockerfile")
@@ -158,6 +165,7 @@ BUILDABLE_ENVIRONMENTS = (
     LEAN_KERNEL_GRADER_PACKAGES,
     LEAN_V4291_GRADER_PACKAGES,
     TERMINUS_GRADER_PACKAGES,
+    TERMINUS_TOOLCHAIN_GRADER_PACKAGES,
     POLARIS_GRADER_PACKAGES,
     LEETCODE_GRADER_PACKAGES,
     STRUCTEVAL_GRADER_PACKAGES,
