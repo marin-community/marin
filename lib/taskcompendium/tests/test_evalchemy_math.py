@@ -100,13 +100,15 @@ def test_minerva_math_verify_metric_reads_a_percent_solution():
     assert score("minerva_math", {"document": document}, response).detail["metrics"]["math_verify,none"] == 1
 
 
+# 9^{9^{9}} exceeds the time limit; SymPy recurses past Python's limit evaluating (2^{1100})!.
+@pytest.mark.parametrize("candidate", [r"9^{9^{9}}", r"(2^{1100})!"])
 @pytest.mark.parametrize("threaded", [False, True])
-def test_minerva_symbolic_timeout_is_a_nonmatch(threaded):
+def test_minerva_unevaluable_answer_is_a_nonmatch(candidate, threaded):
     if threaded:
         with ThreadPoolExecutor(max_workers=1) as workers:
-            result = workers.submit(is_equiv, r"9^{9^{9}}", "2").result(timeout=45)
+            result = workers.submit(is_equiv, candidate, "2").result(timeout=45)
     else:
-        result = is_equiv(r"9^{9^{9}}", "2")
+        result = is_equiv(candidate, "2")
     assert result is False
 
 
