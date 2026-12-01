@@ -40,6 +40,7 @@ class TableStorageStats:
 
     @property
     def reports_levels(self) -> bool:
+        """Whether the level list can be trusted; a table without segments has nothing to report on any server."""
         return bool(self.segment_count_by_level) or self.segment_count == 0
 
 
