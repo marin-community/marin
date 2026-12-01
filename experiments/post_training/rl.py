@@ -986,9 +986,9 @@ def command(
         "--init",
         "init_name",
         metavar="NAME@VERSION",
-        help="Initial weights: a published model artifact. "
-        "Only presets that accept initial weights. The initial weights are evaluated too, so the report shows "
-        "the gain.",
+        help="Initial weights: a published model artifact. Defaults to the preset's model, which for Snowball is "
+        "snowball_rl.MODEL_URI. Only presets that accept initial weights. The initial weights are evaluated too, so "
+        "the report shows the gain.",
     )
     @click.option(
         "--replicates",

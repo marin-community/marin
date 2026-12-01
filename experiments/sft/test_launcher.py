@@ -213,3 +213,13 @@ def test_snowball_262k_mixture_binds_the_published_mixture(tmp_path, monkeypatch
     assert request.timeout == Duration.from_seconds(72_000)
     flags = request.environment.env_vars["XLA_FLAGS"].split()
     assert "--xla_gpu_shard_autotuning=false" in flags
+
+
+def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
+    for cluster in ("cw-us-east-02a", "cw-rno2a"):
+        resources = MIXTURE_262K_32NODE.model(coordinator_cluster=cluster).step.runtime_args["train_resources"]
+        # No target cluster or region places the SFT job on the coordinator's own controller.
+        assert (resources.target_cluster, resources.regions) == (None, ())
+    with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
+        MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
