@@ -238,7 +238,11 @@ def _levanter_train_config(
         hf_save_dtype=jnp.dtype(spec.hf_save_dtype) if spec.hf_save_dtype is not None else None,
         hf_save_chat_template=spec.chat_template,
         hf_generation_eos_token_ids=list(eos_token_ids),
-        z_loss_weight=0.0,
+        z_loss_weight=spec.z_loss_weight,
+        global_gradient_clip=spec.global_gradient_clip,
+        token_weighted_accumulation=spec.token_weighted_accumulation,
+        data_seed=spec.data_seed,
+        tensorstore_cache_bytes=spec.tensorstore_cache_bytes,
     )
 
 
@@ -281,6 +285,11 @@ def _levanter_pod_config(
     gpu_allocator = not ctx.is_fingerprint and isinstance(resources.device, GpuConfig)
     if gpu_allocator:
         _validate_gpu_mesh(spec, resources)
+    env_vars = dict(spec.env_vars)
+    if spec.xla_flags:
+        # XLA_FLAGS is space-separated; append to rather than replace an env-supplied value.
+        joined = " ".join(spec.xla_flags)
+        env_vars["XLA_FLAGS"] = f"{env_vars['XLA_FLAGS']} {joined}" if "XLA_FLAGS" in env_vars else joined
     return TrainLmOnPodConfig(
         train_config=_levanter_train_config(
             spec,
@@ -295,7 +304,7 @@ def _levanter_pod_config(
         ),
         resources=resources,
         output_path=ctx.output_path,
-        env_vars={"XLA_FLAGS": " ".join(spec.xla_flags)} if spec.xla_flags else None,
+        env_vars=env_vars or None,
         auto_build_caches=data_config.auto_build_caches,
     )
 
@@ -608,6 +617,14 @@ class SFTSpec:
     chat_template: str  # any jinja carrying a {% generation %} block (completions-only mask)
     datasets: Sequence[DatasetSpec | ArtifactDatasetSpec]  # the instruction mixture
     optimizer: OptimizerConfig  # e.g. AdamConfig for the Levanter backend
+    trainer_config: TrainerConfig | None = None
+    """Backend template. SFTSpec still sets the run id, batch, steps, parallelism, JAX config, field dtypes,
+    checkpoint policy and, when ``mesh`` is set, the mesh."""
+    z_loss_weight: float = 0.0
+    global_gradient_clip: float | None = None
+    token_weighted_accumulation: bool = False
+    data_seed: int | None = None
+    tensorstore_cache_bytes: int | None = None
     mesh: MeshConfig | None = None
     seq_len: int = 4096
     pack: bool | int = True  # chat packs by default; an integer caps the number of conversations per example
@@ -624,6 +641,7 @@ class SFTSpec:
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
     per_device_parallelism: int = -1
+    env_vars: Mapping[str, str] = field(default_factory=dict)
     xla_flags: tuple[str, ...] = ()
     checkpointer: CheckpointerConfig = field(
         default_factory=lambda: CheckpointerConfig(
@@ -827,28 +845,38 @@ def sft_run_id(spec: SFTSpec) -> str:
 def _trainer(
     spec: SFTSpec, *, num_train_steps: int, gpu_allocator: bool, use_explicit_mesh_axes: bool = False
 ) -> TrainerConfig:
-    """Trainer config. ``gpu_allocator`` adds the GPU-only cuda_async PJRT allocator."""
-    jax_config = dict(DEFAULT_JAX_CONFIG)
+    """Trainer config. ``gpu_allocator`` adds the GPU-only cuda_async PJRT allocator.
+
+    ``spec.trainer_config`` supplies the remaining trainer settings; the spec still owns the fields set here.
+    """
+    authored = spec.trainer_config
+    jax_config = dict(authored.jax_config if authored is not None else DEFAULT_JAX_CONFIG)
     if gpu_allocator:
         # The cuda_async allocator is the resume-OOM defrag fix (marin #7115), GPU-only: passing
         # allocator:... to PJRT_Client_Create aborts the TPU backend and JAX falls back to CPU.
         jax_config["jax_pjrt_client_create_options"] = "allocator:cuda_async"
+    mesh = spec.mesh if spec.mesh is not None else (authored.mesh if authored is not None else MeshConfig())
+    owned = {
+        "id": sft_run_id(spec),
+        "train_batch_size": spec.batch_size,
+        "num_train_steps": num_train_steps,
+        "jax_config": jax_config,
+        "field_dtype_overrides": {name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
+        "per_device_parallelism": spec.per_device_parallelism,
+        "use_explicit_mesh_axes": use_explicit_mesh_axes,
+        "mesh": mesh,
+        "checkpointer": spec.checkpointer,
+    }
+    if authored is not None:
+        return replace(authored, **owned)
     return TrainerConfig(
-        id=sft_run_id(spec),
-        train_batch_size=spec.batch_size,
-        num_train_steps=num_train_steps,
         steps_per_eval=500,
-        jax_config=jax_config,
         mp=jmp.get_policy(_MARIN_PRECISION),
-        field_dtype_overrides={name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
-        per_device_parallelism=spec.per_device_parallelism,
-        use_explicit_mesh_axes=use_explicit_mesh_axes,
-        mesh=spec.mesh if spec.mesh is not None else MeshConfig(),
         tracker=WandbConfig(
             project=spec.wandb_project,
             tags=["sft", "levanter", spec.name.split("/")[-1]],
         ),
-        checkpointer=spec.checkpointer,
+        **owned,
     )
 
 
