@@ -57,6 +57,7 @@ from levanter.grug._moe.ep_ring import (
     _gather_dispatch_combine,
     _moe_mlp_ep_ring_local,
     _scatter_add_dispatch_combine,
+    _sum_expert_partials_in_rank_order,
 )
 from levanter.grug._moe.ep_ring_filtered import _moe_mlp_ep_ring_filtered_local
 from levanter.grug._moe.local import _moe_mlp_local
@@ -505,10 +506,11 @@ def moe_mlp(
     fixed pooled-wave implementation.
 
     `combine_in_fp32=True` weights and sums the expert outputs in float32 (float32 combine weights, and on the
-    ring paths a float32 psum-scatter), casting to `x`'s dtype once at the end. Only the `ring`,
-    `ring_gather_combine` and local `scatter` paths support it. Off, they cast the weights to `x`'s dtype first.
+    ring paths a float32 reduction), casting to `x`'s dtype once at the end. The ring and local `scatter`
+    paths support it. `ring_ordered_combine` always uses FP32 and sums partials in expert rank order.
     """
     resolved_implementation = resolve_moe_implementation(implementation)
+    combine_in_fp32 = combine_in_fp32 or resolved_implementation == "ring_ordered_combine"
 
     if mesh is None:
         mesh = _current_mesh()
@@ -559,9 +561,18 @@ def moe_mlp(
     has_expert_axis = _mesh_has_axis(mesh, "expert")
     expert_axis_size = _mesh_axis_size(mesh, "expert")
     expert_parallel = mesh is not None and not mesh.empty and has_expert_axis and expert_axis_size > 1
-    if combine_in_fp32 and expert_parallel and resolved_implementation not in ("ring", "ring_gather_combine"):
+    if (
+        combine_in_fp32
+        and expert_parallel
+        and resolved_implementation
+        not in (
+            "ring",
+            "ring_gather_combine",
+            "ring_ordered_combine",
+        )
+    ):
         raise ValueError(
-            "combine_in_fp32 with expert parallelism is implemented only for ring and ring_gather_combine; "
+            "combine_in_fp32 with expert parallelism requires a ring implementation with gather or scatter combine; "
             f"got implementation={resolved_implementation!r}"
         )
 
@@ -623,6 +634,13 @@ def moe_mlp(
                 _moe_mlp_ep_ring_local,
                 make_dispatch_combine=_gather_dispatch_combine,
                 combine_in_fp32=combine_in_fp32,
+            )
+        elif resolved_implementation == "ring_ordered_combine":
+            shard_local_fn = partial(
+                _moe_mlp_ep_ring_local,
+                make_dispatch_combine=_gather_dispatch_combine,
+                combine_in_fp32=True,
+                sum_expert_partials=_sum_expert_partials_in_rank_order,
             )
         elif resolved_implementation == "ring_filtered":
             shard_local_fn = partial(

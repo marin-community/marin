@@ -406,7 +406,11 @@ class HeroMoEMLP(eqx.Module):
         combine_weights_fp32 = jax.nn.sigmoid(unbiased_topk)
         denom = jnp.sum(combine_weights_fp32, axis=-1, keepdims=True)
         combine_weights_fp32 = combine_weights_fp32 * (_ROUTING_RENORM_SUM / (denom + 1e-9))
-        combine_weights = combine_weights_fp32.astype(x.dtype)
+        combine_weights = (
+            combine_weights_fp32
+            if self.expert_mlp.implementation == "ring_ordered_combine"
+            else combine_weights_fp32.astype(x.dtype)
+        )
         # LatentMoE: compress before dispatch so the expert-parallel all-to-all carries
         # `latent_dim`-wide rows in both directions. The router above already read the full-width
         # token, and the shared experts in the enclosing block never see this path.
@@ -729,8 +733,9 @@ class HeroLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[HeroConfig])
         if expert_size > 1:
             # Paged serving must retain every routed assignment. The ring with
             # one full token budget per source rank guarantees dropless dispatch.
+            implementation = "ring_ordered_combine" if cfg.moe_implementation == "ring_ordered_combine" else "ring"
             experts = dataclasses.replace(
-                blocks.mlp.expert_mlp, implementation="ring", capacity_factor=float(expert_size)
+                blocks.mlp.expert_mlp, implementation=implementation, capacity_factor=float(expert_size)
             )
             blocks = eqx.tree_at(lambda block: block.mlp.expert_mlp, blocks, experts)
         stacked_cache = jax.tree.map(lambda *arrays: jnp.stack(arrays), *kv_cache.caches)

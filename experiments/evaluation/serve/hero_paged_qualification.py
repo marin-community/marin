@@ -154,7 +154,7 @@ def main() -> None:
         config,
         attention_implementation="gpu_fa4_cute",
         inference_attention_implementation="gpu",
-        moe_implementation="ring",
+        moe_implementation="ring_ordered_combine",
         capacity_factor=_EXPERT_AXIS_SIZE,
     )
     mesh = compact_grug_mesh(replica_axis_size=1, expert_axis_size=_EXPERT_AXIS_SIZE, model_axis_size=_MODEL_AXIS_SIZE)

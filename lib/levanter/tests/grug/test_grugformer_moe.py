@@ -2537,6 +2537,8 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
         # Snowball-like sigmoid weights renormed to sum to 2.5; not representable in bfloat16.
         weights = 1 / (1 + np.exp(-rng.normal(size=(tokens, topk))))
         weights = (weights * (2.5 / weights.sum(-1, keepdims=True))).astype(np.float32)
+        duplicate = tokens // mesh.size
+        x[duplicate], selected[duplicate], weights[duplicate] = x[0], selected[0], weights[0]
 
         def linear(a):
             return a
@@ -2577,6 +2579,7 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
                 return jax.jit(forward)(**args)
 
         reference_bf16 = np.asarray(jnp.asarray(reference.astype(np.float32), jnp.bfloat16), np.float64)
+        half_ulp = np.exp2(np.floor(np.log2(np.maximum(np.abs(reference), 1e-30))) - 8)
         for implementation, run_mesh in (("ring", mesh), ("ring_gather_combine", mesh), ("scatter", None)):
             on = run(implementation, run_mesh, combine_in_fp32=True)
             off = run(implementation, run_mesh)
@@ -2585,12 +2588,15 @@ def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
             off = np.asarray(off, np.float64)
             # One float32 sum rounded once to bfloat16: within half a bfloat16 ulp of the exact combine, plus
             # float32 slack; rounding ties aside it is the rounded reference itself.
-            half_ulp = np.exp2(np.floor(np.log2(np.maximum(np.abs(reference), 1e-30))) - 8)
             assert np.all(np.abs(on - reference) <= half_ulp * (1 + 1e-4)), implementation
             assert np.mean(on == reference_bf16) > 0.99, (implementation, np.mean(on == reference_bf16))
             off_error = np.abs(off - reference).mean()
             on_error = np.abs(on - reference).mean()
             assert off_error > 1.5 * on_error, (implementation, off_error, on_error)
+
+        ordered = np.asarray(run("ring_ordered_combine", mesh), np.float64)
+        np.testing.assert_array_equal(ordered[0], ordered[duplicate])
+        assert np.all(np.abs(ordered - reference) <= half_ulp * (1 + 1e-4))
 
         with jax.set_mesh(mesh), pytest.raises(ValueError, match="combine_in_fp32"):
             grug_moe.moe_mlp(

@@ -182,6 +182,19 @@ def _gather_dispatch_combine(
     )
 
 
+def _sum_and_scatter_expert_partials(out_global: jax.Array) -> jax.Array:
+    return jax.lax.psum_scatter(out_global, "expert", scatter_dimension=0, tiled=True)
+
+
+def _sum_expert_partials_in_rank_order(out_global: jax.Array) -> jax.Array:
+    # Each destination receives its token rows from all expert ranks. Reduce
+    # their partials in the same order even when identical tokens land on
+    # different destinations.
+    exchanged = jax.lax.all_to_all(out_global, "expert", split_axis=0, concat_axis=0, tiled=True)
+    ep_size = jax.lax.axis_size("expert")
+    return exchanged.reshape(ep_size, -1, out_global.shape[1]).sum(axis=0)
+
+
 def _moe_mlp_ep_ring_local(
     x_local: Float[Array, "Tlocal H"],
     selected_experts_local: Int[Array, "Tlocal K"],
@@ -196,6 +209,7 @@ def _moe_mlp_ep_ring_local(
     capacity_factor: float,
     token_sharding_axes: tuple[str, ...],
     combine_in_fp32: bool = False,
+    sum_expert_partials: Callable[[jax.Array], jax.Array] = _sum_and_scatter_expert_partials,
 ) -> tuple[Float[Array, "Tlocal H"], CapacityDrops]:
     """Ring-style EP routed path: all-gather dispatch + psum-scatter collect.
 
@@ -270,7 +284,7 @@ def _moe_mlp_ep_ring_local(
         out_global = dispatch_combine.combine(out_dispatch, weight_dispatch)
         # #2710 ring EP strategy: collect only this shard's token slice after
         # reducing contributions from experts across the EP mesh.
-        out_local = jax.lax.psum_scatter(out_global, "expert", scatter_dimension=0, tiled=True)
+        out_local = sum_expert_partials(out_global)
         if combine_in_fp32:
             out_local = out_local.astype(x_local.dtype)
         dropped_total = jax.lax.psum(dropped_local, token_sharding_axes)
