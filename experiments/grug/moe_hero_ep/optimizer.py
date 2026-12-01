@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 import jax
@@ -243,7 +243,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     gate_router_weight_decay: float = 0.0
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS
     schedule_extension: ScheduleExtension | None = None
-    bank_optimizer: BankOptimizer = BankOptimizer.MUONH
+    bank_optimizer: BankOptimizer = field(
+        default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
+    )
 
     def __post_init__(self):
         object.__setattr__(self, "bank_optimizer", BankOptimizer(self.bank_optimizer))
