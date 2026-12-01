@@ -652,12 +652,14 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             trials=CAMPAIGN_TRIALS,
             protocol=PACKAGE_TIMEOUTS_PROTOCOL,
         ),
+        # tmux in the image: some task images lack it, and Terminus 2's install at startup needs the network.
         harbor_source(
             OT_TBLITE_3TRIAL,
             terminus,
             max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
             trials=CAMPAIGN_TRIALS,
             protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
         ),
         # Terminus 2 as Harbor ran it, with the 16,384-token replies of the Harbor runs this port reproduces,
         # and tmux in the image because the agent's machine is offline.
