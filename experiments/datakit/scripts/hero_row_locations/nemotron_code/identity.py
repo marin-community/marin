@@ -22,6 +22,8 @@ from rigging.filesystem.buckets import filesystem_for
 
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     GIB,
+    LEDGER_CAP,
+    MAX_LEDGER_CAP,
     MIB,
     download,
     pinned_json,
@@ -136,6 +138,13 @@ def prepare(selection_dir, canary_config, output_root, destination):
         "normalization_records": records,
         "canary_config_sha256": sha256(raw),
     }
+    if "selection_ledger_cap_bytes" in config:
+        ledger_cap = config["selection_ledger_cap_bytes"]
+        require(
+            type(ledger_cap) is int and 0 < ledger_cap <= MAX_LEDGER_CAP,
+            "Invalid selected ledger byte cap",
+        )
+        plan["selection_ledger_cap_bytes"] = ledger_cap
     if "provider_inventory_identity" in config:
         identity = config["provider_inventory_identity"]
         require(DIGEST.fullmatch(identity), "Invalid original provider inventory identity")
@@ -395,7 +404,9 @@ def selected_bindings(plan, index, pin, duplicates, read_budget):
         "quality_counts": pin["quality_counts"],
         "selected_occurrences": pin["selected_occurrences"],
     }
-    selected, main, _, marker_sha, ledger_sha = selected_ledger(plan, ledger)
+    selected, main, _, marker_sha, ledger_sha = selected_ledger(
+        plan, ledger, max_bytes=min(read_budget, plan.get("selection_ledger_cap_bytes", LEDGER_CAP))
+    )
     require(
         marker_sha == pin["selection_marker_sha256"]
         and main == pin["normalized"]

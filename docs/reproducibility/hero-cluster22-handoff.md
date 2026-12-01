@@ -280,6 +280,9 @@ file and rechecks historical physical witnesses. For an established recipe,
 `prepare --canary-ledgers N` pins an evenly spaced sample of the current
 selection ledgers. This sample is recorded in the canary readback. The
 subsequent audit always checks the entire frozen source selection.
+For larger frozen ledgers, use the measured file sizes to set
+`prepare --selection-ledger-cap-bytes`. That allowance is pinned in the
+canary and identity plans.
 
 Scan all normalization duplicate sidecars, including shards with zero
 selected rows, before extracting selected UUID bindings. The provider

@@ -22,6 +22,7 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import
     provider_inventory_identity,
 )
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
+    MAX_LEDGER_CAP,
     MIB,
     download,
     pinned_json,
@@ -318,6 +319,9 @@ def prepare(args: argparse.Namespace) -> dict:
     scope = {}
     if args.canary_ledgers is not None:
         scope["canary_selection"] = canary_scope(selection, args.canary_ledgers, args.source, cluster)
+    if args.selection_ledger_cap_bytes is not None:
+        require(0 < args.selection_ledger_cap_bytes <= MAX_LEDGER_CAP, "Invalid selected ledger byte cap")
+        scope["selection_ledger_cap_bytes"] = args.selection_ledger_cap_bytes
     config = write_pin(
         args.out / "worker-config.json",
         {
@@ -385,6 +389,7 @@ def main() -> None:
     parser.add_argument("--legacy-config", type=Path, required=True)
     parser.add_argument("--normalized-uuid-field")
     parser.add_argument("--canary-ledgers", type=int, help="Pin a representative subset of the frozen source ledgers")
+    parser.add_argument("--selection-ledger-cap-bytes", type=int, help="Pin a verified allowance for larger ledgers")
     parser.add_argument("--out", type=Path, required=True)
     print(json.dumps(prepare(parser.parse_args()), sort_keys=True))
 

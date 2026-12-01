@@ -25,6 +25,7 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_code.identity impor
 from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import PROVIDER_LAYOUTS
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     GIB,
+    LEDGER_CAP,
     MIB,
     download,
     pinned_json,
@@ -286,8 +287,11 @@ def process_ledger(config, projections, index, uri, budget):
     }
     fs, key = filesystem_for(uri)
     size = fs.size(key)
-    require(0 < size <= 8 * MIB and size < budget, "Selected ledger exceeds the read bound")
-    selected, norm, dup, marker_sha, ledger_sha = selected_ledger(config["normalized_source"], ledger)
+    ledger_cap = config.get("selection_ledger_cap_bytes", LEDGER_CAP)
+    require(0 < size <= ledger_cap and size < budget, "Selected ledger exceeds the read bound")
+    selected, norm, dup, marker_sha, ledger_sha = selected_ledger(
+        config["normalized_source"], ledger, max_bytes=ledger_cap
+    )
     if scope := config.get("canary_selection"):
         require(marker_sha == scope["ledger_marker_sha256"][index], "Canary ledger differs from its pinned marker")
     # Exact normalization groups by canonical ID before writing both branches

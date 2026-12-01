@@ -35,6 +35,7 @@ MIB = 1024**2
 GIB = 1024**3
 METADATA_CAP = 2 * MIB
 LEDGER_CAP = 8 * MIB
+MAX_LEDGER_CAP = 16 * MIB
 BATCH_ARTIFACT_CAP = 64 * MIB
 INDEX_CAP = 512 * MIB
 MAX_BATCH_ROWS = 1_000_000
@@ -197,7 +198,8 @@ def load_job(plan_path, plan_sha, source_name, output):
     return source, ledgers, partitions, binding, binding_sha, f"{output.rstrip('/')}/uuid-index/binding={binding_sha}"
 
 
-def selected_ledger(source, ledger):
+def selected_ledger(source, ledger, *, max_bytes=LEDGER_CAP):
+    require(type(max_bytes) is int and 0 < max_bytes <= MAX_LEDGER_CAP, "Invalid selected ledger byte cap")
     target_cluster = source["target_cluster"]
     ledger_marker = read_bytes(ledger["selection_marker"], METADATA_CAP)
     marker = json.loads(ledger_marker)
@@ -216,7 +218,7 @@ def selected_ledger(source, ledger):
         and marker["quality_counts"] == ledger["quality_counts"],
         "Selection marker differs from ledger inventory",
     )
-    raw = read_bytes(ledger["selection_ledger"], LEDGER_CAP)
+    raw = read_bytes(ledger["selection_ledger"], max_bytes)
     parquet = pq.ParquetFile(pa.BufferReader(raw), pre_buffer=False)
     require(parquet.metadata.num_rows == ledger["selected_occurrences"], "Selection Parquet row count differs")
     selected = parquet.read(columns=SELECTED_COLUMNS, use_threads=False)
