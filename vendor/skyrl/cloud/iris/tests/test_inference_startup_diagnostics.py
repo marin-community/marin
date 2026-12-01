@@ -7,10 +7,35 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from ray.exceptions import RayActorError
 
 from marinskyrl import inference_startup_diagnostics as diagnostics
 from marinskyrl.environment_contract import DEBUG_MODE_ENV, DEBUG_ARTIFACT_DIR_ENV, DebugMode
 from skyrl_train.inference_engines import ray_wrapped_inference_engine as startup
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCacheMode
+
+
+def test_actor_startup_failure_rebuilds_the_compile_cache():
+    ready = [SimpleNamespace()]
+
+    def create_engines(_remaining, mode):
+        if mode is RolloutCompileCacheMode.RESTORE:
+            raise RayActorError("worker exited during cached graph initialization")
+        assert mode is RolloutCompileCacheMode.REBUILD
+        return ready
+
+    assert (
+        startup.create_ray_wrapped_inference_engines_with_retry(
+            create_engines,
+            model_path="model",
+            engine_init_timeout_seconds=5,
+            max_retries=0,
+            backoff_base_seconds=0.001,
+            backoff_cap_seconds=0.001,
+            compile_cache_mode=RolloutCompileCacheMode.RESTORE,
+        )
+        == ready
+    )
 
 
 def test_timeout_dump_captures_native_frames_and_records_unwind_failure(tmp_path, monkeypatch):

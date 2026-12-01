@@ -259,31 +259,23 @@ def create_ray_wrapped_inference_engines_from_config(
     ):
         retry = cfg.trainer.model_load_retry
 
-        compile_cache_mode = RolloutCompileCacheMode.RESTORE if cache_enabled else RolloutCompileCacheMode.DISABLED
-
-        def create_engines(remaining_timeout_seconds: float):
-            nonlocal compile_cache_mode
-            try:
-                return create_ray_wrapped_inference_engines(
-                    **{
-                        **engine_kwargs,
-                        "engine_init_timeout_seconds": remaining_timeout_seconds,
-                        "compile_cache_mode": compile_cache_mode,
-                    }
-                )
-            except ray.exceptions.RayActorError:
-                if compile_cache_mode is RolloutCompileCacheMode.RESTORE:
-                    logger.warning("Retrying rollout startup without the restored compiler cache")
-                    compile_cache_mode = RolloutCompileCacheMode.REBUILD
-                raise
+        def create_engines(remaining_timeout_seconds: float, cache_mode: RolloutCompileCacheMode):
+            return create_ray_wrapped_inference_engines(
+                **{
+                    **engine_kwargs,
+                    "engine_init_timeout_seconds": remaining_timeout_seconds,
+                    "compile_cache_mode": cache_mode,
+                }
+            )
 
         return create_ray_wrapped_inference_engines_with_retry(
             create_engines,
             model_path=rollout_model_path,
             engine_init_timeout_seconds=float(engine_kwargs["engine_init_timeout_seconds"]),
-            max_retries=max(int(retry.max_retries), int(cache_enabled)),
+            max_retries=int(retry.max_retries),
             backoff_base_seconds=float(retry.backoff_base_seconds),
             backoff_cap_seconds=float(retry.backoff_cap_seconds),
+            compile_cache_mode=RolloutCompileCacheMode.RESTORE if cache_enabled else RolloutCompileCacheMode.DISABLED,
         )
     return create_ray_wrapped_inference_engines(**engine_kwargs)
 

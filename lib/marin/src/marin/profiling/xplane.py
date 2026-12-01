@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+from rigging.filesystem.hashing import sha256_for_path
 
 from marin.profiling.schema import (
     CommunicationOp,
@@ -46,7 +47,6 @@ from marin.profiling.trace_summary import (
     derive_optimization_candidates,
     is_device_op_thread,
     op_category,
-    sha256_for_path,
     summarize_event_tracks,
     summarize_semantic_families,
     trace_event_category,

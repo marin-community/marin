@@ -1,3 +1,4 @@
+import atexit
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ from loguru import logger
 from http import HTTPStatus
 import ray
 from ray.runtime_env import RuntimeEnv
+from rigging.filesystem.vllm_cache import VllmCompilationCache
 import torch
 import numpy as np
 import asyncio
@@ -16,6 +18,7 @@ import vllm
 from zmq.error import ZMQError
 from types import SimpleNamespace
 from vllm import SamplingParams
+from vllm.config import VllmConfig
 from vllm.inputs import TokensPrompt
 from vllm.distributed.parallel_state import get_dp_group, get_ep_group, get_pp_group
 from vllm.distributed.weight_transfer.base import WeightTransferUpdateRequest
@@ -53,6 +56,7 @@ from torch.distributed import DistNetworkError, destroy_process_group
 from skyrl_train.distributed.utils import init_custom_process_group
 from uuid import uuid4
 import warnings
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 
@@ -115,48 +119,62 @@ def _create_async_engine(
         vllm_config.parallel_config._data_parallel_master_port_list = worker_ports
         vllm_config.parallel_config.data_parallel_master_port = master_port
 
-    cache = None
-    previous_environment: dict[str, str | None] = {}
-    try:
-        if compile_cache is not None and not vllm_config.compilation_config.cache_dir:
-            prepared = compile_cache.prepare(
-                config_hash=vllm_config.compute_hash(),
-                vllm_version=vllm.__version__,
-                vllm_source=os.path.realpath(vllm.__file__) if vllm.__file__ else "",
-                torch_version=torch.__version__,
-                assets_cache=vllm.envs.VLLM_ASSETS_CACHE,
-            )
-            if prepared is not None:
-                cache, environment = prepared
-                previous_environment = {key: os.environ.get(key) for key in environment}
-                os.environ.update(environment)
-                parallel_config = vllm_config.parallel_config
-                if parallel_config.distributed_executor_backend == "ray":
-                    # vLLM's Ray workers inherit the job environment before the
-                    # EngineCore fills in missing variables from its environment.
-                    runtime_env = dict(parallel_config.ray_runtime_env or {})
-                    runtime_env["env_vars"] = {**runtime_env.get("env_vars", {}), **environment}
-                    parallel_config.ray_runtime_env = RuntimeEnv(**runtime_env)
+    with _rollout_compile_cache(vllm_config, compile_cache) as cache:
         engine = vllm.AsyncLLMEngine.from_vllm_config(
             vllm_config,
             stat_loggers=stat_loggers,
             enable_log_requests=False,
             disable_log_stats=True,
         )
-    except BaseException:
-        if cache is not None:
-            cache.close()
-            for key, value in previous_environment.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
-        raise
     if cache is not None:
+        atexit.register(_close_cached_engine, engine, cache)
         cache.publish()
-        # Keep the workspace and lock alive while vLLM can load more kernels.
-        engine.skyrl_compile_cache = cache
     return engine
+
+
+@contextmanager
+def _rollout_compile_cache(
+    config: VllmConfig, compile_cache: RolloutCompileCache | None
+) -> Iterator[VllmCompilationCache | None]:
+    prepared = None
+    if compile_cache is not None and not config.compilation_config.cache_dir:
+        prepared = compile_cache.prepare(
+            config_hash=config.compute_hash(),
+            vllm_version=vllm.__version__,
+            vllm_source=os.path.realpath(vllm.__file__) if vllm.__file__ else "",
+            torch_version=torch.__version__,
+            assets_cache=vllm.envs.VLLM_ASSETS_CACHE,
+        )
+    if prepared is None:
+        yield None
+        return
+
+    cache, environment = prepared
+    previous_environment = {key: os.environ.get(key) for key in environment}
+    try:
+        os.environ.update(environment)
+        parallel = config.parallel_config
+        if parallel.distributed_executor_backend == "ray":
+            # Ray workers inherit the job environment before EngineCore fills in missing values.
+            runtime_env = dict(parallel.ray_runtime_env or {})
+            runtime_env["env_vars"] = {**runtime_env.get("env_vars", {}), **environment}
+            parallel.ray_runtime_env = RuntimeEnv(**runtime_env)
+        yield cache
+    except BaseException:
+        for key, value in previous_environment.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        cache.close()
+        raise
+
+
+def _close_cached_engine(engine: vllm.AsyncLLMEngine, cache: VllmCompilationCache) -> None:
+    try:
+        engine.shutdown()
+    finally:
+        cache.close()
 
 
 def _create_async_engine_with_port_collision_retries(engine_args, stat_loggers, compile_cache):

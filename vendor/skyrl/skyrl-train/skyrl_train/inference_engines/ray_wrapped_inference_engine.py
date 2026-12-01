@@ -463,13 +463,14 @@ def _release_node_local_gang(actors: list, placement_groups: list) -> None:
 
 
 def create_ray_wrapped_inference_engines_with_retry(
-    create_engines: Callable[[float], List[InferenceEngineInterface]],
+    create_engines: Callable[[float, RolloutCompileCacheMode], List[InferenceEngineInterface]],
     *,
     model_path: str,
     engine_init_timeout_seconds: float,
     max_retries: int,
     backoff_base_seconds: float,
     backoff_cap_seconds: float,
+    compile_cache_mode: RolloutCompileCacheMode = RolloutCompileCacheMode.DISABLED,
 ) -> List[InferenceEngineInterface]:
     """Retry a failed remote vLLM actor gang within one startup deadline.
 
@@ -479,12 +480,21 @@ def create_ray_wrapped_inference_engines_with_retry(
     on a different coordinator generation.
     """
     started = time.monotonic()
+    if compile_cache_mode is RolloutCompileCacheMode.RESTORE:
+        max_retries = max(max_retries, 1)
 
     def create() -> List[InferenceEngineInterface]:
+        nonlocal compile_cache_mode
         remaining = engine_init_timeout_seconds - (time.monotonic() - started)
         if remaining <= 0:
             raise TimeoutError(f"inference engine startup timed out after {engine_init_timeout_seconds:g} seconds")
-        return create_engines(remaining)
+        try:
+            return create_engines(remaining, compile_cache_mode)
+        except ray.exceptions.RayActorError:
+            if compile_cache_mode is RolloutCompileCacheMode.RESTORE:
+                logger.warning("Retrying rollout startup with an empty compiler cache")
+                compile_cache_mode = RolloutCompileCacheMode.REBUILD
+            raise
 
     return retry_with_backoff(
         create,

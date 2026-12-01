@@ -10,7 +10,14 @@ from dataclasses import dataclass
 from enum import StrEnum
 
 from loguru import logger
-from rigging.filesystem.vllm_cache import VllmCompilationCache, VllmCompileIdentity
+from rigging.filesystem.vllm_cache import (
+    VLLM_CACHE_ROOT_ENV,
+    VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV,
+    VLLM_GPU_CACHE_PATHS,
+    VllmCompilationCache,
+    VllmCompilationCacheMode,
+    VllmCompileIdentity,
+)
 
 from marinskyrl.environment_contract import VLLM_DISABLE_COMPILE_CACHE_ENV
 
@@ -21,7 +28,6 @@ class RolloutCompileCacheMode(StrEnum):
     REBUILD = "rebuild"
 
 
-_WORKER_CACHE_PATHS = ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CUDA_CACHE_PATH")
 _RAY_ENV_COPY = "VLLM_RAY_EXTRA_ENV_VARS_TO_COPY"
 
 
@@ -41,7 +47,7 @@ class RolloutCompileCache:
         torch_version: str,
         assets_cache: str,
     ) -> tuple[VllmCompilationCache, dict[str, str]] | None:
-        """Restore a rank's cache locally and return the worker environment overrides."""
+        """Prepare a managed rank workspace or fall back to compiling without persistence."""
         try:
             # The Ray executor's driver can have no visible CUDA devices. NVML
             # still identifies the GPU architecture and driver on its worker node.
@@ -67,7 +73,11 @@ class RolloutCompileCache:
                 launcher_identity="skyrl-rollout-non-aot-v1",
                 compile_identity=identity,
                 environment={},
-                restore=self.mode is RolloutCompileCacheMode.RESTORE,
+                mode=(
+                    VllmCompilationCacheMode.REBUILD
+                    if self.mode is RolloutCompileCacheMode.REBUILD
+                    else VllmCompilationCacheMode.MANAGED
+                ),
             )
         except (OSError, RuntimeError, subprocess.SubprocessError) as error:
             logger.warning("Starting rollout without a managed vLLM compilation cache: {}", error)
@@ -79,16 +89,16 @@ class RolloutCompileCache:
             self.engine_index,
             self.data_parallel_rank,
             cache.restored,
-            environment["VLLM_CACHE_ROOT"],
+            environment[VLLM_CACHE_ROOT_ENV],
         )
         extra_ray_env = {name.strip() for name in os.environ.get(_RAY_ENV_COPY, "").split(",") if name.strip()}
         return cache, {
-            **{key: environment[key] for key in (*_WORKER_CACHE_PATHS, "VLLM_CACHE_ROOT")},
-            _RAY_ENV_COPY: ",".join(sorted(extra_ray_env.union(_WORKER_CACHE_PATHS))),
+            **{key: environment[key] for key in VLLM_GPU_CACHE_PATHS},
+            _RAY_ENV_COPY: ",".join(sorted(extra_ray_env.union(VLLM_GPU_CACHE_PATHS))),
             VLLM_DISABLE_COMPILE_CACHE_ENV: "0",
             # Enable persistence on the existing non-AOT compiler path.
             "VLLM_USE_AOT_COMPILE": "0",
             "VLLM_USE_MEGA_AOT_ARTIFACT": "0",
-            "VLLM_COMPILE_CACHE_SAVE_FORMAT": environment["VLLM_COMPILE_CACHE_SAVE_FORMAT"],
+            VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV: environment[VLLM_COMPILE_CACHE_SAVE_FORMAT_ENV],
             "VLLM_ASSETS_CACHE": assets_cache,
         }

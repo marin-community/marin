@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from marin.inference.config import vllm_serving_compile_identity
 from rigging.filesystem import vllm_cache
 from rigging.filesystem.vllm_cache import (
     ARCHIVE_FILENAME,
@@ -17,7 +18,6 @@ from rigging.filesystem.vllm_cache import (
     VllmCompilationCache,
     VllmCompilationCacheMode,
     VllmCompilationCacheReference,
-    VllmCompileIdentity,
 )
 
 _CACHE_DIR_ENVIRONMENT_VARIABLES = (
@@ -47,17 +47,15 @@ def _prepare_cache(
     extra_cli_args: tuple[str, ...] = (),
     environment: dict[str, str] | None = None,
     mode: VllmCompilationCacheMode = VllmCompilationCacheMode.MANAGED,
-    restore: bool = True,
 ) -> VllmCompilationCache:
     return VllmCompilationCache.prepare(
         launcher_identity=launcher_identity,
-        compile_identity=VllmCompileIdentity.from_vllm_args(
+        compile_identity=vllm_serving_compile_identity(
             model_name_or_path=model,
             extra_cli_args=extra_cli_args,
         ),
         environment=environment or {},
         mode=mode,
-        restore=restore,
     )
 
 
@@ -141,7 +139,7 @@ def test_fresh_compile_replaces_a_generation_without_restoring_it(local_marin_pr
     first.publish()
     first.close()
 
-    rebuild = _prepare_cache(restore=False)
+    rebuild = _prepare_cache(mode=VllmCompilationCacheMode.REBUILD)
     cache_dir = Path(rebuild.environment()["VLLM_CACHE_ROOT"])
     assert not (cache_dir / first_entry.name).exists()
     cache_dir.mkdir()
@@ -287,7 +285,7 @@ def test_chat_template_cache_identity_uses_content(
     def prepare(template: Path) -> VllmCompilationCache:
         return VllmCompilationCache.prepare(
             launcher_identity="workspace",
-            compile_identity=VllmCompileIdentity.from_vllm_args(
+            compile_identity=vllm_serving_compile_identity(
                 model_name_or_path="test/model",
                 extra_cli_args=("--chat-template", str(template)),
             ),
