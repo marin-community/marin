@@ -7,7 +7,13 @@ import enum
 import logging
 import os
 
-from finestore.fileset import FileSetFetchLimits, FineStoreDirectory, fetch_file_set
+from finestore.fileset import (
+    FileSetFetchDeadlineError,
+    FileSetFetchLimitError,
+    FileSetFetchLimits,
+    FineStoreDirectory,
+    fetch_file_set,
+)
 from rigging.filesystem.cluster_config import marin_prefix, marin_temp_bucket
 from rigging.filesystem.storage_path import prefix_join
 from rigging.provenance import LAUNCH_PROVENANCE_ENV, launch_provenance
@@ -133,7 +139,9 @@ def _enable_xla_autotune_cache() -> None:
     # repeating autotuning per process is cheaper than losing the distributed job.
     autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_CACHE_SUBDIR}"
     if os.environ.get(LAUNCH_PROVENANCE_ENV) and (tree_hash := launch_provenance().tree_hash):
-        autotune_dir = f"{autotune_dir}/{tree_hash}"
+        # The node-agent reclaims top-level /cache entries independently. Give each build
+        # its own entry so an active build does not keep older builds on disk.
+        autotune_dir = f"{SCRATCH_CACHE_PATH}/xla-per-fusion-autotune-{tree_hash}"
     process_index = os.environ.get(IRIS_MULTIGPU_PROCESS_INDEX_ENV)
     if process_index is not None:
         autotune_dir = f"{autotune_dir}/process-{process_index}"
@@ -153,10 +161,13 @@ def _enable_xla_autotune_cache() -> None:
         role = _autotune_cache_role()
         autotune_level = _xla_flag_value(xla_flags, _XLA_AUTOTUNE_LEVEL_FLAG)
         # XLA looks up cached configs before choosing a fallback when tuning is disabled.
-        if role is _AutotuneCacheRole.UPLOADER and autotune_level != "0":
-            sync_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)
-        elif role is not _AutotuneCacheRole.NONE:
-            fetch_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)
+        try:
+            if role is _AutotuneCacheRole.UPLOADER and autotune_level != "0":
+                sync_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)
+            elif role is not _AutotuneCacheRole.NONE:
+                fetch_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)
+        except (FileSetFetchLimitError, FileSetFetchDeadlineError) as exc:
+            logger.warning("XLA autotune snapshot skipped after reaching its fetch budget: %s", exc)
 
 
 def _file_set_cache_root(prefix: str) -> str | None:
