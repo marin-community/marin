@@ -104,7 +104,6 @@ def test_failure_fields_survive_projection_mixed_batches_and_safe_eval_dump(tmp_
         tokenizer,
         combined,
         metadata,
-        {},
         ["success", "failure"],
         attempt_id="attempt",
         step=0,
