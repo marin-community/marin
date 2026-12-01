@@ -118,6 +118,7 @@ def runtime_config(
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,
+        rollout_content_fraction=settings.rollout_content_fraction,
         limits=RolloutLimits(
             max_turns=1,
             max_total_tokens=None,

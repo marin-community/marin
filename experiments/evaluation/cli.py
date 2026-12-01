@@ -252,6 +252,15 @@ def cli() -> None:
     ),
 )
 @click.option(
+    "--rollout-content-fraction",
+    type=click.FloatRange(0, 1),
+    default=None,
+    help=(
+        "Write curated attempts' rollout events to Finelog, with the transcripts of this share of attempts. "
+        "Default: write no rollout events."
+    ),
+)
+@click.option(
     "--version",
     "version",
     default=None,
@@ -314,6 +323,7 @@ def launch(
     seed: int | None,
     task_machine_backend: str | None,
     task_evidence: str | None,
+    rollout_content_fraction: float | None,
     version: str | None,
     description: str | None,
     resume_results_path: str | None,
@@ -360,6 +370,7 @@ def launch(
         seed=seed,
         task_machine_backend=TaskMachineBackend(task_machine_backend) if task_machine_backend is not None else None,
         task_evidence=TaskEvidence(task_evidence) if task_evidence is not None else None,
+        rollout_content_fraction=rollout_content_fraction,
         records_prefix=records_prefix,
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,
         federated_cluster=federated_cluster,

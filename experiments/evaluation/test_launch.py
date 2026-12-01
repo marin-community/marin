@@ -888,3 +888,27 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
     assert run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
     assert run_id(spec) != original
+
+
+def test_rollout_events_reach_curated_settings_without_changing_identity(tmp_path):
+    config = tmp_path / "custom.yaml"
+    config.write_text("evaluations:\n  custom:\n    benchmark: gsm8k\n")
+    spec = LaunchSpec(
+        evals=load_evaluations(config),
+        model=models()["qwen3-8b"],
+        platform=Platform.GPU,
+        accelerator="H100x1",
+        limit=None,
+        records_prefix=str(tmp_path / "records"),
+        submission_cluster="marin",
+        federated_cluster="cw-rno2a",
+        priority_band=0,
+        cache_key="pipeline-artifact",
+    )
+
+    before = prepare_evaluation_batch(spec).evaluations[0].identity
+    after = prepare_evaluation_batch(replace(spec, rollout_content_fraction=0.5)).evaluations[0].identity
+
+    assert before.eval_ref.curated.settings.rollout_content_fraction is None
+    assert after.eval_ref.curated.settings.rollout_content_fraction == 0.5
+    assert after.run_id == before.run_id

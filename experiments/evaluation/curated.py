@@ -193,6 +193,7 @@ def settings_for(
     default_seed: int | None,
     task_machine_backend: TaskMachineBackend | None,
     task_evidence: TaskEvidence | None,
+    rollout_content_fraction: float | None = None,
 ) -> CuratedSettings:
     """Resolve run settings.
 
@@ -239,6 +240,7 @@ def settings_for(
         judge=run.judge,
         task_machine=task_machine,
         task_evidence=task_evidence if task_evidence is not None else declared_task_evidence(protocol),
+        rollout_content_fraction=rollout_content_fraction,
     )
 
 

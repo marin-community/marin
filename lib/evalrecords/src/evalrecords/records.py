@@ -497,6 +497,8 @@ class CuratedSettings(BaseModel):
     task_machine: TaskMachineSettings | None = Field(default=None, exclude_if=lambda value: value is None)
     """Required by agent episodes; part of the scoring identity."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
+    rollout_content_fraction: float | None = Field(default=None, ge=0, le=1, exclude_if=lambda value: value is None)
+    """The share of attempts whose transcripts go to Finelog's rollout tables; ``None`` writes no rollout events."""
 
 
 # Request scheduling and how much of each task an attempt saves; neither changes a score.

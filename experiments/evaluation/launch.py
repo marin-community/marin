@@ -187,6 +187,8 @@ class LaunchSpec:
     judge_accelerator: str | None = None
     seed: int | None = None
     task_evidence: TaskEvidence | None = None
+    rollout_content_fraction: float | None = None
+    """The share of curated attempts whose transcripts go to Finelog's rollout tables; ``None`` writes no rows."""
     retry_unscored_harbor_trials: bool = False
     version: str | None = None
     description: str | None = None
@@ -295,6 +297,7 @@ def _resolve_definitions(
     retry_unscored_harbor_trials: bool,
     judge_model: ModelConfig | None,
     task_machine_backend: TaskMachineBackend | None,
+    rollout_content_fraction: float | None,
 ) -> tuple[tuple[str, _ResolvedDefinition], ...]:
     harbor_definitions = [definition for _, definition in definitions if isinstance(definition, HarborDefinition)]
     harbor_runtime = harbor_runtime_descriptor() if harbor_definitions else None
@@ -314,7 +317,15 @@ def _resolve_definitions(
                 definition, PromptFormat.CHAT if model.apply_chat_template else PromptFormat.COMPLETION
             )
             settings = settings_for(
-                definition, protocol, model, limit, seed, default_seed, task_machine_backend, task_evidence
+                definition,
+                protocol,
+                model,
+                limit,
+                seed,
+                default_seed,
+                task_machine_backend,
+                task_evidence,
+                rollout_content_fraction,
             )
             secret_env: dict[str, SecretSpec] = {
                 **definition.run.task_secrets,
@@ -426,6 +437,8 @@ def build_evaluation_batch(
     has_curated_definitions = any(isinstance(definition, EvaluationSelection) for _, definition in requested_definitions)
     if spec.task_evidence is not None and not has_curated_definitions:
         raise ValueError("--task-evidence applies only to curated evaluations")
+    if spec.rollout_content_fraction is not None and not has_curated_definitions:
+        raise ValueError("--rollout-content-fraction applies only to curated evaluations")
     if spec.version in RUNTIME_COMMITS and has_curated_definitions:
         raise ValueError(
             f"{spec.version} requires its historical Evalchemy checkout; curated runs need a new cohort label"
@@ -460,6 +473,7 @@ def build_evaluation_batch(
         spec.retry_unscored_harbor_trials,
         judge.model if judge is not None else None,
         spec.task_machine_backend,
+        spec.rollout_content_fraction,
     )
     if spec.task_machine_backend is not None and not any(
         definition.record_ref.curated is not None and definition.record_ref.curated.settings.task_machine is not None
