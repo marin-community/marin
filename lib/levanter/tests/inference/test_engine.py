@@ -184,3 +184,32 @@ def test_continuous_generation_finishes_a_new_short_request_while_the_first_is_a
     assert list(completed) == [11, 10]
     assert completed[11].tokens == [[3]]
     assert completed[10].tokens == [[3] * 5]
+
+
+def test_prefill_first_fills_one_decode_round_from_the_pending_burst():
+    engine = InferenceEngine.from_model_with_config(
+        model=DummyModel(vocab_size=10),  # type: ignore
+        tokenizer=None,
+        config=InferenceEngineConfig(
+            max_seq_len=16,
+            max_pages=32,
+            page_size=4,
+            max_seqs=4,
+            max_seqs_in_prefill=1,
+            max_queued_tokens=4,
+            max_rounds=8,
+            prefill_before_decode=True,
+        ),
+    )
+    params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.int32(5))
+    completed = {}
+    rounds = []
+    engine.generate_continuously(
+        [Request([1], request_id, params, 1) for request_id in range(3)],
+        poll_requests=lambda _: (),
+        on_complete=completed.__setitem__,
+        step_callback=rounds.append,
+    )
+
+    assert rounds == [0]
+    assert {rid: result.total_generated for rid, result in completed.items()} == {0: 4, 1: 4, 2: 4}
