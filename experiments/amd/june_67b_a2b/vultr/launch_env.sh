@@ -48,6 +48,8 @@ requeue_slurm_job() {
   fi
   return 126
 }
+# If Slurm refuses step creation because an allocated node is wedged, fail fast so the batch script can requeue.
+STEP_CREATION_TIMEOUT=${STEP_CREATION_TIMEOUT:-120}
 # A requeue reruns the batch script under the same job ID; REQUEUE_SUFFIX gives each rerun its own log directories.
 REQUEUE_SUFFIX=
 [ "${SLURM_RESTART_COUNT:-0}" -gt 0 ] && REQUEUE_SUFFIX=.r$SLURM_RESTART_COUNT
@@ -55,7 +57,8 @@ REQUEUE_SUFFIX=
 # A training process's log writes to /work block while a checkpoint commits to the same mount, stalling training for
 # minutes per save, so srun output, levanter logs and W&B files go to node-local LOCAL_LOGS; sync_logs copies them.
 LOCAL_LOGS=${LOCAL_LOGS:-/tmp/$USER/logs-$SLURM_JOB_ID$REQUEUE_SUFFIX}
-srun --ntasks-per-node=1 mkdir -p "$LOCAL_LOGS/wandb"
+# This is the job's first step, so a wedged node stops it here; requeue, or exit 126 if the requeue is refused.
+timeout "$STEP_CREATION_TIMEOUT" srun --ntasks-per-node=1 mkdir -p "$LOCAL_LOGS/wandb" || requeue_slurm_job || exit 126
 
 # W&B's run files are synced with the logs; its cache and staging stay node-local and are not. /home is over quota.
 export WANDB_API_KEY=${WANDB_API_KEY:-$(cat "$WORK/secrets/wandb_api_key")} WANDB_ENTITY=marin-community WANDB_RESUME=allow
@@ -75,8 +78,6 @@ sync_logs() {
 STUCK_TIMEOUT=${STUCK_TIMEOUT:-300}
 STARTUP_TIMEOUT=${STARTUP_TIMEOUT:-3600}
 STARTUP_RETRIES=${STARTUP_RETRIES:-2}
-# If Slurm refuses step creation because an allocated node is wedged, fail fast so the batch script can requeue.
-STEP_CREATION_TIMEOUT=${STEP_CREATION_TIMEOUT:-120}
 WEDGED_STEP_PATTERN='step creation (temporarily|still) disabled|Requested nodes are busy|Unable to create step'
 POLL_INTERVAL=${POLL_INTERVAL:-10}
 STOP_GRACE=${STOP_GRACE:-30}

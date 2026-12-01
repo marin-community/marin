@@ -25,10 +25,16 @@ def _base_env(tmp_path: Path, *, num_nodes: int = 2, restart_count: int = 0) -> 
     (tmp_path / "local").mkdir()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
-    # Stub timeout when testing on macOS where GNU timeout may be absent.
+    # GNU timeout may be absent on macOS.
     _write_executable(
         bin_dir / "timeout",
-        '#!/bin/bash\nshift\nexec "$@"\n',
+        """#!/bin/bash
+limit=$1; shift
+"$@" &
+pid=$!
+(sleep "$limit"; kill "$pid") >/dev/null 2>&1 &
+wait "$pid"
+""",
     )
     env = os.environ.copy()
     env.update(
@@ -122,3 +128,14 @@ def test_requeue_slurm_job_returns_126_when_scontrol_refuses(tmp_path):
     _write_executable(tmp_path / "bin" / "scontrol", "#!/bin/bash\nexit 1\n")
     result = _run(tmp_path, env, "requeue_slurm_job")
     assert result.returncode == 126
+
+
+def test_sourcing_requeues_when_the_setup_step_hangs(tmp_path):
+    env = _base_env(tmp_path)
+    env["STEP_CREATION_TIMEOUT"] = "2"
+    _write_executable(tmp_path / "bin" / "srun", "#!/bin/bash\nexec sleep 30\n")
+    _write_executable(tmp_path / "bin" / "scontrol", '#!/bin/bash\necho "scontrol $*"\n')
+    result = _run(tmp_path, env, "echo sourced")
+    assert result.returncode == 0
+    assert "scontrol requeue 99999" in result.stdout
+    assert "sourced" not in result.stdout
