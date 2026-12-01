@@ -124,7 +124,7 @@ The frozen source dataset is archived beside the bundle as
 Unpack it, then rebuild and verify the bundle with:
 
 ```bash
-uv run --package marin-taskcompendium --extra pdbthink \
+uv run --package marin-taskcompendium --extra pipeline --group pdbthink \
   python -m taskcompendium.importers.pdbthink_prepare \
   --dataset /path/to/report-coordinate-v5 \
   --cache-prefix /path/to/evaluation-cache
