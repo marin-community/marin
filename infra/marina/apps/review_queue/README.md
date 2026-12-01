@@ -6,6 +6,11 @@ PRs appear first. The app remembers the last handle you submit in this browser.
 Bookmark or share the resulting `#reviewer=<handle>` link to open that queue
 directly.
 
+After a reviewer submits a review, a badge compares that review's commit with
+the current PR head. A matching commit shows **Unchanged since review** even
+when the author requests another review. A different head shows **Changed
+since review**. The badge appears once both commits are synced.
+
 **Reviewer workload** also includes open PRs where the person has already
 submitted a review. A new request takes precedence over a previous review.
 Review badges show which PRs still need a first review and which already have

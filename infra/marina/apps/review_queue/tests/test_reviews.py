@@ -5,6 +5,8 @@ import asyncio
 from datetime import UTC, datetime
 
 import httpx
+from sqlalchemy import Connection, bindparam, create_engine, text
+from sqlalchemy.dialects.postgresql import JSONB
 
 from infra.marina.apps.review_queue import app
 
@@ -46,6 +48,7 @@ def test_history_discovers_later_pages_and_keeps_unmodified_prs(monkeypatch):
             "html_url": f"https://github.com/marin-community/marin/pull/{number}",
             "created_at": "2026-11-18T09:00:00Z",
             "updated_at": f"2026-11-{day}T01:00:00Z",
+            "head": {"sha": f"head-{number}"},
             "draft": False,
             "requested_reviewers": [],
             "requested_teams": [],
@@ -100,3 +103,73 @@ def test_activity_distinguishes_other_humans_feedback_and_approval():
         "raisedissue": "feedback",
         "dismissed": "feedback",
     }
+
+
+def test_sync_backfills_review_commits_for_cached_open_pull(database_url: str) -> None:
+    number = 12228
+    updated = datetime.now(UTC).isoformat()
+    pull = {
+        "number": number,
+        "title": "Example PR",
+        "html_url": f"https://github.com/marin-community/marin/pull/{number}",
+        "created_at": updated,
+        "updated_at": updated,
+        "head": {"sha": "current"},
+        "draft": False,
+        "requested_reviewers": [{"login": "Alice"}, {"login": "Bob"}],
+        "requested_teams": [],
+        "user": {"login": "Author"},
+        "additions": 7,
+        "deletions": 3,
+    }
+
+    def review(login: str, commit: str) -> dict:
+        return {
+            "event": "reviewed",
+            "state": "commented",
+            "user": {"type": "User", "login": login},
+            "submitted_at": updated,
+            "commit_id": commit,
+        }
+
+    def github(request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/repos/marin-community/marin/")
+        return httpx.Response(
+            200,
+            json={
+                "pulls": [pull],
+                f"pulls/{number}": pull,
+                f"issues/{number}/timeline": [
+                    review("Alice", "previous"),
+                    review("Bob", "previous"),
+                    review("Alice", "current"),
+                ],
+            }[path],
+        )
+
+    async def sync(connection: Connection) -> None:
+        transport = httpx.MockTransport(github)
+        async with httpx.AsyncClient(base_url=app.REPO_API, transport=transport) as client:
+            await app.sync_prs(connection, client, connection.execute(app.READ_SNAPSHOT).one())
+
+    engine = create_engine(database_url)
+    try:
+        with engine.begin() as connection:
+            app.migrate(connection)
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO review_metadata (number, updated_at, lines, reviews, activity)
+                    VALUES (:number, :updated, 10, :reviews, '{}')
+                """
+                ).bindparams(bindparam("reviews", type_=JSONB)),
+                {"number": number, "updated": updated, "reviews": [{"login": "alice", "submitted_at": updated}]},
+            )
+            asyncio.run(sync(connection))
+            snapshot = app.queue_payload(connection)
+            assert snapshot["prs"][0]["reviewed_reviewers"] == [
+                {"login": "alice", "changes_since_review": False},
+                {"login": "bob", "changes_since_review": True},
+            ]
+    finally:
+        engine.dispose()

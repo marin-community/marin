@@ -56,6 +56,12 @@ function prRow(pr, statuses = [], tag = "div") {
   subject.className = "pr-subject";
   subject.append(link(pr.html_url, `#${pr.number} ${pr.title}`, "pr-title"));
   for (const status of statuses) subject.append(statusPill(...status));
+  if (pr.changesSinceReview != null) {
+    const badge = pr.changesSinceReview
+      ? statusPill("review-changed", "Changed since review")
+      : statusPill("review-unchanged", "Unchanged since review");
+    subject.append(badge);
+  }
   row.append(subject);
   const meta = document.createElement("span");
   meta.className = "pr-meta";
@@ -323,11 +329,16 @@ function reviewerGroups(prs, stats, favorites) {
   for (const name of [...favorites, ...Object.keys(stats)]) groups.set(name, { name, openPulls: [] });
   for (const pr of prs) {
     const reviewers = new Map();
-    for (const { login } of pr.reviewed_reviewers ?? []) reviewers.set(login.toLowerCase(), { login, status: "reviewed" });
-    for (const { login } of pr.requested_reviewers) reviewers.set(login.toLowerCase(), { login, status: PENDING });
-    for (const [handle, { login, status }] of reviewers) {
+    for (const { login, changes_since_review } of pr.reviewed_reviewers ?? []) {
+      reviewers.set(login.toLowerCase(), { login, status: "reviewed", changesSinceReview: changes_since_review });
+    }
+    for (const { login } of pr.requested_reviewers) {
+      const handle = login.toLowerCase();
+      reviewers.set(handle, { ...reviewers.get(handle), login, status: PENDING });
+    }
+    for (const [handle, { login, status, changesSinceReview }] of reviewers) {
       if (!groups.has(handle)) groups.set(handle, { name: login, openPulls: [] });
-      groups.get(handle).openPulls.push({ ...pr, reviewStatus: status });
+      groups.get(handle).openPulls.push({ ...pr, reviewStatus: status, changesSinceReview });
     }
   }
   return [...groups].map(([handle, group]) => {
