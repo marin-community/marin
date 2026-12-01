@@ -951,18 +951,8 @@
     "TaskTrove:laion__tulu3-sft-personas-math-sandboxes-verified-v3": [
       {
         "evidence": {
-          "kind": "missing-artifact",
-          "message": "Easy SFT persona math, gold in plaintext.",
-          "uri": null,
-          "sha256": null,
-          "expected": "grader-defect-remeasurement-receipt"
-        },
-        "reason": "grader-defect"
-      },
-      {
-        "evidence": {
           "kind": "receipt",
-          "message": "Carries the terminal-bench canary.",
+          "message": "Coordinator terminal ruling (the G9 grader-defect partition, 2026-11-30 survey note; successor brief 2026-12-01): tulu3 is terminal — no repair lane produces a receipt, so the promised grader-defect re-measurement claim is retired with the closure. The canary-scan receipt closes the source: the full-population scan flagged 9,998 of 9,998 tasks carrying the terminal-bench canary marker at the pinned taskcompendium release 5bdb54ed (population 2026.11.12.1, converter a47b617ff80a). The binding verified 2026-12-01: the receipt object at the cited URI hashes to exactly the recorded sha256. Clears when a ruling reverses the terminal closure and a canary-free re-scan re-measures the population.",
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/full-qc/tulu3-canary/2026.11.30.1/canary-proof.json",
           "sha256": "decd3e02f6705bfa409871cb51b1e04a730bc02a96be55dc8863d361bea27290",
           "expected": null
