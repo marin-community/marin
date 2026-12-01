@@ -8,8 +8,9 @@ from typing import NamedTuple
 import equinox as eqx
 import jax
 import jax.numpy as jnp
+import numpy as np
 from haliax.state_dict import StateDict, with_prefix
-from jax.sharding import PartitionSpec as P, reshard
+from jax.sharding import NamedSharding, PartitionSpec as P, get_mesh, reshard
 
 from levanter.models.hero_model import HeroBlock, HeroTransformer
 from levanter.sharding import partition_spec_of
@@ -163,7 +164,7 @@ def _place_parameter(values: tuple[jax.Array, ...], transpose: bool, spec: P | N
 def hero_from_state_dict_layerwise(
     template: HeroTransformer, state_dict: StateDict, prefix: str | None = None
 ) -> HeroTransformer:
-    """Consume Hero checkpoint tensors while converting at most one layer's weight bank per call."""
+    """Consume Hero checkpoint tensors and stage each stacked shard on the host before placement."""
     num_experts = template.config.num_experts
 
     def load(name: str, transpose: bool, spec: P | None) -> jax.Array:
@@ -176,15 +177,29 @@ def hero_from_state_dict_layerwise(
     )
     model = eqx.tree_at(lambda m: tuple(p.value for p in _global_parameters(m)), template, globals_loaded)
     stacked_loaded = []
+    num_layers = model.config.num_layers
     for parameter in _block_parameters(model.stacked_blocks.stacked):
         spec = partition_spec_of(parameter.value)
-        layer_spec = P(*spec[1:]) if spec is not None else None
-        layers = [
-            load(_LAYER_PARAMETER_KEY.format(layer=layer, name=parameter.name), parameter.transpose, layer_spec)
-            for layer in range(model.config.num_layers)
-        ]
-        value = _match_template(jnp.stack(layers), parameter)
-        stacked_loaded.append(jax.block_until_ready(value))
+        if spec is None or (len(spec) and spec[0] is not None):
+            raise ValueError("Layerwise Hero restore requires an explicit template with an unsharded layer axis")
+        sharding = NamedSharding(get_mesh(), spec)
+        layer_spec = P(*spec[1:])
+        host_shards: dict[jax.Device, np.ndarray] = {}
+        # Keep just one converted layer on device while assembling the final
+        # contiguous shards. The full expert bank is uploaded exactly once.
+        for layer in range(num_layers):
+            name = _LAYER_PARAMETER_KEY.format(layer=layer, name=parameter.name)
+            value = load(name, parameter.transpose, layer_spec)
+            for shard in value.addressable_shards:
+                if layer == 0:
+                    host_shards[shard.device] = np.empty((num_layers, *shard.data.shape), dtype=shard.data.dtype)
+                host = host_shards[shard.device]
+                if host.dtype != shard.data.dtype:
+                    raise ValueError(f"Hero weight {name} has inconsistent dtype across layers")
+                host[layer] = np.asarray(shard.data)
+        shards = [jax.device_put(host_shards[device], device) for device in sharding.addressable_devices]
+        weight = jax.make_array_from_single_device_arrays(parameter.value.shape, sharding, shards)
+        stacked_loaded.append(jax.block_until_ready(weight))
     return eqx.tree_at(
         lambda m: tuple(p.value for p in _block_parameters(m.stacked_blocks.stacked)), model, tuple(stacked_loaded)
     )
