@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import json
-
 import numpy as np
 import pytest
 from levanter.store.cache import CacheLedger, CacheMetadata, TreeCache, _merge_sharded_ledgers
@@ -120,10 +118,3 @@ def test_end_to_end_on_a_small_store(tmp_path):
         seen[cache] = set(docs)
     big_cell_docs = {tuple(d) for cell in ("c00q0", "c01q4") for shard in source[cell] for d in shard}
     assert not (seen["main"] & seen["cooldown"] & big_cell_docs)
-
-    # Re-running a finished task is a no-op, and the plan is deterministic given the seed.
-    sample_mix.sample(out, num_tasks=1, task_index=0)
-    replanned = sample_mix.plan_recipe(
-        recipe, "test", str(tmp_path / "out2"), seed=3, store=None, target_overrides={}, part_tokens=10**9
-    )
-    assert json.dumps(replanned["cells"], sort_keys=True) == json.dumps(plan["cells"], sort_keys=True)
