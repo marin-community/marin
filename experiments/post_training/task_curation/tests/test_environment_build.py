@@ -12,7 +12,9 @@ lock files baked at the paths they install from.
 """
 
 import json
+from types import SimpleNamespace
 
+import httpx
 import pytest
 from taskcompendium.models import (
     AnswerType,
@@ -32,6 +34,7 @@ from taskcompendium.models import (
 from taskcompendium.runtime.resources import inline_resource
 from taskforge.sandbox.image_builder import RegistryCredential
 
+from experiments.post_training.task_curation.ingest_stages import environment_build
 from experiments.post_training.task_curation.ingest_stages.environment_build import (
     ROLLOUT_REPOSITORY,
     SETUP_SHELL_DISPATCH,
@@ -197,6 +200,78 @@ def test_bake_environment_records_the_mirrored_base_in_the_receipt(monkeypatch) 
         pull_config="{}",
     )
     assert entry["mirrored_bases"] == {PRIVATE_BASE: MIRRORED_BASE}
+
+
+class _RealmHandler(httpx.MockTransport):
+    """A registry that challenges the manifest GET and answers token requests as
+    configured: the anonymous-token outcomes the probe must tolerate."""
+
+    def __init__(self, token_status: int, manifest_status: int = 200, realm_body: str = '{"token": "anon"}'):
+        self.requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.requests.append(request)
+            if request.url.path == "/v2/marin-community/x/manifests/sha256:" + "b" * 64:
+                if request.headers.get("authorization"):
+                    return httpx.Response(manifest_status, text="{}")
+                challenge = 'Bearer realm="https://ghcr.example/token",service="ghcr.example",scope="repository:marin-community/x:pull"'
+                return httpx.Response(401, headers={"www-authenticate": challenge})
+            if request.url.path == "/token":
+                return httpx.Response(token_status, text=realm_body)
+            raise AssertionError(f"unexpected request {request.url}")
+
+        super().__init__(handler)
+
+
+@pytest.fixture
+def probing_a_realm(monkeypatch):
+    """Point the probe's httpx.Client at a recording realm handler per test."""
+
+    def install(handler: _RealmHandler):
+        real_client = httpx.Client
+
+        def patched_client(**kwargs):
+            kwargs["transport"] = handler
+            return real_client(**kwargs)
+
+        # Patch the module's own Client reference, not httpx's (the shared module
+        # would recurse).
+        monkeypatch.setattr(environment_build, "httpx", SimpleNamespace(Client=patched_client))
+
+    return install
+
+
+def test_the_probe_mirrors_when_the_anonymous_token_is_refused(probing_a_realm) -> None:
+    """A registry that answers the anonymous token GET with 403 (in-region egress,
+    the nl2bash rerun's measured failure) means the base is not anonymously
+    pullable: the probe returns False — the mirror route — instead of failing the
+    bake."""
+    handler = _RealmHandler(token_status=403)
+    probing_a_realm(handler)
+    assert environment_build.probe_anonymous_manifest(f"ghcr.example/marin-community/x@sha256:{'b' * 64}") is False
+    # The token request carried the challenge's scope, so ghcr-shaped realms answer
+    # rather than 403 on the missing parameter.
+    token_request = next(request for request in handler.requests if request.url.path == "/token")
+    assert token_request.url.params["scope"] == "repository:marin-community/x:pull"
+
+
+def test_the_probe_reads_a_public_base_through_the_token_dance(probing_a_realm) -> None:
+    """A registry whose anonymous token answers 200 and whose manifest answers 200
+    under it is publicly pullable: the probe returns True and no mirror runs."""
+    probing_a_realm(_RealmHandler(token_status=200))
+    assert environment_build.probe_anonymous_manifest(f"ghcr.example/marin-community/x@sha256:{'b' * 64}") is True
+
+
+def test_the_probe_fails_closed_on_an_unreachable_registry(monkeypatch) -> None:
+    """A registry that cannot be reached at all still fails the bake: a base that
+    cannot be probed cannot be built either way."""
+
+    def unreachable(**kwargs):
+        raise httpx.ConnectError("egress blocked")
+
+    monkeypatch.setattr(environment_build, "httpx", SimpleNamespace(Client=unreachable))
+    with pytest.raises(httpx.ConnectError):
+        environment_build.probe_anonymous_manifest(f"ghcr.example/marin-community/x@sha256:{'b' * 64}")
 
 
 def _setup_run(command: str) -> str:

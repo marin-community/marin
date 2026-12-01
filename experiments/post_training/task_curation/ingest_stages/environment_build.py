@@ -146,30 +146,51 @@ def probe_anonymous_manifest(reference: str) -> bool:
 
     The probe is the build job's own condition: a build that cannot pull the base
     without credentials needs the mirror. An anonymous manifest fetch that answers
-    200 (after the registry's token dance) means public; 401/403 means the base is
-    private. A registry that cannot be reached fails the bake — a base that cannot
-    be probed cannot be built either way.
+    200 (after the registry's token dance) means public; anything else — a bearer
+    challenge whose anonymous token the registry refuses, or a manifest GET that
+    answers 401/403 directly — means the base needs the mirror. Only a registry
+    that cannot be reached at all fails the bake: a base that cannot be probed
+    cannot be built either way, but a registry refusing an anonymous token is an
+    answer, not an outage. The probe decides the ROUTE only (mirror vs. direct);
+    the prefetch job with the real pull credential is the step that decides
+    whether the mirror itself can be made — this function never holds a credential.
     """
     parsed = urllib.parse.urlparse(f"https://{reference.partition('@')[0]}")
     registry = parsed.netloc
     repository = reference.partition("@")[0].partition("/")[2]
     manifest = reference.partition("@")[2]
-    with httpx.Client(timeout=30, follow_redirects=False) as client:
+    with httpx.Client(timeout=30, follow_redirects=True) as client:
         base = f"https://{registry}/v2/{repository}/manifests/{manifest}"
         headers = {"Accept": ", ".join(MANIFEST_TYPES)}
         response = client.get(base, headers=headers)
         if response.status_code == 200:
             return True
+        if response.status_code not in (401, 403):
+            raise ValueError(f"the base {reference} answered {response.status_code}, not 200, 401, or 403")
         scheme, _, parameters = response.headers.get("www-authenticate", "").partition(" ")
-        if response.status_code != 401 or scheme.lower() != "bearer":
-            raise ValueError(f"the base {reference} answered {response.status_code}, not 200 or a bearer challenge")
+        if scheme.lower() != "bearer":
+            raise ValueError(f"the base {reference} challenges with {scheme or 'no scheme'}, not bearer")
         challenge = {}
         for item in parameters.split(","):
             key, _, value = item.partition("=")
             challenge[key.strip()] = value.strip().strip('"')
-        token = client.get(challenge["realm"], params={"service": challenge.get("service", "")})
-        token.raise_for_status()
-        anonymous = client.get(base, headers=headers | {"Authorization": f"Bearer {token.json()['token']}"})
+        params = {"service": challenge.get("service", "")}
+        if "scope" in challenge:
+            params["scope"] = challenge["scope"]
+        token = client.get(challenge["realm"], params=params)
+        if token.status_code != 200:
+            # A registry that refuses the anonymous token is answering the question:
+            # the base is not anonymously pullable, mirror it. ghcr.io does this from
+            # some networks (in-region CoreWeave egress answers 403 on the token
+            # endpoint while a laptop answers 401), so treat it as private rather
+            # than failing the bake — the prefetch job with the real pull config
+            # is the path that decides.
+            return False
+        payload = token.json()
+        token_value = payload.get("token") or payload.get("access_token")
+        if not isinstance(token_value, str) or not token_value:
+            return False
+        anonymous = client.get(base, headers=headers | {"Authorization": f"Bearer {token_value}"})
         return anonymous.status_code == 200
 
 
