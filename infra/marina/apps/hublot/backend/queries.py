@@ -220,19 +220,20 @@ WHERE timestamp_ms >= {window.start - COUNTER_MARGIN_MS} AND timestamp_ms < {win
 GROUP BY name, metric"""
 
 
-def _rollout_concurrency_select(page: Window, bucket_ms: int) -> str:
+def _rollout_concurrency_select(visible: Window, bucket_ms: int) -> str:
     centers = ", ".join(
-        f"({start}, {(start + min(start + bucket_ms, page.end)) // 2})"
-        for start in range(page.start, page.end, bucket_ms)
+        f"({start}, {(start + min(start + bucket_ms, visible.end)) // 2})"
+        for start in range(visible.start, visible.end, bucket_ms)
     )
     return f"""
-SELECT point_ms, 'activeAttempts' AS name, NULL AS reason, COUNT(*) AS value
+SELECT point_ms, 'activeAttempts' AS name, NULL AS reason, COUNT(*) AS value, 1 AS samples
 FROM (VALUES {centers}) AS centers(point_ms, midpoint)
-JOIN (
-    SELECT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms
-    FROM readings WHERE name = '{_ROLLOUT_CALL}'
-) AS attempts ON started_ms <= midpoint AND finished_ms > midpoint
-GROUP BY point_ms"""
+JOIN attempts ON started_ms <= midpoint AND finished_ms > midpoint
+GROUP BY point_ms
+UNION ALL
+SELECT MIN(started_ms), 'attemptCoverage', NULL, MAX(finished_ms), 1
+FROM attempts WHERE started_ms < finished_ms
+HAVING COUNT(*) > 0"""
 
 
 def _rollout_batch_select(scope: str, page: Window, visible: Window) -> str:
@@ -242,7 +243,7 @@ def _rollout_batch_select(scope: str, page: Window, visible: Window) -> str:
     filters = " OR ".join(predicate for _, predicate in BATCH_POINTS)
     return f"""
 SELECT waits.finished_ms AS point_ms, CASE {series_case} END AS name,
-       waits.step AS reason, SUM(value) AS value
+       waits.step AS reason, SUM(value) AS value, 1 AS samples
 FROM readings JOIN (
     SELECT DISTINCT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms,
            json_get(attributes_json, 'step') AS step, {_ENGINE}
@@ -262,6 +263,8 @@ def rollout_summary_sql(execution: Execution, page: Window, visible: Window, buc
     names = _names(DETAIL_NAMES[ROLLOUT_CARD])
     scope = f'FROM "{NAMESPACE}" WHERE {_SERVICE_FILTER} AND ({execution.predicate})'
     samples = ", ".join(f"({_literal(field.series)}, {_literal(field.event)})" for field in ROLLOUT_BUCKETS)
+    # A completion record belongs to one page. Its span can contribute to earlier buckets.
+    read_end = page.end + SPAN_LOOKAHEAD_MS if page.end == visible.end else page.end
 
     def sample_field(expression: Callable[[RolloutBucketSignal], str]) -> str:
         cases = " ".join(f"WHEN {_literal(field.series)} THEN {expression(field)}" for field in ROLLOUT_BUCKETS)
@@ -271,9 +274,12 @@ def rollout_summary_sql(execution: Execution, page: Window, visible: Window, buc
 WITH readings AS (
     SELECT name, timestamp_ms, seq, value, attributes_json, body_json, {_ENGINE}
     {scope}
-      AND timestamp_ms >= {page.start} AND timestamp_ms < {page.end + SPAN_LOOKAHEAD_MS}
+      AND timestamp_ms >= {page.start} AND timestamp_ms < {read_end}
       AND name IN ({names})
       AND (timestamp_ms < {page.end} OR name = '{_ROLLOUT_CALL}')
+), attempts AS (
+    SELECT {_STARTED} AS started_ms, {_FINISHED} AS finished_ms
+    FROM readings WHERE name = '{_ROLLOUT_CALL}'
 ), samples AS (
     SELECT series, {sample_field(lambda field: field.time)} AS measured_ms,
            {sample_field(lambda field: field.value)} AS measurement,
@@ -282,17 +288,17 @@ WITH readings AS (
     FROM readings JOIN (VALUES {samples}) AS signal(series, event) ON name = event
     WHERE {sample_field(lambda field: field.predicate)}
 ), buckets AS (
-    SELECT measured_ms - (measured_ms - {page.start}) % {bucket_ms} AS point_ms,
+    SELECT measured_ms - (measured_ms - {visible.start}) % {bucket_ms} AS point_ms,
            series, reason, aggregate, measurement, measured_ms, seq
     FROM samples
-    WHERE measured_ms >= {page.start} AND measured_ms < {page.end} AND measurement IS NOT NULL
+    WHERE measured_ms >= {visible.start} AND measured_ms < {visible.end} AND measurement IS NOT NULL
 )
 SELECT point_ms, series AS name, reason,
        CASE aggregate WHEN 'sum' THEN SUM(measurement)
             WHEN 'last' THEN FIRST_VALUE(measurement ORDER BY measured_ms DESC, seq DESC)
-            ELSE AVG(measurement) END AS value
+            ELSE AVG(measurement) END AS value, COUNT(*) AS samples
 FROM buckets GROUP BY point_ms, series, reason, aggregate
-UNION ALL {_rollout_concurrency_select(page, bucket_ms)}
+UNION ALL {_rollout_concurrency_select(visible, bucket_ms)}
 UNION ALL {_rollout_batch_select(scope, page, visible)}
 ORDER BY point_ms, name, reason"""
 

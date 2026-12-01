@@ -4,9 +4,9 @@ Open `/hublot/` in Marina and enter an exact Finelog run ID, Iris job path, or
 execution UID. A link with `?run=<execution-id>` opens the recorded run.
 Use the time bar to select a portion of it. Hublot searches the last seven
 days on the Marin Finelog hub and offers a UTC start date when lookup fails.
-Links opened with a date keep it in the URL. The time bar controls the chart
+Links opened with a date keep it in the URL. If a name matches multiple
+executions, choose one by cluster and job. The time bar controls the chart
 range.
-If an ID matches multiple executions, choose one by cluster and job.
 
 Select a stage or stream to open its inspector. Select a batch wait in the
 Trainer card to focus the shared time range. Inference shows request counts,
@@ -28,7 +28,10 @@ Marina authorizes access to the named app and proxies its read API. Hublot
 looks up the controller start and end first. It reads settings and recorded
 phases for the resolved window of 10 seconds to 7 days. Rollout metrics load
 after the timeline. Wide windows show counts, rates, and mean durations in
-time buckets. Select ten minutes or less for individual attempts, wait
+time buckets. A finished attempt can add activity to earlier buckets. Hublot
+shows idle buckets between recorded attempts once the rollout pages finish.
+Zooming keeps cached rollout points visible while Hublot reads the selected
+range. Select ten minutes or less for individual attempts, wait
 distributions, and recorded tool breakdowns when the records fit. If the
 full step history exceeds the read limit, Hublot loads the recorded phases
 in pages and shows the timeline after those pages arrive. Opening Dispatch

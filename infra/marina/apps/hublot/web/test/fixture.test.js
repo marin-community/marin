@@ -201,6 +201,29 @@ test('recorded worker intervals give concurrency, and only successful calls supp
   assert.deepEqual(series.handoffTokens[0].data.map((point) => point.count ?? null), [80, 180, null, null, null]);
 });
 
+test('rollout pages combine overlapping counts and distinguish idle buckets from gaps', () => {
+  const row = (name, point_ms, value, samples = 1) => ({ name, point_ms, value, reason: null, samples });
+  const pages = [
+    row('attemptCoverage', 7000, 20_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('attemptTime', 20_000, 20),
+    // A later page contributes to an earlier bucket as well as its own.
+    row('attemptCoverage', 12_000, 38_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('activeAttempts', 30_000, 1),
+    row('attemptTime', 20_000, 40, 3),
+  ];
+  const summary = createSummarySeries(pages, window, 10_000, 'rolloutMetrics');
+  assert.deepEqual(summary.activeAttempts[0].data.map((point) => point.value), [null, 2, 0, 1, null]);
+  assert.equal(summary.dispatched[0].data[1].count, 2);
+  assert.equal(summary.attemptTime[0].data[2].value, 35);
+
+  const partial = createSummarySeries(pages.slice(0, 4), window, 10_000, 'rolloutMetrics', null, { complete: false });
+  assert.deepEqual(partial.activeAttempts[0].data.map((point) => point.value), [null, 1, null, null, null]);
+});
+
 test('Workers counts canceled attempts by their recorded finish times', () => {
   const attempt = (end, outcome) => ({
     name: 'rollout_call', timestamp_ms: end, seq: end, attributes_json: { outcome },

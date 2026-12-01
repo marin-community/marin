@@ -369,17 +369,25 @@ function App() {
     [FLEET_CARD, inferenceMetricCards.s, inferenceMetricCards['%']].map((id) =>
       [id, sampledView(metricCache[sampledKey(id)], range)]),
   ) : {}, [metricCache, range]);
+  const cachedRolloutView = useMemo(() => {
+    if (!range || fineViews[ROLLOUT_CARD]) return null;
+    const view = metricCache[ROLLOUT_CARD]?.find((entry) => entry.series && covers(entry, range));
+    if (!view) return null;
+    const series = Object.fromEntries(Object.entries(view.series)
+      .filter(([id]) => id !== 'batchGroups' && id !== 'batchTokens'));
+    return { ...view, cached: true, series };
+  }, [fineViews, metricCache, range]);
   const metricViews = useMemo(() => {
     return Object.fromEntries([...metricCards].flatMap((id) => {
       const preview = sampledViews[sampledGroup(id)];
-      const view = fineViews[id] ?? (preview && cards[id] ? {
+      const view = fineViews[id] ?? (id === ROLLOUT_CARD ? cachedRolloutView : null) ?? (preview && cards[id] ? {
         ...preview,
         series: Object.fromEntries(cards[id].series.filter((name) => name in preview.series)
           .map((name) => [name, preview.series[name]])),
       } : preview);
       return view ? [[id, view]] : [];
     }));
-  }, [fineViews, sampledViews]);
+  }, [cachedRolloutView, fineViews, sampledViews]);
   const model = useMemo(() => {
     if (!overview) return null;
     const series = Object.assign({ ...overview.series }, ...Object.values(metricViews).map((result) => result.series));
@@ -389,13 +397,14 @@ function App() {
     if (!overview || !range) return {};
     return Object.fromEntries([...metricCards].flatMap((id) => {
       const page = partialDetails[id];
-      if (!page || fineViews[id]) return [];
+      if (!page || fineViews[id] || (id === ROLLOUT_CARD && cachedRolloutView)) return [];
       const loaded = { from: range.from, to: page.next };
-      const series = createSummarySeries(page.buckets, loaded, page.bucketMs, id, overview.run.inferenceGpus);
+      const series = createSummarySeries(page.buckets, loaded, page.bucketMs, id, overview.run.inferenceGpus,
+        { complete: false });
       if (!Object.values(series).some((curves) => curves.some((curve) => hasValues(curve, loaded)))) return [];
       return [[id, { window: range, bucketMs: page.bucketMs, series, partial: true }]];
     }));
-  }, [fineViews, overview, partialDetails, range]);
+  }, [cachedRolloutView, fineViews, overview, partialDetails, range]);
   const inspectorModel = useMemo(() => model && ({
     ...model, series: Object.assign({ ...model.series }, ...Object.values(partialViews).map((view) => view.series)),
   }), [model, partialViews]);
@@ -673,6 +682,7 @@ function App() {
       unit: id === 'inference' ? inferenceUnit : null,
       window: view?.window,
       bucketMs: view?.bucketMs,
+      cached: !!view?.cached,
       sampled: !!view?.sampled,
       partial: !!view?.partial,
     };

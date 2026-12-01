@@ -462,9 +462,12 @@ export function createDetailSeries(rawRows, window, card, run) {
   return series;
 }
 
-function createRolloutSummarySeries(rows, window, bucketMs) {
+function createRolloutSummarySeries(rows, window, bucketMs, complete) {
   const buckets = bins(window, bucketMs);
   const byName = bySeries(rows, (row) => row.name);
+  const coverage = byName.get('attemptCoverage') ?? [];
+  const first = Math.min(...coverage.map((row) => row.point_ms));
+  const last = Math.max(...coverage.map((row) => row.value));
   return Object.fromEntries(rolloutSignals.map(([id, signal]) => {
     const samples = byName.get(id) ?? [];
     if (signal.transform === 'batchTotal') {
@@ -486,10 +489,21 @@ function createRolloutSummarySeries(rows, window, bucketMs) {
     const summary = { ...signal, distribution: false, label };
     const groups = samples.length ? bySeries(samples, (row) => row.reason) : new Map([[null, []]]);
     return [id, [...groups].map(([reason, values]) => {
-      const byStart = new Map(values.map((row) => [row.point_ms, row.value]));
+      const byStart = new Map();
+      for (const row of values) {
+        const weight = mean ? row.samples : 1;
+        const previous = byStart.get(row.point_ms);
+        byStart.set(row.point_ms, {
+          total: row.value * weight + (previous?.total ?? 0),
+          weight: weight + (previous?.weight ?? 0),
+        });
+      }
       const data = buckets.map((bin) => {
-        const value = byStart.get(bin.start);
-        if (value == null) return bin;
+        const current = byStart.get(bin.start);
+        if (!current) {
+          return id === 'activeAttempts' && complete && bin.t >= first && bin.t < last ? { ...bin, value: 0 } : bin;
+        }
+        const value = mean ? current.total / current.weight : current.total;
         return rate ? { ...bin, count: value, value: value * 1000 / (bin.end - bin.start) } : { ...bin, value };
       });
       return plotSeries(id, summary, data, reason, reason);
@@ -517,8 +531,8 @@ function createBucketSeries(rows, buckets, card, inferenceGpus, kind) {
   return series;
 }
 
-export function createSummarySeries(rows, window, bucketMs, card, inferenceGpus) {
-  if (card === ROLLOUT_CARD) return createRolloutSummarySeries(rows, window, bucketMs);
+export function createSummarySeries(rows, window, bucketMs, card, inferenceGpus, { complete = true } = {}) {
+  if (card === ROLLOUT_CARD) return createRolloutSummarySeries(rows, window, bucketMs, complete);
   return createBucketSeries(rows, bins(window, bucketMs), card, inferenceGpus);
 }
 

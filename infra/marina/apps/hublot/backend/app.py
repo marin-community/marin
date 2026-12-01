@@ -184,7 +184,7 @@ def _search_window(date_hint: str | None) -> Window:
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
     limit = queries.CHOICE_LIMIT + 1
-    if date_hint and search.end - search.start > DAY_MS:
+    if date_hint and queries.is_execution_id(run) and search.end - search.start > DAY_MS:
         # A run that ended on its start date needs only one day of records.
         day = Window(search.start, search.start + DAY_MS)
         rows = read(queries.lifecycle_sql(run, day), limit)

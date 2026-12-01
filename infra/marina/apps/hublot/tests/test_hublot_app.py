@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -328,6 +329,57 @@ def test_long_range_inference_summaries_match_their_tab_metrics(api: TestClient)
     assert [row["value"] for row in buckets] == pytest.approx([300, 150])
 
 
+def test_rollout_finishes_credit_earlier_buckets_once(api: TestClient, telemetry: Table) -> None:
+    minute = 60_000
+    spans = [
+        (START + 10 * minute, START + 99 * minute),
+        (START + 10 * minute + 1_000, START + 40 * minute),
+        (START + 126 * minute, START + 128 * minute),
+    ]
+    telemetry.write(
+        [
+            Telemetry(
+                finish,
+                "rollout_call",
+                '{"outcome":"success"}',
+                json.dumps({"started_unix_ms": start, "finished_unix_ms": finish}),
+            )
+            for start, finish in spans
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+
+    end = START + 180 * minute
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": end, "card": "rolloutMetrics"}
+    counts: Counter[tuple[str, int]] = Counter()
+    coverage = []
+    for _ in range(3):
+        response = api.get("/window", params=params)
+        assert response.status_code == 200, response.json()
+        payload = response.json()
+        bucket_ms = payload["bucketMs"]
+        for row in payload["buckets"]:
+            if row["name"] == "attemptCoverage":
+                coverage.append((row["point_ms"], row["value"]))
+            counts[row["name"], row["point_ms"]] += row["value"]
+        if payload["next"] is None:
+            break
+        params["after"] = payload["next"]
+    assert payload["next"] is None
+
+    assert {point: count for (name, point), count in counts.items() if name == "dispatched"} == Counter(
+        start - (start - START) % bucket_ms for start, _ in spans
+    )
+    assert {point: count for (name, point), count in counts.items() if name == "attemptEnds"} == Counter(
+        finish - (finish - START) % bucket_ms for _, finish in spans
+    )
+    for point in range(START, end, bucket_ms):
+        midpoint = (point + min(point + bucket_ms, end)) // 2
+        assert counts["activeAttempts", point] == sum(start <= midpoint < finish for start, finish in spans)
+    assert min(start for start, _ in coverage) == spans[0][0]
+    assert max(finish for _, finish in coverage) == spans[-1][1]
+
+
 def test_rollout_pages_keep_admitted_groups_and_tokens_at_the_batch_end(
     api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -414,6 +466,35 @@ def test_sampled_reads_share_the_background_cooldown(api: TestClient, monkeypatc
     detail = api.get("/window", params={**params, "to": END, "card": "generation"})
     assert detail.status_code == 200, detail.json()
     assert [row["value"] for row in detail.json()["rows"]] == [10, 110, 210, 310, 410, 5, 105]
+
+
+def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: TestClient, telemetry: Table) -> None:
+    day = START // app.DAY_MS * app.DAY_MS - 3 * app.DAY_MS
+    start, end = day + 10_000, day + 90_000
+    telemetry.write(
+        [
+            Telemetry(
+                start,
+                "lifecycle",
+                '{"role":"controller"}',
+                '{"state":"started"}',
+                execution_uid="iris:dated-first",
+                run_id="same-name",
+            ),
+            Telemetry(end, "terminal", '{"role":"controller"}', execution_uid="iris:dated-first", run_id="same-name"),
+            Telemetry(end + 1000, "rollout_queue_depth", "{}", execution_uid="iris:dated-next", run_id="same-name"),
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+
+    date = datetime.fromtimestamp(day / 1000, UTC).date().isoformat()
+    reply = api.get("/run", params={"run": "same-name", "date": date})
+    assert reply.status_code == 409, reply.json()
+    assert {choice["execution_uid"] for choice in reply.json()["choices"]} == {"iris:dated-first", "iris:dated-next"}
+
+    exact = api.get("/run", params={"run": "iris:dated-first", "date": date})
+    assert exact.status_code == 200, exact.json()
+    assert exact.json()["window"] == {"from": start, "to": end + 1}
 
 
 def test_date_hint_opens_the_full_older_run(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
