@@ -2,7 +2,7 @@
   "source_id": "TaskTrove:tasktrove-curriculum-easy-rebuilt-v1",
   "upstream": {
     "repository": "open-athena/tasktrove-curriculum-easy-v1-taskcompendium-20261112",
-    "revision": "ca799448d14f",
+    "revision": "ca799448d14f9b72ac2846884f5f4c03025f8ea0",
     "path": "tasks.parquet"
   },
   "intended_use": ["train"],
