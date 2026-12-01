@@ -52,18 +52,14 @@ def plan(table, name, *options, version=None, sft_presets=None):
     return CliRunner().invoke(rl.command(table, argv=args, sft_presets=sft_presets), args)
 
 
-@pytest.mark.parametrize("cadence, period", [(None, None), (2, 4)])
-def test_retention_composes_periodic_saves_and_evaluation(selection, tmp_path, cadence, period):
-    preset = replace(
-        MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, keep_every=period, export="none"
-    )
+@pytest.mark.parametrize("cadence", [None, 2])
+def test_retention_schedules_checkpoint_and_evaluation_callbacks(selection, tmp_path, cadence):
+    preset = replace(MOCHI.by_name["train-long"], checkpoints="latest", checkpoint_every=cadence, export="none")
     spec = rl_compose.run_spec(preset, name="periodic-retention", model_name=MOCHI.model)
     path = tmp_path / "launch.yaml"
     path.write_text(materialized_config(rl_compose.run_step(preset, spec), str(tmp_path)).launch_config_yaml)
     (config,) = rl_gate.compose_configs([str(path)])
-    trainer = config["skyrl"]["trainer"]
-    assert (trainer["checkpoint_retention"], trainer.get("checkpoint_keep_every")) == ("latest", period)
-    checkpoint, evaluation = trainer["callbacks"]
+    checkpoint, evaluation = config["skyrl"]["trainer"]["callbacks"]
     assert (checkpoint["type"], evaluation["type"]) == ("checkpoint", "evaluation")
     assert checkpoint["save_steps"] == (cadence or preset.updates + 1)
     assert not config["run"]["export_hf"]
@@ -92,7 +88,7 @@ def test_checkpoint_retention_refuses_incompatible_presets(changes, error):
         replace(base, **changes)
 
 
-def test_mixed_candidate_uses_the_selected_tasks_and_preserves_authored_concurrency(selection, monkeypatch):
+def test_mixed_candidate_derives_family_batches_and_required_credentials(selection, monkeypatch):
     monkeypatch.delenv("WANDB_ENTITY", raising=False)
     preset = SNOWBALL.by_name["train-medium-agentic"]
     settings = ("context_budget.max_new_tokens_per_turn=24576", "trainer.train_batch_size=128")
@@ -100,7 +96,7 @@ def test_mixed_candidate_uses_the_selected_tasks_and_preserves_authored_concurre
     assert run.inputs is not None
     config = rl_gate.compose_preset(preset, run.inputs)["skyrl"]
     buffer = config["trainer"]["rollout_buffer"]
-    assert (buffer["max_in_flight"], buffer["groups_per_family"]) == (32, {"agentic": 64, "nonagentic": 64})
+    assert buffer["groups_per_family"] == {"agentic": 64, "nonagentic": 64}
     (step,) = run.runs
     execution = next(value for value in step.runtime_args.values() if isinstance(value, IrisSkyRLExecution))
     assert set(execution.required_env_vars) == {

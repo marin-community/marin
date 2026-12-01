@@ -7,12 +7,8 @@ import threading
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
 from cloud.iris import task_runtime
 from marinskyrl.environment_contract import DEBUG_ARTIFACT_DIR_ENV
-
-pytestmark = pytest.mark.usefixtures("iris_ray_ports")
 
 
 def test_training_driver_starts_from_the_immutable_runtime_checkout(monkeypatch) -> None:
@@ -39,7 +35,7 @@ def test_training_driver_starts_from_the_immutable_runtime_checkout(monkeypatch)
     }
 
 
-def test_head_returns_driver_abort_when_failure_diagnostics_block(tmp_path, monkeypatch) -> None:
+def test_head_returns_driver_abort_when_failure_diagnostics_block(tmp_path, monkeypatch, iris_ray_ports) -> None:
     diagnostics_started = threading.Event()
     release_diagnostics = threading.Event()
 
@@ -55,7 +51,7 @@ def test_head_returns_driver_abort_when_failure_diagnostics_block(tmp_path, monk
     result = []
 
     def run_head():
-        result.append(_run_head_script(args, "import os; os.abort()", monkeypatch))
+        result.append(_run_head_script(args, "import os; os.abort()", monkeypatch, iris_ray_ports))
 
     runtime_thread = threading.Thread(target=run_head)
     runtime_thread.start()
@@ -90,9 +86,9 @@ def _isolate_head_runtime(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(task_runtime, "ray_metrics_telemetry", lambda *_args: contextlib.nullcontext())
 
 
-def _run_head_script(args: SimpleNamespace, script: str, monkeypatch) -> int:
+def _run_head_script(args: SimpleNamespace, script: str, monkeypatch, ports) -> int:
     def launch(_config_path, environment):
         return task_runtime.subprocess.Popen([sys.executable, "-c", script], env=environment, start_new_session=True)
 
     monkeypatch.setattr(task_runtime, "launch_training_driver", launch)
-    return task_runtime.run_head(args, Path("/tmp/unused-launch-config.yaml"))
+    return task_runtime.run_head(args, Path("/tmp/unused-launch-config.yaml"), ports=ports)
