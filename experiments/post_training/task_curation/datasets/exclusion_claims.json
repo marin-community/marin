@@ -618,6 +618,16 @@
           "expected": null
         },
         "reason": "duplicate-of-source"
+      },
+      {
+        "reason": "duplicate-of-source",
+        "evidence": {
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-29 (coordinator duplicate ruling, already bound to this source's duplicate-of-source claim in the claims document) with the successor lane's measured re-verification (2026-11-30, coordinator ruling: a duplicate-of-source closure binds evidence pairing the source with its canonical at a duplicate verdict): the parent's own repair prepare measured the pair at the fingerprint-overlap stage under content-nn-v4 \u2014 TaskTrove:tasktrove-math_prism-qa / TaskTrove:laion__nemo-prism-math-v3 duplicate, Content NN 1.0000/0.9995, full exact fractions 1.0000/0.9995, the duplicate group carrying both members at 1.0 overlap with the group's canonical \u2014 far above the 0.98 duplicate threshold. The TaskSpec-converted, repaired form is the keeper, so this parent closes as duplicate-of-source and its population does not ship twice; the sealed unresolved.json is the receipt (sha256 verified at closure). The sealed receipt proves duplicate-of-source against the canonical keeper TaskTrove:tasktrove-math_prism-qa, which stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:laion__nemo-prism-math-v3 with the pairs acknowledged or retires TaskTrove:tasktrove-math_prism-qa in favor of TaskTrove:laion__nemo-prism-math-v3.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/fad5c0a67809e3cf0062c5160c31389018c8ddb3fbbcc869582f78b61b2b7eda/a90cad16e44b270e8ce913038e706fa2db0d3c79/atlas-ingest/0194e2aa306707bb9518b02b74735572936e9825652bad25f14afde46059d316/fingerprint-overlap/2026.11.30.1931/attempts/ea21c629efe24c51bf989fad2e11c568/unresolved.json",
+          "sha256": "1aed9c654201865d6a8833b0a880e6302d90468c453a3aadcaf3d39e7e034649",
+          "expected": null
+        }
       }
     ],
     "TaskTrove:laion__nemotron-gym-agentic-indirect-prompt-injection-v3": [
