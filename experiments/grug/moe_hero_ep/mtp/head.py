@@ -280,6 +280,8 @@ def _chunk_stats(yq, yt, w, lm_head, temps=(), lookup=None, lookup_hit=None):
         "accept": jnp.sum(jnp.minimum(pt, jnp.exp(lq_)), axis=-1),  # sum_x min(p, q): a sampled draft at T = 1
     }
     if lookup is not None:  # prompt lookup's draft token at this depth: P_target(that token)
+        # Without a match the draft is padding (the last token). vLLM's `ngram_gpu` proposes and verifies that padding
+        # too, so it counts here; `lkhit` only selects the hybrid.
         met["lookup"] = jnp.take_along_axis(pt, lookup[..., None].astype(jnp.int32), -1)[..., 0]
         met["lkhit"] = lookup_hit.astype(F32)
     for T in temps:

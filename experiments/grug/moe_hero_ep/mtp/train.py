@@ -139,6 +139,11 @@ class MtpTrainConfig:
     """Also score offline prompt lookup on the eval positions."""
     seed: int = 0
 
+    def __post_init__(self):
+        # The last window's shifted rows run past the pack: deeper drafts would clamp those slices into misaligned rows.
+        if self.depths > PAD_BACK:
+            raise ValueError(f"depths {self.depths} exceeds the {PAD_BACK} rows of padding after each pack")
+
 
 @dataclass
 class HeadState:
@@ -155,6 +160,11 @@ def lr_at(t: int, total: int, peak: float, warmup: int, min_ratio: float) -> flo
         return peak * (t + 1) / warmup
     frac = min(1.0, (t - warmup) / max(1, total - warmup))
     return peak * (min_ratio + (1 - min_ratio) * 0.5 * (1 + math.cos(math.pi * frac)))
+
+
+def loss_chunk_for(body: int) -> int:
+    """The largest divisor of a window body up to LOSS_CHUNK, so the chunked loss tiles the body exactly."""
+    return next(c for c in range(min(LOSS_CHUNK, body), 0, -1) if body % c == 0)
 
 
 @functools.partial(jax.jit, donate_argnums=(0, 1, 2, 3))
@@ -213,7 +223,7 @@ def run(config: MtpTrainConfig, model: hm.Transformer, mesh: Mesh) -> None:
     if S % config.windows:
         raise ValueError(f"windows {config.windows} must divide the pack length {S}")
     body = S // config.windows
-    ws = hd.WindowSpec(body=body, halo=W, depths=config.depths, loss_chunk=min(LOSS_CHUNK, body))
+    ws = hd.WindowSpec(body=body, halo=W, depths=config.depths, loss_chunk=loss_chunk_for(body))
     hc = hd.HeadConfig.for_target(model.config, mlp_dim=config.mlp_dim, depths=config.depths, kv_layer=config.kv_layer)
     dw = config.depth_weights[: config.depths]
     implementation = model.config.attention_implementation

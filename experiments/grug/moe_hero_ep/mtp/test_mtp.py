@@ -33,7 +33,7 @@ from experiments.grug.moe_hero_ep.mtp.frozen import layer_kv, layer_slice, make_
 from experiments.grug.moe_hero_ep.mtp.hf_checkpoint import export_config, load_transformer, template
 from experiments.grug.moe_hero_ep.mtp.lookup import document_drafts
 from experiments.grug.moe_hero_ep.mtp.packs import PackedRows, write_packed_rows
-from experiments.grug.moe_hero_ep.mtp.train import MtpTrainConfig, adam_update, run
+from experiments.grug.moe_hero_ep.mtp.train import MtpTrainConfig, adam_update, loss_chunk_for, run
 from experiments.grug.moe_hero_ep.ops.export_metadata import bf16_hf_config, split_expert_names
 
 B, S, W, PAD_BACK = 4, 256, 64, 8  # one row per device of a 4-device mesh
@@ -192,6 +192,22 @@ def test_rope_at_positions_matches_target_rope():
     # A window starting at position 100 equals rows 100: of the full-row rotation.
     got = hd.rope_at_positions(x[:, 100:], jnp.arange(100, 300), 64, 10000.0)
     np.testing.assert_allclose(np.asarray(got), np.asarray(ref[:, 100:]), atol=1e-5)
+
+
+def test_loss_chunks_tile_a_body_the_default_chunk_does_not_divide():
+    # pack_len 10,000 over 4 windows: a 2,500-token body, which a 1,024-token chunk does not divide.
+    body = 2500
+    keys = jax.random.split(jax.random.PRNGKey(0), 4)
+    yq = jax.random.normal(keys[0], (2, body, 8), jnp.float32)
+    yt = jax.random.normal(keys[1], (2, body, 8), jnp.float32)
+    w = (jax.random.uniform(keys[2], (2, body)) > 0.3).astype(jnp.float32)
+    lm_head = jax.random.normal(keys[3], (8, 16), jnp.bfloat16)
+    chunk = loss_chunk_for(body)
+    assert chunk < body
+    loss, met = hd.kl_and_stats(yq, yt, w, lm_head, chunk)
+    ref_loss, ref_met = hd.kl_and_stats(yq, yt, w, lm_head, body)
+    np.testing.assert_allclose(float(loss), float(ref_loss), rtol=1e-5)
+    np.testing.assert_allclose(np.asarray(met["kl"]), np.asarray(ref_met["kl"]), rtol=1e-6, atol=1e-6)
 
 
 def _window(fr, seg, lw, ws: hd.WindowSpec, j: int) -> hd.Window:
