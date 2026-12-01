@@ -23,6 +23,11 @@ class RetentionPlan(BaseModel):
     ruled_exclusions: tuple[RuledTaskExclusion, ...] = ()
     """The ruled exclusions' typed records, each carrying its typed reason and
     sealed evidence receipt; zero entries on archived plans."""
+    ruled_applied_at_parent: tuple[RuledTaskExclusion, ...] = ()
+    """Ruled exclusions the PARENT release's plan already applied: the rows left
+    at the parent's publication, so this plan records them without dropping or
+    shifting any count (ruling 2026-12-01). Kept out of the
+    raw/retained/combined/ruled conservation — the parent's counts carried them."""
     retained_count: int = Field(ge=0)
     combined_drop_manifest_uri: str
     lexical_use: str

@@ -30,6 +30,8 @@ from finestore.rl.curation import (
     WithinSourceDedupEvidence,
 )
 from finestore.rl.status_taxonomy import DataRestriction
+from huggingface_hub import hf_hub_download
+from huggingface_hub.utils import EntryNotFoundError
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from taskcompendium.evaluation.corpus import file_sha256
@@ -55,6 +57,7 @@ from experiments.post_training.task_curation.ingest_stages.ingest_config import 
     IngestConfig,
     IngestMode,
     IngestStage,
+    UpstreamPin,
 )
 from experiments.post_training.task_curation.ingest_stages.licensing import LicenseAssessment
 from experiments.post_training.task_curation.ingest_stages.overlap import baseline_survey, review_population
@@ -96,6 +99,7 @@ from experiments.post_training.task_curation.remediation_publish import (
 )
 from experiments.post_training.task_curation.retained_census import census_release
 from experiments.post_training.task_curation.retained_grading import RetainedGradingReceipt, grading_receipt
+from experiments.post_training.task_curation.retention_plan import RetentionPlan
 from experiments.post_training.task_curation.sample_qc_binding import SampleQCReceipt
 from experiments.post_training.task_curation.shared_source_notes import TEST_PATH_DETECTION_GAP
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
@@ -386,18 +390,29 @@ def static_retention_binding(
 
 
 def ruled_plan_drop(
-    plan: ReleasePlan, population: SourceTextPopulation, exclusions: tuple[RuledTaskExclusion, ...]
+    plan: ReleasePlan,
+    population: SourceTextPopulation,
+    exclusions: tuple[RuledTaskExclusion, ...],
+    parent_plan: RetentionPlan | None = None,
 ) -> ReleasePlan:
     """Carry the coordinator's ruled task exclusions into the frozen retention plan.
 
     A task whose environment or collect is measured broken must not ship: the
-    ruled rows leave the selection as a typed drop beside the combined
-    lexical/duplicate drops, and the plan's ruled-exclusion records bind each
-    typed reason with its sealed evidence receipt. Rulings bind the row's
-    upstream locator (``Source.row``), stable under the pinned source across
-    converter revisions. Every ruled row must sit in the population and outside
-    the plan's combined drops — a stale ruling, an already-dropped task or a
-    repeated record refuses rather than silently shifting the counts.
+    plan carries the typed ``RuledTaskExclusion`` records, the selection drops
+    the ruled rows beside the combined lexical/duplicate drops, and the plan's
+    ruled-exclusion records bind each typed reason with its sealed evidence
+    receipt. Rulings bind the row's upstream locator (``Source.row``), stable
+    under the pinned source across converter revisions.
+
+    Second-order repairs stage a parent release whose publication already
+    dropped the ruled rows (ruling 2026-12-01): with the parent release's own
+    frozen plan as the witness, a ruled row the population lacks is recorded as
+    applied at the parent — ``ruled_applied_at_parent`` carries its typed
+    record and no count shifts. The witness must name every absent row, and a
+    ruled row the witness says the parent dropped must not be present: either
+    disagreement refuses. Without the witness (the first-order path) an absent
+    row refuses, and a present row that already sits in the plan's combined
+    drops refuses rather than silently shifting the counts.
     """
     excluded = ruled_locators(exclusions)
     if len(exclusions) != len(excluded):
@@ -405,20 +420,52 @@ def ruled_plan_drop(
     locator_to_id = {}
     for task, _runtime in population_documents(population):
         locator_to_id[ruled_row_locator(task)] = task["id"]
-    missing = excluded - locator_to_id.keys()
-    if missing:
-        raise ValueError(f"Ruled exclusions name rows the population lacks: {sorted(missing)}")
+    parent_ruled = ruled_locators(parent_plan.ruled_exclusions) if parent_plan is not None else frozenset()
+    present = {locator for locator in excluded if locator in locator_to_id}
+    absent = excluded - present
+    unexplained = absent - parent_ruled
+    if unexplained:
+        raise ValueError(
+            "Ruled exclusions name rows the population lacks and no parent release plan records "
+            f"dropping: {sorted(unexplained)}"
+        )
+    inconsistent = present & parent_ruled
+    if inconsistent:
+        raise ValueError(
+            "Ruled exclusions the parent release's plan records dropping are present in the staged "
+            f"bytes: {sorted(inconsistent)}"
+        )
     combined = read_drop_ids(plan)
-    already = {locator for locator in excluded if locator_to_id[locator] in combined}
+    already = {locator for locator in present if locator_to_id[locator] in combined}
     if already:
         raise ValueError(f"Ruled exclusions overlap the plan's combined drops: {sorted(already)}")
+    dropped = tuple(entry for entry in exclusions if entry.task_id in present)
+    applied = tuple(entry for entry in exclusions if entry.task_id in absent)
     return plan.model_copy(
         update={
-            "retained_count": plan.retained_count - len(exclusions),
-            "ruled_drop_count": len(exclusions),
-            "ruled_exclusions": exclusions,
+            "retained_count": plan.retained_count - len(dropped),
+            "ruled_drop_count": len(dropped),
+            "ruled_exclusions": (*plan.ruled_exclusions, *dropped),
+            "ruled_applied_at_parent": (*plan.ruled_applied_at_parent, *applied),
         }
     )
+
+
+def staged_parent_plan(pin: UpstreamPin) -> RetentionPlan | None:
+    """The parent release's own frozen plan, when its published manifest carries one.
+
+    The applied-at-parent verification reads the parent release's published plan
+    as the witness that its publication already dropped the ruled rows (ruling
+    2026-12-01). A release without a manifest plan — the original oracle wave's
+    served releases — yields ``None``: the first-order path keeps its strict
+    behavior.
+    """
+    try:
+        path = hf_hub_download(pin.repository, "manifest.json", repo_type="dataset", revision=pin.revision)
+    except EntryNotFoundError:
+        return None
+    document = json.loads(Path(path).read_text())
+    return RetentionPlan.model_validate(document["plan"]) if "plan" in document else None
 
 
 def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
@@ -428,7 +475,7 @@ def publish_retained(job: StageJob, root: str) -> QualifiedPublication:
     plan, measurement = retention_plan(job, population, root)
     exclusions = load_ruled_exclusions(job.execution.policy.source_id)
     if exclusions:
-        plan = ruled_plan_drop(plan, population, exclusions)
+        plan = ruled_plan_drop(plan, population, exclusions, staged_parent_plan(job.execution.policy.upstream))
     archive = None
     if plan.lexical_use is LexicalUse.TRAIN and plan.raw_lexical_count:
         archive = raw_archive(job, original, root)

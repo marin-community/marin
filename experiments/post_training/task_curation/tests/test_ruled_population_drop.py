@@ -132,6 +132,61 @@ def test_ruled_plan_drop_adjusts_the_counts_and_binds_the_records(tmp_path):
     assert adjusted.raw_count == adjusted.retained_count + adjusted.combined_drop_count + adjusted.ruled_drop_count
 
 
+def test_a_ruled_row_absent_with_the_parent_witness_records_applied_at_parent(tmp_path):
+    """Second-order repair: the parent release already dropped the rows — recorded, counts unchanged."""
+    population = _population(tmp_path)
+    exclusions = (_exclusion("tasks.parquet:9"),)
+    parent_plan = _plan(tmp_path).model_copy(
+        update={"ruled_exclusions": exclusions, "ruled_drop_count": 1, "retained_count": 0}
+    )
+    adjusted = ruled_plan_drop(_plan(tmp_path), population, exclusions, parent_plan)
+    assert adjusted.retained_count == _plan(tmp_path).retained_count
+    assert adjusted.ruled_drop_count == 0 and adjusted.ruled_exclusions == ()
+    assert adjusted.ruled_applied_at_parent == exclusions
+    # The conservation identity is untouched by the applied-at-parent record.
+    assert adjusted.raw_count == adjusted.retained_count + adjusted.combined_drop_count + adjusted.ruled_drop_count
+
+
+def test_a_ruled_row_absent_without_witness_coverage_refuses(tmp_path):
+    """An absent row the parent plan does not name is an unexplained absence."""
+    population = _population(tmp_path)
+    exclusions = (_exclusion("tasks.parquet:9"),)
+    parent_plan = _plan(tmp_path).model_copy(
+        update={"ruled_exclusions": (_exclusion("tasks.parquet:7"),), "ruled_drop_count": 1}
+    )
+    with pytest.raises(ValueError, match="no parent release plan records dropping"):
+        ruled_plan_drop(_plan(tmp_path), population, exclusions, parent_plan)
+
+
+def test_a_ruled_row_absent_without_any_witness_refuses(tmp_path):
+    """The first-order strictness: no parent plan witness, an absent row refuses."""
+    with pytest.raises(ValueError, match="no parent release plan records dropping"):
+        ruled_plan_drop(_plan(tmp_path), _population(tmp_path), (_exclusion("tasks.parquet:9"),), None)
+
+
+def test_a_ruled_row_the_witness_dropped_but_is_present_refuses(tmp_path):
+    """The parent plan claims the drop; the staged bytes carry the row — an inconsistency."""
+    population = _population(tmp_path)
+    exclusions = (_exclusion("tasks.parquet:0"),)
+    parent_plan = _plan(tmp_path).model_copy(
+        update={"ruled_exclusions": exclusions, "ruled_drop_count": 1, "retained_count": 0}
+    )
+    with pytest.raises(ValueError, match="are present in the staged bytes"):
+        ruled_plan_drop(_plan(tmp_path), population, exclusions, parent_plan)
+
+
+def test_a_mixed_ruling_drops_the_present_row_and_records_the_absent_one(tmp_path):
+    """A ruled row present drops with shifted counts; an absent one records applied-at-parent."""
+    population = _population(tmp_path)
+    present_row, absent_row = _exclusion("tasks.parquet:0"), _exclusion("tasks.parquet:9")
+    parent_plan = _plan(tmp_path).model_copy(update={"ruled_exclusions": (absent_row,), "ruled_drop_count": 1})
+    adjusted = ruled_plan_drop(_plan(tmp_path), population, (present_row, absent_row), parent_plan)
+    assert adjusted.ruled_exclusions == (present_row,)
+    assert adjusted.ruled_drop_count == 1
+    assert adjusted.retained_count == 0
+    assert adjusted.ruled_applied_at_parent == (absent_row,)
+
+
 @pytest.mark.parametrize(
     ("exclusions", "match"),
     [

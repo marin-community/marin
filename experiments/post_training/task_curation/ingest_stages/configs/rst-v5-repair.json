@@ -1,8 +1,8 @@
 {
   "source_id": "RST:laion/rts-1k-rootless-apptainer",
   "upstream": {
-    "repository": "open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1",
-    "revision": "3fe05149a182c3d9ab141ccc7ef2b8fb27b44d00",
+    "repository": "open-athena/rst-laion-rts-1k-rootless-apptainer-1e0af0eb-retained-63af5aa5ea66f72622595b198173ce20ef9e167e",
+    "revision": "f644f115ceee65b34711025f32110d11cd2010fe",
     "path": "tasks.parquet"
   },
   "intended_use": ["train"],

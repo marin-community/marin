@@ -1,109 +1,49 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The served-pin RST v5 repair converter reproduces the published v5 release rows."""
+"""The second-order RST repair converter passes the digest-pinned retained rows through."""
 
-import base64
 import json
 from pathlib import Path
 
 import pyarrow.parquet as pq
 import pytest
 from huggingface_hub import hf_hub_download
-from taskcompendium.models import Source, TaskSpec
+from taskcompendium.models import DockerBuildContext, Source, TaskSpec
+from taskcompendium.runtime.resources import inline_resource
 
-from experiments.post_training.task_curation.datasets.rst_v5_repair import convert, image_map
-from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
+from experiments.post_training.task_curation.datasets.rst_v5_repair import convert
+from experiments.post_training.task_curation.shell_heredoc_repair import REPAIR_VERSION
 
-SERVED_REPO = "open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1"
-SERVED_REVISION = "3fe05149a182c3d9ab141ccc7ef2b8fb27b44d00"
-V5_REPO = "open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-repaired-20261127-v5"
-V5_REVISION = "5725fa0fb83226234e34fd0ee5265d9891eedb65"
-RULED_ROW_IDS = frozenset(
-    {
-        "rst-validated-0e00a6e483fc283adc79051ba3842301812ebd91833c0d77ede0bc2b92ff2fb2",
-        "rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd",
-    }
+RETAINED_REPO = (
+    "open-athena/rst-laion-rts-1k-rootless-apptainer-1e0af0eb-retained-63af5aa5ea66f72622595b198173ce20ef9e167e"
 )
-"""The two ruled port-3000 rows (tasks.parquet:18/:89); they convert as served
-pass-throughs (no v5 image exists for them) and drop at the publication plan."""
+RETAINED_REVISION = "f644f115ceee65b34711025f32110d11cd2010fe"
+HEREDOC_LABEL = "heredoc_repair_version"
 
 
 class FakeRow:
     """The staged-row shape the converter consumes: id, positional locator, parquet columns."""
 
-    def __init__(self, record: dict, index: int):
-        self.id = record["id"]
+    def __init__(self, record: dict, index: int, row_id: str | None = None):
+        self.id = row_id if row_id is not None else record["id"]
         self.source = Source(
-            dataset=SERVED_REPO,
-            revision=SERVED_REVISION,
+            dataset=RETAINED_REPO,
+            revision=RETAINED_REVISION,
             row=f"tasks.parquet:{index}",
             importer_revision="test",
         )
         self.data = record
 
 
-def _rows(repo: str, revision: str) -> list[dict]:
-    path = Path(hf_hub_download(repo, "tasks.parquet", repo_type="dataset", revision=revision))
+def _rows() -> list[dict]:
+    path = Path(hf_hub_download(RETAINED_REPO, "tasks.parquet", repo_type="dataset", revision=RETAINED_REVISION))
     return pq.read_table(path).to_pylist()
 
 
 @pytest.fixture(scope="module")
-def populations() -> dict[str, dict[str, dict]]:
-    """The served and v5 rows keyed by task id, downloaded once."""
-    served = {json.loads(record["task_spec"])["id"]: record for record in _rows(SERVED_REPO, SERVED_REVISION)}
-    v5 = {json.loads(record["task_spec"])["id"]: record for record in _rows(V5_REPO, V5_REVISION)}
-    return {"served": served, "v5": v5}
-
-
-@pytest.fixture(scope="module")
-def served_locators() -> dict[str, int]:
-    """The served rows' positional parquet locators — what Source.row carries."""
-    return {
-        json.loads(record["task_spec"])["id"]: index for index, record in enumerate(_rows(SERVED_REPO, SERVED_REVISION))
-    }
-
-
-def fake_row(populations: dict, served_locators: dict, task_id: str) -> FakeRow:
-    return FakeRow(populations["served"][task_id], served_locators[task_id])
-
-
-def test_the_image_map_covers_every_non_ruled_served_row(populations) -> None:
-    """Every served row outside the ruled pair carries a v5 digest; the ruled rows never do."""
-    images = image_map()
-    served_ids = set(populations["served"])
-    assert served_ids - set(images) == RULED_ROW_IDS
-    assert set(images) == set(populations["v5"])
-    for reference in images.values():
-        assert "@sha256:" in reference
-
-
-def test_the_ruled_rows_stay_ruled() -> None:
-    """The checked-in ruled-exclusion document still names the two port-3000 rows for this source."""
-    exclusions = load_ruled_exclusions("RST:laion/rts-1k-rootless-apptainer")
-    assert {entry.task_id for entry in exclusions} == {"tasks.parquet:18", "tasks.parquet:89"}
-
-
-@pytest.mark.parametrize("task_id", sorted(RULED_ROW_IDS))
-def test_a_ruled_row_converts_as_its_served_bytes(populations, served_locators, task_id) -> None:
-    """A ruled row passes through with its served environments; the plan drops it later."""
-    normalized = convert(fake_row(populations, served_locators, task_id), None)
-    produced = json.loads(normalized.task.model_dump_json())
-    expected = json.loads(populations["served"][task_id]["task_spec"])
-    assert _strip_identity(produced) == _strip_identity(expected), task_id
-    assert produced["environment_requirements"]["docker_build"] is not None
-    assert produced["environment_requirements"]["docker_image"] is None
-    assert produced["source"]["row"] == f"tasks.parquet:{served_locators[task_id]}"
-    assert produced["source"]["row"] in {"tasks.parquet:18", "tasks.parquet:89"}
-
-
-def test_a_non_ruled_row_without_an_image_refuses(populations, served_locators, monkeypatch) -> None:
-    """A row the ruled document does not name must not pass through unpinned."""
-    task_id = "rst-validated-004948799384dd00837e6f3ce83a674917f10652c465abff3bf8004e50e6ae64"
-    incomplete = {key: value for key, value in image_map().items() if key != task_id}
-    monkeypatch.setattr("experiments.post_training.task_curation.datasets.rst_v5_repair.image_map", lambda: incomplete)
-    with pytest.raises(ValueError, match="the ruled document does not name"):
-        convert(fake_row(populations, served_locators, task_id), None)
+def retained() -> list[dict]:
+    return _rows()
 
 
 def _strip_identity(spec: dict) -> dict:
@@ -111,86 +51,76 @@ def _strip_identity(spec: dict) -> dict:
     return {key: value for key, value in spec.items() if key not in ("id", "source")}
 
 
-def _env_pinned(spec: TaskSpec, digest: str) -> bool:
-    actor = spec.environment_requirements
-    grader = spec.grader.environment
-    return (
-        actor.docker_build is None
-        and actor.docker_image == digest
-        and grader is not None
-        and grader.docker_build is None
-        and grader.docker_image == digest
+def _with_environment(spec: TaskSpec, environment: dict) -> TaskSpec:
+    grader = spec.grader
+    return spec.model_copy(
+        update={
+            "environment_requirements": spec.environment_requirements.model_copy(update=environment),
+            "grader": (
+                grader.model_copy(update={"environment": grader.environment.model_copy(update=environment)})
+                if grader.environment is not None
+                else grader
+            ),
+        }
     )
 
 
-HEREDOC_LABEL = "heredoc_repair_version"
-
-
-HEREDOC_LABEL = "heredoc_repair_version"
-
-
-def _sample_ids(populations: dict, count: int) -> list[str]:
-    """Deterministic sample rows: plain rows first, then the heredoc-repaired ones."""
-    plain = sorted(
-        task_id
-        for task_id, record in populations["v5"].items()
-        if HEREDOC_LABEL not in (json.loads(record["task_spec"]).get("labels") or {})
-    )
-    repaired = sorted(
-        task_id
-        for task_id, record in populations["v5"].items()
-        if HEREDOC_LABEL in (json.loads(record["task_spec"]).get("labels") or {})
-    )
-    return plain[:count] + repaired[:count]
-
-
-def test_conversion_reproduces_the_published_v5_rows(populations, served_locators) -> None:
-    """The converter's rows equal the published v5 rows outside the retargeted identity fields."""
-    mismatches = []
-    for task_id in _sample_ids(populations, 4):
-        served = populations["served"][task_id]
-        v5 = populations["v5"][task_id]
-        normalized = convert(fake_row(populations, served_locators, task_id), None)
+def test_every_retained_row_passes_through(retained) -> None:
+    """All 621 rows convert: environments stay digest-pinned, bytes unchanged."""
+    assert len(retained) == 621
+    heredoc = 0
+    for index, record in enumerate(retained):
+        normalized = convert(FakeRow(record, index), None)
         produced = json.loads(normalized.task.model_dump_json())
-        expected = json.loads(v5["task_spec"])
-        if _strip_identity(produced) != _strip_identity(expected):
-            mismatches.append(task_id)
-            continue
-        if normalized.task.id != served["id"]:
-            mismatches.append(f"{task_id}:id")
-            continue
-        if not _env_pinned(normalized.task, image_map()[task_id]):
-            mismatches.append(f"{task_id}:env")
-    assert not mismatches, mismatches
-
-
-def test_the_heredoc_lineage_regenerates_from_served_bytes(populations, served_locators) -> None:
-    """The 50 repaired rows' lineage receipts reproduce byte-for-byte from the served rows."""
-    repaired = 0
-    for task_id, record in populations["v5"].items():
         expected = json.loads(record["task_spec"])
-        if HEREDOC_LABEL not in (expected.get("labels") or {}):
-            continue
-        normalized = convert(fake_row(populations, served_locators, task_id), None)
-        produced = json.loads(normalized.task.model_dump_json())
-        expected_oracle = {
-            resource["path"]: resource
-            for resource in expected["resources"]["oracle"]
-            if resource["path"] == "taskcompendium/shell-heredoc-repair.json"
+        assert _strip_identity(produced) == _strip_identity(expected), record["id"]
+        assert produced["environment_requirements"]["docker_build"] is None
+        assert produced["environment_requirements"]["docker_image"] is not None
+        if HEREDOC_LABEL in (expected.get("labels") or {}):
+            heredoc += 1
+            assert produced["labels"][HEREDOC_LABEL] == REPAIR_VERSION
+    assert heredoc == 50, f"expected the 50 heredoc-repaired rows, found {heredoc}"
+
+
+def test_the_identity_retargets_to_the_staged_row(retained) -> None:
+    """The produced id/source bind the converting row: the pipeline's derived id and its locator."""
+    record = retained[0]
+    normalized = convert(FakeRow(record, 7, row_id="derived-from-the-converting-tip"), None)
+    assert normalized.task.id == "derived-from-the-converting-tip"
+    assert normalized.task.source.row == "tasks.parquet:7"
+    assert normalized.task.source.dataset == RETAINED_REPO
+
+
+def test_a_docker_build_row_refuses(retained) -> None:
+    """A build-context row is not the digest-pinned release's input."""
+    spec = TaskSpec.model_validate_json(retained[0]["task_spec"])
+    build = DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM ubuntu:24.04\n"),))
+    record_spec = _with_environment(spec, {"docker_build": build, "docker_image": None})
+    encoded = record_spec.model_dump_json()
+    record = {"id": record_spec.id, "task_spec": encoded}
+    with pytest.raises(ValueError, match="docker build context"):
+        convert(FakeRow(record, 0), None)
+
+
+def test_an_unpinned_row_refuses(retained) -> None:
+    """An actor environment with neither pin is a shape defect, never a silent passthrough."""
+    spec = TaskSpec.model_validate_json(retained[0]["task_spec"])
+    record_spec = spec.model_copy(
+        update={
+            "environment_requirements": spec.environment_requirements.model_copy(
+                update={"docker_build": None, "docker_image": None}
+            )
         }
-        produced_oracle = {
-            resource["path"]: resource
-            for resource in produced["resources"]["oracle"]
-            if resource["path"] == "taskcompendium/shell-heredoc-repair.json"
-        }
-        assert expected_oracle, f"the v5 row carries no lineage to compare: {task_id}"
-        assert produced_oracle, f"the conversion lost the lineage receipt: {task_id}"
-        expected_bytes = base64.b64decode(
-            expected_oracle["taskcompendium/shell-heredoc-repair.json"]["source"]["content_base64"]
-        )
-        produced_bytes = base64.b64decode(
-            produced_oracle["taskcompendium/shell-heredoc-repair.json"]["source"]["content_base64"]
-        )
-        assert json.loads(produced_bytes) == json.loads(expected_bytes), task_id
-        repaired += 1
-    assert repaired == 50, f"expected the 50 heredoc-repaired rows, found {repaired}"
+    )
+    encoded = record_spec.model_dump_json()
+    record = {"id": record_spec.id, "task_spec": encoded}
+    with pytest.raises(ValueError, match="no registry image pin"):
+        convert(FakeRow(record, 0), None)
+
+
+def test_a_mismatched_staged_id_refuses(retained) -> None:
+    """The staged parquet's id column must agree with its TaskSpec."""
+    record = dict(retained[0])
+    record["id"] = "another-id"
+    with pytest.raises(ValueError, match="id differs from its TaskSpec"):
+        convert(FakeRow(record, 0), None)
