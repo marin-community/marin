@@ -26,12 +26,13 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
 )
-from taskcompendium.pipeline.models import CheckStatus, Controls, Reply
+from taskcompendium.pipeline.models import CheckResult, CheckStatus, Controls, Reply
 from taskcompendium.runtime.resources import inline_resource
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec, McqSpec
 
 from experiments.post_training.task_curation.difficulty_config import TOGETHER_BASE_URL
+from experiments.post_training.task_curation.ingest_stages import backend
 from experiments.post_training.task_curation.ingest_stages.backend import (
     TOGETHER_API_KEY_ENV,
     control_pass,
@@ -188,3 +189,24 @@ def test_a_judged_nonempty_local_zero_still_refuses_control_pass(monkeypatch, tm
 
     with pytest.raises(ValueError, match="reference or noop grading control failed"):
         control_pass([task], controls, None, judge, str(tmp_path), "reference or noop grading control failed")
+
+
+def test_a_golden_infra_error_beside_its_passing_noop_is_the_typed_retry(monkeypatch, tmp_path) -> None:
+    """A refused row's passing checks are not defects: one golden infrastructure error beside
+    its passing noop arm is the typed CONTROL_INFRASTRUCTURE_FAILED retry, not the admission
+    refusal (the 2026-12-01 forge-main prepare rerun: the d09.urban_plan_evaluation/11 fork/exec
+    workspace refusal defeated the retry's own classification)."""
+    monkeypatch.setattr(
+        backend,
+        "sampled_task_controls",
+        lambda task, controls, machines, judge=None: (
+            True,
+            [
+                CheckResult(check="golden", status=CheckStatus.INFRA_ERROR, detail="the oracle machine ended"),
+                CheckResult(check="empty", status=CheckStatus.PASS, detail="graded: reward=0.0; expected=0.0"),
+            ],
+        ),
+    )
+
+    with pytest.raises(ValueError, match="CONTROL_INFRASTRUCTURE_FAILED"):
+        control_pass([judged_task()], Controls(), None, None, str(tmp_path), "reference or noop grading control failed")

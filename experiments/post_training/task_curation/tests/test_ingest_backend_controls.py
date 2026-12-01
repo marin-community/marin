@@ -10,11 +10,12 @@ that their grader fails closed on the empty submission.
 
 import asyncio
 from dataclasses import replace
+from typing import ClassVar
 
 import pytest
 from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, MachineSpec, PackageSpec
+from shellbox.machine import Backend, ExitReason, MachineSpec, PackageSpec, Result
 from taskcompendium.integrity import SharedDependencyState, SharedIntegrityContract
 from taskcompendium.models import (
     AnswerType,
@@ -273,6 +274,85 @@ def test_task_machine_controls_grade_the_oracle_and_the_fresh_noop(monkeypatch):
     checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
     assert sim.started == 2  # the oracle grading bridges one machine; the noop uses a fresh one
     assert {check.check: check.status for check in checks} == {"golden": CheckStatus.PASS, "empty": CheckStatus.PASS}
+
+
+class RecordingMachine:
+    """A ShellSim machine that records every command the controls run on it."""
+
+    def __init__(self, inner):
+        self.inner = inner
+        self.commands = []
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+    async def run(self, command):
+        self.commands.append(command)
+        return await self.inner.run(command)
+
+
+class RecordingSimTaskMachines(SimTaskMachines):
+    """Task machines whose machines record the commands the controls run."""
+
+    def __init__(self):
+        super().__init__()
+        self.recorded: list[RecordingMachine] = []
+
+    async def __aenter__(self) -> TaskMachineControls:
+        handle = await super().__aenter__()
+        machine = RecordingMachine(handle.machine)
+        self.recorded.append(machine)
+        return TaskMachineControls(machine=machine, factory=handle.factory, grading_spec=handle.grading_spec)
+
+
+def test_the_task_machine_oracle_path_initializes_the_grading_workspace(monkeypatch):
+    """The oracle command runs with the grading workspace as its cwd on the task machine,
+    whose build creates only the task's own working directory — the machinery initializes
+    the workspace first, as the grading path and the standalone oracle construction both do
+    (the d09.urban_plan_evaluation/11 fork/exec refusal, 2026-12-01)."""
+    sim = RecordingSimTaskMachines()
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: sim)
+    controls = Controls(golden=lambda _task: ORACLE_COMMAND, memory_mb=512)
+    checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
+    assert {check.check: check.status for check in checks} == {"golden": CheckStatus.PASS, "empty": CheckStatus.PASS}
+    initialized = [
+        command
+        for machine in sim.recorded
+        for command in machine.commands
+        if command.argv[:2] == ("mkdir", "-p") and command.argv[2] == machine.inner.spec.workdir
+    ]
+    assert initialized, "the oracle workspace was never created on the task machine"
+
+
+def test_the_task_machine_oracle_path_fails_closed_when_the_workspace_cannot_be_created(monkeypatch):
+    """A task machine that refuses the workspace initialization reports the golden as an
+    infrastructure error, never as an admission defect, and the fresh noop still runs."""
+
+    class NoWorkspaceMachine(RecordingMachine):
+        # The first mkdir (the task machine's oracle workspace) fails; later mkdirs
+        # (the grading path's own workspace initialization on a fresh machine) succeed.
+        refused: ClassVar[list] = []
+
+        async def run(self, command):
+            if command.argv[:2] == ("mkdir", "-p") and not self.refused:
+                self.refused.append(command)
+                return Result(1, b"", b"mkdir: cannot create directory", False, False, ExitReason.EXITED)
+            return await self.inner.run(command)
+
+    class RefusingSimTaskMachines(RecordingSimTaskMachines):
+        async def __aenter__(self) -> TaskMachineControls:
+            handle = await super().__aenter__()
+            machine = NoWorkspaceMachine(handle.machine)
+            self.recorded.append(machine)
+            return TaskMachineControls(machine=machine, factory=handle.factory, grading_spec=handle.grading_spec)
+
+    sim = RefusingSimTaskMachines()
+    monkeypatch.setattr(backend, "daytona_task_machine", lambda task, **_: sim)
+    controls = Controls(golden=lambda _task: ORACLE_COMMAND, memory_mb=512)
+    checks = asyncio.run(task_machine_control_checks(collect_grader_task(), controls, oracle_bearing=True))
+    golden = next(check for check in checks if check.check == "golden")
+    assert golden.status is CheckStatus.INFRA_ERROR and "Could not initialize the oracle workspace" in golden.detail
+    assert next(check for check in checks if check.check == "empty").status is CheckStatus.PASS
 
 
 def test_task_machine_controls_fail_closed_when_the_machine_does_not_start(monkeypatch):
