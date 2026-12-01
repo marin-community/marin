@@ -1017,7 +1017,7 @@ def test_iris_serve_tags_the_service_job_inference(monkeypatch):
     result, client, _services, _mint = _invoke_iris_serve(monkeypatch, "--no-wait")
 
     assert result.exit_code == 0, result.output
-    assert client.submit.call_args.kwargs.get("tags") == job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_INFERENCE)
+    assert client.submit.call_args.kwargs.get("tags") == job_pb2.JobTags(category="inference")
 
 
 def test_iris_serve_no_wait_is_an_explicit_opt_out_of_minting(monkeypatch):

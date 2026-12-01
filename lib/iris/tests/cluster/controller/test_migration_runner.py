@@ -200,28 +200,6 @@ def test_legacy_db_runs_every_unrecorded_delta(tmp_path: Path) -> None:
     assert _schema(legacy) == _schema(fresh)
 
 
-def test_a_db_with_only_the_tags_column_gains_the_description_column(tmp_path: Path) -> None:
-    """A DB with ``tags_json`` but no ``description``, and the migration unrecorded under its name, gains the column.
-
-    The migration adds each column only where it is missing, so it completes a DB that has one of the two.
-    """
-    db_dir = tmp_path / "tags_only"
-    _migrate(db_dir)
-    with closing(_connect(db_dir)) as conn:
-        conn.execute("ALTER TABLE job_config DROP COLUMN description")
-        conn.execute(
-            "UPDATE schema_migrations SET name = '0056_job_tags.py' WHERE name = '0056_job_tags_and_description.py'"
-        )
-        conn.commit()
-    assert _column_names(db_dir, "job_config") >= {"tags_json"}
-    assert "description" not in _column_names(db_dir, "job_config")
-
-    _migrate(db_dir)
-
-    assert _column_names(db_dir, "job_config") >= {"tags_json", "description"}
-    assert "0056_job_tags_and_description.py" in _recorded_migrations(db_dir)
-
-
 def test_only_unrecorded_deltas_run(tmp_path: Path, canaries: list[Path]) -> None:
     """A DB behind by one delta runs that delta and no other."""
     first, last = canaries

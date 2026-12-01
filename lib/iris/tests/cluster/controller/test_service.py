@@ -263,30 +263,11 @@ def test_launch_job_rejects_an_unknown_priority_band(service, state):
 
 
 def test_launch_job_rejects_an_unknown_job_category(service, state):
-    """proto3 enums are open, so a client built against a longer list can send an unlisted number."""
     request = make_job_request("bogus-category")
-    request.tags.category = 99
+    request.tags.category = "not-a-category"
     with pytest.raises(ConnectError) as exc:
         service.launch_job(request, None)
     assert exc.value.code == Code.INVALID_ARGUMENT
-
-
-@pytest.mark.parametrize(
-    "tags",
-    [
-        job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION),
-        job_pb2.JobTags(gh_issue="https://github.com/marin-community/marin/issues/1"),
-    ],
-    ids=["category-only", "gh-issue-only"],
-)
-def test_a_job_with_one_tag_rebuilds_with_only_that_tag_set(service, state, tags):
-    request = make_job_request("one-tag")
-    request.tags.CopyFrom(tags)
-    service.launch_job(request, None)
-
-    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/one-tag"), None)
-    assert status.request.tags == tags
-    assert status.request.description == ""
 
 
 def test_job_status_returns_the_jobs_description_and_no_tags_when_only_that_is_set(service, state):

@@ -7,7 +7,7 @@ import inspect
 
 import marin.inference.config
 import zephyr.context
-from iris.cluster.types import JOB_CATEGORIES
+from iris.cluster.types import JobCategory
 from marin.experiment.train import train_job
 
 
@@ -17,6 +17,6 @@ def test_every_library_tracking_category_is_a_job_category():
         "inference": marin.inference.config.TRACKING_CATEGORY,
         "train_job": inspect.signature(train_job).parameters["tracking_category"].default,
     }
-    assert {name: category in JOB_CATEGORIES for name, category in library_categories.items()} == dict.fromkeys(
+    assert {name: category in JobCategory for name, category in library_categories.items()} == dict.fromkeys(
         library_categories, True
     )
