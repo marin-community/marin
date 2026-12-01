@@ -129,7 +129,11 @@ def is_equiv(candidate: str | None, reference: str | None) -> bool:
 
 
 def last_boxed_answer(response: str) -> str:
-    """Extract using Hendrycks without reasoning or stop postprocessing."""
+    """The contents of the response's last box, or an empty string without one.
+
+    Adapted from lm-eval-harness v0.4.12's Hendrycks extractor, without its reasoning or stop postprocessing. Unlike
+    it, the last box is chosen by position: its extractor takes any ``\\boxed x`` before a later ``\\boxed{x}``.
+    """
     start = response.rfind(r"\boxed")
     if start < 0:
         return ""
