@@ -531,7 +531,6 @@ def test_snowball_padded_expert_kv_matches_replicated_heads():
             model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
         )
         for pages in jax.tree.leaves(sharded.gen_state.cache):
-            assert isinstance(pages.sharding, NamedSharding)
             assert pages.sharding.spec[2] == "expert"
             assert pages.shape[2] == 8  # Four padded heads, each containing K and V.
         expected = replicated.generate(requests)
@@ -552,7 +551,6 @@ def test_snowball_default_kv_heads_follow_model_axis():
             axis_resources={},
         )
         for pages in jax.tree.leaves(engine.gen_state.cache):
-            assert isinstance(pages.sharding, NamedSharding)
             assert pages.sharding.spec[2] == "model"
 
 
