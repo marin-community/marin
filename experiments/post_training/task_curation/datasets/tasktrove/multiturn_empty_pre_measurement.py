@@ -35,12 +35,12 @@ import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import get_secret
 from taskcompendium.models import TaskSpec, VerifyitGrader, verifyit_spec
 from taskcompendium.pipeline.controls import run_controls
@@ -322,7 +322,11 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=int, required=True, help="the independent run's index (1 or 2)")
-    parser.add_argument("--output", type=Path, required=True, help="the sealed receipt's output path")
+    parser.add_argument(
+        "--output",
+        required=True,
+        help="the sealed receipt's output path (a gs://, s3:// or mirror:// storage URI, never local)",
+    )
     parser.add_argument(
         "--parallel", type=int, default=DEFAULT_PARALLEL, help="concurrent judge calls over the population"
     )
@@ -331,6 +335,12 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("the pre-measurement runs exactly two independent runs: --run 1 or --run 2")
     if args.parallel < 1:
         raise ValueError("--parallel must be at least 1")
+    output = StoragePath(args.output)
+    if output.scheme is None:
+        # A bare local path means a storage URI was mangled (argparse's Path collapsed
+        # ``s3://`` to a local ``s3:/`` once): receipts are durable evidence, so the
+        # run refuses to seal one on a workstation disk.
+        raise ValueError(f"--output must be a gs://, s3:// or mirror:// storage URI, not the local path {args.output!r}")
     configure_coreweave_s3()
     key = get_secret(TOGETHER_API_KEY_ENV)
     if not key:
@@ -370,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     verdicts = empty_verdicts(kept_rows, connection, run=args.run, parallel=args.parallel)
     receipt = {**receipt, **verdicts}
-    reference = seal_manifest(receipt, str(args.output))
+    reference = seal_manifest(receipt, str(output))
     logger.info("run %d receipt sealed at %s (sha256 %s)", args.run, reference.uri, reference.sha256)
     defects = verdicts["defects"]
     incomplete = [row for row in verdicts["outcomes"] if row["status"] not in {"pass", "defect"}]

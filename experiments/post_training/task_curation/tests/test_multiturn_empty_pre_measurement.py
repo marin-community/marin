@@ -202,19 +202,33 @@ def test_empty_verdicts_seals_every_outcome_in_population_order(review_server) -
 
 def test_main_refuses_a_run_index_outside_the_two_independent_runs() -> None:
     with pytest.raises(ValueError, match="two independent runs"):
-        measurement.main(["--run", "3", "--output", "unused.json"])
+        measurement.main(["--run", "3", "--output", "s3://bucket/receipt.json"])
 
 
 def test_main_refuses_a_nonpositive_parallelism() -> None:
     with pytest.raises(ValueError, match="--parallel must be at least 1"):
-        measurement.main(["--run", "1", "--output", "unused.json", "--parallel", "0"])
+        measurement.main(["--run", "1", "--output", "s3://bucket/receipt.json", "--parallel", "0"])
+
+
+def test_main_refuses_a_local_output_path(monkeypatch, tmp_path) -> None:
+    """A receipt is durable evidence: it refuses to seal on a workstation disk.
+
+    The first live run passed a storage URI through argparse's ``Path`` type, which
+    collapsed ``s3://`` to a local ``s3:/`` directory; the guard keeps that from
+    recurring.
+    """
+    monkeypatch.setattr(measurement, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(measurement, "get_secret", lambda name: "fixture-key")
+    local = str(tmp_path / "receipt.json")
+    with pytest.raises(ValueError, match=r"--output must be a gs://, s3:// or mirror:// storage URI"):
+        measurement.main(["--run", "1", "--output", local])
 
 
 def test_main_refuses_a_missing_judge_credential(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(measurement, "configure_coreweave_s3", lambda: None)
     monkeypatch.setattr(measurement, "get_secret", lambda name: None)
     with pytest.raises(ValueError, match=r"missing TOGETHER_API_KEY: source ~/Documents/secrets\.env"):
-        measurement.main(["--run", "1", "--output", str(tmp_path / "receipt.json")])
+        measurement.main(["--run", "1", "--output", "s3://bucket/receipt.json"])
 
 
 def test_main_refuses_once_the_ruling_lands_the_source(monkeypatch, tmp_path) -> None:
@@ -227,4 +241,4 @@ def test_main_refuses_once_the_ruling_lands_the_source(monkeypatch, tmp_path) ->
         lambda source_id: ("a landed entry",),
     )
     with pytest.raises(ValueError, match="already carries"):
-        measurement.main(["--run", "1", "--output", str(tmp_path / "receipt.json")])
+        measurement.main(["--run", "1", "--output", "s3://bucket/receipt.json"])
