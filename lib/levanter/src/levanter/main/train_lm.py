@@ -12,6 +12,7 @@ import equinox as eqx
 import haliax as hax
 import jax.numpy as jnp
 import jax.random as jrandom
+import optax
 from haliax import Axis
 from haliax.partitioning import named_jit, round_axis_for_partitioning
 
@@ -36,6 +37,7 @@ from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
 from levanter.models.snowball import SnowballConfig
+from levanter.store.jagged_array import set_jagged_array_read_cache_bytes
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
@@ -66,6 +68,11 @@ class TrainLmConfig:
     # TODO: atm you have to at least specify a levanter model config with the same type as the hf checkpoint
 
     z_loss_weight: float = 0.0
+    global_gradient_clip: float | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Sum each microbatch's loss and normalize by the full batch's loss weight instead of averaging."""
+    tensorstore_cache_bytes: int | None = field(default=None, metadata={"fingerprint_omit_value": None})
+    """Per-process jagged-cache limit, applied before loading data or model weights."""
 
     hf_save_path: Optional[str] = None
     hf_upload: Optional[str] = None
@@ -130,6 +137,7 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
         attention_implementation=requested.attention_implementation,
         moe_implementation=requested.moe_implementation,
         moe_capacity_factor=requested.moe_capacity_factor,
+        expert_weight_sharding=requested.expert_weight_sharding,
         fp32_activations=requested.fp32_activations,
         reference_checkpoint=requested.reference_checkpoint,
         tokenizer=requested.tokenizer,
@@ -178,6 +186,8 @@ def _load_lm_model_from_configured_source(
 
 
 def main(config: TrainLmConfig):
+    if config.tensorstore_cache_bytes is not None:
+        set_jagged_array_read_cache_bytes(config.tensorstore_cache_bytes)
     if isinstance(config.model, SnowballConfig) and config.model.router_dot_fp32:
         if config.trainer.field_dtype_overrides.get("router_bias") != jnp.dtype("float32"):
             raise ValueError("FP32 router dot requires trainer.field_dtype_overrides to map router_bias to float32")
@@ -236,16 +246,30 @@ def main(config: TrainLmConfig):
 
     levanter.trainer.initialize(config)
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
+    if config.global_gradient_clip is not None:
+        optimizer = optax.chain(optax.clip_by_global_norm(config.global_gradient_clip), optimizer)
+    reduction = hax.sum if config.token_weighted_accumulation else hax.mean
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
-        return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
+        return model.next_token_loss_and_metrics(
+            example, key=key, logsumexp_weight=config.z_loss_weight, reduction=reduction
+        )
+
+    def loss_weight(example: LmExample, *, key=None):
+        del key
+        return hax.sum(example.loss_weight).scalar()
 
     # Using the trainer as a context manager does 3 things:
     # 1. Sets the device mesh
     # 2. Sets the axis mapping (for fsdp)
     # 3. Sets the global metrics tracker
     with (
-        Trainer(config.trainer, optimizer, loss_function) as trainer,
+        Trainer(
+            config.trainer,
+            optimizer,
+            loss_function,
+            loss_weight_fn=loss_weight if config.token_weighted_accumulation else None,
+        ) as trainer,
         TrainingDashboard(config, trainer.request_checkpoint, config.trainer.id or "unknown"),
     ):
         # randomness in jax is tightly controlled by "keys" which are the states of the random number generators
@@ -297,7 +321,7 @@ def main(config: TrainLmConfig):
         install_tensorstore_metrics_hook_if_enabled(trainer)
 
         # Get the tagged evaluation datasets
-        tagged_eval_datasets = config.data.tagged_eval_sets(Pos)
+        tagged_eval_datasets = [] if config.trainer.max_eval_batches == 0 else config.data.tagged_eval_sets(Pos)
 
         adapter_key = jrandom.fold_in(model_key, ord("a"))
         load_source_model = functools.partial(
