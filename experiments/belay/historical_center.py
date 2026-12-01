@@ -68,7 +68,9 @@ def main():
         keep_last_temporary_checkpoints=2,
     )
     fs, root = fsspec.core.url_to_fs(store)
-    require_restore = fs.exists(root + "/started-step-one.json")
+    # A resume arm names the stopped arm's store; its checkpoints are read after this arm's own.
+    predecessor = os.environ.get("BELAY_PAIR_PREDECESSOR")
+    require_restore = bool(predecessor) or fs.exists(root + "/started-step-one.json")
     if require_restore:
         os.environ["BELAY_HISTORICAL_RESTORE_EXPECTED"] = "1"
     t = dataclasses.replace(
@@ -76,7 +78,8 @@ def main():
         tracker=tracker,
         checkpointer=ck,
         load_checkpoint=True if require_restore else None,
-        load_checkpoint_path=[ck.base_path, ck.temporary_base_path],
+        load_checkpoint_path=[ck.base_path, ck.temporary_base_path]
+        + ([predecessor + "/rolling", predecessor + "/checkpoints"] if predecessor else []),
         allow_partial_checkpoint=False,
     )
     cfg = dataclasses.replace(
