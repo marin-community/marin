@@ -1367,15 +1367,13 @@ def consolidate_shard_cache_ledgers(
     if len(shard_cache_paths) == 1 and layout.root.is_local:
         probe_results = [_probe_shard(shard_cache_paths[0])]
     else:
-        # Distributed probing keeps object-store reads off the caller and parallelizes large shard sets.
+        # Zephyr keeps object-store reads off the caller.
         probe_ctx = _cache_zephyr_context(
             resources=ResourceConfig(ram="5g", cpu=2),
             max_workers=min(CONSOLIDATE_DATA_SIZE_WORKERS, len(shard_cache_paths)),
             name="levanter-cache-probe",
         )
-        probe_results = probe_ctx.execute(
-            Dataset.from_list(shard_cache_paths).map(_probe_shard),
-        ).results
+        probe_results = probe_ctx.execute(Dataset.from_list(shard_cache_paths).map(_probe_shard)).results
     per_shard_field_counts = [r[0] for r in probe_results]
     shard_ledgers = [r[1] for r in probe_results]
 
