@@ -58,9 +58,25 @@ def shard_spans(n_rows: int, shard_traces: int = SHARD_TRACES) -> list[tuple[int
     return [(start, min(start + shard_traces, n_rows)) for start in range(0, n_rows, shard_traces)]
 
 
-def _batched(items: list, size: int):
-    for i in range(0, len(items), size):
-        yield items[i : i + size]
+def _batched_by_tokens(windows: list[tuple[int, list[int]]], batch_windows: int, max_batch_tokens: int):
+    """Window batches bounded by BOTH count and total padded tokens.
+
+    r2 OOMed with fixed count-batching: 4 x 8192-token windows plus the 26B
+    weights (52 GiB) exceeded the H100's 79 GiB. The memory driver is padded
+    positions per forward (hidden states for every layer materialize), so the
+    budget bounds batch_tokens = max_window_length * batch_size.
+    """
+    batch: list[tuple[int, list[int]]] = []
+    longest = 0
+    for window in windows:
+        candidate_longest = max(longest, len(window[1]))
+        if batch and (len(batch) == batch_windows or (len(batch) + 1) * candidate_longest > max_batch_tokens):
+            yield batch
+            batch, longest = [], 0
+        batch.append(window)
+        longest = max(longest, len(window[1]))
+    if batch:
+        yield batch
 
 
 def shard_name(start: int, end: int) -> str:
@@ -118,6 +134,7 @@ def extract_shards(
     batch_windows: int,
     shard_traces: int = SHARD_TRACES,
     device: str = "cuda",
+    max_batch_tokens: int = 16384,
     on_shard=None,
 ) -> int:
     """Resumable extraction: one npz per `shard_traces` traces, written as soon
@@ -167,7 +184,7 @@ def extract_shards(
             windows = windowed_token_ids(tokenizer, rows[ti]["text"], max_window, stride)
             if not windows:
                 shard_empty += 1
-            for batch in _batched(windows, batch_windows):
+            for batch in _batched_by_tokens(windows, batch_windows, max_batch_tokens):
                 encoded = tokenizer.pad(
                     [{"input_ids": w} for _, w in batch],
                     padding=True,
@@ -306,12 +323,22 @@ def extract(
     sample_every: int,
     batch_windows: int,
     device: str = "cuda",
+    max_batch_tokens: int = 16384,
 ) -> None:
     """Sharded extraction + merge into out_dir (local CLI / smoke path)."""
     _, _, hidden = load_model(model_name, device)
     shard_dir = out_dir / "shards"
     extract_shards(
-        traces_path, model_name, layers, shard_dir, max_window, stride, sample_every, batch_windows, device=device
+        traces_path,
+        model_name,
+        layers,
+        shard_dir,
+        max_window,
+        stride,
+        sample_every,
+        batch_windows,
+        device=device,
+        max_batch_tokens=max_batch_tokens,
     )
     merge_shards(shard_dir, out_dir, layers, model_name, traces_path, max_window, stride, sample_every, hidden)
 
@@ -330,6 +357,12 @@ def main():
         "--sample-every", type=int, default=64, help="sample residuals every N tokens per window (+ last)"
     )
     parser.add_argument("--batch-windows", type=int, default=4)
+    parser.add_argument(
+        "--max-batch-tokens",
+        type=int,
+        default=16384,
+        help="padded positions per forward (memory bound; " "count-batching alone OOMs an H100 on a 26B model)",
+    )
     parser.add_argument("--shard-traces", type=int, default=SHARD_TRACES, help="traces per resumable shard")
     parser.add_argument("--device", default="cuda", help="cpu for local smoke validation")
     args = parser.parse_args()
@@ -343,6 +376,7 @@ def main():
         args.sample_every,
         args.batch_windows,
         device=args.device,
+        max_batch_tokens=args.max_batch_tokens,
     )
 
 

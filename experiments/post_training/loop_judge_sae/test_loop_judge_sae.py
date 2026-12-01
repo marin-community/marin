@@ -11,6 +11,7 @@ import torch
 
 from experiments.post_training.loop_judge_sae import post_filter, serialize, train_sae
 from experiments.post_training.loop_judge_sae.extract import (
+    _batched_by_tokens,
     load_model,
     sample_positions,
     shard_name,
@@ -119,6 +120,26 @@ def test_shard_spans_tile_and_cap_the_tail():
     assert shard_spans(25, 25) == [(0, 25)]
     assert shard_spans(0, 25) == []
     assert shard_name(0, 25) == "shard_00000_00025.npz"
+
+
+def test_batched_by_tokens_bounds_padded_positions():
+    """The r2 OOM regression: count-batching alone puts 4 x 8192-token windows
+    (~26k padded positions) in one forward on top of 52 GiB of weights. The
+    token budget must cap padded positions while still batching short
+    windows together."""
+    windows = [(i, [0] * length) for i, length in enumerate([8000, 8000, 100, 100, 100])]
+    # budget 16384: two 8000-token windows are 16000 padded positions -> batch
+    # together; the three 100-token windows form their own batch
+    batches = list(_batched_by_tokens(windows, batch_windows=4, max_batch_tokens=16384))
+    assert batches == [[(0, [0] * 8000), (1, [0] * 8000)], [(2, [0] * 100), (3, [0] * 100), (4, [0] * 100)]]
+    # budget 12000: one 8000-token window monopolizes its batch (padded
+    # positions = batch size x longest window), so the long windows split
+    batches = list(_batched_by_tokens(windows, batch_windows=4, max_batch_tokens=12000))
+    assert batches == [[(0, [0] * 8000)], [(1, [0] * 8000)], [(2, [0] * 100), (3, [0] * 100), (4, [0] * 100)]]
+    # the count cap still applies even when the token budget would allow more
+    many_short = [(i, [0] * 10) for i in range(7)]
+    batches = list(_batched_by_tokens(many_short, batch_windows=3, max_batch_tokens=1000))
+    assert [len(b) for b in batches] == [3, 3, 1]
 
 
 class RecordingInner(torch.nn.Module):

@@ -49,6 +49,9 @@ def main() -> None:
     parser.add_argument("--stride", type=int, default=6144)
     parser.add_argument("--sample-every", type=int, default=64)
     parser.add_argument("--batch-windows", type=int, default=4)
+    parser.add_argument(
+        "--max-batch-tokens", type=int, default=16384, help="padded positions per forward (memory bound)"
+    )
     parser.add_argument("--local-dir", default="/tmp/sae_extract")
     args = parser.parse_args()
 
@@ -91,6 +94,7 @@ def main() -> None:
         args.sample_every,
         args.batch_windows,
         on_shard=upload_shard,
+        max_batch_tokens=args.max_batch_tokens,
     )
     merge_shards(
         shard_dir,
