@@ -238,89 +238,21 @@ def case_digest(payload: str) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def read_release_rows(release_repo: str, revision: str) -> list[dict]:
+def read_release_rows(release_repo: str, revision: str, indices: list[int] | None = None) -> list[dict]:
+    """The release rows, optionally narrowed to one shard's indices before materializing."""
     from huggingface_hub import hf_hub_download  # noqa: PLC0415
 
     local = hf_hub_download(release_repo, "tasks.parquet", repo_type="dataset", revision=revision)
-    return pq.read_table(local).to_pylist()
+    table = pq.read_table(local)
+    if indices is not None:
+        table = table.take(indices)
+    return table.to_pylist()
 
 
 def shard_paths(total: int, shard_index: int, shard_count: int) -> list[int]:
     if shard_count <= 0 or shard_index >= shard_count:
         raise ValueError(f"shard {shard_index} of {shard_count} is out of range")
     return [index for index in range(total) if index % shard_count == shard_index]
-
-
-def generate_shard(
-    rows: list[dict],
-    indices: list[int],
-    seed_salt: str,
-    target: int = TARGET_CASES,
-    floor: int = CASE_FLOOR,
-    timeout: float = ORACLE_TIMEOUT_SEC,
-) -> dict:
-    """The shard manifest body: per-row regenerated cases plus the coverage summary."""
-    generated: dict[str, dict] = {}
-    shortfalls = 0
-    ungeneratable: dict[str, str] = {}
-    for index in indices:
-        row = rows[index]
-        path = row["path"]
-        spec = json.loads(row["task_spec"])
-        resources = spec.get("resources") or {}
-        verifier = resources.get("verifier") or []
-        inputs = sorted(
-            item["path"]
-            for item in verifier
-            if isinstance(item, dict) and str(item.get("path", "")).startswith("tests/inputs/input_")
-        )
-
-        def content(items: list[dict], wanted: str) -> str | None:
-            for item in items:
-                if item.get("path") == wanted:
-                    payload = (item.get("source") or {}).get("content_base64")
-                    if payload is None:
-                        return None
-                    return base64.b64decode(payload).decode(errors="replace")
-            return None
-
-        solve_sh = content(resources.get("oracle") or [], "solution/solve.sh")
-        program = oracle_program(solve_sh) if solve_sh else None
-        if program is None:
-            ungeneratable[path] = "oracle payload did not decode"
-            continue
-        seeds = []
-        for input_path in inputs:
-            seed = content(verifier, input_path)
-            if seed is not None and seed.strip():
-                seeds.append(seed)
-        if not seeds:
-            ungeneratable[path] = "no seed cases"
-            continue
-        rng = random.Random(f"{seed_salt}:{path}")
-        result = generate_row(path, seeds, program, rng, target=target, floor=floor, timeout=timeout)
-        generated[path] = {
-            "cases": [
-                {"input_sha256": case_digest(stdin), "output_sha256": case_digest(stdout)}
-                for stdin, stdout in result.cases
-            ],
-            "inputs": [stdin for stdin, _ in result.cases],
-            "outputs": [stdout for _, stdout in result.cases],
-            "shortfall": result.shortfall,
-            "note": result.note,
-        }
-        if result.shortfall:
-            shortfalls += 1
-    return {
-        "generated": generated,
-        "ungeneratable": ungeneratable,
-        "coverage": {
-            "rows": len(indices),
-            "generated_rows": len(generated),
-            "shortfall_rows": shortfalls,
-            "ungeneratable_rows": len(ungeneratable),
-        },
-    }
 
 
 def main() -> None:
@@ -330,35 +262,92 @@ def main() -> None:
     parser.add_argument("--revision", required=True)
     parser.add_argument("--shard-index", type=int, required=True)
     parser.add_argument("--shard-count", type=int, required=True)
-    parser.add_argument("--output", required=True, help="The shard artifact's object-storage URI.")
+    parser.add_argument("--output", required=True, help="The shard manifest's object-storage URI (JSONL).")
     parser.add_argument("--seed-salt", default="codenet-case-regeneration-v1")
     args = parser.parse_args()
 
     configure_coreweave_s3()
-    rows = read_release_rows(args.release_repo, args.revision)
-    indices = shard_paths(len(rows), args.shard_index, args.shard_count)
-    body = generate_shard(rows, indices, args.seed_salt)
-    payload = (
-        json.dumps(
-            {
-                "source_id": args.source_id,
-                "release_repo": args.release_repo,
-                "revision": args.revision,
-                "shard_index": args.shard_index,
-                "shard_count": args.shard_count,
-                "seed_salt": args.seed_salt,
-                "target_cases": TARGET_CASES,
-                "case_floor": CASE_FLOOR,
-                **body,
-            },
-            indent=1,
+    from huggingface_hub import hf_hub_download  # noqa: PLC0415
+
+    total = len(
+        pq.read_metadata(
+            hf_hub_download(args.release_repo, "tasks.parquet", repo_type="dataset", revision=args.revision)
         )
-        + "\n"
     )
-    StoragePath(args.output).write_bytes(payload.encode())
-    summary = {"artifact_uri": args.output, "sha256": hashlib.sha256(payload.encode()).hexdigest()}
-    summary.update(body["coverage"])
-    print(json.dumps(summary, indent=1))
+    rows = read_release_rows(args.release_repo, args.revision, shard_paths(total, args.shard_index, args.shard_count))
+    stream = StoragePath(args.output).open("wb")
+    summary = {"generated_rows": 0, "shortfall_rows": 0, "ungeneratable_rows": 0, "rows": len(rows)}
+    ungeneratable: dict[str, str] = {}
+    try:
+        for row in rows:
+            path = row["path"]
+            spec = json.loads(row["task_spec"])
+            resources = spec.get("resources") or {}
+            verifier = resources.get("verifier") or []
+            inputs = sorted(
+                item["path"]
+                for item in verifier
+                if isinstance(item, dict) and str(item.get("path", "")).startswith("tests/inputs/input_")
+            )
+
+            def content(items: list[dict], wanted: str) -> str | None:
+                for item in items:
+                    if item.get("path") == wanted:
+                        payload = (item.get("source") or {}).get("content_base64")
+                        if payload is None:
+                            return None
+                        return base64.b64decode(payload).decode(errors="replace")
+                return None
+
+            solve_sh = content(resources.get("oracle") or [], "solution/solve.sh")
+            program = oracle_program(solve_sh) if solve_sh else None
+            seeds = []
+            if program is not None:
+                for input_path in inputs:
+                    seed = content(verifier, input_path)
+                    if seed is not None and seed.strip():
+                        seeds.append(seed)
+            if program is None:
+                ungeneratable[path] = "oracle payload did not decode"
+                summary["ungeneratable_rows"] += 1
+                continue
+            if not seeds:
+                ungeneratable[path] = "no seed cases"
+                summary["ungeneratable_rows"] += 1
+                continue
+            rng = random.Random(f"{args.seed_salt}:{path}")
+            result = generate_row(path, seeds, program, rng)
+            record = {
+                "path": path,
+                "cases": [
+                    {"input_sha256": case_digest(stdin), "output_sha256": case_digest(stdout)}
+                    for stdin, stdout in result.cases
+                ],
+                "inputs": [stdin for stdin, _ in result.cases],
+                "outputs": [stdout for _, stdout in result.cases],
+                "shortfall": result.shortfall,
+                "note": result.note,
+            }
+            summary["generated_rows"] += 1
+            if result.shortfall:
+                summary["shortfall_rows"] += 1
+            stream.write((json.dumps(record) + "\n").encode())
+    finally:
+        stream.close()
+    header = {
+        "source_id": args.source_id,
+        "release_repo": args.release_repo,
+        "revision": args.revision,
+        "shard_index": args.shard_index,
+        "shard_count": args.shard_count,
+        "seed_salt": args.seed_salt,
+        "target_cases": TARGET_CASES,
+        "case_floor": CASE_FLOOR,
+        "ungeneratable": ungeneratable,
+        **summary,
+    }
+    StoragePath(args.output + ".header.json").write_bytes(json.dumps(header, indent=1).encode())
+    print(json.dumps({"artifact_uri": args.output, **{k: v for k, v in summary.items() if k != "rows"}}, indent=1))
 
 
 if __name__ == "__main__":
