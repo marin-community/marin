@@ -66,8 +66,10 @@ Thousands separators require groups of three digits. Multiple literals such as `
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
 Default math grading reads the last nonempty line of an unboxed reply. The last explicit claim,
-introduced by a label such as `The answer is`, `Final answer:`, `**Answer:**`, or `####`, supplies
-the value. The claim ends at explanations introduced by `because`, `since`, `, which`, or a sentence
+introduced by a label such as `The answer is`, `Final answer:`, or `####`, supplies the value. A claim
+can follow an introduction such as `Conclusion:`. Both `**` and `__` can mark a label or value in
+bold, and a label's colon may sit inside or outside its bold markers. The claim ends at explanations
+introduced by `because`, `since`, `, which`, or a sentence
 starting with `I`, `we`, `this`, `that`, `it`, or `the`. LaTeX groups keep their contents, including words
 and punctuation. The grader removes enclosing Markdown bold from the line and the value, strips a
 trailing period, then parses the whole expression.

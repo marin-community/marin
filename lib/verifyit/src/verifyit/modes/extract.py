@@ -22,12 +22,23 @@ _LATEX_BRACE = re.compile(r"\\.|[{}]")
 
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
 _CLAIM_MARKER = r"(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
-_ANSWER_LABEL = rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer{_CLAIM_MARKER}"
-_CLAIM_LABEL = rf"(?:{_ANSWER_LABEL}|{CLAIM_QUALIFIERS}result{_CLAIM_MARKER}|####(?=\s|$))"
-_CLAIM_PREFIX = rf"(?:\*\*{_CLAIM_LABEL}\*\*|{_CLAIM_LABEL})"
-_SENTENCE_GAP = r"(?:(?<=\.)|(?<=\.\*\*))\s+"
+_BOLD_MARKERS = (r"\*\*", "__")
+_BOLD_DELIMITER = "|".join(_BOLD_MARKERS)
+
+
+def _claim_prefix(subject: str) -> str:
+    plain = subject + _CLAIM_MARKER
+    bold = "|".join(rf"{marker}(?:{plain}{marker}|{subject}{marker}{_CLAIM_MARKER})" for marker in _BOLD_MARKERS)
+    return rf"(?:{plain}|{bold})"
+
+
+_ANSWER_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer")
+_RESULT_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}result")
+_CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
+_SENTENCE_GAP = r"(?:(?<=\.)|(?<=\.\*\*)|(?<=\.__))\s+"
 _FINAL_CLAIM = re.compile(
-    rf"(?:^|(?<=[?!,;])\s+|{_SENTENCE_GAP})(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
+    rf"(?:^|(?<=[?!,;])\s+|{_SENTENCE_GAP}|(?P<colon>(?<=:)\s*))"
+    rf"(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
     rf"{_CLAIM_PREFIX}(?:\s+{_CLAIM_PREFIX})*",
     re.IGNORECASE,
 )
@@ -35,9 +46,9 @@ _CLAIM_EXPLANATION = re.compile(
     rf"\s+(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
-_ANSWER_RESTATEMENT = re.compile(rf"\b{_ANSWER_LABEL}", re.IGNORECASE)
+_ANSWER_RESTATEMENT = re.compile(rf"(?<!\w){_ANSWER_PREFIX}", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
-_BOLD_ANSWER = re.compile(r"\*\*((?:(?!\*\*).)+)\*\*(?:\s*\.)?")
+_BOLD_ANSWER = re.compile(rf"(?P<marker>{_BOLD_DELIMITER})(?P<value>(?:(?!(?P=marker)).)+)(?P=marker)(?:\s*\.)?")
 
 ANSWER_HEADING = re.compile(r"(?im)^#{1,6}\s*answer\s*$")
 NEXT_SECTION = re.compile(r"(?m)^(?:#{1,6}\s|---\s*$|```)")
@@ -112,15 +123,25 @@ def _outside_braces(text: str) -> str:
 def _unwrap_bold_answer(text: str) -> str:
     value = text.strip()
     bold = _BOLD_ANSWER.fullmatch(value)
-    return bold[1].strip() if bold else value
+    return bold["value"].strip() if bold else value
+
+
+def _last_explicit_claim(text: str) -> re.Match[str] | None:
+    claim = None
+    for match in _FINAL_CLAIM.finditer(text):
+        # An introductory colon can lead into a claim. A colon in an explanation
+        # after an existing claim keeps that text subject to the ambiguity check.
+        if match["colon"] is not None and claim and _CLAIM_EXPLANATION.search(text, claim.end(), match.start()):
+            continue
+        claim = match
+    return claim
 
 
 def final_math_claim(line: str) -> str:
     """Normalize the last explicit claim or, in its absence, the whole final line."""
     line = _unwrap_bold_answer(line)
     outside = _outside_braces(line)
-    if claims := list(_FINAL_CLAIM.finditer(outside)):
-        claim = claims[-1]
+    if claim := _last_explicit_claim(outside):
         explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
         end = explanation.start() if explanation else len(line)
         # A later answer label outside the supported claim boundaries can retract the value.
