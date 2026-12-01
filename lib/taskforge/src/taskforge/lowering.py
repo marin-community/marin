@@ -231,10 +231,10 @@ class LoweringSettings:
 
     Attributes:
         source_images: The container images a task from another source brings, from policy
-            ``sandbox.source_images``, which the driver sets from the source task. Its task and grader
+            ``sandbox.source_images``, which the driver and ``repair`` set from the source task. Its task and grader
             machines may use them besides the pinned image and ShellSim; empty for generated tasks.
         source_identity: A source task's ``id`` and its ``source`` as JSON, from policy ``source.task_id``
-            and ``source.task_source``, which the driver sets; a revision must keep both, since they join
+            and ``source.task_source``, which the driver and ``repair`` set; a revision must keep both, since they join
             it back to its source. ``None`` for generated tasks.
     """
 

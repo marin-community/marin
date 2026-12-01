@@ -27,7 +27,8 @@ SOURCE_TASK_NOTES = "source task"
 class RepairFailed(Exception):
     """The repair ended without an accepted task: rejected, abandoned, or held.
 
-    A workpiece is held when review cannot decide or when a stage's machines keep failing.
+    A workpiece is abandoned when its author stops, or when review still asks for changes after
+    ``budget.max_modify_rounds``. It is held when review cannot decide or a stage's machines keep failing.
     """
 
     def __init__(self, workpiece: Workpiece) -> None:
@@ -83,7 +84,7 @@ async def repair(task: TaskSpec, controls: tuple[Control, ...] = (), *, policy: 
         policy: Prompts and settings; the source task's images and identity are set from ``task``.
 
     Raises:
-        RepairFailed: review rejected the task, the author abandoned it, or the workpiece was held.
+        RepairFailed: review rejected the task, or the workpiece was abandoned or held.
     """
     seed = source_workpiece(task, controls)
     policy = policy.overlaid(source_settings(seed))
