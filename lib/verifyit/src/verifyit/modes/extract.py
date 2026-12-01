@@ -21,14 +21,18 @@ _DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
 _LATEX_BRACE = re.compile(r"\\.|[{}]")
 
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
-_CLAIM_MARKER = r"(?:\s+(?:is|equals)(?:\b|(?=__))(?:\s*:)?|\s*:)"
+_CLAIM_VERB = r"\s+(?:is|equals)(?:\b|(?=__))"
+_CLAIM_MARKER = rf"(?:{_CLAIM_VERB}(?:\s*:)?|\s*:)"
 _BOLD_MARKERS = (r"\*\*", "__")
 _BOLD_DELIMITER = "|".join(_BOLD_MARKERS)
 
 
 def _claim_prefix(subject: str) -> str:
     plain = subject + _CLAIM_MARKER
-    bold = "|".join(rf"{marker}(?:{plain}{marker}|{subject}{marker}{_CLAIM_MARKER})" for marker in _BOLD_MARKERS)
+    bold = "|".join(
+        rf"{marker}{subject}(?:{marker}{_CLAIM_MARKER}|{_CLAIM_VERB}{marker}\s*:|{_CLAIM_MARKER}{marker})"
+        for marker in _BOLD_MARKERS
+    )
     return rf"(?:{plain}|{bold})"
 
 
@@ -36,8 +40,9 @@ _ANSWER_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer")
 _RESULT_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}result")
 _CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
 _SENTENCE_GAP = r"(?:(?<=\.)|" + "|".join(rf"(?<=\.{marker})" for marker in _BOLD_MARKERS) + r")\s+"
+_CLAIM_GAP = rf"(?:(?<=[?!,;])\s+|{_SENTENCE_GAP})"
 _FINAL_CLAIM = re.compile(
-    rf"(?:^|(?<=[?!,;])\s+|{_SENTENCE_GAP}|(?P<colon>(?<=:)\s*))"
+    rf"(?:^|{_CLAIM_GAP}|(?P<colon>(?<=:)\s*))"
     rf"(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
     rf"(?:{_CLAIM_PREFIX}\s+)*(?:{_CLAIM_PREFIX}|(?P<claim_bold>{_BOLD_DELIMITER}){_CLAIM_PREFIX})",
     re.IGNORECASE,
@@ -46,7 +51,10 @@ _CLAIM_EXPLANATION = re.compile(
     rf"\s+(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
-_CORRECTION_INTRO = re.compile(rf"{_SENTENCE_GAP}i\s+(?:was\s+wrong|made\s+an\s+error)\s*:\Z", re.IGNORECASE)
+_CORRECTION_INTRO = re.compile(
+    rf"{_CLAIM_GAP}(?:correction|conclusion|(?:wait,\s+)?i\s+(?:was\s+wrong|made\s+an\s+error))\s*:\Z",
+    re.IGNORECASE,
+)
 _ANSWER_RESTATEMENT = re.compile(rf"(?<!\w)(?:{_BOLD_DELIMITER})?{_ANSWER_PREFIX}", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
 _BOLD_ANSWER = re.compile(rf"(?P<marker>{_BOLD_DELIMITER})(?P<value>(?:(?!(?P=marker)).)+)(?P=marker)(?:\s*\.)?")
