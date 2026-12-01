@@ -3,13 +3,15 @@
 
 """H100 scaling ladder for the Grug MoE EP hero recipe.
 
-The two rungs keep the existing hero model, data, optimizer, and 791-token-per-active-parameter
+The rungs keep the existing hero model, data, optimizer, and 791-token-per-active-parameter
 scaling rules while mapping the expert and replica axes onto Hopper nodes. Every rung uses a global
 sequence batch of 1024.
 
     size   H100 GPUs  EP per task  global batch  steps  tokens
     d512       8           8           1024        3930    16B
     d768      16           8           1024       11420    48B
+    d1024     32           8           1024       30552   128B
+    d1536     64           8           1024       90767   381B
 
 Use ``--batch-size`` for one-off batch comparisons. The step count and compute-scaled optimizer are
 recomputed from the override unless ``--num-steps`` is also set.
@@ -21,7 +23,8 @@ data stages keep the rung's schedule; the steps past it run under a ``ScheduleEx
 learning rate from the schedule's floor to 1% of peak, as Mochi's 262K extension did. Phase 1 initializes
 from the rung's final checkpoint and phase 2 from phase 1's. The rungs train on simulated epochs, which
 levanter cannot combine with ``prior_context_phases``, so a phase reads its step's position in the
-re-chunked data without skipping the shuffle windows earlier phases left unread.
+re-chunked data without skipping the shuffle windows earlier phases left unread. Both phases clip the
+global gradient norm at 1.0, as Mochi did from late in its 16K phase onward.
 """
 
 import dataclasses
@@ -54,6 +57,7 @@ from experiments.grug.moe_hero_ep.harrier_mix_2026_08_18 import (
 )
 from experiments.grug.moe_hero_ep.hero_recipe import (
     DEFAULT_WANDB_PROJECT,
+    HERO_MAX_GRAD_NORM,
     HERO_MIXED_PRECISION,
     HERO_TENSORSTORE_CACHE_BYTES,
     HeroThroughputResult,
@@ -64,6 +68,7 @@ from experiments.grug.moe_hero_ep.optimizer import ScheduleExtension
 from experiments.grug.moe_hero_ep.small_scale_abl_launch import (
     _EP_CAPACITY_FACTOR,
     SEQ_LEN,
+    SMALL_SHAPES,
     SmallShape,
     _active_params,
     _small_model,
@@ -80,7 +85,7 @@ from experiments.grug.moe_hero_ep.train import (
 )
 from experiments.marin_tokenizer import marin_tokenizer
 
-H100_LADDER_SIZES = ("d512", "d768")
+H100_LADDER_SIZES = ("d512", "d768", "d1024", "d1536")
 # The Paloma validation caches these rungs evaluated on. Reno's region bucket has only failed stubs of them and
 # no raw Paloma, so pin the built caches (about 450 MB) rather than tokenizing under the run prefix.
 PALOMA_CACHE_PREFIX = "s3://marin-us-east-02a/marin"
@@ -152,6 +157,10 @@ def _h100_ladder_rung(size: str) -> H100LadderRung:
         return H100LadderRung(SmallShape(512, 6, 4, 1, 1), gpus_per_task=8, task_count=1)
     if size == "d768":
         return H100LadderRung(SmallShape(768, 8, 6, 1, 1), gpus_per_task=8, task_count=2)
+    if size == "d1024":
+        return H100LadderRung(SMALL_SHAPES["d1024"], gpus_per_task=8, task_count=4)
+    if size == "d1536":
+        return H100LadderRung(SMALL_SHAPES["d1536"], gpus_per_task=8, task_count=8)
     raise ValueError(f"size must be one of {list(H100_LADDER_SIZES)}, got {size!r}")
 
 
@@ -238,6 +247,7 @@ def build_h100_ladder_run(
     )
     train_batch_size = batch_size
     stop_step = num_steps
+    max_grad_norm = None
     if lce_phase is not None:
         continuation = lce_continuation(num_steps, lce_phase)
         phase = continuation.phase
@@ -249,6 +259,7 @@ def build_h100_ladder_run(
             )
         optimizer = dataclasses.replace(optimizer, schedule_extension=continuation.schedule_extension)
         stop_step = continuation.stop_step
+        max_grad_norm = HERO_MAX_GRAD_NORM
         steps_per_eval = max(1, round((stop_step - continuation.start_step) / 4))
     grug_trainer = GrugTrainerConfig(
         data_seed=None,
@@ -261,6 +272,7 @@ def build_h100_ladder_run(
         save_checkpoints=True,
         expert_axis_size=rung.gpus_per_task,
         replica_axis_size=rung.task_count,
+        max_grad_norm=max_grad_norm,
         sharding_dump_path=None,
     )
     train_resources = ResourceConfig.with_gpu(
