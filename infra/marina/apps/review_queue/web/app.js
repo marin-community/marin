@@ -7,6 +7,8 @@ const PENDING = "pending";
 const FIRST_REVIEW = "first-review";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const $ = (id) => document.getElementById(id);
+// Keep API calls on the revision that served the page when the address bar shows the stable bookmark.
+const API_BASE = new URL("./api/", window.location.href);
 const numberFormat = new Intl.NumberFormat();
 const sortColumns = {
   name: { label: "Reviewer", direction: 1 },
@@ -99,8 +101,21 @@ function normalizeHandle(value) {
   return GITHUB_HANDLE.test(handle ?? "") ? handle : null;
 }
 
+function updateReviewerBookmark(reviewer) {
+  const url = new URL(window.location.href);
+  url.pathname = url.pathname.replace(/\/v\/\d+\/$/, "/");
+  // The stable Marina URL redirects to the current revision and drops the query string.
+  url.hash = new URLSearchParams({ [REVIEWER_PARAM]: reviewer }).toString();
+  window.history.replaceState(null, "", url);
+}
+
 function renderPendingReviews(reviewer, group, queueState) {
   const panel = $("pending-requests");
+  if (!reviewer) {
+    panel.replaceChildren();
+    emptyMessage(panel, "Enter a GitHub handle to see open PRs awaiting their review.");
+    return;
+  }
   if (queueState !== "ready") {
     panel.replaceChildren();
     emptyMessage(panel, queueState === "unavailable" ? QUEUE_UNAVAILABLE_MESSAGE : `Loading review requests for @${reviewer}…`);
@@ -134,18 +149,28 @@ function renderPendingReviews(reviewer, group, queueState) {
 
 function configurePendingReviews() {
   const input = $("reviewer-handle");
-  const initialUrl = new URL(window.location.href);
-  let reviewer = normalizeHandle(initialUrl.searchParams.get(REVIEWER_PARAM)) || normalizeHandle(localStorage.getItem(REVIEWER_KEY));
   let groups = [];
   let queueState = "loading";
 
+  function selectedReviewer() {
+    const bookmark = new URLSearchParams(window.location.hash.slice(1));
+    return normalizeHandle(bookmark.get(REVIEWER_PARAM)) ?? normalizeHandle(localStorage.getItem(REVIEWER_KEY));
+  }
+
+  let reviewer = selectedReviewer();
   function render() {
-    if (!reviewer) return;
     const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
     renderPendingReviews(reviewer, group, queueState);
   }
 
   input.value = reviewer ?? "";
+  if (reviewer) updateReviewerBookmark(reviewer);
+  window.addEventListener("hashchange", () => {
+    reviewer = selectedReviewer();
+    input.value = reviewer ?? "";
+    input.setCustomValidity("");
+    render();
+  });
   input.addEventListener("input", () => input.setCustomValidity(""));
   $("reviewer-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -158,9 +183,7 @@ function configurePendingReviews() {
     reviewer = handle;
     input.value = handle;
     localStorage.setItem(REVIEWER_KEY, handle);
-    const queueUrl = new URL(window.location.href);
-    queueUrl.searchParams.set(REVIEWER_PARAM, handle);
-    window.history.replaceState(null, "", queueUrl);
+    updateReviewerBookmark(handle);
     render();
   });
 
@@ -385,7 +408,7 @@ function renderOtherQueues(prs) {
 }
 
 async function api(path, options) {
-  const response = await fetch(`./api/${path}`, { cache: "no-store", ...options });
+  const response = await fetch(new URL(path, API_BASE), { cache: "no-store", ...options });
   if (!response.ok) throw new Error(`Marina returned HTTP ${response.status}.`);
   return response.json();
 }

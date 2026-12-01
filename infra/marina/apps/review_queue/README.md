@@ -3,7 +3,7 @@
 Enter a GitHub handle under **Pending reviews** to see the open, non-draft Marin
 PRs where GitHub still lists that person as a requested reviewer. The oldest
 PRs appear first. The app remembers the last handle you submit in this browser.
-Bookmark or share the resulting `?reviewer=<handle>` link to open that queue
+Bookmark or share the resulting `#reviewer=<handle>` link to open that queue
 directly.
 
 **Reviewer workload** also includes open PRs where the person has already
