@@ -62,11 +62,17 @@ def test_monday_digest_keeps_only_due_reviewers_and_active_internal_prs(monkeypa
 
 
 @pytest.mark.parametrize(
-    ("commit_actor", "review_due"),
-    [(None, False), (("author", "User"), True), ((None, None), True), (("automation[bot]", "Bot"), False)],
-    ids=["no-commit", "author-commit", "unlinked-commit", "bot-commit"],
+    ("request_type", "commit_actor", "review_due"),
+    [
+        ("Bot", None, False),
+        ("User", None, True),
+        ("Bot", ("author", "User"), True),
+        ("Bot", (None, None), True),
+        ("Bot", ("automation[bot]", "Bot"), False),
+    ],
+    ids=["bot-rerequest", "human-rerequest", "author-commit", "unlinked-commit", "bot-commit"],
 )
-def test_digest_waits_for_author_response_after_rerequest(monkeypatch, commit_actor, review_due):
+def test_digest_requires_human_activity_after_review(monkeypatch, request_type, commit_actor, review_due):
     pull = dict(
         number=12228,
         title="Run evaluations against an API",
@@ -82,7 +88,13 @@ def test_digest_waits_for_author_response_after_rerequest(monkeypatch, commit_ac
         "issues/12228/timeline": [
             timeline_event("review_requested", "2026-11-24T21:05:41Z", requested="reviewer"),
             timeline_event("reviewed", "2026-11-25T21:43:04Z", user="reviewer"),
-            timeline_event("review_requested", "2026-11-26T01:14:31Z", requested="reviewer"),
+            timeline_event(
+                "review_requested",
+                "2026-11-26T01:14:31Z",
+                requested="reviewer",
+                user="requester",
+                user_type=request_type,
+            ),
             timeline_event("commented", "2026-11-26T03:00:00Z", user="automation[bot]", user_type="Bot"),
             timeline_event("commented", "2026-11-26T04:00:00Z", user="author", body="🤖 Checks passed"),
         ],
@@ -121,7 +133,7 @@ def test_digest_lists_only_the_reviewers_with_new_human_activity(monkeypatch):
         timeline_event("commented", "2026-11-25T18:00:00Z", user="author", body="Fixed the race."),
         timeline_event("reviewed", "2026-11-26T06:00:00Z", user="alice"),
         timeline_event("review_requested", pull["updated_at"], requested="Alice"),
-        timeline_event("review_requested", pull["updated_at"], requested="Bob"),
+        timeline_event("review_requested", pull["updated_at"], requested="Bob", user="author"),
     ]
     responses = {
         "pulls?state=open&sort=updated&direction=desc": [pull],
@@ -135,7 +147,7 @@ def test_digest_lists_only_the_reviewers_with_new_human_activity(monkeypatch):
     (line,) = reminders.reminder_lines(datetime.fromisoformat("2026-11-30T18:00:00Z"))
     assert "Waiting on Bob (4d 10h)" in line
     assert "Alice" not in line
-    assert "Human activity 4d 12h ago" in line
+    assert "Human activity 4d 10h ago" in line
 
 
 def test_digest_does_not_count_bot_activity_as_recent_work(monkeypatch):

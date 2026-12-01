@@ -401,10 +401,11 @@ shows one line per PR with its title, most recent human activity for the listed
 reviewers, and each reviewer's wait. A request is overdue when it predates the
 same time on the previous weekday and the reviewer has had no activity since
 then. A repeat request restarts that clock. After a reviewer submits a review,
-the digest includes them again only after someone else leaves a human comment,
-submits a human review, or adds a commit. GitHub bots, agent-marked feedback,
-and blank comment-only reviews containing only automated notes are excluded.
-Commits without a linked GitHub identity count as activity from the PR author.
+they become eligible again when someone else leaves a human comment, submits a
+human review, adds a commit, or explicitly requests their review again. GitHub
+bots, agent-marked feedback, and blank comment-only reviews containing only
+automated notes do not qualify. Commits without a linked GitHub identity count
+as activity from the PR author.
 
 The digest shows only human activity within the last seven days. Opening a PR
 counts as activity for a first review. Weekends are excluded from the overdue

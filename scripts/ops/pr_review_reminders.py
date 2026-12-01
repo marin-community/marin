@@ -22,7 +22,7 @@ AGENT_MARKER = "🤖"
 
 
 class ReviewWait(NamedTuple):
-    since: datetime | None
+    since: datetime | None  # GitHub may omit the request time.
     activity_at: datetime
 
 
@@ -79,11 +79,22 @@ def is_automated(event: dict) -> bool:
     )
 
 
+def human_login(event: dict, author: str) -> str | None:
+    if is_automated(event):
+        return None
+    login = event["user"]
+    if event.get("event") == "committed" and not login:
+        # An unlinked commit still updates the author's branch.
+        return author.casefold()
+    return login.casefold() if login and event["user_type"] == "User" else None
+
+
 def review_events(number: int) -> Iterable[dict]:
     timeline = records(
         f"issues/{number}/timeline",
         'select(.event == "review_requested" or .event == "commented" or .event == "reviewed") | '
-        "{event, review_id: .id, state, user: .user.login, user_type: .user.type, body,"
+        "(.user // .actor) as $actor | "
+        "{event, review_id: .id, state, user: $actor.login, user_type: $actor.type, body,"
         " requested: .requested_reviewer.login,"
         ' timestamp: (if .event == "reviewed" then .submitted_at else .created_at end)}',
     )
@@ -124,6 +135,7 @@ def overdue_reviews(
 ) -> dict[str, ReviewWait]:
     """Return overdue requests with recent human activity for that reviewer to see."""
     requests: dict[str, datetime] = {}
+    human_requests: dict[str, datetime] = {}
     reviews: dict[str, datetime] = {}
     activity = {author.casefold(): opened_at}
     for event in events:
@@ -131,24 +143,20 @@ def overdue_reviews(
             continue
         when = datetime.fromisoformat(event["timestamp"])
         kind = event.get("event")
+        actor = human_login(event, author)
         if kind == "review_requested":
             login = event["requested"]
             if login:
                 handle = login.casefold()
                 requests[handle] = max(requests.get(handle, when), when)
+                if actor and actor != handle:
+                    human_requests[handle] = max(human_requests.get(handle, when), when)
             continue
-        if is_automated(event):
+        if actor is None:
             continue
-        login = event["user"]
-        if kind == "committed" and not login:
-            # An unlinked commit still updates the author's branch.
-            login = author
-        elif not login or event["user_type"] != "User":
-            continue
-        handle = login.casefold()
-        activity[handle] = max(activity.get(handle, when), when)
+        activity[actor] = max(activity.get(actor, when), when)
         if kind == "reviewed":
-            reviews[handle] = max(reviews.get(handle, when), when)
+            reviews[actor] = max(reviews.get(actor, when), when)
 
     waits = {}
     for reviewer in reviewers:
@@ -158,9 +166,10 @@ def overdue_reviews(
         if since is not None and since >= cutoff:
             continue
         other_activity = max((when for who, when in activity.items() if who != handle), default=opened_at)
+        latest_activity = max(other_activity, human_requests.get(handle, opened_at))
         reviewed = reviews.get(handle)
-        if other_activity >= active_since and (reviewed is None or other_activity > reviewed):
-            waits[reviewer] = ReviewWait(since if requested is not None else None, other_activity)
+        if latest_activity >= active_since and (reviewed is None or latest_activity > reviewed):
+            waits[reviewer] = ReviewWait(since if requested is not None else None, latest_activity)
     return waits
 
 
