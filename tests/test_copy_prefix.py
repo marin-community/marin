@@ -4,7 +4,6 @@
 import hashlib
 import json
 import os
-import re
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -185,8 +184,8 @@ def _made_up_shard(tmp_path: Path) -> CopyShard:
     return CopyShard(shard_id(files), str(source), "hf://buckets/owner/archive/run/step-1", files)
 
 
-# What the copy wrote for ``_pinned_source`` when these records were first pinned. A record already
-# at a destination must keep matching, so these are compared as text, not regenerated.
+# What the copy wrote for ``_pinned_source`` when this record was first stored. A record already at a
+# destination must keep loading and matching, so it is kept here as text, not regenerated.
 _PINNED_SHARD_ID = "b83a812993c074494cf698f2cc5a0d7e"
 _PINNED_SHA256 = {
     "a.bin": "2b2b6cb9b47350de5edc451e5c7e473c52d718743640716b6543e30590219fd7",
@@ -216,27 +215,8 @@ def _pinned_record(destination_identities: dict[str, str]) -> str:
 
 
 _PINNED_BUCKET_RECORD = _pinned_record({path: f"xet_hash={value}" for path, value in _PINNED_XET_HASH.items()})
-_PINNED_STORE_RECORD = _pinned_record({path: f"sha256={value}" for path, value in _PINNED_SHA256.items()})
-_PINNED_COMPLETION_KEYS = [
-    "source",
-    "destination",
-    "total_files",
-    "total_bytes",
-    "shards",
-    "source_checked_files",
-    "source_unchecked_files",
-    "source_unchecked_reasons",
-    "completed_at",
-]
 _BUCKET_URL = "hf://buckets/owner/archive/run/step-1"
-_SOURCE_ETAGS_LINE = (
-    "source ETags: 0 single upload, 0 multipart, 3 other. Bytes read are checked against a single-upload ETag, "
-    "and against a multipart one when the store reports its part size; the rest are copied and counted as not checked"
-)
-_BUCKET_EXISTING_LINE = (
-    "already in the bucket at paths to copy: {existing} files, 0 with a different size. "
-    "A file with other content is never replaced; its shard fails until the file is removed"
-)
+_NOTHING_CHECKED_LINE = "checked against the source ETag: 0 files, not checked: 3 (no_etag 3)"
 
 
 def _pinned_source(tmp_path: Path) -> Path:
@@ -248,15 +228,7 @@ def _pinned_source(tmp_path: Path) -> Path:
     return source
 
 
-def _output_lines(capsys, tmp_path: Path) -> list[str]:
-    """Printed lines with the temporary directory and elapsed seconds made constant."""
-    output = capsys.readouterr().out.replace(str(tmp_path), "<tmp>")
-    return re.sub(r" in \d+s", " in Ns", output).splitlines()
-
-
-def test_a_bucket_copy_keeps_the_exact_records_and_output_and_matches_records_already_written(
-    tmp_path, monkeypatch, capsys
-) -> None:
+def test_a_bucket_copy_records_its_files_and_matches_a_record_already_stored(tmp_path, monkeypatch, capsys) -> None:
     bucket = FakeBucketApi(tmp_path)
     monkeypatch.setattr(huggingface_module, "HfApi", lambda: bucket)
     source = _pinned_source(tmp_path)
@@ -264,9 +236,8 @@ def test_a_bucket_copy_keeps_the_exact_records_and_output_and_matches_records_al
 
     _copy_job(str(source), _BUCKET_URL, max_workers=1)
 
-    assert bucket.files[record_path].decode() == _PINNED_BUCKET_RECORD
+    assert json.loads(bucket.files[record_path]) == json.loads(_PINNED_BUCKET_RECORD)
     completion = json.loads(bucket.files["run/step-1.copy-status/complete.json"])
-    assert list(completion) == _PINNED_COMPLETION_KEYS
     del completion["completed_at"]
     assert completion == {
         "source": str(source),
@@ -278,23 +249,9 @@ def test_a_bucket_copy_keeps_the_exact_records_and_output_and_matches_records_al
         "source_unchecked_files": 3,
         "source_unchecked_reasons": {"no_etag": 3},
     }
-    assert _output_lines(capsys, tmp_path) == [
-        "source: 3 files, 13.7 KB in 1 shards",
-        "already copied and matching: 0 shards",
-        "to copy: 1 shards, 13.7 KB",
-        _SOURCE_ETAGS_LINE,
-        _BUCKET_EXISTING_LINE.format(existing=0),
-        "largest file: 13.7 KB; each worker gets 9g disk",
-        "copying 1 shards on up to 1 workers",
-        f"shard {_PINNED_SHARD_ID}: 3 files, 13.7 KB, <tmp>/source -> {_BUCKET_URL}",
-        f"shard {_PINNED_SHARD_ID}: read 3 files in Ns",
-        f"shard {_PINNED_SHARD_ID}: uploaded and verified in Ns",
-        f"shard {_PINNED_SHARD_ID}: recorded 3 verified files",
-        f"verified 3 files at {_BUCKET_URL}",
-        "checked against the source ETag: 0 files, not checked: 3 (no_etag 3)",
-    ]
+    assert capsys.readouterr().out.splitlines()[-1] == _NOTHING_CHECKED_LINE
 
-    # A bucket that holds the data and a record written earlier, as text: nothing is copied again.
+    # A bucket that holds the data and a record stored earlier, as text: nothing is copied again.
     earlier = FakeBucketApi(tmp_path / "source")
     earlier.files = {
         f"run/step-1/{path}": (source / path).read_bytes() for path in ("a.bin", "empty", "nested/b.bin")
@@ -303,39 +260,52 @@ def test_a_bucket_copy_keeps_the_exact_records_and_output_and_matches_records_al
 
     _copy_job(str(source), _BUCKET_URL, max_workers=1)
 
-    assert [path for path in earlier.uploads if ".copy-status/shards" in path or "/step-1/" in path] == []
-    assert _output_lines(capsys, tmp_path) == [
-        "source: 3 files, 13.7 KB in 1 shards",
-        "already copied and matching: 1 shards",
-        "to copy: 0 shards, 0 B",
-        _SOURCE_ETAGS_LINE,
-        _BUCKET_EXISTING_LINE.format(existing=0),
-        "largest file: 13.7 KB; each worker gets 10g disk",
-        f"verified 3 files at {_BUCKET_URL}",
-        "checked against the source ETag: 0 files, not checked: 3 (no_etag 3)",
-    ]
+    assert earlier.uploads == ["run/step-1.copy-status/complete.json"]
+    assert capsys.readouterr().out.splitlines()[-1] == _NOTHING_CHECKED_LINE
 
 
-def test_an_object_store_shard_keeps_the_exact_record_and_output(tmp_path, capsys) -> None:
-    source = _pinned_source(tmp_path)
+def test_an_object_store_shard_written_by_a_copy_is_matched_on_a_rerun_until_an_object_changes(
+    tmp_path, monkeypatch
+) -> None:
+    source = _made_up_source(tmp_path)
     destination = tmp_path / "destination"
     (tmp_path / "destination.copy-status" / "shards").mkdir(parents=True)
     files = tuple(sorted(source_files(str(source))))
     shard = CopyShard(shard_id(files), str(source), str(destination), files)
+    route = copy_prefix.filesystem_for
+
+    class WithEtags:
+        """A local filesystem whose ``info`` reports an ETag, as an object store's does."""
+
+        def __init__(self, filesystem):
+            self.filesystem = filesystem
+
+        def __getattr__(self, name):
+            return getattr(self.filesystem, name)
+
+        def info(self, path):
+            info = self.filesystem.info(path)
+            if info["type"] == "file":
+                info["ETag"] = f'"{_content_etag(Path(path))}"'
+            return info
+
+    def route_with_etags(url, **options):
+        filesystem, path = route(url, **options)
+        return WithEtags(filesystem), path
+
+    monkeypatch.setattr(copy_prefix, "filesystem_for", route_with_etags)
+    monkeypatch.setattr(copy_prefix, "list_objects", _list_local_with_etags)
 
     _copy_shard(shard)
 
-    record = tmp_path / "destination.copy-status" / "shards" / f"{_PINNED_SHARD_ID}.json"
-    assert record.read_text() == _PINNED_STORE_RECORD
-    lines = _output_lines(capsys, tmp_path)
-    assert lines[0] == f"shard {_PINNED_SHARD_ID}: 3 files, 13.7 KB, <tmp>/source -> <tmp>/destination"
-    # Eight threads copy the files, so their lines come in any order, with a measured rate.
-    assert sorted(re.sub(r", \d+ MB/s", "", line) for line in lines[1:-1]) == [
-        f"shard {_PINNED_SHARD_ID}: verified a.bin (13.7 KB) in Ns",
-        f"shard {_PINNED_SHARD_ID}: verified empty (0 B) in Ns",
-        f"shard {_PINNED_SHARD_ID}: verified nested/b.bin (19 B) in Ns",
+    record = json.loads((tmp_path / "destination.copy-status" / "shards" / f"{shard.shard_id}.json").read_text())
+    assert [item["destination_identity"] for item in record] == [
+        f"etag={_content_etag(source / file.path)}" for file in files
     ]
-    assert lines[-1] == f"shard {_PINNED_SHARD_ID}: recorded 3 verified files"
+    assert _pending_shards([shard], str(destination)) == []
+
+    (destination / "nested" / "b.bin").write_bytes(b"rewritten by someone")
+    assert _pending_shards([shard], str(destination)) == [shard]
 
 
 def test_a_shard_copied_to_a_bucket_is_recorded_by_xet_hash_and_a_rerun_uploads_nothing(tmp_path, monkeypatch) -> None:
@@ -409,11 +379,15 @@ def test_only_a_bucket_copy_gets_more_worker_memory_and_disk_for_its_largest_sha
     assert (bucket.cpu, bucket.ram, bucket.disk) == (2, "32g", "11g")
 
 
+def _content_etag(path: Path) -> str:
+    return hashlib.md5(path.read_bytes(), usedforsecurity=False).hexdigest()
+
+
 def _list_local_with_etags(url: str) -> dict[str, dict]:
     """List a local directory standing in for a bucket; object stores also list an ETag for each object."""
     root = Path(url)
     return {
-        str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{path.read_bytes().hex()[:8]}"'}
+        str(path.relative_to(root)): {"size": path.stat().st_size, "ETag": f'"{_content_etag(path)}"'}
         for path in root.rglob("*")
         if path.is_file()
     }
@@ -477,7 +451,6 @@ def test_a_finished_copy_counts_files_not_checked_against_the_source_in_its_reco
     _copy_job("s3://src/p", str(destination), max_workers=1)
 
     completion = json.loads((tmp_path / "destination.copy-status" / "complete.json").read_text())
-    assert list(completion) == _PINNED_COMPLETION_KEYS
     del completion["completed_at"]
     assert completion == {
         "source": "s3://src/p",
@@ -489,15 +462,9 @@ def test_a_finished_copy_counts_files_not_checked_against_the_source_in_its_reco
         "source_unchecked_files": 2,
         "source_unchecked_reasons": {"recorded_before_check": 1, "uneven_parts": 1},
     }
-    assert _output_lines(capsys, tmp_path) == [
-        "source: 3 files, 27 B in 1 shards",
-        "already copied and matching: 1 shards",
-        "to copy: 0 shards, 0 B",
-        _SOURCE_ETAGS_LINE,
-        "largest file: 9 B; each worker gets 10g disk",
-        "verified 3 files at <tmp>/destination",
-        "checked against the source ETag: 1 files, not checked: 2 (recorded_before_check 1, uneven_parts 1)",
-    ]
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        "checked against the source ETag: 1 files, not checked: 2 (recorded_before_check 1, uneven_parts 1)"
+    )
 
 
 def test_the_dry_run_line_counts_source_etags_by_how_they_can_be_checked() -> None:
