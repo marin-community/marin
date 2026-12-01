@@ -485,13 +485,13 @@
     "TaskTrove:SankalpKJ__nemotron-code-oracle-filtered": [
       {
         "evidence": {
-          "expected": "grader-defect-remeasurement-receipt",
-          "kind": "missing-artifact",
-          "message": "Only test is the example shown in the prompt. Oracle solutions exist, so generate hidden cases by fuzzing inputs through the oracle.",
-          "sha256": null,
-          "uri": null
+          "expected": null,
+          "kind": "receipt",
+          "message": "Coordinator ruling (2026-12-01, msg ff0b7b4a): close terminal, contamination-risk, on the canary-scan receipt per the tulu3 precedent — the grader-defect repair is retired because a regenerated release would re-publish the Terminal-Bench canary into training-serving packages and stripping the marker is canary tampering. The maintained full-population canary scan (run_canary_scan over the staged population at the declared pin) flagged 15,165 of 15,165 tasks carrying the terminal-bench canary (one uniform GUID 7f3a9c12-4e8b-4d2a-b5f1-8c3e7a9d2f1b in the verifier harness tests/test_state.py). Binding verified 2026-12-01: the receipt object at the cited URI hashes to exactly the recorded sha256. Clears when a ruling reverses the terminal closure and a canary-free re-scan re-measures the population.",
+          "sha256": "d91521d841c28514442334e83c693aebffdfdc4f632d54e0ddcb2beb56e2b4f9",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/full-qc/nemotron-code-oracle-canary/2026.12.01.1/canary-proof.json"
         },
-        "reason": "grader-defect"
+        "reason": "contamination-risk"
       }
     ],
     "TaskTrove:SankalpKJ__nemotron-math-oracle-filtered-v2": [
