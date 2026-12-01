@@ -259,28 +259,6 @@ config:
         - marin-community/marin
       allowedTools: []
       mcpAccess: *builtinMcpAccess
-    prose-cleanup:
-      agent: codex
-      description: Fix egregious prose and remove agent attribution from issue and PR descriptions
-      model: *codexModel
-      effort: low
-      protocol: acp
-      mode: auto
-      class: automation
-      strict: true
-      envClear: true
-      ambientAllowlist: []
-      idleArchiveSeconds: 60
-      maxConcurrent: 16
-      turnBudget: 40
-      prelude: weaver
-      instructionsFile: profiles/prose-cleanup/AGENTS.md
-      env: *loomIrisUser
-      restricted: false
-      githubRepositories:
-        - marin-community/marin
-      allowedTools: []
-      mcpAccess: *builtinMcpAccess
     codehealth-refinement:
       agent: codex
       description: Refine agentic-lint from persisted review and lint activity
@@ -478,12 +456,6 @@ config:
       workflowRef: marin-community/marin/.github/workflows/ops-nightshift-doc-drift.yaml@refs/heads/main
       profile: *githubAutomationProfile
       serviceTag: *githubAutomationProfile
-      ref: refs/heads/main
-    - name: agent-prose-cleanup
-      repositoryId: *marinRepositoryId
-      workflowRef: marin-community/marin/.github/workflows/ops-agent-prose-cleanup.yaml@refs/heads/main
-      profile: prose-cleanup
-      serviceTag: prose-cleanup
       ref: refs/heads/main
     - name: canary-ferry
       repositoryId: *marinRepositoryId
