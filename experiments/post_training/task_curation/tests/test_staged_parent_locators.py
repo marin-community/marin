@@ -4,7 +4,7 @@
 # Copyright The Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The ruled locator space reads both staged-parent envelope shapes."""
+"""The ruled locator space is positional over the staged parent bytes."""
 
 import hashlib
 import json
@@ -12,44 +12,10 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from taskcompendium.models import (
-    AnswerType,
-    CommandSemantics,
-    ConversationInput,
-    EnvironmentRequirements,
-    PlainText,
-    ScriptGrader,
-    Source,
-    TaskSpec,
-    TextMessage,
-    VerifierCommand,
-)
 
 from experiments.post_training.task_curation.ingest_stages.publication import staged_parent_locators
 from experiments.post_training.task_curation.ingest_stages.upstream import StagedUpstream
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
-
-
-def _task(row: str) -> TaskSpec:
-    """One minimal valid TaskSpec whose Source.row carries the upstream locator."""
-    environment = EnvironmentRequirements(
-        command_semantics=CommandSemantics.LINUX_PROCESS,
-        docker_image="python:3.10-slim@sha256:" + "7" * 64,
-    )
-    return TaskSpec(
-        id=f"t-{row}",
-        source=Source(dataset="fixture/parent", revision="a" * 40, row=row, importer_revision="a" * 40),
-        context=ConversationInput(events=(TextMessage(role="user", content="Solve it."),)),
-        environment_requirements=environment,
-        answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
-        grader=ScriptGrader(
-            argv=("true",),
-            environment=environment,
-            collect=(VerifierCommand(argv=("true",), cwd="/"),),
-            timeout=600.0,
-        ),
-    )
 
 
 def _staged(parquet_path) -> StagedUpstream:
@@ -66,21 +32,23 @@ def _staged(parquet_path) -> StagedUpstream:
 
 
 @pytest.mark.parametrize("envelope", ["task_spec", "lowered_task_spec"])
-def test_staged_parent_locators_read_both_envelope_shapes(tmp_path, envelope):
-    """The ruled locator space judges the parent bytes' own stamps. A cohort-carrier
-    pin (pymethods2test-large) stages its rows under ``lowered_task_spec`` — the
-    {'task': ..., 'runtime': ...} envelope — while canonical pins use ``task_spec``;
-    both must yield the inner tasks' locators (the declare stage died on the
-    hardcoded 'task_spec' column with a KeyError for the envelope pin)."""
+def test_staged_parent_locators_are_positional_over_the_staged_bytes(tmp_path, envelope):
+    """The ruled document binds tasks.parquet:<index> over the pinned upstream's file
+    (the served-pin locator rule), and a second-order population re-stamps its rows
+    with the parent release's positions. The parent stamp space is therefore
+    positional over the staged bytes, whichever envelope shape carries the task —
+    the pymethods2test-large repair's declare stage died on a cohort-carrier pin
+    whose rows carry lowered_task_spec envelopes with original-name inner stamps
+    (pymethods2test-3593), which are a different space."""
     rows = [
         {
-            "path": f"tasks.parquet:{index}",
+            "path": f"pymethods2test-{index:04d}",
             envelope: (
-                _task(f"tasks.parquet:{index}").model_dump_json()
+                json.dumps({"id": f"t-{index}", "unparsable_as_task": True})
                 if envelope == "task_spec"
                 else json.dumps(
                     {
-                        "task": _task(f"tasks.parquet:{index}").model_dump(mode="json"),
+                        "task": {"id": f"t-{index}", "unparsable_as_task": True},
                         "runtime": {"task_machine": {"cpus": 2}, "verifier_machine": {"cpus": 2}},
                     }
                 )
@@ -94,14 +62,12 @@ def test_staged_parent_locators_read_both_envelope_shapes(tmp_path, envelope):
     assert stamps == {f"tasks.parquet:{index}" for index in range(3)}
 
 
-def test_staged_parent_locators_fail_closed_on_an_unparsable_row(tmp_path):
-    """A staged row that parses to no TaskSpec must refuse, not silently narrow the
-    judged locator space (a silent skip could leave a ruled task in the sample)."""
-    rows = [
-        {"path": "tasks.parquet:0", "task_spec": _task("tasks.parquet:0").model_dump_json()},
-        {"path": "tasks.parquet:1", "task_spec": "not json at all {{{"},
-    ]
+def test_staged_parent_locators_cover_every_row_without_parsing(tmp_path):
+    """The space is content-independent: rows that parse to no TaskSpec still carry
+    their positional stamp (a content-derived space would silently narrow and could
+    leave a ruled task unjudged)."""
+    rows = [{"path": f"row-{index}", "task_spec": "not json at all {{{"} for index in range(5)]
     parquet = tmp_path / "tasks.parquet"
     pq.write_table(pa.Table.from_pylist(rows), parquet)
-    with pytest.raises(ValueError, match="carries no parsable TaskSpec"):
-        staged_parent_locators(_staged(parquet), "tasks.parquet")
+    stamps = staged_parent_locators(_staged(parquet), "tasks.parquet")
+    assert stamps == {f"tasks.parquet:{index}" for index in range(5)}

@@ -38,7 +38,6 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import DockerBuildExecution, TaskSpec
 from taskcompendium.pipeline.static_retention import NoOracleSourceContext
-from taskcompendium.pipeline.task_format import cohort_row_task
 
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.catalog_identity import canonical_identity_survey
@@ -483,16 +482,14 @@ def staged_parent_plan(pin: UpstreamPin) -> RetentionPlan | None:
 
 
 def staged_parent_locators(staged: StagedUpstream, path: str) -> frozenset[str]:
-    """The parent release's rows' own upstream-locator stamps, from the staged bytes.
+    """The parent release's positional row stamps — the locators the ruled document binds.
 
-    The ruled document binds the pinned upstream's locator space; a second-order
-    population re-stamps its rows with the parent release's positions, so the
-    plan drop judges presence in the parent bytes' stamps (ruling 2026-12-01).
-    The staged rows carry the task under either envelope shape — the canonical
-    ``task_spec`` column or the cohort carrier's ``lowered_task_spec`` document
-    (the pymethods2test-large pin) — so the reader unwraps each row through the
-    public ``cohort_row_task`` and fails closed on a row that parses to no
-    TaskSpec: a skipped row would silently narrow the judged locator space.
+    The ruled-exclusion document binds ``tasks.parquet:<index>`` over the pinned
+    upstream's file (the served-pin locator rule), and a second-order population
+    re-stamps its rows with the parent release's positions, so the plan drop
+    judges presence in the parent bytes' positional stamps. The space is
+    content-independent: every row position of the staged file yields its stamp,
+    whichever envelope shape carries the task.
     """
     reference = staged.files.get(path)
     if reference is None:
@@ -500,12 +497,9 @@ def staged_parent_locators(staged: StagedUpstream, path: str) -> frozenset[str]:
     verify_evidence([reference])
     stamps = set()
     with StoragePath(reference.uri).open("rb") as stream:
-        for batch in pq.ParquetFile(stream).iter_batches(batch_size=64):
-            for row in batch.to_pylist():
-                task = cohort_row_task(row)
-                if task is None:
-                    raise ValueError(f"the staged upstream row {row.get('path', '?')!r} carries no parsable TaskSpec")
-                stamps.add(ruled_row_locator(task.model_dump(mode="json")))
+        parquet = pq.ParquetFile(stream)
+        for index in range(parquet.metadata.num_rows):
+            stamps.add(f"{path}:{index}")
     return frozenset(stamps)
 
 
