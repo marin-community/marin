@@ -35,7 +35,7 @@ def _claim_prefix(subject: str) -> str:
 _ANSWER_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}(?:correct\s+)?answer")
 _RESULT_PREFIX = _claim_prefix(rf"{CLAIM_QUALIFIERS}result")
 _CLAIM_PREFIX = rf"(?:{_ANSWER_PREFIX}|{_RESULT_PREFIX}|####(?=\s|$))"
-_SENTENCE_GAP = r"(?:(?<=\.)|(?<=\.\*\*)|(?<=\.__))\s+"
+_SENTENCE_GAP = r"(?:(?<=\.)|" + "|".join(rf"(?<=\.{marker})" for marker in _BOLD_MARKERS) + r")\s+"
 _FINAL_CLAIM = re.compile(
     rf"(?:^|(?<=[?!,;])\s+|{_SENTENCE_GAP}|(?P<colon>(?<=:)\s*))"
     rf"(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
@@ -138,7 +138,7 @@ def _last_explicit_claim(text: str) -> re.Match[str] | None:
 
 
 def final_math_claim(line: str) -> str:
-    """Normalize the last explicit claim or, in its absence, the whole final line."""
+    """Read a labelled claim, counting reply, or bare expression from the final line."""
     line = _unwrap_bold_answer(line)
     outside = _outside_braces(line)
     if claim := _last_explicit_claim(outside):
