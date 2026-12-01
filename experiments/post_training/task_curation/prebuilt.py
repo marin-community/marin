@@ -117,7 +117,7 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
                 pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
         manifest = {
             "mode": invocation.mode.value,
-            "intended_use": "train",
+            "intended_use": invocation.cohort.intended_use.value,
             "input_rows": len(tasks),
             "converted_rows": len(tasks),
             "admitted_rows": len(tasks),

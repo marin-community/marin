@@ -4,6 +4,7 @@
 """The prebuilt importer admits a cohort only as published and only when valid."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pyarrow as pa
@@ -27,6 +28,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation import prebuilt
@@ -131,3 +133,24 @@ def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_pat
     _write_corpus({"fixture": str(destination)}, [], str(tmp_path / "report.json"), "converted")
     corpus = json.loads((tmp_path / "corpus.json").read_text())
     assert corpus["sources"][0]["converted_rows"] == 2
+
+
+def test_the_manifest_records_the_cohorts_declared_use(tmp_path, monkeypatch):
+    published = _write(tmp_path, [_task("a")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+    source = RlDataSource(
+        config=replace(_cohort(1), intended_use=IntendedUse.EVAL),
+        pipeline=prebuilt.import_prebuilt,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="static",
+            upstream_name="static",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
+    )
+    artifact = run(prebuilt.import_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())))[0]
+    manifest = json.loads((Path(artifact.path) / "manifest.json").read_text())
+    assert manifest["intended_use"] == "eval"
