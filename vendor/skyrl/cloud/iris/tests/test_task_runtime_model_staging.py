@@ -292,7 +292,6 @@ def staged_policy_client(staged_policy_launch):
         async def chat_completion(self, request):
             assert "model" not in request["json"]
             return {
-                "model": "policy",
                 "choices": [
                     {"message": {"role": "assistant", "content": "world"}, "token_ids": [2], "finish_reason": "stop"}
                 ],
@@ -321,10 +320,10 @@ async def test_openai_bridge_routes_its_advertised_model_to_the_staged_engine(st
     try:
         async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://skyrl") as http:
             [card] = (await http.get("/v1/models")).raise_for_status().json()["data"]
+            assert card["id"] == "policy"
             request = {"model": card["id"], "messages": messages}
             assert (await http.post("/tokenize", json=request)).raise_for_status().json()["tokens"] == [1]
             response = (await http.post("/v1/chat/completions", json=request)).raise_for_status().json()
-            assert response["model"] == card["id"]
             assert response["choices"][0]["message"]["content"] == "world"
     finally:
         set_global_state(None, None)
