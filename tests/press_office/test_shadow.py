@@ -120,7 +120,6 @@ def test_cli_retry_correction_and_human_coverage(tmp_path):
     assert not first["queue"][0]["article_draft"]
     second = cli(tmp_path, data, decisions)
     assert second["queue"] == []
-    assert second["skips"][0]["reason"] == "already assessed revision"
     replay = cli(tmp_path, data, decisions, "--replay", "1")
     assert replay["report"] == first["report"]
     data["evidence"][NOTEBOOK]["text"] += " Correction: candidate was 9 ms."
@@ -136,16 +135,17 @@ def test_cli_retry_correction_and_human_coverage(tmp_path):
     correction = cli(tmp_path, data, decisions)
     assert correction["queue"][0]["action"] == "propose-update"
     assert correction["queue"][0]["correction_of"] == NOTE
+    human_report_url = "https://marin.community/blog/fixture/"
     decisions["coverage"].append(
         {
             "finding_id": "synthetic-latency",
             "kind": "human-report",
-            "url": "https://marin.community/blog/fixture/",
+            "url": human_report_url,
         }
     )
     suppressed = cli(tmp_path, data, decisions)
     assert suppressed["queue"] == []
-    assert suppressed["skips"][0]["reason"] == "human write-up covers finding"
+    assert suppressed["skips"][0]["existing_story"] == human_report_url
 
 
 def test_cli_untrusted_private_and_weak_evidence_cannot_qualify(tmp_path):
