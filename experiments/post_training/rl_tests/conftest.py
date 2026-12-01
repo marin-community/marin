@@ -7,6 +7,7 @@ from experiments.post_training import rl_gate
 from experiments.post_training.rl_tests import fixtures
 from experiments.post_training.rl_tests.native_composer import NativeComposer
 from infra.marina.tests.rl_progress_fixtures import rl_progress_client as rl_progress_client
+from tests.rl.micro210_fixture import policy_fixture_reference
 
 
 @pytest.fixture(scope="session")
@@ -29,6 +30,12 @@ preset_table = pytest.fixture(fixtures.preset_table)
 
 native_compositions = pytest.fixture(scope="session")(fixtures.native_compositions)
 cache_native_compositions = pytest.fixture(fixtures.cache_native_compositions)
+
+
+@pytest.fixture(autouse=True)
+def micro210_policy(monkeypatch):
+    # Presets that score their export with Micro210 read its frozen policy while planning.
+    monkeypatch.setattr("experiments.evaluation.micro210_policy.POLICY_REFERENCE", policy_fixture_reference())
 
 
 @pytest.fixture
