@@ -11,7 +11,7 @@ import pytest
 from haliax import Axis
 
 import levanter.inference.engine as engine_module
-from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
+from levanter.inference.engine import AdmissionPolicy, InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.inference.page_table import PageTableSpec
 from levanter.layers.kv_cache import KvPageCache
@@ -248,3 +248,71 @@ def test_generate_reuses_kv_reservation_when_one_choice_stops():
 
     assert result.tokens == [[1], [0] * 4, [0] * 4]
     assert rounds == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    ("max_pages", "completion_order"), [(4, [11, 10]), (2, [10, 11])], ids=["pages-available", "pages-reserved"]
+)
+def test_continuous_generation_admits_late_requests_within_kv_budget(max_pages, completion_order):
+    mesh = create_mesh_from_axis_specs(ici_axes={"model": jax.device_count()}, dcn_axes={})
+    with hax.partitioning.set_mesh(mesh):
+        engine = InferenceEngine.from_model_with_config(
+            model=DummyModel(vocab_size=10),  # type: ignore
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=8,
+                max_pages=max_pages,
+                page_size=4,
+                max_rounds=1,
+                max_seqs=2,
+                max_seqs_in_prefill=1,
+                max_queued_tokens=4,
+                max_prefill_size=4,
+            ),
+        )
+        params = SeqDecodingParams.default()
+        long_request = Request([1, 2, 4], 10, replace(params, max_num_tokens=jnp.asarray(8)), n_generations=1)
+        short_request = Request([3, 2, 1], 11, replace(params, max_num_tokens=jnp.asarray(4)), n_generations=1)
+        incoming = [short_request]
+        completed = {}
+
+        def poll(free_slots):
+            if not incoming:
+                return []
+            assert free_slots == 1
+            return [incoming.pop()]
+
+        engine.generate_continuously([long_request], poll_requests=poll, on_complete=completed.__setitem__)
+
+    assert list(completed) == completion_order
+    assert completed[11].tokens == [[3]]
+    assert completed[10].tokens == [[3] * 5]
+
+
+def test_prefill_first_admits_pending_prompts_before_first_decode_call():
+    engine = InferenceEngine.from_model_with_config(
+        model=DummyModel(vocab_size=10),  # type: ignore
+        tokenizer=None,
+        config=InferenceEngineConfig(
+            max_seq_len=16,
+            max_pages=32,
+            page_size=4,
+            max_seqs=4,
+            max_seqs_in_prefill=1,
+            max_queued_tokens=4,
+            max_rounds=8,
+        ),
+    )
+    params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.int32(5))
+    completed = {}
+    decode_calls = []
+    engine.generate_continuously(
+        [Request([1], request_id, params, 1) for request_id in range(3)],
+        poll_requests=lambda _: (),
+        on_complete=completed.__setitem__,
+        step_callback=decode_calls.append,
+        admission_policy=AdmissionPolicy.PREFILL_FIRST,
+    )
+
+    assert decode_calls == [0]
+    assert {rid: result.total_generated for rid, result in completed.items()} == {0: 4, 1: 4, 2: 4}
