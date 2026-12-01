@@ -7,27 +7,33 @@ export const phaseTypes = {
   checkpoint: { label: 'Checkpoint', color: '#f0e3eb', detail: 'The trainer timed a checkpoint save. A confirmed save message includes the final upload.' },
 };
 
-const timerMarkers = [
-  { method: '_run_pretraining_evaluation', timer: 'eval_before_train', kind: 'evaluation', reason: 'Pre-training evaluation' },
-  { method: '_run_step_end_callbacks', timer: 'eval', kind: 'evaluation', reason: 'Periodic evaluation' },
-  { method: '_finalize_training', timer: 'eval', kind: 'evaluation', reason: 'Final evaluation' },
-  { method: '_finalize_training', timer: 'save_checkpoints', kind: 'checkpoint', reason: 'Final checkpoint' },
-].map((marker) => ({
-  ...marker,
-  pattern: new RegExp('skyrl_train\\.trainer:' + marker.method + ":\\d+ - Finished: '" + marker.timer +
-    "', time cost: (\\d+(?:\\.\\d+)?)s"),
-}));
+const driverTimers = {
+  eval_before_train: { kind: 'evaluation', reason: 'Pre-training evaluation' },
+  eval: {
+    kind: 'evaluation',
+    reasons: {
+      _run_step_end_callbacks: 'Periodic evaluation',
+      _finalize_training: 'Final evaluation',
+    },
+  },
+  save_checkpoints: { kind: 'checkpoint', reasons: { _finalize_training: 'Final checkpoint' } },
+};
+const timerNames = Object.keys(driverTimers);
+const timerLine = new RegExp(
+  String.raw`skyrl_train\.trainer:([^:\s]+):\d+ - Finished: '(${timerNames.join('|')})', time cost: (\d+(?:\.\d+)?)s`,
+);
 
 const savedCheckpoint = /skyrl_train\.trainer:_finalize_training:\d+ - Saved final checkpoint\./;
 const datasetSize = /skyrl_train\.dataset\.dataset:_read_files_and_tokenize:\d+ - Filtered dataset size:\s+(\d+)\s*$/;
 const batchPolicy = /\bbatch_policy:\s+(full_batch|rolling)\s*$/;
 const evalDisabled = /\beval_interval:\s+-1\s*$/;
 export const driverTimestamp = /\b(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2}\.\d+) \|/;
-export const driverLinePatterns = [...timerMarkers.map(({ pattern }) => pattern), savedCheckpoint,
+export const driverLinePatterns = [timerLine, savedCheckpoint,
   datasetSize, batchPolicy, evalDisabled];
 
 export const driverPhaseMarkers = [
-  ...timerMarkers.map(({ method, timer }) => ({ caller: method, message: "Finished: '" + timer + "', time cost: " })),
+  // Terminal color codes can separate the module name from the colon in Finelog.
+  ...timerNames.map((timer) => ({ caller: 'skyrl_train.trainer', message: "Finished: '" + timer + "', time cost: " })),
   { caller: '_finalize_training', message: 'Saved final checkpoint.' },
   { caller: 'skyrl_train.dataset.dataset', message: 'Filtered dataset size:' },
   { message: 'batch_policy:' },
@@ -44,17 +50,17 @@ export function driverPhases(rows) {
   if (new Set(rows.map((row) => row.key)).size !== 1) return [];
   const saved = rows.filter((row) => savedCheckpoint.test(row.line));
   return rows.flatMap((row) => {
-    for (const { pattern, kind, reason } of timerMarkers) {
-      const match = pattern.exec(row.line);
-      if (!match) continue;
-      const finish = loggedTime(row);
-      const start = finish - Math.round(Number(match[1]) * 1000);
-      const saveEnd = kind === 'checkpoint' && saved.length === 1 ? loggedTime(saved[0]) : finish;
-      const end = Math.max(finish, saveEnd);
-      return [{ id: 'log/' + row.seq, kind, start, end, recorded: end, duration: (end - start) / 1000,
-        reason, source: 'Driver log timer' }];
-    }
-    return [];
+    const match = timerLine.exec(row.line);
+    if (!match) return [];
+    const [, caller, timer, seconds] = match;
+    const { kind, reason, reasons } = driverTimers[timer];
+    const finish = loggedTime(row);
+    const start = finish - Math.round(Number(seconds) * 1000);
+    const saveEnd = kind === 'checkpoint' && caller === '_finalize_training' && saved.length === 1
+      ? loggedTime(saved[0]) : finish;
+    const end = Math.max(finish, saveEnd);
+    return [{ id: 'log/' + row.seq, kind, start, end, recorded: end, duration: (end - start) / 1000,
+      reason: reason ?? reasons?.[caller], source: 'Driver log timer' }];
   });
 }
 

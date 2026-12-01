@@ -287,7 +287,9 @@ def _read_driver(
     except (StatsError, ConnectError, OSError, RunError) as error:
         logger.warning("Finelog did not return driver timing facts (%s)", type(error).__name__)
         return None
-    if len(rows) == queries.DRIVER_LIMIT or len({row["key"] for row in rows}) != 1:
+    if len(rows) == queries.DRIVER_LIMIT:
+        return None
+    if len({row["key"] for row in rows}) != 1:
         return []
     return driver_facts(rows)
 
