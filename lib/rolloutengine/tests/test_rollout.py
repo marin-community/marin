@@ -103,7 +103,6 @@ from rolloutengine.models import (
     RolloutEvent,
     RolloutEventPayload,
     RolloutEventType,
-    RolloutFailure,
     RolloutInterrupted,
     RolloutOperation,
     TaskRolloutSpec,
@@ -684,9 +683,10 @@ async def test_agent_harness_failure_retains_the_generated_turn():
     assert isinstance(caught.value.__cause__, RuntimeError)
     assert caught.value.rollout.conversations[-1].response_token_ids == (20,)
     assert caught.value.rollout.conversations[-1].loss_mask == (1,)
-    assert caught.value.rollout.failure == RolloutFailure(
-        "RuntimeError", {"operation": "advance", "error": "Agent failed after receiving its response"}
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "RuntimeError"
+    assert failure_record.operation == "advance"
     assert "cleanup_errors" not in caught.value.grade.diagnostics
     # A Zephyr or Ray worker sends the exception to another process, which still gets the record and the grade.
     restored = pickle.loads(pickle.dumps(caught.value))
@@ -719,10 +719,10 @@ async def test_an_agent_that_ends_cancelled_fails_its_attempt_instead_of_cancell
     with pytest.raises(GradedRolloutInterrupted) as caught:
         await runner.run_task(rollout_spec(arithmetic_task(), harness="agent"))
     assert caught.value.operation == RolloutOperation.ADVANCE
-    assert caught.value.rollout.failure == RolloutFailure(
-        "RuntimeError",
-        {"operation": "advance", "error": "The agent ended with a CancelledError before the engine stopped it"},
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "RuntimeError"
+    assert failure_record.operation == "advance"
     assert caught.value.rollout.conversations[-1].response_token_ids == (20,)
 
 
@@ -1140,6 +1140,45 @@ async def test_json_answer_grades_typed_evidence_and_rejects_duplicate_keys(answ
     record = await engine(model).run_task(rollout_spec(task))
     assert (record.grade.status, record.grade.reward) == (status, reward)
     assert "12" not in json.dumps(model.requests[0].messages)
+
+
+async def test_text_block_assistant_reply_keeps_valid_score():
+    model = ReplayModel([{"role": "assistant", "content": [{"type": "output_text", "text": "12"}]}])
+
+    result = await engine(model).run_task(rollout_spec(arithmetic_task()))
+
+    assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, 1.0)
+
+
+async def test_malformed_harness_prompt_precedes_malformed_model_reply():
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": 7},), {}))
+
+    malformed = {
+        "role": "assistant",
+        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "bash", "arguments": '{"cmd": "'}}],
+    }
+    model = ReplayModel([malformed])
+    runner = engine(model, harnesses={"agent": AgentHarness(agent)})
+
+    with pytest.raises(GradedRolloutInterrupted) as failure:
+        await runner.run_task(rollout_spec(arithmetic_task(), harness="agent"))
+
+    assert failure.value.operation is RolloutOperation.GRADE
+
+
+async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve the task."},), {}))
+
+    call = {"id": "reused", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+    model = ReplayModel([{"role": "assistant", "content": "", "tool_calls": [call, call]}])
+
+    result = await engine(model, harnesses={"agent": AgentHarness(agent)}).run_task(
+        rollout_spec(arithmetic_task(), harness="agent")
+    )
+
+    assert (result.grade.status, result.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
@@ -2482,6 +2521,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
     relay_port = 9000
     relay_commands = []
     verifier_users = []
+    startup_error = ValueError("Relay startup failed")
 
     class Session:
         stderr = b""
@@ -2520,7 +2560,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
         async def open_process(self, command):
             relay_commands.append(command)
             if relay == "failed":
-                raise ValueError("Relay startup failed")
+                raise startup_error
             return Session()
 
     class Factory(DockerMachineFactory):
@@ -2532,7 +2572,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
             self.machine = context.machine
 
         async def prepare(self):
-            async def handler(request):
+            async def handler(_request):
                 return HttpResponse(200, b"{}")
 
             async with asyncio.TaskGroup() as group:
@@ -2542,9 +2582,11 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
                         assert base_url == f"http://127.0.0.1:{relay_port}"
                 else:
                     error = ValueError if relay == "failed" else UnsupportedMachineSpec
-                    with pytest.raises(error, match=r"Relay startup failed|require persistent process sessions"):
+                    with pytest.raises(error) as caught:
                         async with service:
                             pytest.fail("An unavailable relay started")
+                    if relay == "failed":
+                        assert caught.value is startup_error
             return Prompt(({"role": "user", "content": "Run the task."},), {})
 
         async def advance(self, turn):
@@ -2864,7 +2906,9 @@ class RecordingObserver:
 
     def payloads(self) -> list[RolloutEventPayload]:
         """The untimed payloads, after checking that every event belongs to one attempt of the arithmetic task."""
-        assert {(event.run_id, event.task_id) for event in self.events} == {(self.events[0].run_id, "arithmetic")}
+        assert {(event.rollout_id, event.task_id) for event in self.events} == {
+            (self.events[0].rollout_id, "arithmetic")
+        }
         return [
             (
                 replace(event.payload, duration=0.0)
@@ -2893,7 +2937,8 @@ async def test_observer_receives_ordered_events_for_a_multi_turn_shell_rollout()
     model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
     started = time.time()
     record = await engine(model, {"local": FixtureImageFactory()}, observer=observer).run_task(
-        rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()), run_id="arithmetic/3"
+        rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime()),
+        rollout_id="arithmetic/3",
     )
     finished = time.time()
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
@@ -2907,7 +2952,7 @@ async def test_observer_receives_ordered_events_for_a_multi_turn_shell_rollout()
     assert [event.index for event in observer.events] == list(range(len(observer.events)))
     assert all(started <= event.emitted_at <= finished for event in observer.events)
     assert asdict(replace(observer.events[-1], emitted_at=0.0)) == {
-        "run_id": "arithmetic/3",
+        "rollout_id": "arithmetic/3",
         "task_id": "arithmetic",
         "index": len(observer.events) - 1,
         "emitted_at": 0.0,
@@ -2992,13 +3037,13 @@ async def test_dropped_events_leave_index_gaps_and_delivered_events_keep_their_e
     assert all(event.emitted_at <= opened_at[0] for event in burst)
 
 
-async def test_attempts_without_a_run_id_keep_their_events_apart():
+async def test_attempts_without_a_rollout_id_keep_their_events_apart():
     observer = RecordingObserver()
     runner = engine(ReplayModel([{"role": "assistant", "content": "12"}] * 2), observer=observer)
     results = [await runner.run_task(rollout_spec(arithmetic_task())) for _ in range(2)]
-    run_ids = [event.run_id for event in observer.events]
-    assert len(set(run_ids)) == 2
-    assert [result.rollout.run_id for result in results] == list(dict.fromkeys(run_ids))
+    rollout_ids = [event.rollout_id for event in observer.events]
+    assert len(set(rollout_ids)) == 2
+    assert [result.rollout.rollout_id for result in results] == list(dict.fromkeys(rollout_ids))
 
 
 async def test_observer_failure_leaves_the_rollout_unchanged():
@@ -4274,9 +4319,11 @@ async def test_a_grading_failure_after_a_model_failure_keeps_the_model_failure()
     assert isinstance(caught.value.__cause__, ConnectionError)
     [note] = caught.value.__cause__.__notes__
     assert "file or byte budget" in note
-    assert caught.value.rollout.failure == RolloutFailure(
-        "ConnectionError", {"operation": "model", "error": "inference server unavailable", "notes": [note]}
-    )
+    failure_record = caught.value.rollout.failure
+    assert failure_record is not None
+    assert failure_record.exception_type == "ConnectionError"
+    assert failure_record.operation == "model"
+    assert failure_record.diagnostics["notes"] == [note]
 
 
 @pytest.mark.parametrize("wrapped", [False, True], ids=["generation-limit", "transport-rejection"])

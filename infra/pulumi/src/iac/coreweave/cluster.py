@@ -32,7 +32,7 @@ class CoreweaveClusterArgs:
 def _nodepool_manifest(nodepool: NodePoolSpec) -> dict:
     # targetNodes is required at create; we seed it to minNodes and hand the live count to
     # CoreWeave's autoscaler thereafter via ignore_changes on spec.targetNodes (see below).
-    return nodepool_manifest(
+    manifest = nodepool_manifest(
         nodepool.name,
         nodepool.instance_type,
         node_labels=nodepool.node_labels,
@@ -42,6 +42,9 @@ def _nodepool_manifest(nodepool: NodePoolSpec) -> dict:
         target_racks=nodepool.target_racks,
         autoscaling=nodepool.autoscaling,
     )
+    if nodepool.node_configuration_update_strategy is not None:
+        manifest["spec"]["nodeConfigurationUpdateStrategy"] = {"type": nodepool.node_configuration_update_strategy}
+    return manifest
 
 
 class CoreweaveCluster(pulumi.ComponentResource):

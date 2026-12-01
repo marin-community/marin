@@ -137,7 +137,7 @@ def test_source_judge_accepts_content_on_length_and_keeps_malformed_labels_unsco
     result = grade_remote_judge_answer(cases[0].task, judged_attempt(cases[0].task, "candidate"), connection)
     assert result.status is expected
     assert result.reward == (1 if expected is Outcome.GRADED else None)
-    assert len(state["requests"]) == 1
+    assert len(state["requests"]) == (2 if expected is Outcome.INFRA_ERROR else 1)
     assert result.detail["finish_reason"] == finish_reason
 
 
