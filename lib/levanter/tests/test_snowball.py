@@ -76,6 +76,9 @@ from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
+_PAGED_GENERATION_PROMPTS = ([2, 7, 4, 9, 6], [18, 7, 3])
+
+
 def _tiny_config(**overrides) -> SnowballConfig:
     base = dict(
         vocab_size=48,
@@ -521,7 +524,7 @@ def test_snowball_padded_expert_kv_matches_replicated_heads():
                 decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
                 n_generations=1,
             )
-            for i, prompt in enumerate([[2, 7, 4, 9, 6], [18, 7, 3]])
+            for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
         ]
         replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
         sharded = InferenceEngine.from_model_with_config(
@@ -576,7 +579,7 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                     max_prefill_size=12,
                 ),
             )
-            prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
+            prompts = _PAGED_GENERATION_PROMPTS
             num_new_tokens = 4
             requests = [
                 Request(
@@ -1362,7 +1365,7 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference(shard_kv_on_expert
             max_seqs_in_prefill=max(4, expert_shards),
             max_prefill_size=max(12, 3 * expert_shards),
         )
-        prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
+        prompts = _PAGED_GENERATION_PROMPTS
         requests = [
             Request(
                 prompt,
