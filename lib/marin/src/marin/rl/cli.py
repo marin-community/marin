@@ -183,7 +183,6 @@ def _coordinator_request(
         environment=create_environment(workspace=str(workspace), env_vars=selected_env, extras=["cpu"]),
         priority=priority_band_value(route.priority),
         timeout=Duration.from_hours(route.timeout_hours),
-        # The SkyRL job the coordinator starts is its child and inherits the tags.
         tracking_category=tracking.category,
         tracking_gh_issue=tracking.gh_issue,
         description=tracking.description,

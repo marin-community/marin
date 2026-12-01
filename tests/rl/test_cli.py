@@ -18,6 +18,7 @@ from click.testing import CliRunner
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.types import JobName
+from iris.rpc import job_pb2
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from marin.experiment.tracking import TrackingOptions
@@ -111,57 +112,40 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         set_job_info(None)
 
 
-def test_the_coordinator_carries_the_launch_tracking_tags() -> None:
-    issue = "https://github.com/marin-community/marin/issues/7"
-    _, request = _coordinator_request(
-        [_step(_execution())],
-        "experiments.test_rl",
-        ("--run",),
-        Path("/workspace/marin"),
-        {},
-        TrackingOptions(category="rl", gh_issue=issue, description="Made-up run note."),
-    )
-    assert (request.tracking_category, request.tracking_gh_issue, request.description) == (
-        "rl",
-        issue,
-        "Made-up run note.",
-    )
-
-
 @pytest.mark.parametrize(
-    ("decorator", "flags", "tracking"),
+    ("decorator", "flags", "expected_tags", "expected_description"),
     [
-        (rl_build_options, [], TrackingOptions(category="rl")),
-        (rl_build_options(tracking_category="evaluation"), [], TrackingOptions(category="evaluation")),
+        (rl_build_options, [], job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_RL), None),
         (
-            rl_build_options,
+            rl_build_options(tracking_category="evaluation"),
+            [],
+            job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION),
+            None,
+        ),
+        (
+            rl_build_options(tracking_category="evaluation"),
             [
                 "--tracking-category",
                 "ci-testing",
                 "--tracking-gh-issue",
                 "Marin-Community/marin#7",
                 "--description",
-                "Made-up canary note.",
+                "Canary run",
             ],
-            TrackingOptions(
-                category="ci-testing",
+            job_pb2.JobTags(
+                category=job_pb2.JOB_CATEGORY_CI_TESTING,
                 gh_issue="https://github.com/marin-community/marin/issues/7",
-                description="Made-up canary note.",
             ),
-        ),
-        (
-            rl_build_options(tracking_category="evaluation"),
-            ["--tracking-category", "ci-testing"],
-            TrackingOptions(category="ci-testing"),
+            "Canary run",
         ),
     ],
-    ids=["default", "launcher-category", "flags-win", "flag-wins-over-launcher-category"],
+    ids=["default", "launcher-category", "flags-win"],
 )
-def test_a_launch_is_tagged_with_its_category_unless_tracking_flags_say_otherwise(
-    monkeypatch, decorator, flags, tracking
-) -> None:
-    submitted = []
-    monkeypatch.setattr("marin.rl.cli.submit_or_run", lambda *_args, **kwargs: submitted.append(kwargs["tracking"]))
+def test_rl_launch_submits_tracking_tags(monkeypatch, decorator, flags, expected_tags, expected_description) -> None:
+    client = MagicMock(spec=IrisClient)
+    client.submit.return_value.job_id = JobName.from_wire("/fixture/rl-coordinator")
+    monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(client))
+    monkeypatch.delenv("IRIS_TASK_ID", raising=False)
 
     @click.command()
     @decorator
@@ -170,7 +154,9 @@ def test_a_launch_is_tagged_with_its_category_unless_tracking_flags_say_otherwis
 
     result = CliRunner().invoke(launch, ["--version", "2026.09.21", "--run", *flags])
     assert result.exit_code == 0, (result.output, result.exception)
-    assert submitted == [tracking]
+    submission = client.submit.call_args.kwargs
+    assert submission["tags"] == expected_tags
+    assert submission["description"] == expected_description
 
 
 def test_coordinator_request_requires_a_skyrl_step() -> None:
