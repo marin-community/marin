@@ -177,13 +177,13 @@ function normalize(value: unknown): NormalizedTurn | null {
   return null
 }
 
-function turnSteps(turn: NormalizedTurn, firstStepId: number, includePrompt: boolean, messages: unknown[]): TrajectoryStep[] {
+function turnSteps(turn: NormalizedTurn): TrajectoryStep[] {
   const steps: TrajectoryStep[] = []
-  let stepId = firstStepId
-  if (includePrompt && turn.promptText) {
+  let stepId = 1
+  if (turn.promptText) {
     steps.push({ step_id: stepId++, source: 'user', message: turn.promptText, annotations: { 'content': 'raw input prompt' } })
   }
-  for (const message of messages ?? []) {
+  for (const message of turn.messages ?? []) {
     if (!isRecord(message)) continue
     const text = messageText(message.content)
     const calls = toolCallsOf(message.tool_calls)
@@ -218,11 +218,11 @@ function normalizedTurns(parsed: unknown): NormalizedTurn[] | null {
   return turns
 }
 
-function selectedTrial(turns: NormalizedTurn[], preferredUid?: string): NormalizedTurn {
-  const selected = preferredUid !== undefined
-    ? turns.filter((turn) => turn.uid === preferredUid)
+function selectedTrial(turns: NormalizedTurn[], docId?: string): NormalizedTurn {
+  const selected = docId !== undefined
+    ? turns.filter((turn) => turn.uid === docId)
     : turns
-  const documentId = preferredUid === undefined ? '(unspecified)' : JSON.stringify(preferredUid)
+  const documentId = docId === undefined ? '(unspecified)' : JSON.stringify(docId)
   if (selected.length === 0) throw new Error(`No SkyRL record matches doc_id ${documentId}.`)
   if (selected.length > 1) {
     const key = selected[0].trialKey
@@ -237,19 +237,19 @@ function selectedTrial(turns: NormalizedTurn[], preferredUid?: string): Normaliz
   return selected[0]
 }
 
-function trajectoryFromTurns(turn: NormalizedTurn): Trajectory {
+function trajectoryFromTurn(turn: NormalizedTurn): Trajectory {
   return {
     schema_version: turn.kind,
     session_id: turn.sessionId || undefined,
     agent: { name: turn.envClass || 'skyrl' },
-    steps: turnSteps(turn, 1, true, turn.messages ?? []),
+    steps: turnSteps(turn),
     final_metrics: turn.metrics,
   }
 }
 
 /** Return null for unknown formats; throw when a recognized list cannot identify one trial. */
-export function skyrlTurnsToTrajectory(parsed: unknown, preferredUid?: string): Trajectory | null {
+export function skyrlTurnsToTrajectory(parsed: unknown, docId?: string): Trajectory | null {
   const turns = normalizedTurns(parsed)
   if (turns === null) return null
-  return trajectoryFromTurns(selectedTrial(turns, Array.isArray(parsed) ? preferredUid : undefined))
+  return trajectoryFromTurn(selectedTrial(turns, Array.isArray(parsed) ? docId : undefined))
 }
