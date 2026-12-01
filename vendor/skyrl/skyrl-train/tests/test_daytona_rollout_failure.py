@@ -23,7 +23,7 @@ def test_a_full_daytona_limit_fails_the_rollout_as_transient_with_its_provider_d
     machine_error = TaskMachineError("create failed", MachineOperation.CREATE)
     machine_error.__cause__ = unavailable
     interruption = GradedRolloutInterrupted(
-        Rollout(run_id="run", conversations=(), stop_reason="error"),
+        Rollout(rollout_id="rollout", conversations=(), stop_reason="error"),
         RolloutOperation.START,
         GradeResult(Outcome.UNAVAILABLE, None),
     )
