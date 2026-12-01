@@ -8,5 +8,9 @@
   "intended_use": ["train"],
   "converter_module": "experiments.post_training.task_curation.datasets.rst_v5_repair",
   "cluster": "cw-us-east-02a",
-  "mode": "repair"
+  "mode": "repair",
+  "acceptance_evidence": {
+    "job": "acceptance-rst-rts-1k-v5-20261130a",
+    "cluster": "cw-us-east-02a"
+  }
 }

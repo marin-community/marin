@@ -44,6 +44,7 @@ from experiments.post_training.task_curation.ingest_stages.submission import (
     sample_job_name,
     submit_worker,
     upload_metadata,
+    verify_acceptance_evidence,
 )
 from experiments.post_training.task_curation.ingest_stages.worker import WorkerPhase, worker_argv
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
@@ -103,6 +104,7 @@ def execute(args: argparse.Namespace) -> dict:
             policy,
             json.loads(StoragePath(execution.initial_artifacts["starting-declarations"].uri).read_text()),
         )
+        verify_acceptance_evidence(policy)
         if args.execution_revision:
             execution = frozen_execution(execution, args.execution_revision, REPO_ROOT)
         if args.publish_from_execution:

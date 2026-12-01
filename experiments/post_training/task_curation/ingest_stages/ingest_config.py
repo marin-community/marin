@@ -132,6 +132,25 @@ class LicenseLineage(BaseModel):
     parent_source_id: SourceId = Field(min_length=1)
 
 
+class AcceptanceEvidence(BaseModel):
+    """A passing acceptance run that built and executed the population's contexts declaratively.
+
+    The 2026-11-25 13:00 EST ruling makes a cohort's passing acceptance run the
+    declarative execution evidence; the 2026-11-30 ruling wires that classification
+    into the in-graph census. The census measures declared demands as now and
+    classifies safe-with-zero-snapshots only when the execution names this run,
+    whose succeeded state the submission verifies fail-closed (the census pod
+    cannot resolve the cluster config to re-check).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    job: str = Field(min_length=1)
+    """The acceptance Iris job name, without its /benfeuer/ prefix."""
+    cluster: str = Field(min_length=1)
+    """The cluster the acceptance job ran and must be verified on."""
+
+
 class UpstreamPin(BaseModel):
     """An immutable HF repository revision and its source file or folder."""
 
@@ -176,6 +195,7 @@ class IngestConfig(BaseModel):
     improvement: Improvement | None = Field(default=None, exclude_if=lambda value: value is None)
     carry_forward: CarryForward | None = Field(default=None, exclude_if=lambda value: value is None)
     license_lineage: LicenseLineage | None = Field(default=None, exclude_if=lambda value: value is None)
+    acceptance_evidence: AcceptanceEvidence | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("converter_module")
     @classmethod

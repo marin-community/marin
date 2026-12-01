@@ -18,7 +18,11 @@ from experiments.post_training.task_curation.ingest_stages.placement import regi
 from experiments.post_training.task_curation.ingest_stages.receipts import SHA256, verify_evidence
 from experiments.post_training.task_curation.intake_population import QuickPopulationConfig, normalize_quick
 from experiments.post_training.task_curation.lexical_artifacts import ActorCensus, SourceTextPopulation
-from experiments.post_training.task_curation.published_census import CensusConfig, measure_population
+from experiments.post_training.task_curation.published_census import (
+    CensusConfig,
+    classify_with_acceptance_evidence,
+    measure_population,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 
@@ -136,6 +140,9 @@ def census_stage(job: StageJob) -> dict[str, ArtifactRef]:
         raise ValueError("population's framework record differs from its sealed census input")
     measured_root = prefix_join(job.output_root, "measurement")
     result = measure_population(CensusConfig(population_path=population.path, output_path=measured_root))
+    evidence = job.execution.policy.acceptance_evidence
+    if evidence is not None:
+        result = classify_with_acceptance_evidence(result, evidence.job, evidence.cluster)
     if result.task_count != population.task_count or result.task_specs_sha256 != population.task_specs_sha256:
         raise ValueError("actor/integrity census differs from the deduplicated population")
     reference = seal_manifest(result.model_dump(mode="json"), prefix_join(job.output_root, "census.json"))

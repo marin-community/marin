@@ -33,6 +33,7 @@ from experiments.post_training.task_curation.ingest_stages.guard import (
     assert_checkout_allowed,
     converter_directory,
 )
+from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig
 from experiments.post_training.task_curation.ingest_stages.publication_parent import publication_inputs_sha256
 from experiments.post_training.task_curation.ingest_stages.qc import (
     QCOutcome,
@@ -86,6 +87,38 @@ def submitted_job_state(job_id: str) -> JobState | None:
                 if str(row.job_id) == job_id:
                     return JobState(row.state)
     return None
+
+
+def acceptance_job_state(job_id: str, cluster: str) -> JobState | None:
+    """The controller's state for an acceptance job on its own cluster."""
+    with connect_controller(cluster_name=cluster) as endpoint:
+        with IrisClient.remote(endpoint.url, credentials=endpoint.credentials) as client:
+            for row in client.list_jobs(prefix=job_id):
+                if str(row.job_id) == job_id:
+                    return JobState(row.state)
+    return None
+
+
+def verify_acceptance_evidence(policy: IngestConfig) -> None:
+    """Refuse every entry path while the policy's named acceptance run is not succeeded.
+
+    The census pod cannot resolve the cluster config, so the passing-acceptance
+    verification runs here at submission — the staged-census launcher's
+    fail-closed pattern. The census classifies safe-with-zero-snapshots only
+    when the config names this run (ruling 2026-11-30); a pending or failed run
+    never becomes census evidence.
+    """
+    evidence = policy.acceptance_evidence
+    if evidence is None:
+        return
+    job_id = f"/{JOB_OWNER}/{evidence.job}"
+    state = acceptance_job_state(job_id, evidence.cluster)
+    if state is not JobState.SUCCEEDED:
+        raise ValueError(
+            f"REFUSED: the acceptance job {job_id} is not succeeded on {evidence.cluster} "
+            f"({(state.value if state else 'not found')}); the census may not classify on "
+            "unverified acceptance evidence"
+        )
 
 
 def job_name(execution: IngestExecution, phase: WorkerPhase) -> str:

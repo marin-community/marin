@@ -85,6 +85,12 @@ class ActorCensus(Artifact):
     snapshot_sizes: dict[str, int]
     execution_failures: dict[str, int]
     mapping_failures: dict[str, int]
+    acceptance_evidence: str | None = None
+    """The passing acceptance run's evidence URI the classification bound (ruling
+    2026-11-25 13:00 EST); absent for a plainly measured census."""
+    declared_measurement: dict | None = None
+    """The superseded declared measurement the acceptance-evidence classification
+    archived; absent for a plainly measured census."""
     integrity_contracts: dict
 
 
