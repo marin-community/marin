@@ -7,6 +7,7 @@ Decode follows JAX's Pallas GPU split-K algorithm. Prefill gathers the
 sequence's logical pages for the segmented FA4 forward kernel.
 """
 
+from dataclasses import replace
 from functools import partial
 from typing import NamedTuple
 
@@ -15,14 +16,8 @@ import jax.numpy as jnp
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import triton as plgpu
 
-from levanter.cutlass_kernel_cache import gpu_compute_capability
+from levanter.grug.attention._fa4_cute import _segmented_kernel_config
 from levanter.grug.attention._fa4_cute_backend import segmented_flash_attention_forward
-from levanter.grug.attention._fa4_cute_config import (
-    SM100_GQA_RATIOS,
-    SM100_HEAD_DIM,
-    flash4_cute_kernel_config,
-    sm100_flash4_cute_kernel_config,
-)
 from levanter.kernels.pallas.cost_estimate_utils import with_io_bytes_accessed
 
 _MIN_DOT_TILE = 16
@@ -56,12 +51,9 @@ def gpu_paged_prefill(
     )
     # Skip FA4 key tiles for padded query blocks.
     lower_bounds = jnp.where(valid, lower_bounds, kv_capacity)
-    arch = gpu_compute_capability()
-    kernel_config = (
-        sm100_flash4_cute_kernel_config()
-        if arch // 10 == 10 and head_dim == SM100_HEAD_DIM and groups in SM100_GQA_RATIOS
-        else flash4_cute_kernel_config(head_dim, arch=arch)
-    )
+    # The native SM100 schedule rounds probabilities once before P×V. The
+    # segmented schedule also multiplies the rounding residual by V.
+    kernel_config = replace(_segmented_kernel_config(head_dim), refine_softmax=True)
     output, _ = segmented_flash_attention_forward(
         q.reshape(1, query_capacity, heads * groups, head_dim),
         cache[:, :, 0::2],

@@ -23,6 +23,7 @@ _KV_HEADS = 12
 _QUERY_GROUPS = 4
 _HEAD_DIM = 128
 _TIMED_CALLS = 7
+_LONG_REFERENCE_QUERIES = 4
 
 
 @dataclass(frozen=True)
@@ -30,7 +31,7 @@ class AttentionCase:
     query_capacity: int
     query_length: int
     context: int
-    compare_reference: bool
+    compare_all_queries: bool
 
 
 _CASES = (
@@ -75,18 +76,24 @@ def _run_case(case: AttentionCase, window: int | None, mesh: Mesh) -> dict:
     assert bool(jnp.all(jnp.isfinite(actual)))
     assert not bool(jnp.any(actual[case.query_length :]))
 
-    error = None
-    reference_seconds = None
-    if case.compare_reference:
-        reference = jax.jit(partial(attention, implementation="reference")).lower(*inputs).compile()
-        expected = reference(*inputs).block_until_ready()
-        start = time.perf_counter()
-        reference(*inputs).block_until_ready()
-        reference_seconds = time.perf_counter() - start
-        actual_fp32 = np.asarray(actual, np.float32)
-        expected_fp32 = np.asarray(expected, np.float32)
-        np.testing.assert_allclose(actual_fp32, expected_fp32, atol=2e-4, rtol=8e-3)
-        error = float(np.max(np.abs(actual_fp32 - expected_fp32)))
+    reference_inputs = inputs
+    compared = actual
+    if not case.compare_all_queries:
+        # The reference infers absolute positions from the KV length and the
+        # query span. The last rows therefore see the same full cached prefix.
+        suffix = slice(case.query_length - _LONG_REFERENCE_QUERIES, case.query_length)
+        offsets = jax.device_put(jnp.array([0, _LONG_REFERENCE_QUERIES, -1]), metadata_sharding)
+        reference_inputs = (q[suffix], cache, inputs[2], inputs[3], offsets, inputs[5])
+        compared = actual[suffix]
+    reference = jax.jit(partial(attention, implementation="reference")).lower(*reference_inputs).compile()
+    expected = reference(*reference_inputs).block_until_ready()
+    start = time.perf_counter()
+    reference(*reference_inputs).block_until_ready()
+    reference_seconds = time.perf_counter() - start
+    actual_fp32 = np.asarray(compared, np.float32)
+    expected_fp32 = np.asarray(expected, np.float32)
+    np.testing.assert_allclose(actual_fp32, expected_fp32, atol=2e-4, rtol=8e-3, err_msg=f"{case}, {window=}")
+    error = float(np.max(np.abs(actual_fp32 - expected_fp32)))
 
     timed = []
     for _ in range(_TIMED_CALLS):
@@ -95,7 +102,7 @@ def _run_case(case: AttentionCase, window: int | None, mesh: Mesh) -> dict:
         timed.append(time.perf_counter() - start)
     return {
         "kernel": "hero_bf16_paged_attention",
-        "implementation": "split_k" if case.query_capacity <= 8 else "fa4",
+        "implementation": "split_k" if case.query_capacity <= 8 else "fa4_refined_softmax",
         "backend": jax.default_backend(),
         "device_type": jax.devices()[0].device_kind,
         "device_count": mesh.size,
@@ -107,6 +114,7 @@ def _run_case(case: AttentionCase, window: int | None, mesh: Mesh) -> dict:
         "first_run_time": first_run,
         "steady_state_time": statistics.median(timed),
         "reference_steady_state_time": reference_seconds,
+        "reference_queries": compared.shape[0],
         "max_absolute_difference": error,
         "error": None,
         "jax": jax.__version__,

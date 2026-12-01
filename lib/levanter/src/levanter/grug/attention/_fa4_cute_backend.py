@@ -166,6 +166,7 @@ def segmented_flash_attention_forward(
         tile_m=forward_tile[0],
         tile_n=forward_tile[1],
         num_threads=num_threads,
+        refine_softmax=kernel_config.refine_softmax,
     )
     input_spec, output_spec = _cutlass_attention_forward_specs(
         modules,

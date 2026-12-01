@@ -60,6 +60,7 @@ class Flash4CuteKernelConfig:
     sm90_backward: Flash4CuteSm90BackwardConfig | None = None
     sm100_backward: Flash4CuteSm100BackwardConfig | None = None
     sm100_forward: Flash4CuteSm100ForwardConfig | None = None
+    refine_softmax: bool = False
 
 
 def flash4_cute_kernel_config(
