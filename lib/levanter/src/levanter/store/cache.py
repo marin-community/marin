@@ -1330,7 +1330,6 @@ def consolidate_shard_cache_ledgers(
 
     Shard directories must be under output_path. The output ledger stores their
     relative paths instead of copying their arrays into a top-level TreeStore.
-    A single local shard is probed in the caller.
     """
     if metadata is None:
         metadata = CacheMetadata.empty()
