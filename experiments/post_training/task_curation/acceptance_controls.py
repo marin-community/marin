@@ -44,6 +44,7 @@ from taskcompendium.models import (
     ArtifactKind,
     EnvironmentRequirements,
     ScriptGrader,
+    TaskResource,
     TaskSpec,
     VerifierArtifact,
     VerifyitGrader,
@@ -144,6 +145,27 @@ def control_build_source(task: TaskSpec, workdir: Path) -> DockerfileSource | No
     # The canonical materializer restores the declared bytes, modes and mtimes;
     # the Daytona build admission rejects any other context as changed.
     return materialize_docker_build(build, workdir / "build-context")
+
+
+SETUP_FILES_PREFIX = "setup_files/"
+"""The verifier-resource root the declared setup reads its staged archive from."""
+
+
+def setup_staging_resources(task: TaskSpec) -> tuple[TaskResource, ...]:
+    """The resources the declared setup replays against, at their declared paths.
+
+    The actor machine stages ``all`` and worker resources at their declared
+    paths below ``/``, plus the setup_files-rooted verifier resources (the
+    shared-source adapters' bootstrap archive) at their raw paths — the same
+    population ``setup_resource_files`` derives for the bake's build context.
+    The bake consumes the setup into the image instead, which is why the
+    repair workflow's already-baked controls never needed this staging (the
+    2026-12-01 acceptance-run failure: the setup's bootstrap archive was
+    missing from the acceptance task machine).
+    """
+    resources = [*task.resources.all, *task.resources.worker]
+    resources.extend(resource for resource in task.resources.verifier if resource.path.startswith(SETUP_FILES_PREFIX))
+    return tuple(resources)
 
 
 KEEPALIVE_SECONDS = 240.0
@@ -315,10 +337,10 @@ async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) ->
     """The maintained acceptance-controls Daytona task machine for one task.
 
     Builds the task's own environment (declared image or materialized build
-    context), runs its setup commands, and keeps the sandbox's activity renewed
-    while the caller's grading machine builds. Fails closed: a machine that
-    does not start raises. The machine runs on the Daytona EVAL account with a
-    declarative image build (no named snapshots).
+    context), stages the setup's resources, runs its setup commands, and keeps
+    the sandbox's activity renewed while the caller's grading machine builds.
+    Fails closed: a machine that does not start raises. The machine runs on the
+    Daytona EVAL account with a declarative image build (no named snapshots).
     """
 
     factory = eval_task_machine_factory()
@@ -329,7 +351,7 @@ async def daytona_task_machine(task: TaskSpec, *, allow_network: bool = True) ->
             machine = await _prepare_machine(
                 task.environment_requirements,
                 runtime,
-                (),
+                setup_staging_resources(task),
                 {DAYTONA_BACKEND: factory},
                 _Cleanup(runtime.cleanup_timeout or DEFAULT_CLEANUP_TIMEOUT),
                 owned,
