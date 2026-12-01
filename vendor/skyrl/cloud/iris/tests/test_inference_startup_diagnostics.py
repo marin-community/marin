@@ -8,11 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 from ray.exceptions import RayActorError
+from rigging.filesystem import vllm_cache
 
 from marinskyrl import inference_startup_diagnostics as diagnostics
 from marinskyrl.environment_contract import DEBUG_MODE_ENV, DEBUG_ARTIFACT_DIR_ENV, DebugMode
 from skyrl_train.inference_engines import ray_wrapped_inference_engine as startup
-from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCacheMode
+from skyrl_train.inference_engines.vllm import compile_cache
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCache, RolloutCompileCacheMode
 
 
 def test_actor_startup_failure_rebuilds_the_compile_cache():
@@ -36,6 +38,42 @@ def test_actor_startup_failure_rebuilds_the_compile_cache():
         )
         == ready
     )
+
+
+def test_rollout_executor_rebuild_preserves_other_executors_archive(tmp_path, monkeypatch):
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "remote"))
+    monkeypatch.setattr(vllm_cache, "_LOCAL_CACHE_ROOT", tmp_path / "local")
+    monkeypatch.setattr(compile_cache.subprocess, "check_output", lambda *_args, **_kwargs: "NVIDIA H100, 9.0, 580")
+
+    def prepare(executor_backend, mode):
+        return RolloutCompileCache(
+            mode=mode,
+            model="model",
+            executor_backend=executor_backend,
+            engine_index=0,
+            data_parallel_rank=0,
+        ).prepare(
+            config_hash="same-vllm-config-hash",
+            vllm_version="vllm-version",
+            vllm_source="/app/vllm.py",
+            torch_version="torch-version",
+            assets_cache="/assets",
+        )
+
+    for backend in ("ray", "mp"):
+        cache, environment = prepare(backend, RolloutCompileCacheMode.REBUILD)
+        entry = Path(environment["VLLM_CACHE_ROOT"]) / "compiled"
+        entry.parent.mkdir()
+        entry.write_text(backend)
+        cache.publish()
+        cache.close()
+
+    for backend in ("ray", "mp"):
+        cache, environment = prepare(backend, RolloutCompileCacheMode.RESTORE)
+        try:
+            assert (Path(environment["VLLM_CACHE_ROOT"]) / "compiled").read_text() == backend
+        finally:
+            cache.close()
 
 
 def test_timeout_dump_captures_native_frames_and_records_unwind_failure(tmp_path, monkeypatch):

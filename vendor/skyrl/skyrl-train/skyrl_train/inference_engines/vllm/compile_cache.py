@@ -35,6 +35,7 @@ _RAY_ENV_COPY = "VLLM_RAY_EXTRA_ENV_VARS_TO_COPY"
 class RolloutCompileCache:
     mode: RolloutCompileCacheMode
     model: str
+    executor_backend: str
     engine_index: int
     data_parallel_rank: int
 
@@ -70,7 +71,7 @@ class RolloutCompileCache:
                 ),
             )
             cache = VllmCompilationCache.prepare(
-                launcher_identity="skyrl-rollout-non-aot-v1",
+                launcher_identity=f"skyrl-rollout-{self.executor_backend}-non-aot-v1",
                 compile_identity=identity,
                 environment={},
                 mode=(
@@ -92,9 +93,11 @@ class RolloutCompileCache:
             environment[VLLM_CACHE_ROOT_ENV],
         )
         extra_ray_env = {name.strip() for name in os.environ.get(_RAY_ENV_COPY, "").split(",") if name.strip()}
+        # Ray already carries registered VLLM_* variables to its workers.
+        extra_ray_env.update(VLLM_GPU_CACHE_PATHS.keys() - {VLLM_CACHE_ROOT_ENV})
         return cache, {
             **{key: environment[key] for key in VLLM_GPU_CACHE_PATHS},
-            _RAY_ENV_COPY: ",".join(sorted(extra_ray_env.union(VLLM_GPU_CACHE_PATHS))),
+            _RAY_ENV_COPY: ",".join(sorted(extra_ray_env)),
             VLLM_DISABLE_COMPILE_CACHE_ENV: "0",
             # Enable persistence on the existing non-AOT compiler path.
             "VLLM_USE_AOT_COMPILE": "0",

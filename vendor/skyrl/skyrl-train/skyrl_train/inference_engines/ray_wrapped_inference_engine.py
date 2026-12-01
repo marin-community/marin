@@ -925,6 +925,7 @@ def create_ray_wrapped_inference_engines(
                 compile_cache = RolloutCompileCache(
                     mode=compile_cache_mode,
                     model=model_metadata_path,
+                    executor_backend=distributed_executor_backend,
                     engine_index=i,
                     data_parallel_rank=dp_rank,
                 )

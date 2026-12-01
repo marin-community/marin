@@ -194,9 +194,9 @@ to start its CPU coordinator. A local launcher fails before downloading weights.
 
 Iris rollout actors restore vLLM compiler artifacts from Marin's regional
 object storage into stable local directories and publish them after engine
-startup. Each replica and data-parallel rank has its own archive. vLLM keeps
-model-parallel graphs in separate subdirectories. The cache uses the existing
-non-AOT compiler path with CUDA graphs enabled.
+startup. The archive key includes the executor backend, replica, and
+data-parallel rank. vLLM keeps model-parallel graphs in separate subdirectories.
+The cache uses the existing non-AOT compiler path with CUDA graphs enabled.
 
 Set `generator.vllm_compile_cache: false` to run a control with caching disabled.
 Missing or invalid archives trigger a fresh compile. If an engine fails to start
