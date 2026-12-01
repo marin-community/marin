@@ -75,6 +75,7 @@ agent:                          # AgentConfig -> the Harbor/agentic agent
 
 Use `serve.vllm_env` for non-secret `VLLM_*` overrides on GPU vLLM. Quote the values.
 Keys owned by typed catalog fields or the launcher are reserved.
+Override values are saved in the eval record.
 
 For a GPU model whose architecture is supplied by a vLLM plugin, set `vllm_source: upstream`,
 an exact `vllm_version`, and a plugin requirement pinned to a release or commit. These fields are
