@@ -286,7 +286,7 @@ class IrisJobConfig:
     """A job's config, written once when the job is submitted.
 
     Copies the controller ``job_config`` columns whose values the controller or
-    a fixed vocabulary writes, and the job's tags. Other text the user wrote is not copied: the
+    a fixed vocabulary writes, and the job's tags and description. Other text the user wrote is not copied: the
     environment, command lines, setup scripts, egress hosts, ports and bundle id.
     From the environment only the launch's git identity is kept, as the
     ``provenance_*`` columns. ``docs/observability-rows.md`` lists each excluded
@@ -342,6 +342,8 @@ class IrisJobConfig:
     ts: datetime
     # JobTags as JSON without empty fields, copied as written; NULL when untagged.
     tags: str | None = None
+    # The job's own description, copied as written; NULL when it has none.
+    description: str | None = None
 
 
 @dataclass

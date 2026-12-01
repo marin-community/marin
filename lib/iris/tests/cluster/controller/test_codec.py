@@ -60,9 +60,9 @@ def _fully_populated_request(job_id: JobName) -> controller_pb2.Controller.Launc
         ],
         tags=job_pb2.JobTags(
             category=job_pb2.JOB_CATEGORY_PRE_TRAINING,
-            description="Sweep tokenizer sizes.",
             gh_issue="https://github.com/marin-community/marin/issues/1",
         ),
+        description="Sweep tokenizer sizes.",
     )
     request.entrypoint.setup_commands.append("uv sync")
     request.entrypoint.run_command.argv[:] = ["python", "train.py"]

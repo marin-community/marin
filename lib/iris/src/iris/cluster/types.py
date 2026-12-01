@@ -132,7 +132,7 @@ than a person, so its jobs are attributed to this well-known principal. Per-clus
 federation allowlists key on ``submitting_user``, so ``local_admin`` is admitted to
 a peer only if that peer's policy names it explicitly."""
 
-# Longest JobTags.description the controller accepts.
+# Longest job description the controller accepts.
 MAX_JOB_DESCRIPTION_CHARS = 1000
 # GitHub caps an owner (user or organization) name at 39 letters, digits and
 # hyphens, and a repository name at 100 characters other than "." and ".."; ten
@@ -181,7 +181,6 @@ def job_tags_from_dict(stored: dict[str, str]) -> job_pb2.JobTags:
     """Inverse of ``job_tags_dict``; a tag that is not stored stays unset (``None`` leaves a field unset)."""
     category = stored.get("category")
     return job_pb2.JobTags(
-        description=stored.get("description"),
         gh_issue=stored.get("gh_issue"),
         category=JOB_CATEGORIES[category] if category is not None else None,
     )

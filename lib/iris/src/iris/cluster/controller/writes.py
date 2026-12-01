@@ -290,6 +290,7 @@ def insert_job_config(
     submit_argv_json: list | None = None,
     fail_if_exists: bool = False,
     tags_json: str | None = None,
+    description: str | None = None,
     coscheduling_group_sizes: Sequence[int] = (),
 ) -> None:
     """Insert one row into ``job_config``."""
@@ -325,6 +326,7 @@ def insert_job_config(
             submit_argv_json=submit_argv_json if submit_argv_json is not None else [],
             fail_if_exists=fail_if_exists,
             tags_json=tags_json,
+            description=description,
         )
     )
 

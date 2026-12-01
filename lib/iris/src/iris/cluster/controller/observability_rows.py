@@ -392,6 +392,7 @@ def _snapshot_configs(cur: RowCursor, tables: ObservabilityRowTables, marked: _M
                     provenance_branch=_free_text(provenance.branch) if provenance else None,
                     ts=ts,
                     tags=r.tags_json,
+                    description=r.description,
                 )
             )
 

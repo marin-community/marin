@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The ``--tracking-*`` options that tag a job: ``iris job run`` and every launcher that submits jobs take these."""
+"""The options that tag and describe a job: ``iris job run`` and every launcher that submits jobs take these."""
 
 from collections.abc import Callable
 from typing import Any, TypeVar
@@ -11,7 +11,7 @@ import click
 from iris.cluster.types import JOB_CATEGORIES, MAX_JOB_DESCRIPTION_CHARS, gh_issue_url
 
 _Command = TypeVar("_Command", bound=Callable[..., Any])
-_JOB_TAG_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
+_FINELOG_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
 
 
 def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
@@ -30,36 +30,44 @@ def _check_description(ctx: click.Context, param: click.Parameter, value: str | 
 
 
 def tracking_options(fn: _Command) -> _Command:
-    """Add ``--tracking-category``, ``--tracking-gh-issue`` and ``--tracking-description`` to a click command.
+    """Add ``--tracking-category`` and ``--tracking-gh-issue``, the two job tags, to a click command.
 
-    ``fn`` receives ``tracking_category`` (a ``JOB_CATEGORIES`` name), ``tracking_gh_issue`` (the
-    lowercase issue URL) and ``tracking_description``, each None when its flag is absent. A category
-    outside the list, a malformed issue or an over-long description is a usage error.
+    ``fn`` receives ``tracking_category`` (a ``JOB_CATEGORIES`` name) and ``tracking_gh_issue`` (the
+    lowercase issue URL), each None when its flag is absent. A category outside the list or a
+    malformed issue is a usage error.
     """
     for option in (
-        click.option(
-            "--tracking-description",
-            type=str,
-            default=None,
-            callback=_check_description,
-            help=f"Job tag: free-form text on what the job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. "
-            + _JOB_TAG_RETENTION,
-        ),
         click.option(
             "--tracking-gh-issue",
             type=str,
             default=None,
             callback=_normalize_gh_issue,
             help="Job tag: the GitHub issue the job is for, as https://github.com/<owner>/<repo>/issues/<n> or "
-            "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _JOB_TAG_RETENTION,
+            "<owner>/<repo>#<n> (stored as the URL). Child jobs inherit it. " + _FINELOG_RETENTION,
         ),
         click.option(
             "--tracking-category",
             type=click.Choice(list(JOB_CATEGORIES)),
             default=None,
             help="Job tag: the kind of work; on a root job, what the whole job tree is for. Child jobs inherit it. "
-            + _JOB_TAG_RETENTION,
+            + _FINELOG_RETENTION,
         ),
     ):
         fn = option(fn)
     return fn
+
+
+def description_option(fn: _Command) -> _Command:
+    """Add ``--description``, the job's own free-form description, to a click command.
+
+    ``fn`` receives ``description``, None when the flag is absent. One over
+    ``MAX_JOB_DESCRIPTION_CHARS`` characters is a usage error.
+    """
+    return click.option(
+        "--description",
+        type=str,
+        default=None,
+        callback=_check_description,
+        help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
+        "not inherit it. " + _FINELOG_RETENTION,
+    )(fn)
