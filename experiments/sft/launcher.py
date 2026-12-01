@@ -1014,10 +1014,7 @@ def detach_options(fn: Callable[..., None]) -> Callable[..., None]:
 
 
 def submit_detached_launch(step: ArtifactStep, *, run: bool, cluster: str | None) -> None:
-    """Submit a detached coordinator for ``step`` and print the artifact it will write.
-
-    When ``step`` is an HF export, RL starts from it with ``--init NAME@VERSION``.
-    """
+    """Submit the launcher command as a coordinator and print the terminal artifact ID."""
     if not run:
         raise click.UsageError("--detach requires --run")
     if cluster is None:
