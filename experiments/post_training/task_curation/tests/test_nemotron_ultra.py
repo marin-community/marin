@@ -43,6 +43,7 @@ from verifyit.spec import JudgeSpec
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
+from experiments.post_training.task_curation.calibration_inventory import CALIBRATION_SOLUTION_BLOCKER, task_blockers
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import (
     LANGUAGE_MIXING,
     PLACEHOLDER_INPUTS,
@@ -482,6 +483,11 @@ def test_tool_math_rows_keep_the_python_tool_with_its_agent(staged):
     assert environment.working_directory == "/workspace"
     assert environment.required_backend.value == "local"
     assert not environment.capabilities
+    # The maintained stateful-Python provider qualifies the ns_tools_simple_agent
+    # contract: the static audit keeps these rows instead of blocking every task
+    # with task_spec_tool_provider_required (user ruling 2026-11-28's G5 repair).
+    blockers = task_blockers(task) - {CALIBRATION_SOLUTION_BLOCKER}
+    assert blockers == set()
 
 
 @pytest.mark.parametrize(

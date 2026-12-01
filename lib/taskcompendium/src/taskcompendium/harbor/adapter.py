@@ -28,6 +28,7 @@ from taskcompendium.models import (
     TaskResource,
     TaskSpec,
 )
+from taskcompendium.nemotron_python import NEMOTRON_PYTHON_ACTION_INTERFACE, declared_tools
 from taskcompendium.openresearcher import OPENRESEARCHER_ACTION_INTERFACE, openresearcher_state
 from taskcompendium.repository_shell import SHELL_ACTION_INTERFACE, SHELL_TOOL, repository_shell_environment
 from taskcompendium.runtime.resources import resource_bytes
@@ -112,6 +113,13 @@ def unsupported_harbor_contract(
                     return "task_spec_provider_contract_invalid"
             elif requirement.action_interface == OPENRESEARCHER_ACTION_INTERFACE:
                 tools = browsecomp_tools(openresearcher_state(requirement))
+                if task.tool_bindings or task.interaction_tools != tools:
+                    return "task_spec_provider_contract_invalid"
+            elif requirement.action_interface == NEMOTRON_PYTHON_ACTION_INTERFACE:
+                # The maintained stateful-Python provider serves the declared
+                # tools on the task machine; the task's own presentation of the
+                # same tools must match it exactly.
+                tools = declared_tools(requirement)
                 if task.tool_bindings or task.interaction_tools != tools:
                     return "task_spec_provider_contract_invalid"
             elif requirement.action_interface != SHELL_ACTION_INTERFACE:
