@@ -21,7 +21,7 @@ _DOLLAR_CONTENT = re.compile(r"(?:\\.|[^\\$])*", re.DOTALL)
 _LATEX_BRACE = re.compile(r"\\.|[{}]")
 
 CLAIM_QUALIFIERS = r"(?:the\s+)?(?:final\s+)?"
-_CLAIM_MARKER = r"(?:\s+(?:is|equals)\b(?:\s*:)?|\s*:)"
+_CLAIM_MARKER = r"(?:\s+(?:is|equals)(?:\b|(?=__))(?:\s*:)?|\s*:)"
 _BOLD_MARKERS = (r"\*\*", "__")
 _BOLD_DELIMITER = "|".join(_BOLD_MARKERS)
 
@@ -39,14 +39,15 @@ _SENTENCE_GAP = r"(?:(?<=\.)|" + "|".join(rf"(?<=\.{marker})" for marker in _BOL
 _FINAL_CLAIM = re.compile(
     rf"(?:^|(?<=[?!,;])\s+|{_SENTENCE_GAP}|(?P<colon>(?<=:)\s*))"
     rf"(?:(?:so|therefore|thus|hence|actually)\b[,\s]+)?"
-    rf"{_CLAIM_PREFIX}(?:\s+{_CLAIM_PREFIX})*",
+    rf"(?:{_CLAIM_PREFIX}\s+)*(?:{_CLAIM_PREFIX}|(?P<claim_bold>{_BOLD_DELIMITER}){_CLAIM_PREFIX})",
     re.IGNORECASE,
 )
 _CLAIM_EXPLANATION = re.compile(
     rf"\s+(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
-_ANSWER_RESTATEMENT = re.compile(rf"(?<!\w){_ANSWER_PREFIX}", re.IGNORECASE)
+_CORRECTION_INTRO = re.compile(rf"{_SENTENCE_GAP}i\s+(?:was\s+wrong|made\s+an\s+error)\s*:\Z", re.IGNORECASE)
+_ANSWER_RESTATEMENT = re.compile(rf"(?<!\w)(?:{_BOLD_DELIMITER})?{_ANSWER_PREFIX}", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
 _BOLD_ANSWER = re.compile(rf"(?P<marker>{_BOLD_DELIMITER})(?P<value>(?:(?!(?P=marker)).)+)(?P=marker)(?:\s*\.)?")
 
@@ -129,9 +130,8 @@ def _unwrap_bold_answer(text: str) -> str:
 def _last_explicit_claim(text: str) -> re.Match[str] | None:
     claim = None
     for match in _FINAL_CLAIM.finditer(text):
-        # An introductory colon can lead into a claim. A colon in an explanation
-        # after an existing claim keeps that text subject to the ambiguity check.
-        if match["colon"] is not None and claim and _CLAIM_EXPLANATION.search(text, claim.end(), match.start()):
+        # After a claim, a colon in prose can introduce an incidental value.
+        if match["colon"] is not None and claim and not _CORRECTION_INTRO.search(text, claim.end(), match.start()):
             continue
         claim = match
     return claim
@@ -142,6 +142,14 @@ def final_math_claim(line: str) -> str:
     line = _unwrap_bold_answer(line)
     outside = _outside_braces(line)
     if claim := _last_explicit_claim(outside):
+        if marker := claim["claim_bold"]:
+            closing = outside.find(marker, claim.end())
+            if closing == -1:
+                return ""
+            # Remove the closing marker from both views so trailing text stays in the candidate.
+            after = closing + len(marker)
+            line = line[:closing] + line[after:]
+            outside = outside[:closing] + outside[after:]
         explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
         end = explanation.start() if explanation else len(line)
         # A later answer label outside the supported claim boundaries can retract the value.
