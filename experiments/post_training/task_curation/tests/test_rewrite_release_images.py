@@ -293,6 +293,33 @@ def test_verify_binding_accepts_the_matching_chain(storage):
     assert verified.context_uri == "s3://bucket/test/context.tar.gz"
 
 
+def test_verify_binding_accepts_a_tagged_provenance_image(storage, hf, monkeypatch, tmp_path):
+    """A provenance that recorded the tagged destination still chains: same canonical pin."""
+    staged_fixtures(storage)
+    rewritten = "0" * 40
+    provenance_path = tmp_path / "tagged-provenance.json"
+    provenance_path.write_text(
+        json.dumps(
+            {
+                "source_revision": REVISION,
+                "context_sha256": CONTEXT_SHA256,
+                "docker_image": IMAGE,
+            }
+        )
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.rewrite_release_images.hf_hub_download",
+        hf_download_factory(str(tmp_path / "tasks.parquet"), {rewritten: str(provenance_path)}),
+    )
+    verified = verify_binding(
+        repo=REPO,
+        revision=rewritten,
+        binding=binding(),
+        contexts_manifest=contexts_manifest(),
+    )
+    assert verified.image == CANONICAL_IMAGE
+
+
 def test_verify_binding_refuses_foreign_release_pin(storage):
     staged_fixtures(storage)
     with pytest.raises(ValueError, match="materialized from"):

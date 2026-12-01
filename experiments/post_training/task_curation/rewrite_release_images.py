@@ -195,7 +195,7 @@ def resolve_rewrite_origin(repo: str, revision: str, entry: dict, binding: Image
         provenance = json.loads(Path(path).read_bytes())
         if provenance.get("context_sha256") != entry["context_sha256"]:
             raise ValueError(f"Revision {current[:12]} was rewritten from a different context than the manifest staged")
-        if provenance.get("docker_image") != binding.image:
+        if canonical_image_reference(provenance["docker_image"]) != binding.image:
             raise ValueError(f"Revision {current[:12]} was rewritten onto a different image than the binding pins")
         current = provenance["source_revision"]
     return
