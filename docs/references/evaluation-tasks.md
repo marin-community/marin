@@ -75,7 +75,9 @@ switch, and the protocol's `max_tokens` becomes Pi's per-reply limit. mini-swe-a
 likewise sends its own requests, with the protocol's `max_tokens` as its largest reply.
 A Pi run also needs the model's `agent.agent_kwargs.thinking_format`, which says how Pi
 switches the served model's thinking. The model's `agent.agent_kwargs.model_format`,
-`openai` by default or `k2_horizon`, is Harbor's mini-swe-agent history format. Agent protocols declare no context policy: the harness renders its own prompts, so selection admits rows without
+`openai` by default or `k2_horizon`, is Harbor's mini-swe-agent history format.
+`agent.agent_kwargs.interleaved_thinking`, `"true"` or `"false"` (the default), is whether
+Terminus resends each reply's reasoning with the history. Agent protocols declare no context policy: the harness renders its own prompts, so selection admits rows without
 counting prompt tokens. Each agent item also carries `EpisodeInputs` from the source
 task: an optional `agent_timeout` and `verifier_timeout`, which replace the
 protocol's values, a network policy, and optional CPU, memory, storage, and GPU
