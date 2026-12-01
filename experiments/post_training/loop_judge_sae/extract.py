@@ -71,8 +71,12 @@ def extract(traces_path: Path, model_name: str, layers: list[int], out_dir: Path
     # generation-time default for many Gemma tokenizers) would misindex them.
     tokenizer.padding_side = "right"
     model = AutoModelForCausalLM.from_pretrained(model_name, dtype=torch.bfloat16)
-    model.to(device)
-    model.eval()
+    # Call the INNER text model: the full ForConditionalGeneration forward
+    # materializes [batch, seq, 262k-vocab] logits (~17GB at batch 4 x 8192),
+    # which OOMs an H100 and is never needed for hidden states.
+    inner = getattr(model, "model", model)
+    if hasattr(inner, "language_model"):
+        inner = inner.language_model
     hidden = model.config.text_config.hidden_size
     print(f"model loaded; hidden size {hidden}", flush=True)
 
@@ -96,9 +100,9 @@ def extract(traces_path: Path, model_name: str, layers: list[int], out_dir: Path
                 encoded = tokenizer.pad(
                     [{"input_ids": w} for _, w in batch], padding=True, return_tensors="pt",
                 )
-                input_ids = encoded["input_ids"].to(model.device)
-                attention_mask = encoded["attention_mask"].to(model.device)
-                out = model(input_ids=input_ids, attention_mask=attention_mask,
+                input_ids = encoded["input_ids"].to(inner.device)
+                attention_mask = encoded["attention_mask"].to(inner.device)
+                out = inner(input_ids=input_ids, attention_mask=attention_mask,
                             output_hidden_states=True)
                 lengths = attention_mask.sum(dim=1)
                 for layer in layers:
