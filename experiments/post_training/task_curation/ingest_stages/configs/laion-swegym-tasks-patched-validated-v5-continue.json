@@ -8,5 +8,9 @@
   "intended_use": ["train"],
   "converter_module": "experiments.post_training.task_curation.datasets.tasktrove.taskspec_oracle_repair",
   "cluster": "cw-us-east-02a",
-  "mode": "continue"
+  "mode": "continue",
+  "acceptance_evidence": {
+    "job": "atlas-swegym-v5-repair-accept-20261201a",
+    "cluster": "cw-us-east-02a"
+  }
 }

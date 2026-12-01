@@ -123,16 +123,21 @@ def candidate_platform_gate(policy: IngestConfig) -> dict[str, list[str]]:
     claims = getattr(module, "IMPROVE_ROW_CLAIMS", None)
     if not isinstance(claims, Mapping):
         raise ValueError("the candidate platform gate requires the converter's IMPROVE_ROW_CLAIMS")
-    local = hf_hub_download(
-        policy.upstream.repository,
-        policy.upstream.path,
-        revision=policy.upstream.revision,
-        repo_type="dataset",
-    )
-    rows = {record["id"]: record for record in pq.read_table(local).to_pylist()}
+    rows: dict[str, dict] | None = None
     claimed_images: list[str] = []
     for identities in claims.values():
         for identity in identities:
+            if rows is None:
+                # The claimed-rows index is dead work for a zero-claim class (the
+                # binding reconciliation claims no rows), and not every release
+                # parquet carries the id column the claimed path keys by.
+                local = hf_hub_download(
+                    policy.upstream.repository,
+                    policy.upstream.path,
+                    revision=policy.upstream.revision,
+                    repo_type="dataset",
+                )
+                rows = {record["id"]: record for record in pq.read_table(local).to_pylist()}
             record = rows.get(identity)
             if record is None:
                 raise ValueError(f"the claimed row {identity} is absent from the candidate release")

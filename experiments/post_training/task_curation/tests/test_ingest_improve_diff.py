@@ -757,6 +757,42 @@ def test_candidate_platform_gate_reads_the_grader_environment_too(monkeypatch, t
     assert collect.images.count(actor) == 1 and collect.images.count(grader) == 1
 
 
+def test_candidate_platform_gate_skips_the_release_read_for_zero_claims(monkeypatch, tmp_path) -> None:
+    """The binding-reconciliation class claims no rows, and not every release parquet
+    carries the id column (the swegym-v5 taskspec release keys rows by path). The gate
+    must not download or index the release at all when nothing is claimed — a claimed
+    row still fails closed on a missing id column."""
+
+    def refuse_download(**kwargs):
+        raise AssertionError("the gate downloaded the release with zero claimed rows")
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.hf_hub_download",
+        refuse_download,
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.importlib.import_module",
+        lambda name: SimpleNamespace(IMPROVE_ROW_CLAIMS={}),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.resolve_secret_spec",
+        lambda spec: SimpleNamespace(value='{"auths": {}}'),
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.host_inputs.verify_candidate_platform",
+        lambda images, *, docker_config: {"probes": {}},
+    )
+    policy = SimpleNamespace(
+        converter_module="experiments.post_training.task_curation.datasets.tasktrove.taskspec_oracle_repair",
+        upstream=SimpleNamespace(
+            repository="open-athena/laion__swegym-tasks-patched-validated-v5-82c022d4-taskspec-20261126a",
+            path="tasks.parquet",
+            revision="e6d7df04fa930942e302ec78968334bfcdbf6d76",
+        ),
+    )
+    assert host_inputs.candidate_platform_gate(policy) == {"probes": {}}
+
+
 def _gate_row_id() -> str:
     return "rst-validated-004948799384dd00837e6f3ce83a674917f10652c465abff3bf8004e50e6ae64"
 
