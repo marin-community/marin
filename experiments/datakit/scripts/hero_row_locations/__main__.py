@@ -36,6 +36,14 @@ WORKFLOWS = {
         "index": "hero_row_locations.cc_code.index",
         "audit": "hero_row_locations.cc_code.audit",
     },
+    "nemotron-code": {
+        "preflight": "hero_row_locations.nemotron_code.preflight",
+        "canary": "hero_row_locations.nemotron_code.canary",
+        "verify-canary": "hero_row_locations.nemotron_code.verify_canary",
+        "identity": "hero_row_locations.nemotron_code.identity",
+        "project": "hero_row_locations.nemotron_code.project",
+        "join": "hero_row_locations.nemotron_code.join",
+    },
 }
 MODULE_ROOT = "experiments.datakit.scripts"
 
