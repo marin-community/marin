@@ -1,0 +1,14 @@
+{
+  "source_id": "Marin:forge-main-20261117",
+  "upstream": {
+    "repository": "open-athena/forge-main-atlas-20261122-v1",
+    "revision": "f5766a0e3da2320d30af7c5d6c245f1f1fa711d5",
+    "path": "tasks.parquet"
+  },
+  "intended_use": [
+    "train"
+  ],
+  "converter_module": "experiments.post_training.task_curation.datasets.forge_repair",
+  "cluster": "cw-us-east-02a",
+  "mode": "repair"
+}
