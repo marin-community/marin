@@ -5,6 +5,7 @@
 
 import argparse
 import contextlib
+import functools
 import logging
 import math
 import threading
@@ -59,11 +60,13 @@ from marin.inference.dashboard_server import (
     build_dashboard_app,
     serve_app_background,
 )
-from marin.inference.iris_tpu_vllm import RAY_PORTS, tpu_ray_gang
+from marin.inference.iris_tpu_vllm import RAY_PORTS, TpuRayGang, tpu_ray_gang
 from marin.inference.iris_vllm import (
     iris_vllm_followers,
     iris_vllm_launch,
     notify_iris_vllm_stopped,
+    restore_iris_vllm_compilation_cache,
+    share_iris_vllm_compilation_cache,
     wait_for_iris_vllm_shutdown,
 )
 from marin.inference.model_cache import ModelPreparationError, prepare_hf_models
@@ -79,6 +82,7 @@ from marin.inference.types import (
     OpenAIEndpoint,
     RunningModel,
 )
+from marin.inference.vllm_cache import VllmCompilationCache
 from marin.inference.web_search import PARALLEL_API_KEY_SECRET, parallel_web_search_from_secret
 from marin.inference.worker import InferenceWorker, run_inference_worker
 
@@ -87,10 +91,13 @@ _WORKER_LIFECYCLE_POLL_FAILURES = telemetry.counter("marin_inference_worker_life
 
 _TIMEOUT_POLL_SECONDS = 30
 _ENDPOINT_READY_POLL_SECONDS = 2.0
+# TPU followers poll the leader at most this often, so they notice shutdown quickly.
+_TPU_FOLLOWER_MAX_POLL_SECONDS = 1.0
 # Bound on time spent queued (pending/building) before the server job is placed.
 # Distinct from the readiness timeout, which budgets server startup and only
 # counts while the job is actually running.
-_ENDPOINT_PLACEMENT_TIMEOUT_SECONDS = 4 * 3600.0
+_SECONDS_PER_HOUR = Duration.from_hours(1).to_seconds()
+_ENDPOINT_PLACEMENT_TIMEOUT_SECONDS = 4 * _SECONDS_PER_HOUR
 _ENDPOINT_PROBE_TIMEOUT_SECONDS = 5.0
 _METADATA_MODEL = "model"
 _METADATA_KIND = "kind"
@@ -468,9 +475,6 @@ def _register_dashboard(
     if job_info is None:
         raise RuntimeError("Iris service must run inside an Iris job")
     ctx = iris_ctx()
-    port = ctx.get_port(service.port_name) if service.port_name is not None else 0
-    serving_socket = bind_serving_socket(job_info.advertise_host, port)
-    serving_port = serving_socket.getsockname()[1]
     has_chat_template = service.model.chat_template_content is not None or _detect_chat_support(model)
     info = ServingInfo(
         model=model.endpoint.model,
@@ -492,8 +496,9 @@ def _register_dashboard(
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
-    with serve_app_background(app, serving_socket):
-        address = f"http://{job_info.advertise_host}:{serving_port}"
+    port = job_info.ports[service.port_name.lower()] if service.port_name is not None else 0
+    with bind_serving_socket(job_info.advertise_host, port) as serving_socket, serve_app_background(app, serving_socket):
+        address = f"http://{job_info.advertise_host}:{serving_socket.getsockname()[1]}"
         metadata = _endpoint_metadata(
             model=model.endpoint.model,
             backend=backend_name,
@@ -518,7 +523,7 @@ def _register_dashboard(
 
 
 def _block_until_timeout(check_alive: Callable[[], None], timeout_hours: float) -> None:
-    deadline = time.monotonic() + timeout_hours * 3600
+    deadline = time.monotonic() + timeout_hours * _SECONDS_PER_HOUR
     while time.monotonic() < deadline:
         check_alive()
         time.sleep(_TIMEOUT_POLL_SECONDS)
@@ -612,7 +617,7 @@ def _ready_vllm_dashboard(service, model, environment, *, tensor_parallel_size, 
 
 
 def _run_tpu_service(service: IrisServiceConfig) -> None:
-    from marin.inference.vllm_backend import VllmBackend, vllm_launcher  # noqa: PLC0415
+    from marin.inference.vllm_backend import vllm_launcher  # noqa: PLC0415
     from marin.inference.vllm_server import IsolatedTpuVllm  # noqa: PLC0415
 
     assert isinstance(service.engine, VllmEngineConfig)
@@ -620,40 +625,60 @@ def _run_tpu_service(service: IrisServiceConfig) -> None:
     assert isinstance(device, TpuConfig)
     launcher = vllm_launcher(service.engine)
     assert isinstance(launcher, IsolatedTpuVllm)
-    with tpu_ray_gang(
-        launcher,
-        # Ray's --num-cpus is an integer: round the Iris request down, minimum 1.
-        cpus_per_host=max(1, math.floor(service.iris.worker_resources.cpu)),
-        chips_per_host=device.chip_count(),
-        timeout_seconds=service.engine.startup_timeout_seconds,
-    ) as gang:
-        if gang.leader:
-            with iris_vllm_followers(gang.identity):
-                model, num_chips = _resolved_model(service.model, service.iris)
-                backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
-                with _staged_model(model) as model:
-                    spec = _vllm_model_spec(model, num_chips, model.tensor_parallel_size)
-                    with backend.start(
-                        spec, extra_args=("--distributed-executor-backend", "ray"), subprocess_env=gang.subprocess_env
-                    ) as environment:
-                        with _ready_vllm_dashboard(
-                            service,
-                            model,
-                            environment,
-                            tensor_parallel_size=cast(int, model.tensor_parallel_size),
-                            backend_name=backend.name,
-                        ):
-
-                            def check_alive() -> None:
-                                gang.check_alive()
-                                environment.check_alive()
-
-                            _block_until_timeout(check_alive, service.timeout_hours)
-
-        else:
-            wait_for_iris_vllm_shutdown(gang.identity, gang.check_alive, maximum_poll_seconds=1.0)
+    follower_cache: VllmCompilationCache | None = None
+    try:
+        with tpu_ray_gang(
+            launcher,
+            # Ray's --num-cpus is an integer: round the Iris request down, minimum 1.
+            cpus_per_host=max(1, math.floor(service.iris.worker_resources.cpu)),
+            chips_per_host=device.chip_count(),
+            timeout_seconds=service.engine.startup_timeout_seconds,
+        ) as gang:
+            if gang.leader:
+                _serve_tpu_leader(service, gang)
+            else:
+                # Ray workers on this host compile into the leader's deterministic cache path.
+                follower_cache = restore_iris_vllm_compilation_cache(
+                    gang.identity, gang.check_alive, maximum_poll_seconds=_TPU_FOLLOWER_MAX_POLL_SECONDS
+                )
+                wait_for_iris_vllm_shutdown(
+                    gang.identity, gang.check_alive, maximum_poll_seconds=_TPU_FOLLOWER_MAX_POLL_SECONDS
+                )
+    finally:
+        # Remove the follower cache only after the gang stopped this host's Ray workers.
+        if follower_cache is not None:
+            follower_cache.close()
     if not gang.leader:
         notify_iris_vllm_stopped(gang.identity)
+
+
+def _serve_tpu_leader(service: IrisServiceConfig, gang: TpuRayGang) -> None:
+    from marin.inference.vllm_backend import VllmBackend  # noqa: PLC0415
+
+    with iris_vllm_followers(gang.identity):
+        model, num_chips = _resolved_model(service.model, service.iris)
+        backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
+        with _staged_model(model) as model:
+            spec = _vllm_model_spec(model, num_chips, model.tensor_parallel_size)
+            with backend.start(
+                spec,
+                extra_args=("--distributed-executor-backend", "ray"),
+                subprocess_env=gang.subprocess_env,
+                on_compilation_cache_ready=functools.partial(share_iris_vllm_compilation_cache, gang.identity),
+            ) as environment:
+                with _ready_vllm_dashboard(
+                    service,
+                    model,
+                    environment,
+                    tensor_parallel_size=cast(int, model.tensor_parallel_size),
+                    backend_name=backend.name,
+                ):
+
+                    def check_alive() -> None:
+                        gang.check_alive()
+                        environment.check_alive()
+
+                    _block_until_timeout(check_alive, service.timeout_hours)
 
 
 def _run_native_gpu_service(service: IrisServiceConfig) -> None:
@@ -816,7 +841,7 @@ def _start_direct_inference(
         engine=config.engine,
         iris=iris,
         endpoint_name=endpoint_name,
-        timeout_hours=24 * 365,
+        timeout_hours=iris.task_timeout.to_seconds() / _SECONDS_PER_HOUR if iris.task_timeout is not None else 24 * 365,
         port_name=None,
     )
     device = iris.worker_resources.device
@@ -824,6 +849,7 @@ def _start_direct_inference(
     job = current_client().submit(
         JobRequest(
             name=f"inference-{run_id}",
+            timeout=iris.task_timeout,
             entrypoint=Entrypoint.from_callable(run_iris_service, args=(service,)),
             ports=ports,
             resources=iris.worker_resources,
@@ -963,6 +989,7 @@ def _submit_broker_workers(
             job = client.submit(
                 JobRequest(
                     name=worker_id,
+                    timeout=iris.task_timeout,
                     entrypoint=Entrypoint.from_callable(
                         _run_broker_worker,
                         args=(worker_id, config.model, config.engine, iris, broker, request_provider),
