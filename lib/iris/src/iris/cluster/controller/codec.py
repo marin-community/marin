@@ -198,6 +198,8 @@ def reconstruct_launch_job_request(
         req.submit_argv.append(arg)
     if job.tags_json is not None:
         req.tags.CopyFrom(job_tags_from_dict(json.loads(job.tags_json)))
+    if job.description is not None:
+        req.description = job.description
 
     if job.has_coscheduling:
         req.coscheduling.CopyFrom(

@@ -419,14 +419,15 @@ def test_a_federated_job_carries_its_container_profile_to_the_peer(tmp_path, log
         assert template.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED
 
 
-def test_a_federated_job_carries_its_tags_to_the_peer(tmp_path, log_client):
+def test_a_federated_job_carries_its_tags_and_description_to_the_peer(tmp_path, log_client):
     with ExitStack() as stack:
         parent_service, parent_state = _make_service(stack, "parent", tmp_path, log_client)
         peer_service, peer_state = _make_service(stack, "peer", tmp_path, log_client)
         manager = _attach_federation(parent_service, _InProcessPeerConnection(peer_service))
 
         request = _cluster_pinned_request("fed-tags")
-        request.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION, description="Sweep sizes."))
+        request.tags.CopyFrom(job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_EVALUATION))
+        request.description = "Sweep sizes."
         parent_service.launch_job(request, None)
         promote_queued_federation(manager, parent_state)
         manager.sync_once()
@@ -435,10 +436,15 @@ def test_a_federated_job_carries_its_tags_to_the_peer(tmp_path, log_client):
         child = root.child("shard")
         submit_job(peer_state, child.to_wire(), make_job_request(child.to_wire()))
 
-        expected = {"category": "evaluation", "description": "Sweep sizes."}
+        expected = {"category": "evaluation"}
         with peer_state._db.read_snapshot() as tx:
             assert json.loads(reads.get_job_detail(tx, root).tags_json) == expected
             assert json.loads(reads.get_job_detail(tx, child).tags_json) == expected
+            # The description is the handed-off job's own; its child on the peer has none.
+            assert reads.get_job_detail(tx, root).description == "Sweep sizes."
+            assert reads.get_job_detail(tx, child).description is None
+        status = peer_service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=root.to_wire()), None)
+        assert status.request.description == "Sweep sizes."
 
 
 # ---------------------------------------------------------------------------

@@ -40,7 +40,6 @@ from iris.cluster.constraints import (
 from iris.cluster.platforms.k8s.coreweave_topology import COSCHEDULE_LEAFGROUP, gpu_gang_coscheduling_level
 from iris.cluster.types import (
     JOB_CATEGORIES,
-    MAX_JOB_DESCRIPTION_CHARS,
     CoschedulingConfig,
     EnvironmentSpec,
     ResourceSpec,
@@ -167,28 +166,19 @@ def convert_constraints(resources: ResourceConfig) -> list[Constraint]:
     return constraints
 
 
-def convert_job_tags(
-    tracking_category: str | None, tracking_gh_issue: str | None, tracking_description: str | None = None
-) -> job_pb2.JobTags | None:
-    """Iris job tags for a Fray job's tracking fields; None when none is set.
+def convert_job_tags(tracking_category: str | None, tracking_gh_issue: str | None) -> job_pb2.JobTags | None:
+    """Iris job tags for a Fray tracking category and GitHub issue; None when neither is set.
 
-    The issue may be a URL or ``<owner>/<repo>#<n>``; it is stored as the lowercase URL, as
-    ``iris job run --tracking-gh-issue`` stores it. A bad category or issue, or a description
-    over ``MAX_JOB_DESCRIPTION_CHARS`` characters, raises ValueError.
+    The issue may be a URL or ``<owner>/<repo>#<n>``; it becomes the lowercase issue URL, the one
+    form Iris stores. A bad category or issue raises ValueError.
     """
-    if tracking_category is None and tracking_gh_issue is None and tracking_description is None:
+    if tracking_category is None and tracking_gh_issue is None:
         return None
     if tracking_category is not None and tracking_category not in JOB_CATEGORIES:
         raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {sorted(JOB_CATEGORIES)}")
-    if tracking_description is not None and len(tracking_description) > MAX_JOB_DESCRIPTION_CHARS:
-        raise ValueError(
-            f"The tracking description has {len(tracking_description)} characters; "
-            f"the limit is {MAX_JOB_DESCRIPTION_CHARS}"
-        )
     return job_pb2.JobTags(
         category=JOB_CATEGORIES[tracking_category] if tracking_category is not None else None,
         gh_issue=gh_issue_url(tracking_gh_issue) if tracking_gh_issue is not None else None,
-        description=tracking_description,
     )
 
 
@@ -742,9 +732,8 @@ class FrayIrisClient:
                 priority_band=request.priority,
                 timeout=request.timeout,
                 termination_grace=request.termination_grace,
-                tags=convert_job_tags(
-                    request.tracking_category, request.tracking_gh_issue, request.tracking_description
-                ),
+                tags=convert_job_tags(request.tracking_category, request.tracking_gh_issue),
+                description=request.description,
             )
         except IrisJobAlreadyExists as e:
             raise FrayJobAlreadyExists(request.name) from e

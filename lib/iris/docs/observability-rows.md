@@ -28,10 +28,10 @@ know what ran; a container runtime rejects credentials in a reference, and
 registry auth comes from the node's credential helper. There are three
 exceptions: the free-text `error` and `status_message` columns, redacted; the
 launch's git identity, read from the environment into the `provenance_*`
-columns (both described below); and job tags. Job tags (`job_config.tags_json`, copied to
-`iris.controller_db__job_config.tags`) are user-written but exist for reporting, so
+columns (both described below); and a job's tags and description. Job tags (`job_config.tags_json`, copied to
+`iris.controller_db__job_config.tags`) and the description (`job_config.description`) are user-written but exist for reporting, so
 they are copied as written, without redaction; never put credentials or
-sensitive content in a tag. Rows are kept forever, so any other
+sensitive content in either. Rows are kept forever, so any other
 column that fails the rule is left out, not redacted and kept.
 
 Not copied, all from `job_config`:
@@ -158,10 +158,12 @@ ORDER BY accelerator_hours DESC;
 ```
 
 `iris.controller_db__job_config.tags` holds the job's tags as a JSON object
-(keys `category`, `description` and `gh_issue`; `json_get(tags, 'category')`),
+(keys `category` and `gh_issue`; `json_get(tags, 'category')`),
 copied as written with the category as its lowercase name (`pre-training`) and
 `gh_issue` as the issue URL (`https://github.com/<owner>/<repo>/issues/<n>`), or NULL for an untagged job; jobs submitted before tags existed are
-untagged.
+untagged. `description` is the job's own free-form description, copied as
+written, or NULL; a child job does not carry its parent's, so join to the root
+job's config row for a job tree's purpose.
 
 `error` is not truncated, but token-like strings in it are redacted (see
 **Free text** above).
