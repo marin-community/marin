@@ -86,6 +86,11 @@ def published_cut(database_url, tmp_path):
         "INSERT INTO atlas_packets VALUES ('published', 'pipeline', 'task', 'original')",
         {},
     )
+    query("INSERT INTO atlas_review_batches VALUES ('published','pipeline','batch','{}',1)", {})
+    query("INSERT INTO atlas_review_batch_chunks VALUES ('published','pipeline','batch',0,'evidence')", {})
+    query("INSERT INTO atlas_review_batch_tasks VALUES ('published','pipeline','task','batch')", {})
+    query("INSERT INTO atlas_raw_reviews VALUES ('published','pipeline','task','{}',NULL)", {})
+    query("INSERT INTO curriculum_tasks VALUES ('published','Marin:one','task','hash','done','description','{}')", {})
     with engine.begin() as connection:
         connection.exec_driver_sql(f'SET LOCAL search_path TO "{schema}"')
         apply_migrations(connection)
@@ -126,7 +131,8 @@ def test_inflight_rows_do_not_redefine_the_published_cut(published_cut):
         "UPDATE atlas_packets SET packet='changed' WHERE load_id='published'",
         "UPDATE atlas_packets SET load_id='staging' WHERE load_id='published'",
         "INSERT INTO atlas_packets VALUES ('published', 'pipeline', 'new', 'new')",
-        "DELETE FROM curriculum_sources WHERE load_id='published'",
+        "UPDATE atlas_raw_reviews SET record='{}' WHERE load_id='published'",
+        "DELETE FROM curriculum_tasks WHERE load_id='published'",
         "UPDATE curriculum_loads SET manifest=jsonb_build_object('changed', TRUE) WHERE load_id='published'",
         "TRUNCATE atlas_packets",
         "UPDATE atlas_load_seals SET sealed=FALSE WHERE load_id='published'",
@@ -171,6 +177,65 @@ def test_release_selection_preservation(published_cut):
     with pytest.raises(ValueError):
         verify_selection_preservation(before, after)
     verify_selection_preservation(before, after, refresh_snapshot="staging")
+
+
+def test_retention_prunes_payloads_and_preserves_publication_records(published_cut):
+    query = published_cut.query
+    prune = "SELECT atlas_prune_load(:kind,'published','{\"uri\":\"s3://release/atlas.dump\"}') AS status"
+    query("INSERT INTO atlas_packets VALUES ('staging','pipeline','task','other load')", {})
+    for kind, table in (("catalog", "atlas_packets"), ("curriculum", "curriculum_tasks")):
+        parameters = {"kind": kind}
+        assert query("SELECT atlas_retention_status(:kind,'published') AS status", parameters)["rows"] == [
+            {"status": "eligible"}
+        ]
+        assert query(prune, parameters)["rows"] == [{"status": "pruned"}]
+        assert query(f"SELECT load_id FROM {table} WHERE load_id='published'", {})["rows"] == []
+        assert query(prune, parameters)["rows"] == [{"status": "archived"}]
+    assert query("SELECT 1 FROM atlas_review_batch_chunks WHERE load_id='published'", {})["rows"] == []
+    assert query("SELECT 1 FROM atlas_raw_reviews WHERE load_id='published'", {})["rows"] == []
+    assert query("SELECT packet FROM atlas_packets WHERE load_id='staging'", {})["rows"] == [{"packet": "other load"}]
+    assert query("SELECT manifest_sha256 FROM atlas_published_releases", {})["rows"] == [{"manifest_sha256": "manifest"}]
+    assert query("SELECT load_id FROM atlas_loads WHERE load_id='published'", {})["rows"] == [{"load_id": "published"}]
+    with pytest.raises(DBAPIError, match="has been archived"):
+        query("UPDATE curriculum_current SET previous_load_id='published'", {})
+    with pytest.raises(DBAPIError, match="has been archived"):
+        query("INSERT INTO atlas_publication_current VALUES ('fixture','manifest')", {})
+
+
+@pytest.mark.parametrize(
+    ("kind", "pin", "reason"),
+    [
+        ("catalog", "UPDATE atlas_current SET load_id='published'", "selected"),
+        ("curriculum", "UPDATE curriculum_current SET previous_load_id='published'", "selected"),
+        ("catalog", "INSERT INTO atlas_publication_current VALUES ('fixture','manifest')", "current publication"),
+        (
+            "catalog",
+            "INSERT INTO atlas_audit_samples VALUES "
+            "('sample','source','pipeline','published','random','seed',1,'{}','user')",
+            "audit samples",
+        ),
+    ],
+)
+def test_retention_refuses_loads_still_in_use(published_cut, kind, pin, reason):
+    query = published_cut.query
+    query(pin, {})
+    parameters = {"kind": kind}
+    assert query("SELECT atlas_retention_status(:kind,'published') AS status", parameters)["rows"] == [
+        {"status": reason}
+    ]
+    with pytest.raises(DBAPIError, match=reason):
+        query("SELECT atlas_prune_load(:kind,'published','{}')", parameters)
+    assert query("SELECT 1 FROM atlas_pruned_loads", {})["rows"] == []
+
+
+def test_retention_fences_older_selection_transactions(published_cut):
+    with published_cut.engine.connect().execution_options(isolation_level="REPEATABLE READ") as writer:
+        writer.exec_driver_sql(f'SET LOCAL search_path TO "{published_cut.schema}"')
+        writer.exec_driver_sql("SELECT 1 FROM atlas_load_seals WHERE load_id='published'")
+        published_cut.query("SELECT atlas_prune_load('catalog','published','{}')", {})
+        with pytest.raises(DBAPIError) as error:
+            writer.exec_driver_sql("UPDATE atlas_current SET load_id='published'")
+        assert error.value.orig.args[0]["C"] == "40001"
 
 
 def test_migration_runner_skips_applied_upgrades(published_cut):

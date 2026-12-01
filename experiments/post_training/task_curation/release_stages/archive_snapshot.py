@@ -29,21 +29,32 @@ class AtlasSnapshot(BaseModel):
     archive: ArtifactRef
 
 
-def _verify_selection(archive: Path, schema: str, catalog_load_id: str, curriculum_load_id: str) -> None:
-    selectors = {"atlas_current": catalog_load_id, "curriculum_current": curriculum_load_id}
+def dump_table_rows(archive: Path, schema: str, tables: tuple[str, ...]) -> dict[str, list[dict[str, str]]]:
+    """Read small metadata tables from a custom dump without restoring a database."""
     command = ["pg_restore", "--data-only", "--file=-", f"--schema={schema}"]
     rows = subprocess.run(
-        [*command, *(f"--table={table}" for table in selectors), str(archive)],
+        [*command, *(f"--table={table}" for table in tables), str(archive)],
         check=True,
         capture_output=True,
         text=True,
     ).stdout.splitlines()
-    selected = {}
+    output = {}
     for index, line in enumerate(rows):
         if line.startswith(f"COPY {schema}."):
-            table = line.split()[1].removeprefix(f"{schema}.")
+            table, _, header = line.removeprefix(f"COPY {schema}.").partition(" (")
+            columns = header.removesuffix(") FROM stdin;").split(", ")
             records = rows[index + 1 : rows.index(r"\.", index + 1)]
-            selected[table] = next((row.split("\t")[1] for row in records if row.startswith("latest\t")), None)
+            output[table] = [dict(zip(columns, row.split("\t"), strict=True)) for row in records]
+    return output
+
+
+def _verify_selection(archive: Path, schema: str, catalog_load_id: str, curriculum_load_id: str) -> None:
+    selectors = {"atlas_current": catalog_load_id, "curriculum_current": curriculum_load_id}
+    rows = dump_table_rows(archive, schema, tuple(selectors))
+    selected = {
+        table: next((row["load_id"] for row in records if row["name"] == "latest"), None)
+        for table, records in rows.items()
+    }
     if selected != selectors:
         raise ValueError(f"Atlas snapshot selected {selected}, expected {selectors}")
 

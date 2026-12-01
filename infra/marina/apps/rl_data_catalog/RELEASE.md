@@ -219,9 +219,10 @@ endpoint runs as the app's table owner and accepts schema changes. Treat access
 to that endpoint as schema administration. Restricting routine writers requires
 a separate database role with data privileges and no table ownership.
 
-Published loads remain available for release history. Unsealed staging loads
-can be deleted subject to their references. Once hosted verification seals a
-load, deleting it requires an explicit retention migration.
+Keep publication records and quality provenance online. The [retention command](../../../../experiments/post_training/task_curation/release_stages/README.md#prune-archived-atlas-loads)
+removes bulky task and review payloads for superseded sealed loads after
+verifying an S3 archive. It protects selected loads and catalog loads with live
+audit samples. A pruned load cannot be selected again.
 
 Add schema changes as numbered modules under [migrations](migrations/), each
 with an `upgrade(connection)` function. Atlas records applied migrations in its

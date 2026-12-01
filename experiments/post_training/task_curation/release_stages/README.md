@@ -66,6 +66,39 @@ upload, the command checks the selected load IDs in the dump itself. Keep the
 printed object reference with the release and verify its digest before restoring
 into a separate database. The command does not change the running app.
 
+## Prune archived Atlas loads
+
+Plan retention by import date or explicit load ID. The plan reports the reason
+for each load that must stay online. The current catalog and curriculum, the
+previous curriculum, the current publication, and catalog loads with audit
+samples stay online. Unsealed staging loads are outside this archived retention
+path.
+
+```bash
+PGSERVICE=atlas-reader uv run python -m experiments.post_training.task_curation.release_stages.prune_loads \
+  --app-id "$ATLAS_APP_ID" --before "$RETENTION_CUTOFF"
+```
+
+Archive the app schema after installing the retention migration and keep the
+JSON output from `archive_snapshot`. One archive can cover several older loads.
+Keep its object under the release backup policy for the required restore window.
+Use a database-owner connection with privileges on the app schema to apply the
+reviewed IDs. The command downloads and verifies the archive and checks that it
+contains the named sealed loads before opening the deletion transaction.
+
+```bash
+PGSERVICE=atlas-owner uv run python -m experiments.post_training.task_curation.release_stages.prune_loads \
+  --app-id "$ATLAS_APP_ID" --catalog-load-id "$OLD_CATALOG_LOAD_ID" \
+  --curriculum-load-id "$OLD_CURRICULUM_LOAD_ID" --archive-ref "$ATLAS_ARCHIVE_REF" \
+  --work-dir "$RELEASE_WORK_DIR" --apply
+```
+
+Postgres rechecks eligibility while holding the selection locks. It deletes the
+task and review payloads and records the archive reference in the same
+transaction. Publication manifests, declarations, assessment headers and
+quality summaries stay online. An archived load cannot be selected. To read its
+payloads, restore the referenced dump into a separate database.
+
 ## Correct a sealed build-route census
 
 For a census measured under the wrong build policy, use `census-route-correction`
