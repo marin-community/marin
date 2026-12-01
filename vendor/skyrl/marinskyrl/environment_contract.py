@@ -757,6 +757,9 @@ def write_task_runtime(path: Path, *, cuda: bool, project: Path) -> None:
             SKYRL_HOME=str(project),
             PYTHONPATH=os.pathsep.join(skyrl_source_paths(project)),
             VLLM_USE_V1="1",
+            # vLLM hashes absolute source paths. Ray workers must use the same
+            # frozen venv as the driver instead of installing a second one.
+            RAY_ENABLE_UV_RUN_RUNTIME_ENV="0",
         )
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete_on_close=False) as stream:
         for name, value in values.items():

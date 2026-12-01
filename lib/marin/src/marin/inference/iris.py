@@ -33,6 +33,7 @@ from iris.resources.state import TaskState, is_job_finished
 from rigging import telemetry
 from rigging.connect import capability_path, proxy_path
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.vllm_cache import VllmCompilationCache
 from rigging.log_setup import configure_logging
 from rigging.secrets import SecretBehavior, forwarded_secrets
 from rigging.timing import Deadline, Duration
@@ -82,7 +83,6 @@ from marin.inference.types import (
     OpenAIEndpoint,
     RunningModel,
 )
-from marin.inference.vllm_cache import VllmCompilationCache
 from marin.inference.web_search import PARALLEL_API_KEY_SECRET, parallel_web_search_from_secret
 from marin.inference.worker import InferenceWorker, run_inference_worker
 

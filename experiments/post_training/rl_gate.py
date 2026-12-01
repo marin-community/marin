@@ -659,9 +659,8 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
     if not runtime:
         config["skyrl"].pop("runtime", None)
     generator = config["skyrl"]["generator"]
-    if generator.get("vllm_compile_cache_root") is None:
-        # An unset opt-in has the same behavior as a recorded config that predates it.
-        generator.pop("vllm_compile_cache_root", None)
+    if generator.get("vllm_compile_cache") is None:
+        generator.pop("vllm_compile_cache", None)
     # Grader reports are attempt diagnostics, like other launch-output destinations.
     trainer = config["skyrl"]["trainer"]
     trainer.pop("grader_report_dir", None)

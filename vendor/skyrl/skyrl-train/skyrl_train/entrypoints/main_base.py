@@ -29,6 +29,7 @@ from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.config.driver_validation import validate_driver_config
 from skyrl_train.evaluation_profiles import EvaluationProfile, resolve_evaluation_profiles
 from skyrl_train.inference_engines.chat_template import get_custom_chat_template
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCacheMode
 from skyrl_train.config.rollout_validation import (
     EntrypointOperation,
 )
@@ -218,8 +219,6 @@ def create_ray_wrapped_inference_engines_from_config(
         role,
         engine_init_kwargs=engine_init_kwargs,
     )
-    if (cache_root := cfg.generator.get("vllm_compile_cache_root")) is not None:
-        engine_kwargs["vllm_compile_cache_root"] = cache_root
     selectors = OmegaConf.select(cfg, "runtime.placement.engines", default=None)
     if selectors:
         engine_kwargs["node_label_selectors"] = [dict(selector) for selector in selectors]
@@ -245,23 +244,44 @@ def create_ray_wrapped_inference_engines_from_config(
             )
             engine_kwargs["enforce_eager"] = False
 
+    cache_enabled = cfg.generator.get("vllm_compile_cache")
+    if cache_enabled is None:
+        cache_enabled = "IRIS_TASK_ID" in os.environ
+    if engine_kwargs["enforce_eager"]:
+        cache_enabled = False
+
     # Coordinated DP ranks must restart together after an actor fails during
     # rendezvous, including when their checkpoint is staged on local disk.
     if cfg.generator.backend == "vllm" and (
-        (stream_policy_model and rollout_model_path.startswith("s3://"))
+        cache_enabled
+        or (stream_policy_model and rollout_model_path.startswith("s3://"))
         or cfg.generator.inference_engine_data_parallel_size > 1
     ):
         retry = cfg.trainer.model_load_retry
 
+        compile_cache_mode = RolloutCompileCacheMode.RESTORE if cache_enabled else RolloutCompileCacheMode.DISABLED
+
         def create_engines(remaining_timeout_seconds: float):
-            attempt_kwargs = {**engine_kwargs, "engine_init_timeout_seconds": remaining_timeout_seconds}
-            return create_ray_wrapped_inference_engines(**attempt_kwargs)
+            nonlocal compile_cache_mode
+            try:
+                return create_ray_wrapped_inference_engines(
+                    **{
+                        **engine_kwargs,
+                        "engine_init_timeout_seconds": remaining_timeout_seconds,
+                        "compile_cache_mode": compile_cache_mode,
+                    }
+                )
+            except ray.exceptions.RayActorError:
+                if compile_cache_mode is RolloutCompileCacheMode.RESTORE:
+                    logger.warning("Retrying rollout startup without the restored compiler cache")
+                    compile_cache_mode = RolloutCompileCacheMode.REBUILD
+                raise
 
         return create_ray_wrapped_inference_engines_with_retry(
             create_engines,
             model_path=rollout_model_path,
             engine_init_timeout_seconds=float(engine_kwargs["engine_init_timeout_seconds"]),
-            max_retries=int(retry.max_retries),
+            max_retries=max(int(retry.max_retries), int(cache_enabled)),
             backoff_base_seconds=float(retry.backoff_base_seconds),
             backoff_cap_seconds=float(retry.backoff_cap_seconds),
         )

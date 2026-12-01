@@ -412,8 +412,7 @@ def prepare_runtime_environment(cfg: DictConfig) -> dict[str, str]:
         # During weight transfer, we use IPC handles, which contains a `function` object and requires pickling.
         env_vars["VLLM_ALLOW_INSECURE_SERIALIZATION"] = "1"
 
-        # Keep the non-AOT path by default. Local rollout actors may opt in to
-        # rank-local disk caching with AOT explicitly held off.
+        # The rollout actor enables caching after it has prepared its workspace.
         env_vars[VLLM_DISABLE_COMPILE_CACHE_ENV] = "1"
 
         if not os.environ.get("VLLM_USE_V1", False):

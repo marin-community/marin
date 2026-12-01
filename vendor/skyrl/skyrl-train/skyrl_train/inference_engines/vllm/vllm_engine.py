@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, fields as _dataclass_fields, replace
 from loguru import logger
 from http import HTTPStatus
 import ray
+from ray.runtime_env import RuntimeEnv
 import torch
 import numpy as np
 import asyncio
@@ -33,6 +34,7 @@ from skyrl_train.inference_engines.vllm.online_eagle_trainer import (
     per_worker_capture_token_credit,
 )
 from skyrl_train.inference_engines.vllm.route_capture import response_routes
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCache
 from skyrl_train.io import io
 
 from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest, ChatCompletionResponse
@@ -97,27 +99,67 @@ import time
 _exact_chat_prompt_token_ids: ContextVar[list[int] | None] = ContextVar("exact_chat_prompt_token_ids", default=None)
 
 
-def _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports):
-    if data_parallel_master_ports is None:
+def _create_async_engine(
+    engine_args, stat_loggers, data_parallel_master_ports, compile_cache: RolloutCompileCache | None = None
+):
+    if data_parallel_master_ports is None and compile_cache is None:
         return vllm.AsyncLLMEngine.from_engine_args(engine_args, stat_loggers=stat_loggers)
-    if len(data_parallel_master_ports) != VLLM_DATA_PARALLEL_MASTER_PORT_COUNT:
-        raise ValueError(
-            f"vLLM data parallelism requires {VLLM_DATA_PARALLEL_MASTER_PORT_COUNT} master ports, "
-            f"got {len(data_parallel_master_ports)}"
-        )
-    *worker_ports, master_port = data_parallel_master_ports
     vllm_config = engine_args.create_engine_config()
-    vllm_config.parallel_config._data_parallel_master_port_list = worker_ports
-    vllm_config.parallel_config.data_parallel_master_port = master_port
-    return vllm.AsyncLLMEngine.from_vllm_config(
-        vllm_config,
-        stat_loggers=stat_loggers,
-        enable_log_requests=False,
-        disable_log_stats=True,
-    )
+    if data_parallel_master_ports is not None:
+        if len(data_parallel_master_ports) != VLLM_DATA_PARALLEL_MASTER_PORT_COUNT:
+            raise ValueError(
+                f"vLLM data parallelism requires {VLLM_DATA_PARALLEL_MASTER_PORT_COUNT} master ports, "
+                f"got {len(data_parallel_master_ports)}"
+            )
+        *worker_ports, master_port = data_parallel_master_ports
+        vllm_config.parallel_config._data_parallel_master_port_list = worker_ports
+        vllm_config.parallel_config.data_parallel_master_port = master_port
+
+    cache = None
+    previous_environment: dict[str, str | None] = {}
+    try:
+        if compile_cache is not None and not vllm_config.compilation_config.cache_dir:
+            prepared = compile_cache.prepare(
+                config_hash=vllm_config.compute_hash(),
+                vllm_version=vllm.__version__,
+                vllm_source=os.path.realpath(vllm.__file__) if vllm.__file__ else "",
+                torch_version=torch.__version__,
+                assets_cache=vllm.envs.VLLM_ASSETS_CACHE,
+            )
+            if prepared is not None:
+                cache, environment = prepared
+                previous_environment = {key: os.environ.get(key) for key in environment}
+                os.environ.update(environment)
+                parallel_config = vllm_config.parallel_config
+                if parallel_config.distributed_executor_backend == "ray":
+                    # vLLM's Ray workers inherit the job environment before the
+                    # EngineCore fills in missing variables from its environment.
+                    runtime_env = dict(parallel_config.ray_runtime_env or {})
+                    runtime_env["env_vars"] = {**runtime_env.get("env_vars", {}), **environment}
+                    parallel_config.ray_runtime_env = RuntimeEnv(**runtime_env)
+        engine = vllm.AsyncLLMEngine.from_vllm_config(
+            vllm_config,
+            stat_loggers=stat_loggers,
+            enable_log_requests=False,
+            disable_log_stats=True,
+        )
+    except BaseException:
+        if cache is not None:
+            cache.close()
+            for key, value in previous_environment.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+        raise
+    if cache is not None:
+        cache.publish()
+        # Keep the workspace and lock alive while vLLM can load more kernels.
+        engine.skyrl_compile_cache = cache
+    return engine
 
 
-def _create_async_engine_with_port_collision_retries(engine_args, stat_loggers):
+def _create_async_engine_with_port_collision_retries(engine_args, stat_loggers, compile_cache):
     """Start one independent engine, retrying opportunistically selected ports."""
     import random
 
@@ -131,7 +173,7 @@ def _create_async_engine_with_port_collision_retries(engine_args, stat_loggers):
         )
         time.sleep(stagger)
         try:
-            return _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports=None)
+            return _create_async_engine(engine_args, stat_loggers, None, compile_cache)
         except (DistNetworkError, RuntimeError, ZMQError) as error:
             if not is_port_collision(error) or attempt == max_attempts - 1:
                 raise
@@ -1261,6 +1303,7 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
 
     def _create_engine(self, *args, **kwargs):
         data_parallel_master_ports = kwargs.pop("data_parallel_master_ports", None)
+        compile_cache = kwargs.pop("compile_cache", None)
         wrapper_kwargs = pop_vllm_wrapper_kwargs(kwargs)
         # Store sampling params for OpenAI-style requests (Harbor rollouts)
         self._openai_sampling_params = wrapper_kwargs.pop("openai_sampling_params", {})
@@ -1299,13 +1342,13 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
         if data_parallel_master_ports is not None:
             # The driver retries the whole actor gang if any rank fails.
             try:
-                engine = _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports)
+                engine = _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports, compile_cache)
             finally:
                 self._release_rendezvous_port_reservation()
         else:
             # Independent engines still use opportunistically selected vLLM
             # ports, so a rank-local retry cannot strand any peers.
-            engine = _create_async_engine_with_port_collision_retries(engine_args, stat_loggers)
+            engine = _create_async_engine_with_port_collision_retries(engine_args, stat_loggers, compile_cache)
 
         # Adapted from https://github.com/volcengine/verl/blob/e90f18c40aa639cd25092b78a5ff7e2d2508c088/verl/workers/rollout/vllm_rollout/vllm_async_server.py#L327
         model_config = engine.model_config

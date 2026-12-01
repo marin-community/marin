@@ -28,6 +28,7 @@ from iris.runtime import telemetry as runtime_telemetry
 from prometheus_client.core import Metric as PrometheusMetric
 from rigging import telemetry
 from rigging.filesystem.cluster_config import marin_prefix
+from rigging.filesystem.vllm_cache import VllmCompilationCache, VllmCompilationCacheReference, VllmCompileIdentity
 from rigging.telemetry.metrics import MetricPublishResult, MetricSnapshot, MetricSnapshotPublisher
 from rigging.telemetry.probes import nccl
 from rigging.telemetry.probes.runner import PeriodicProbe
@@ -52,7 +53,6 @@ from marin.inference.config import (
     normalize_vllm_option,
     vllm_option_flags,
 )
-from marin.inference.vllm_cache import VllmCompilationCache, VllmCompilationCacheReference, VllmCompileIdentity
 from marin.inference.vllm_release import (
     current_vllm_gpu_wheel,
     vllm_gpu_wheel_provenance,

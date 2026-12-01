@@ -3,7 +3,6 @@ from collections.abc import Callable, Collection
 from dataclasses import asdict
 from enum import StrEnum
 import os
-from pathlib import Path
 import time
 from typing import Any, Dict, List
 
@@ -28,6 +27,7 @@ from skyrl_train.config.weight_sync_pause import (
     WeightSyncPausePolicy,
     validate_weight_sync_pause_backend,
 )
+from skyrl_train.inference_engines.vllm.compile_cache import RolloutCompileCache, RolloutCompileCacheMode
 from skyrl_train.inference_engines.vllm.stats import IntervalReadMode
 from skyrl_train.inference_engines.utils import (
     ReservedRendezvousPorts,
@@ -43,7 +43,6 @@ from skyrl_train.env_vars import (
     RUNAI_STREAMER_LOG_TO_STDERR_ENV,
     RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS_ENV,
     NCCL_BUFFER_SIZE_ENV_VAR,
-    VLLM_DISABLE_COMPILE_CACHE_ENV,
     VLLM_USE_V2_MODEL_RUNNER_ENV,
     managed_environment_names,
 )
@@ -278,50 +277,6 @@ def _build_inference_engine_runtime_env(
         return None
     logger.info(f"Forwarding managed environment to vLLM engine actors via runtime_env: {sorted(env_vars)}")
     return {"env_vars": env_vars}
-
-
-def _validated_vllm_compile_cache_root(
-    cache_root: str,
-    *,
-    num_inference_engines: int,
-    tensor_parallel_size: int,
-    pipeline_parallel_size: int,
-    data_parallel_size: int,
-    expert_parallel_size: int,
-    shared_pg: Any,
-    enforce_eager: bool,
-    engine_init_kwargs: dict[str, Any],
-) -> Path:
-    root = Path(cache_root)
-    if not root.is_absolute():
-        raise ValueError("generator.vllm_compile_cache_root must be an absolute local path")
-    if (
-        num_inference_engines != 1
-        or tensor_parallel_size != 1
-        or pipeline_parallel_size != 1
-        or data_parallel_size != expert_parallel_size
-        or shared_pg is not None
-    ):
-        raise ValueError("vLLM compile caching requires one dedicated rollout replica with TP=PP=1 and DP=EP")
-    if enforce_eager or engine_init_kwargs.get("compilation_config") is not None:
-        raise ValueError("vLLM compile caching requires the default compilation configuration")
-    return root
-
-
-def _vllm_compile_cache_environment(root: Path, data_parallel_rank: int, assets_cache: str) -> dict[str, str]:
-    rank = f"rank-{data_parallel_rank}"
-    return {
-        VLLM_DISABLE_COMPILE_CACHE_ENV: "0",
-        # The vLLM default otherwise changes the compiler path along with disk persistence.
-        "VLLM_USE_AOT_COMPILE": "0",
-        "VLLM_USE_MEGA_AOT_ARTIFACT": "0",
-        "VLLM_COMPILE_CACHE_SAVE_FORMAT": "binary",
-        "VLLM_CACHE_ROOT": str(root / "vllm" / rank),
-        "VLLM_ASSETS_CACHE": assets_cache,
-        "TORCHINDUCTOR_CACHE_DIR": str(root / "inductor" / rank),
-        "TRITON_CACHE_DIR": str(root / "triton" / rank),
-        "CUDA_CACHE_PATH": str(root / "cuda" / rank),
-    }
 
 
 async def _await_actor_task(actor_task: Any) -> Any:
@@ -598,7 +553,7 @@ def create_ray_wrapped_inference_engines(
     weight_sync_pause_policy: WeightSyncPausePolicy = DEFAULT_WEIGHT_SYNC_PAUSE_POLICY,
     nccl_buffer_size_bytes: int | None = None,
     node_label_selectors: list[dict[str, str]] | None = None,
-    vllm_compile_cache_root: str | None = None,
+    compile_cache_mode: RolloutCompileCacheMode = RolloutCompileCacheMode.DISABLED,
 ) -> List[InferenceEngineInterface]:
     """
     Create a list of RayWrappedInferenceEngine instances wrapping Ray actor handles to InferenceEngineInterface instances.
@@ -620,24 +575,9 @@ def create_ray_wrapped_inference_engines(
     model_metadata_path = engine_init_kwargs.pop(MODEL_METADATA_PATH_KEY, pretrain)
     if backend != "vllm":
         raise ValueError(f"Unsupported backend: {backend}")
-    cache_root = None
-    if vllm_compile_cache_root is not None:
-        cache_root = _validated_vllm_compile_cache_root(
-            vllm_compile_cache_root,
-            num_inference_engines=num_inference_engines,
-            tensor_parallel_size=tensor_parallel_size,
-            pipeline_parallel_size=pipeline_parallel_size,
-            data_parallel_size=data_parallel_size,
-            expert_parallel_size=expert_parallel_size,
-            shared_pg=shared_pg,
-            enforce_eager=enforce_eager,
-            engine_init_kwargs=engine_init_kwargs,
-        )
     import vllm
     from skyrl_train.inference_engines.vllm.vllm_engine import AsyncVLLMRayActor
 
-    # Preserve model asset paths when overriding each worker's vLLM cache root.
-    assets_cache = vllm.envs.VLLM_ASSETS_CACHE if cache_root is not None else ""
     # if a dev version is being used, skip the version check
     if "dev" not in vllm.__version__:
         assert version.parse(vllm.__version__) >= version.parse("0.8.3"), "SkyRL-Train only supports vLLM >= 0.8.3"
@@ -785,13 +725,11 @@ def create_ray_wrapped_inference_engines(
             owned_placement_groups.append(shared_pg)
             get_ray_pg_ready_with_timeout(shared_pg, timeout=placement_group_timeout_seconds)
         elif needs_per_engine_pg:
-            # Verified EP replicas can span nodes. Cache-enabled replicas use one host
-            # so all rank directories live on the same local filesystem.
             for engine_index in range(num_inference_engines):
                 bundles = [{"GPU": 1, "CPU": 1} for _ in range(per_engine_gpu_count)]
                 pg = placement_group(
                     bundles,
-                    strategy="PACK" if cross_node_ep and cache_root is None else "STRICT_PACK",
+                    strategy="PACK" if cross_node_ep else "STRICT_PACK",
                     bundle_label_selector=(
                         [node_label_selectors[engine_index]] * len(bundles) if node_label_selectors else None
                     ),
@@ -970,14 +908,19 @@ def create_ray_wrapped_inference_engines(
                 num_gpus=num_gpus_per_actor,
                 scheduling_strategy=dp_rank_sched,
             )
-            if cache_root is not None:
-                cache_env = _vllm_compile_cache_environment(cache_root, dp_rank, assets_cache)
-                inherited = {} if inference_engine_runtime_env is None else inference_engine_runtime_env["env_vars"]
-                engine_options["runtime_env"] = {"env_vars": {**inherited, **cache_env}}
-            elif inference_engine_runtime_env is not None:
+            if inference_engine_runtime_env is not None:
                 engine_options["runtime_env"] = inference_engine_runtime_env
+            compile_cache = None
+            if compile_cache_mode is not RolloutCompileCacheMode.DISABLED and not enforce_eager:
+                compile_cache = RolloutCompileCache(
+                    mode=compile_cache_mode,
+                    model=model_metadata_path,
+                    engine_index=i,
+                    data_parallel_rank=dp_rank,
+                )
             engine = AsyncVLLMRayActor.options(**engine_options).remote(
                 model=pretrain,
+                compile_cache=compile_cache,
                 enforce_eager=enforce_eager,
                 worker_extension_cls="skyrl_train.inference_engines.vllm.vllm_engine.WorkerWrap",
                 tensor_parallel_size=tensor_parallel_size,

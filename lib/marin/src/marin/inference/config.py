@@ -16,6 +16,7 @@ from typing import Any
 
 from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, ResourceConfig, TpuConfig
 from rigging.filesystem.storage_path import StoragePath
+from rigging.filesystem.vllm_cache import VllmCompilationCacheMode
 from rigging.timing import Duration
 
 from marin.external_dependencies import VllmGpuRelease
@@ -223,11 +224,6 @@ class VllmLauncherType(StrEnum):
 class VllmSource(StrEnum):
     UPSTREAM = "upstream"
     MARIN_FORK = "marin_fork"
-
-
-class VllmCompilationCacheMode(StrEnum):
-    MANAGED = "managed"
-    CALLER_MANAGED = "caller_managed"
 
 
 @dataclass(frozen=True)
