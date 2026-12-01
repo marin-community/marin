@@ -7,6 +7,9 @@ from sqlalchemy import Connection
 
 from .m0002_publication_integrity import CATALOG_TABLES, CURRICULUM_TABLES
 
+ARCHIVED = "archived"
+ELIGIBLE = "eligible"
+
 CATALOG_PAYLOAD = (
     "atlas_items",
     "atlas_packets",
@@ -143,7 +146,7 @@ STATEMENTS = (
     END;
     $$
     """,
-    """
+    f"""
     CREATE FUNCTION atlas_retention_status(load_kind TEXT, target_id TEXT)
     RETURNS TEXT LANGUAGE plpgsql STABLE SET search_path FROM CURRENT AS $$
     BEGIN
@@ -151,7 +154,7 @@ STATEMENTS = (
             RAISE EXCEPTION 'Unknown Atlas load kind %', load_kind;
         END IF;
         IF EXISTS (SELECT FROM atlas_pruned_loads WHERE kind = load_kind AND load_id = target_id) THEN
-            RETURN 'archived';
+            RETURN '{ARCHIVED}';
         END IF;
         IF load_kind = 'catalog' THEN
             IF NOT EXISTS (SELECT FROM atlas_loads WHERE load_id = target_id) THEN RETURN 'missing'; END IF;
@@ -172,7 +175,7 @@ STATEMENTS = (
         IF NOT EXISTS (SELECT FROM atlas_load_seals WHERE kind = load_kind AND load_id = target_id AND sealed) THEN
             RETURN 'unsealed';
         END IF;
-        RETURN 'eligible';
+        RETURN '{ELIGIBLE}';
     END;
     $$
     """,
@@ -192,8 +195,8 @@ STATEMENTS = (
         LOCK TABLE atlas_current, curriculum_current, atlas_published_releases, atlas_publication_current,
             atlas_audit_samples IN SHARE ROW EXCLUSIVE MODE;
         status := atlas_retention_status(load_kind, target_id);
-        IF status = 'archived' THEN RETURN status; END IF;
-        IF status <> 'eligible' THEN
+        IF status = '{ARCHIVED}' THEN RETURN status; END IF;
+        IF status <> '{ELIGIBLE}' THEN
             RAISE EXCEPTION 'Cannot prune Atlas % load % (%)', load_kind, target_id, status USING ERRCODE = '23514';
         END IF;
         INSERT INTO atlas_pruned_loads(kind, load_id, archive) VALUES (load_kind, target_id, archive_ref);

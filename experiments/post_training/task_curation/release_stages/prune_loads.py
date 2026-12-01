@@ -36,16 +36,20 @@ def _verify_archive(snapshot: AtlasSnapshot, loads: list[Load], work_dir: Path) 
         with dump.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != snapshot.archive.sha256:
                 raise ValueError("Atlas archive bytes differ from the reference")
-        entries = subprocess.run(
-            ["pg_restore", "--list", str(dump)], check=True, capture_output=True, text=True
-        ).stdout.splitlines()
-        prefix = f" TABLE DATA {schema} "
-        tables = {line.split(prefix, 1)[1].split()[0] for line in entries if prefix in line}
-        payload = {"catalog": CATALOG_PAYLOAD, "curriculum": CURRICULUM_PAYLOAD}
-        required = {table for load in loads for table in payload[load.kind]}
-        if missing_tables := required - tables:
-            raise ValueError(f"Atlas archive omits payload tables: {', '.join(sorted(missing_tables))}")
-        rows = dump_table_rows(dump, schema, ("atlas_load_seals",))
+        _require_archived_payloads(dump, schema, loads)
+
+
+def _require_archived_payloads(dump: Path, schema: str, loads: list[Load]) -> None:
+    entries = subprocess.run(
+        ["pg_restore", "--list", str(dump)], check=True, capture_output=True, text=True
+    ).stdout.splitlines()
+    prefix = f" TABLE DATA {schema} "
+    tables = {line.split(prefix, 1)[1].split()[0] for line in entries if prefix in line}
+    payload = {"catalog": CATALOG_PAYLOAD, "curriculum": CURRICULUM_PAYLOAD}
+    required = {table for load in loads for table in payload[load.kind]}
+    if missing_tables := required - tables:
+        raise ValueError(f"Atlas archive omits payload tables: {', '.join(sorted(missing_tables))}")
+    rows = dump_table_rows(dump, schema, ("atlas_load_seals",))
     archived = {
         Load(row["kind"], row["load_id"])
         for row in rows.get("atlas_load_seals", [])

@@ -30,7 +30,10 @@ class AtlasSnapshot(BaseModel):
 
 
 def dump_table_rows(archive: Path, schema: str, tables: tuple[str, ...]) -> dict[str, list[dict[str, str]]]:
-    """Read small metadata tables from a custom dump without restoring a database."""
+    """Return metadata rows keyed by table, with values in PostgreSQL COPY text format.
+
+    Values retain COPY escapes, including the `\\N` marker for SQL NULL.
+    """
     command = ["pg_restore", "--data-only", "--file=-", f"--schema={schema}"]
     rows = subprocess.run(
         [*command, *(f"--table={table}" for table in tables), str(archive)],
