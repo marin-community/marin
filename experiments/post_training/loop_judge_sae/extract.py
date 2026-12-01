@@ -126,10 +126,12 @@ def load_model(model_name: str, device: str = "cuda", device_map: str | None = N
     way so a CPU fallback is visible in the first minutes of a run."""
     import torch  # noqa: PLC0415  # heavy GPU deps stay out of import-time
     from transformers import (  # noqa: PLC0415  # optional
+        AutoConfig,
         AutoModelForCausalLM,
         AutoModelForImageTextToText,
         AutoTokenizer,
     )
+    from transformers.models.auto.modeling_auto import MODEL_FOR_CAUSAL_LM_MAPPING_NAMES  # noqa: PLC0415  # optional
 
     tokenizer = AutoTokenizer.from_pretrained(model_name)
     # Right padding keeps real tokens at absolute positions; LEFT padding (the
@@ -138,11 +140,16 @@ def load_model(model_name: str, device: str = "cuda", device_map: str | None = N
     load_kwargs = {"dtype": torch.bfloat16}
     if device_map is not None:
         load_kwargs["device_map"] = device_map
-    try:
+    # Dispatch on model_type BEFORE from_pretrained. A model the CausalLM task
+    # class does not cover (glm5_next / GLM-5.3-Flash) makes from_pretrained
+    # render its "Model type should be one of ..." error by importing EVERY
+    # config in the registry — and one broken optional-dep import anywhere turns
+    # that into an opaque ModuleNotFoundError (job env: aria_text). The names
+    # dicts answer without importing anything.
+    config = AutoConfig.from_pretrained(model_name)
+    if config.model_type in MODEL_FOR_CAUSAL_LM_MAPPING_NAMES:
         model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
-    except ValueError:
-        # glm5_next (GLM-5.3-Flash) has no CausalLM mapping; it lives under the
-        # ImageTextToText task class (Glm5NextForConditionalGeneration).
+    else:
         model = AutoModelForImageTextToText.from_pretrained(model_name, **load_kwargs)
     assert model is not None
     inner = getattr(model, "model", model)

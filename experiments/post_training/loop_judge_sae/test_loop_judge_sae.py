@@ -300,10 +300,11 @@ def test_merge_shards_rejects_corpus_drift(tmp_path):
 def test_load_model_moves_model_to_requested_device():
     """Regression for r1: the OOM fix dropped `.to(device)` and the whole 26B
     forward ran on CPU with the H100 idle. Placement is the contract."""
-    from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415  # optional dep
+    from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415  # optional dep
 
     class PlainConfig:
         hidden_size = 8
+        model_type = "gemma"
 
     class WrapperConfig:
         text_config = PlainConfig()
@@ -320,12 +321,17 @@ def test_load_model_moves_model_to_requested_device():
         stubs_built[0] += 1
         return Stub(WrapperConfig() if stubs_built[0] == 1 else PlainConfig())
 
+    def build_config(name, *a, **kw):
+        return PlainConfig()
+
     def build_tokenizer(name, *a, **kw):
         return FakeTokenizer()
 
     original_from_pretrained = AutoModelForCausalLM.from_pretrained
+    original_config = AutoConfig.from_pretrained
     original_tokenizer = AutoTokenizer.from_pretrained
     AutoModelForCausalLM.from_pretrained = staticmethod(build)  # type: ignore[assignment]
+    AutoConfig.from_pretrained = staticmethod(build_config)  # type: ignore[assignment]
     AutoTokenizer.from_pretrained = staticmethod(build_tokenizer)  # type: ignore[assignment]
     try:
         # the wrapper shape (gemma-style text_config) and the plain shape (no
@@ -335,6 +341,7 @@ def test_load_model_moves_model_to_requested_device():
         _, _, plain_hidden = load_model("stub-model", device="meta")
     finally:
         AutoModelForCausalLM.from_pretrained = original_from_pretrained
+        AutoConfig.from_pretrained = original_config
         AutoTokenizer.from_pretrained = original_tokenizer
     assert next(model.parameters()).device.type == "meta"
     assert hidden == 8
@@ -343,12 +350,21 @@ def test_load_model_moves_model_to_requested_device():
 
 def test_load_model_falls_back_to_image_text_to_text_for_glm5_next():
     """GLM-5.3-Flash (glm5_next) has no AutoModelForCausalLM mapping; the
-    loader must fall back to AutoModelForImageTextToText (the class that maps
-    to Glm5NextForConditionalGeneration) and still unwrap .model.language_model."""
-    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer  # noqa: PLC0415  # optional dep
+    loader must dispatch to AutoModelForImageTextToText (the class that maps
+    to Glm5NextForConditionalGeneration) on model_type and still unwrap
+    .model.language_model. Dispatch is keyed on the mapping-names dict, not
+    on catching from_pretrained's error — building that error imports every
+    config in the registry, which breaks in job envs with optional deps."""
+    from transformers import (  # noqa: PLC0415  # optional dep
+        AutoConfig,
+        AutoModelForCausalLM,
+        AutoModelForImageTextToText,
+        AutoTokenizer,
+    )
 
     class PlainConfig:
         hidden_size = 8
+        model_type = "stub_glm"
 
     class Inner(torch.nn.Module):
         def __init__(self):
@@ -368,24 +384,35 @@ def test_load_model_falls_back_to_image_text_to_text_for_glm5_next():
     def build(name, *a, **kw):
         return Stub()
 
+    def build_config(name, *a, **kw):
+        return PlainConfig()
+
     def build_tokenizer(name, *a, **kw):
         return FakeTokenizer()
 
-    def raise_value_error(*a, **kw):
-        raise ValueError("Unrecognized configuration class for AutoModelForCausalLM")
+
+    from transformers.models.auto import modeling_auto  # noqa: PLC0415  # optional dep
 
     original_causal = AutoModelForCausalLM.from_pretrained
     original_imgtxt = AutoModelForImageTextToText.from_pretrained
+    original_config = AutoConfig.from_pretrained
     original_tokenizer = AutoTokenizer.from_pretrained
-    AutoModelForCausalLM.from_pretrained = staticmethod(raise_value_error)  # type: ignore[assignment]
+    original_mapping = dict(modeling_auto.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES)
+    AutoModelForCausalLM.from_pretrained = staticmethod(build)  # type: ignore[assignment]
     AutoModelForImageTextToText.from_pretrained = staticmethod(build)  # type: ignore[assignment]
+    AutoConfig.from_pretrained = staticmethod(build_config)  # type: ignore[assignment]
     AutoTokenizer.from_pretrained = staticmethod(build_tokenizer)  # type: ignore[assignment]
+    # load_model imports the mapping from this module inside the call, so the
+    # module attribute is the thing to patch
+    modeling_auto.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES = {"gemma": "GemmaForCausalLM"}
     try:
         _, inner, hidden = load_model("stub-glm", device="cpu")
     finally:
         AutoModelForCausalLM.from_pretrained = original_causal
         AutoModelForImageTextToText.from_pretrained = original_imgtxt
+        AutoConfig.from_pretrained = original_config
         AutoTokenizer.from_pretrained = original_tokenizer
+        modeling_auto.MODEL_FOR_CAUSAL_LM_MAPPING_NAMES = original_mapping
     # the inner model is the language_model (a Linear here), not the wrapper
     assert isinstance(inner, torch.nn.Linear)
     assert hidden == 8
