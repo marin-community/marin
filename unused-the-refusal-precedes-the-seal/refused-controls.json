@@ -1,0 +1,37 @@
+{
+  "outcomes": [
+    {
+      "checks": [
+        {
+          "check": "grader",
+          "detail": "A none grader has no controls",
+          "status": "unsupported"
+        }
+      ],
+      "oracle_solution": false,
+      "task_id": "task-0"
+    },
+    {
+      "checks": [
+        {
+          "check": "grader",
+          "detail": "A none grader has no controls",
+          "status": "unsupported"
+        }
+      ],
+      "oracle_solution": false,
+      "task_id": "task-1"
+    },
+    {
+      "checks": [
+        {
+          "check": "grader",
+          "detail": "A none grader has no controls",
+          "status": "unsupported"
+        }
+      ],
+      "oracle_solution": false,
+      "task_id": "task-2"
+    }
+  ]
+}
