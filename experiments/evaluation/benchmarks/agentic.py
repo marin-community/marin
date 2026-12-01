@@ -208,6 +208,7 @@ LONG_MAX_OUTPUT_TOKENS = 16384
 """The context and reply limits of the Terminal-Bench 2.1 and BixBench policies."""
 # The 2026-09-25 evaluation campaign's Harbor policies, which ran datasets of marin-community/harbor@38742b0f's
 # registry.json. Each gives the agent 1,800 seconds and the verifier 300, whatever the package sets.
+BIXBENCH_STORAGE_MB = 10240
 CAMPAIGN_JOB = JobSettings(agent_timeout=1800, verifier_timeout=300)
 CAMPAIGN_TRIALS = 3
 """The trials of the campaign's Terminal-Bench policies."""
@@ -552,14 +553,14 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             BIXBENCH_PI,
             max_input_tokens=LONG_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=replace(CAMPAIGN_JOB, storage_mb=10240, agent_install=pi_install(BIXBENCH_PI)),
+            job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI)),
         ),
         harbor_source(
             BIXBENCH,
             BIXBENCH_PI,
             max_input_tokens=LONG_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=JobSettings(storage_mb=10240, agent_install=pi_install(BIXBENCH_PI)),
+            job=JobSettings(storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI)),
             protocol=PACKAGE_TIMEOUTS_PROTOCOL,
         ),
         harbor_source(
@@ -567,7 +568,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             BIXBENCH_PI_32K,
             max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=replace(CAMPAIGN_JOB, storage_mb=10240, agent_install=pi_install(BIXBENCH_PI_32K)),
+            job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI_32K)),
             protocol=BIXBENCH_32K_PROTOCOL,
         ),
     ]
