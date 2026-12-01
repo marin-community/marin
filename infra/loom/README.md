@@ -397,16 +397,19 @@ Belay app's admin page pauses it without a Loom deploy.
 
 The [PR review reminder watch](watches/pr-review-reminders.md) runs at 10:00
 Pacific each weekday. The digest in `#marin-eng` links the review applet and
-shows one line per PR with its title, last-update age, and each overdue
-reviewer's wait. Ages show elapsed calendar time. A request is due when it
-predates the same time on the previous weekday and the reviewer has had no
-activity since then. A new request or human comment, review, or commit by
-that reviewer restarts the clock. The digest skips a PR when its latest human
-comment, review, or commit came from a requested or previous reviewer.
-Commits without a linked GitHub identity count as updates from the PR author.
-Weekends are excluded and holidays count as weekdays. The digest also skips
-drafts, PRs last updated over seven days ago, and PRs by bots or people without
-repository write access.
+shows one line per PR with its title, most recent human activity for the listed
+reviewers, and each reviewer's wait. A request is overdue when it predates the
+same time on the previous weekday and the reviewer has had no activity since
+then. A repeat request restarts that clock. After a reviewer submits a review,
+the digest includes them again only after someone else leaves a human comment,
+submits a human review, or adds a commit. GitHub bots, agent-marked feedback,
+and blank comment-only reviews containing only automated notes are excluded.
+Commits without a linked GitHub identity count as activity from the PR author.
+
+The digest shows only human activity within the last seven days. Opening a PR
+counts as activity for a first review. Weekends are excluded from the overdue
+cutoff and holidays count as weekdays. The digest skips drafts and PRs by bots
+or people without repository write access.
 
 Preview the messages locally with an authenticated `gh` CLI:
 

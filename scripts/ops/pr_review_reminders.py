@@ -11,12 +11,19 @@ from datetime import UTC, datetime, timedelta
 from functools import cache
 from html import escape
 from textwrap import shorten
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 REPO = "marin-community/marin"
 REVIEW_APPLET = "https://applets.marina.oa.dev/a/e7b980b8-4e26-4729-a2ca-0e21ed3b8544/"
 PACIFIC = ZoneInfo("America/Los_Angeles")
 SLACK_LIMIT = 4000
+AGENT_MARKER = "🤖"
+
+
+class ReviewWait(NamedTuple):
+    since: datetime | None
+    activity_at: datetime
 
 
 def records(endpoint: str, fields: str) -> list[dict]:
@@ -64,34 +71,61 @@ def elapsed(start: datetime, now: datetime) -> str:
     return f"{hours}h" if hours else "under 1h"
 
 
+def is_automated(event: dict) -> bool:
+    return (
+        event["user_type"] == "Bot"
+        or (event["user"] or "").lower().endswith("[bot]")
+        or (event["body"] or "").lstrip().startswith(AGENT_MARKER)
+    )
+
+
 def review_events(number: int) -> Iterable[dict]:
-    yield from records(
+    timeline = records(
         f"issues/{number}/timeline",
         'select(.event == "review_requested" or .event == "commented" or .event == "reviewed") | '
-        "{event, user: .user.login, user_type: .user.type, body, requested: .requested_reviewer.login,"
-        ' timestamp: (if .event == "reviewed" then .submitted_at else (.updated_at // .created_at) end)}',
+        "{event, review_id: .id, state, user: .user.login, user_type: .user.type, body,"
+        " requested: .requested_reviewer.login,"
+        ' timestamp: (if .event == "reviewed" then .submitted_at else .created_at end)}',
     )
-    yield from records(
-        f"pulls/{number}/comments", "{user: .user.login, user_type: .user.type, body, timestamp: .updated_at}"
+    comments = records(
+        f"pulls/{number}/comments",
+        "{review_id: .pull_request_review_id, user: .user.login, user_type: .user.type, body, timestamp: .created_at}",
     )
+    automated_reviews = {comment.get("review_id") for comment in comments if is_automated(comment)} - {
+        comment.get("review_id") for comment in comments if not is_automated(comment)
+    }
+    automated_reviews.discard(None)
+    for event in timeline:
+        # Agents can submit a comment-only review with a blank body and marked inline notes.
+        if (
+            event.get("review_id") in automated_reviews
+            and event["event"] == "reviewed"
+            and event.get("state") == "commented"
+            and not (event["body"] or "").strip()
+        ):
+            continue
+        yield event
+    yield from comments
     yield from records(
         f"pulls/{number}/commits",
         '{event: "committed", user: (.author.login // .committer.login),'
-        " user_type: (.author.type // .committer.type), body: null, timestamp: .commit.committer.date}",
+        ' user_type: (if .committer.type == "Bot" then "Bot" else (.author.type // .committer.type) end),'
+        " body: null, timestamp: .commit.committer.date}",
     )
 
 
-def overdue_since(
-    events: Iterable[dict], author: str, reviewers: list[str], cutoff: datetime
-) -> dict[str, datetime | None]:
-    """Return reminder times for overdue reviewers while the PR awaits review.
-
-    A value of None means the request time is unknown.
-    """
-    latest: dict[str, datetime | None] = dict.fromkeys(reviewers)
-    requested = set()
-    reviewer_logins = set(reviewers)
-    activity: dict[str, datetime] = {}
+def overdue_reviews(
+    events: Iterable[dict],
+    author: str,
+    opened_at: datetime,
+    reviewers: list[str],
+    cutoff: datetime,
+    active_since: datetime,
+) -> dict[str, ReviewWait]:
+    """Return overdue requests with recent human activity for that reviewer to see."""
+    requests: dict[str, datetime] = {}
+    reviews: dict[str, datetime] = {}
+    activity = {author.casefold(): opened_at}
     for event in events:
         if not event["timestamp"]:
             continue
@@ -99,32 +133,35 @@ def overdue_since(
         kind = event.get("event")
         if kind == "review_requested":
             login = event["requested"]
-            if not login:
-                continue
-            requested.add(login)
-        else:
-            login = event["user"]
-            if kind == "committed" and not login:
-                # A commit without a linked account still updates the author's branch.
-                login = author
-            elif not login or event["user_type"] != "User" or (event["body"] or "").lstrip().startswith("🤖"):
-                continue
-            activity[login] = max(activity.get(login, when), when)
-            if kind == "reviewed":
-                reviewer_logins.add(login)
-        if login in latest:
-            previous = latest[login]
-            if previous is None or when > previous:
-                latest[login] = when
+            if login:
+                handle = login.casefold()
+                requests[handle] = max(requests.get(handle, when), when)
+            continue
+        if is_automated(event):
+            continue
+        login = event["user"]
+        if kind == "committed" and not login:
+            # An unlinked commit still updates the author's branch.
+            login = author
+        elif not login or event["user_type"] != "User":
+            continue
+        handle = login.casefold()
+        activity[handle] = max(activity.get(handle, when), when)
+        if kind == "reviewed":
+            reviews[handle] = max(reviews.get(handle, when), when)
 
-    reviewer_logins.discard(author)
-    # A review request sets the wait clock. Only substantive activity changes whose turn it is.
-    if activity and max(activity, key=lambda login: (activity[login], login in reviewer_logins)) in reviewer_logins:
-        return {}
-
-    return {
-        login: when if login in requested else None for login, when in latest.items() if when is None or when < cutoff
-    }
+    waits = {}
+    for reviewer in reviewers:
+        handle = reviewer.casefold()
+        requested = requests.get(handle)
+        since = max((when for when in (requested, activity.get(handle)) if when is not None), default=None)
+        if since is not None and since >= cutoff:
+            continue
+        other_activity = max((when for who, when in activity.items() if who != handle), default=opened_at)
+        reviewed = reviews.get(handle)
+        if other_activity >= active_since and (reviewed is None or other_activity > reviewed):
+            waits[reviewer] = ReviewWait(since if requested is not None else None, other_activity)
+    return waits
 
 
 def reminder_lines(now: datetime) -> Iterable[str]:
@@ -135,27 +172,38 @@ def reminder_lines(now: datetime) -> Iterable[str]:
         "{number, title, draft, updated_at, created_at, author: .user.login, author_type: .user.type,"
         ' reviewers: [.requested_reviewers[] | select(.type == "User") | .login]}',
     )
+    lines = []
     for pull in pulls:
         updated = datetime.fromisoformat(pull["updated_at"])
         if updated < stale:
             break
-        if pull["draft"] or not pull["reviewers"] or datetime.fromisoformat(pull["created_at"]) >= cutoff:
+        opened_at = datetime.fromisoformat(pull["created_at"])
+        if pull["draft"] or not pull["reviewers"] or opened_at >= cutoff:
             continue
         if pull["author_type"] != "User" or not has_write_access(pull["author"]):
             continue
-        waits = overdue_since(review_events(pull["number"]), pull["author"], pull["reviewers"], cutoff)
-        if waits:
-            reviewers = []
-            for login in sorted(waits, key=str.casefold):
-                since = waits[login]
-                age = elapsed(since, now) if since is not None else "request time unavailable"
-                reviewers.append(f"{login} ({age})")
-            number = pull["number"]
-            title = escape(shorten(pull["title"], width=110, placeholder="…"), quote=False)
-            yield (
+        waits = overdue_reviews(
+            review_events(pull["number"]), pull["author"], opened_at, pull["reviewers"], cutoff, stale
+        )
+        if not waits:
+            continue
+        reviewers = []
+        for login in sorted(waits, key=str.casefold):
+            since = waits[login].since
+            age = elapsed(since, now) if since is not None else "request time unavailable"
+            reviewers.append(f"{login} ({age})")
+        number = pull["number"]
+        title = escape(shorten(pull["title"], width=110, placeholder="…"), quote=False)
+        activity_at = max(wait.activity_at for wait in waits.values())
+        lines.append(
+            (
+                activity_at,
                 f"• <https://github.com/{REPO}/pull/{number}|#{number}> {title}"
-                f" · Updated {elapsed(updated, now)} ago · Waiting on {', '.join(reviewers)}"
+                f" · Human activity {elapsed(activity_at, now)} ago · Waiting on {', '.join(reviewers)}",
             )
+        )
+    for _, line in sorted(lines, key=lambda entry: entry[0], reverse=True):
+        yield line
 
 
 def messages(lines: Iterable[str]) -> list[str]:

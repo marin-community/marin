@@ -105,6 +105,70 @@ def test_digest_waits_for_author_response_after_rerequest(monkeypatch, commit_ac
         assert lines == []
 
 
+def test_digest_lists_only_the_reviewers_with_new_human_activity(monkeypatch):
+    pull = dict(
+        number=10,
+        title="Update the queue",
+        draft=False,
+        created_at="2026-11-23T18:00:00Z",
+        updated_at="2026-11-26T08:00:00Z",
+        author="author",
+        author_type="User",
+        reviewers=["Alice", "Bob"],
+    )
+    timeline = [
+        timeline_event("reviewed", "2026-11-24T18:00:00Z", user="bob"),
+        timeline_event("commented", "2026-11-25T18:00:00Z", user="author", body="Fixed the race."),
+        timeline_event("reviewed", "2026-11-26T06:00:00Z", user="alice"),
+        timeline_event("review_requested", pull["updated_at"], requested="Alice"),
+        timeline_event("review_requested", pull["updated_at"], requested="Bob"),
+    ]
+    responses = {
+        "pulls?state=open&sort=updated&direction=desc": [pull],
+        "issues/10/timeline": timeline,
+        "pulls/10/comments": [],
+        "pulls/10/commits": [],
+    }
+    monkeypatch.setattr(reminders, "records", lambda endpoint, _fields: responses[endpoint])
+    monkeypatch.setattr(reminders, "has_write_access", lambda login: True)
+
+    (line,) = reminders.reminder_lines(datetime.fromisoformat("2026-11-30T18:00:00Z"))
+    assert "Waiting on Bob (4d 10h)" in line
+    assert "Alice" not in line
+    assert "Human activity 4d 12h ago" in line
+
+
+def test_digest_does_not_count_bot_activity_as_recent_work(monkeypatch):
+    old = "2026-11-06T07:33:20Z"
+    recent = "2026-11-30T08:24:00Z"
+    pull = dict(
+        number=10948,
+        title="Select inference executors",
+        draft=False,
+        created_at=old,
+        updated_at=recent,
+        author="author",
+        author_type="User",
+        reviewers=["reviewer"],
+    )
+    responses = {
+        "pulls?state=open&sort=updated&direction=desc": [pull],
+        "issues/10948/timeline": [
+            timeline_event("review_requested", old, requested="reviewer"),
+            timeline_event("commented", recent, user="github-actions[bot]", user_type="Bot"),
+            dict(timeline_event("reviewed", recent, user="agent-operator"), review_id=1, state="commented"),
+        ],
+        "pulls/10948/comments": [
+            dict(timeline_event("inline_comment", recent, user="agent-operator", body="🤖 Automated note"), review_id=1),
+        ],
+        "pulls/10948/commits": [timeline_event("committed", old, user="author")],
+    }
+    monkeypatch.setattr(reminders, "records", lambda endpoint, _fields: responses[endpoint])
+    monkeypatch.setattr(reminders, "has_write_access", lambda login: True)
+
+    assert list(reminders.reminder_lines(datetime.fromisoformat("2026-11-30T18:00:00Z"))) == []
+
+
 def test_digest_splits_at_pr_boundaries_only_when_needed():
     lines = [f"<https://github.com/marin-community/marin/pull/{number}|#{number}>  reviewer" for number in range(100)]
     parts = reminders.messages(lines)
