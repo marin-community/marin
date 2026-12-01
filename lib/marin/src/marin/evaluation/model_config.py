@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 
 import draccus
 from rigging.filesystem.storage_path import StoragePath
@@ -24,29 +25,33 @@ from marin.inference.config import (
 )
 
 _VLLM_ENV_NAME = re.compile(r"VLLM_[A-Z0-9_]+")
-_TYPED_PROCESS_ENV = {
-    "RUNAI_STREAMER_CONCURRENCY": "runai_streamer_concurrency",
-    "RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS": "runai_streamer_s3_request_timeout_ms",
-    "VLLM_BATCH_INVARIANT": "vllm_batch_invariant",
-    "VLLM_USE_FLASHINFER_SAMPLER": "vllm_use_flashinfer_sampler",
-    "VLLM_USE_NCCL_SYMM_MEM": "vllm_use_nccl_symm_mem",
-}
+_TYPED_PROCESS_ENV = MappingProxyType(
+    {
+        "RUNAI_STREAMER_CONCURRENCY": "runai_streamer_concurrency",
+        "RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS": "runai_streamer_s3_request_timeout_ms",
+        "VLLM_BATCH_INVARIANT": "vllm_batch_invariant",
+        "VLLM_USE_FLASHINFER_SAMPLER": "vllm_use_flashinfer_sampler",
+        "VLLM_USE_NCCL_SYMM_MEM": "vllm_use_nccl_symm_mem",
+    }
+)
 # vLLM names reserved for credentials, worker topology, readiness, and the managed cache.
-_RESERVED_VLLM_ENV = {
-    "VLLM_API_KEY",
-    "VLLM_CACHE_ROOT",
-    "VLLM_COMPILE_CACHE_SAVE_FORMAT",
-    "VLLM_DP_MASTER_IP",
-    "VLLM_DP_MASTER_PORT",
-    "VLLM_DP_RANK",
-    "VLLM_DP_RANK_LOCAL",
-    "VLLM_DP_SIZE",
-    "VLLM_ENGINE_READY_TIMEOUT_S",
-    "VLLM_HOST_IP",
-    "VLLM_PORT",
-    "VLLM_TARGET_DEVICE",
-    "VLLM_XLA_CACHE_PATH",
-}
+_RESERVED_VLLM_ENV = frozenset(
+    {
+        "VLLM_API_KEY",
+        "VLLM_CACHE_ROOT",
+        "VLLM_COMPILE_CACHE_SAVE_FORMAT",
+        "VLLM_DP_MASTER_IP",
+        "VLLM_DP_MASTER_PORT",
+        "VLLM_DP_RANK",
+        "VLLM_DP_RANK_LOCAL",
+        "VLLM_DP_SIZE",
+        "VLLM_ENGINE_READY_TIMEOUT_S",
+        "VLLM_HOST_IP",
+        "VLLM_PORT",
+        "VLLM_TARGET_DEVICE",
+        "VLLM_XLA_CACHE_PATH",
+    }
+)
 
 
 class ServeBackend(StrEnum):

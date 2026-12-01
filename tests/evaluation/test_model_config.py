@@ -273,6 +273,7 @@ def test_gpu_lowering_preserves_independent_serving_instances():
             tensor_parallel_size=1,
             data_parallel_size=8,
             instances=2,
+            vllm_env={"VLLM_LOGGING_LEVEL": "WARNING"},
             auto_overrides=False,
         ),
     )
@@ -283,6 +284,7 @@ def test_gpu_lowering_preserves_independent_serving_instances():
     assert lowered.instances == 2
     assert lowered.iris.worker_resources.replicas == 1
     assert lowered.iris.worker_resources.chip_count() == 8
+    assert lowered.iris.worker_environment.env_vars["VLLM_LOGGING_LEVEL"] == "WARNING"
 
 
 @pytest.mark.parametrize(
