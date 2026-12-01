@@ -138,10 +138,7 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
             name=name,
             version=version,
             config_yaml=yaml.safe_dump(
-                generation_config(
-                    evaluation_policy["config"],
-                    draccus.decode(JudgeConfig, evaluation_policy["judge"]),
-                )
+                generation_config(evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"]))
             ),
             model=ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path=""),
             train_data=(),
