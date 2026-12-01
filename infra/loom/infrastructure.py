@@ -55,19 +55,19 @@ DOCKER_DAEMON_CONFIG = (
     + "\n"
 )
 SESSION_SLICE_FILE = ROOT / "runtime/loom-sessions.slice"
-RUNTIME_VALUES = {
-    "LOOM_SESSION_SLICE": SESSION_SLICE_FILE.name,
-    "LOOM_BOOT_DISK_DEVICE": BOOT_DISK_DEVICE,
-    "LOOM_SESSION_READ_IOPS": "400",
-    "LOOM_SESSION_WRITE_IOPS": "250",
-    "LOOM_SLICE_READ_IOPS": "1500",
-    "LOOM_SLICE_WRITE_IOPS": "700",
-}
+RUNTIME_VALUES = (
+    ("LOOM_SESSION_SLICE", SESSION_SLICE_FILE.name),
+    ("LOOM_BOOT_DISK_DEVICE", BOOT_DISK_DEVICE),
+    ("LOOM_SESSION_READ_IOPS", "400"),
+    ("LOOM_SESSION_WRITE_IOPS", "250"),
+    ("LOOM_SLICE_READ_IOPS", "1500"),
+    ("LOOM_SLICE_WRITE_IOPS", "700"),
+)
 
 
 def _render_runtime_file(path: Path) -> str:
     content = path.read_text()
-    for key, value in RUNTIME_VALUES.items():
+    for key, value in RUNTIME_VALUES:
         content = content.replace("${" + key + "}", value)
     return content
 
