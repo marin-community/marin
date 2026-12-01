@@ -133,9 +133,15 @@ def build_h100_ladder_sft_run(
     size: str,
     initialize_from: str,
     version: str | None = None,
+    nodes: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
-    """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint."""
+    """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
+
+    ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged.
+    """
     rung = _h100_ladder_rung(size)
+    if nodes is not None:
+        rung = dataclasses.replace(rung, task_count=nodes)
     base_model = _h100_ladder_model(rung)
     schedule_steps = max(1, round(TOKENS_PER_ACTIVE_PARAM * _active_params(base_model) / (GLOBAL_BATCH_SIZE * SEQ_LEN)))
     plan = ladder_sft_plan(schedule_steps, checkpoint_step(initialize_from))
@@ -304,9 +310,10 @@ def build_h100_ladder_sft_run(
 @click.option("--run-id", required=True, help="Run identifier for artifact and W&B names.")
 @click.option("--size", required=True, type=click.Choice(H100_LADDER_SIZES), help="H100 ladder rung width.")
 @click.option("--initialize-from-checkpoint", "initialize_from", required=True, help="The 65K phase's final step.")
+@click.option("--nodes", type=click.IntRange(min=1), default=None, help="8-GPU nodes. Default: the rung's own count.")
 @build_options
-def main(run_id: str, size: str, initialize_from: str) -> ArtifactStep[HeroThroughputResult]:
-    return build_h100_ladder_sft_run(run_id=run_id, size=size, initialize_from=initialize_from)
+def main(run_id: str, size: str, initialize_from: str, nodes: int | None) -> ArtifactStep[HeroThroughputResult]:
+    return build_h100_ladder_sft_run(run_id=run_id, size=size, initialize_from=initialize_from, nodes=nodes)
 
 
 if __name__ == "__main__":
