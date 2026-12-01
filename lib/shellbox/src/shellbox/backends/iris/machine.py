@@ -26,7 +26,6 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cli.connect import ControllerEndpoint, connect_controller
 from iris.client import IrisClient, Job, Task
-from iris.cluster.platforms.k8s.service import EXEC_TIMEOUT_PREFIX as K8S_EXEC_TIMEOUT_PREFIX
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.resources.state import TaskState
 from iris.rpc import controller_pb2, job_pb2
@@ -237,11 +236,14 @@ def _timed_script(
     """Build a shell script that enforces ``timeout`` and reports the outcome via stdout markers.
 
     Contract on exec stdout:
-    - ``exited_marker``: command finished before the deadline; exec exit code is the command's exit code.
-    - ``timed_out_marker``: command exceeded ``timeout`` and no live process-group members remain; exec exits
-      ``TIMED_OUT_EXIT_CODE`` and partial output is in ``stdout_path`` / ``stderr_path``.
-    - ``launch_failed_marker``: session launcher failed before starting the command; caller raises ``GuestHelperFailed``.
-    - No marker: teardown could not be confirmed (or no session launcher was available); caller closes the sandbox.
+    - ``<exited_marker> <exit_code> END``: command finished before the deadline with ``exit_code``,
+      independent of any controller-substituted status if the exec deadline fires while closing.
+    - ``<timed_out_marker>``: command exceeded ``timeout`` and no live process-group members remain;
+      partial output is in ``stdout_path`` / ``stderr_path``.
+    - ``<launch_failed_marker>``: session launcher failed before starting the command; caller raises
+      ``GuestHelperFailed``.
+    - No complete marker: teardown could not be confirmed (or no session launcher was available);
+      caller closes the sandbox.
     """
     stdin_q = shlex.quote(stdin_path) if stdin_path is not None else "/dev/null"
     stdout_q = shlex.quote(stdout_path)
@@ -287,17 +289,21 @@ def _timed_script(
         "esac; rc=$?; "
         f'if [ ! -f {timed_out_q} ]; then kill -TERM "$tpid" 2>/dev/null; wait "$tpid" 2>/dev/null; '
         f"if [ ! -f {timed_out_q} ]; then "
-        f"if [ -s {pgid_q} ]; then printf '%s\\n' {exited_marker}; else printf '%s\\n' {launch_failed_marker}; fi; "
+        f"if [ -s {pgid_q} ]; then printf '%s %s END\\n' {exited_marker} \"$rc\"; "
+        f"else printf '%s\\n' {launch_failed_marker}; fi; "
         'exit "$rc"; fi; fi; '
         'wait "$tpid" 2>/dev/null; '
         f'if read -r g < {pgid_q} 2>/dev/null && [ "$g" -gt 1 ] 2>/dev/null && ! _group_alive "$g"; then '
         f"printf '%s\\n' {timed_out_marker}; fi; exit {TIMED_OUT_EXIT_CODE}"
     )
-    direct_branch = f'"$@" < {stdin_q} > {stdout_q} 2> {stderr_q}; rc=$?; printf \'%s\\n\' {exited_marker}; exit "$rc"'
+    direct_branch = (
+        f'"$@" < {stdin_q} > {stdout_q} 2> {stderr_q}; rc=$?; '
+        f'printf \'%s %s END\\n\' {exited_marker} "$rc"; exit "$rc"'
+    )
     return (
         f"{exports}\n"
         f": > {stdout_q} && : > {stderr_q}\n"
-        f"cd {cwd_q} || {{ printf '%s\\n' {exited_marker}; exit 1; }}\n"
+        f"cd {cwd_q} || {{ printf '%s 1 END\\n' {exited_marker}; exit 1; }}\n"
         f"set -- {cmd}\n"
         "_session_mode=\n"
         "if command -v setsid >/dev/null 2>&1; then\n"
@@ -372,22 +378,25 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
 def _classify_timed_outcome(
     response: controller_pb2.Controller.ExecInContainerResponse,
     spec: _CommandExec,
-) -> ExitReason | None:
-    """Classify a timed exec response from its stdout markers and controller stderr.
+) -> tuple[ExitReason, int | None] | None:
+    """Classify a timed exec response from its per-run stdout markers.
 
-    Returns ``ExitReason.EXITED`` or ``ExitReason.TIMED_OUT`` when the sandbox can stay open,
-    ``None`` when the controller timed out or teardown was not confirmed (caller must close the sandbox),
-    or raises ``GuestHelperFailed`` when the session launcher failed before starting the command.
+    Returns ``(ExitReason.EXITED, exit_code)`` or ``(ExitReason.TIMED_OUT, None)`` when the
+    sandbox can stay open, ``None`` when no complete outcome marker is present (caller must
+    close the sandbox), or raises ``GuestHelperFailed`` when the session launcher failed
+    before starting the command.
     """
-    if any(line.startswith(K8S_EXEC_TIMEOUT_PREFIX) for line in response.stderr.splitlines()):
-        return None
     stdout_lines = response.stdout.splitlines()
     if spec.launch_failed_marker in stdout_lines:
         raise GuestHelperFailed(f"Iris command supervisor failed ({response.exit_code}): {response.stderr.strip()}")
     if spec.timed_out_marker in stdout_lines:
-        return ExitReason.TIMED_OUT
-    if spec.exited_marker in stdout_lines:
-        return ExitReason.EXITED
+        return ExitReason.TIMED_OUT, None
+    exited_prefix = f"{spec.exited_marker} "
+    for line in stdout_lines:
+        if line.startswith(exited_prefix) and line.endswith(" END"):
+            code_text = line[len(exited_prefix) : -len(" END")]
+            if code_text.isdigit():
+                return ExitReason.EXITED, int(code_text)
     return None
 
 
@@ -649,7 +658,7 @@ class IrisMachine:
         #   decide    reply without the command's exit status, including the WebSocket setup-failure text,
         #             which the Kubernetes client reports after an exec whose upgrade reply was lost
         #                                                    -> unattributed outcome
-        #             controller-side exec timeout or unconfirmed teardown
+        #             backstop deadline or missing outcome marker
         #                                                    -> TIMED_OUT, machine closed
         #             confirmed in-container timeout         -> TIMED_OUT, partial output captured, machine kept open
         #   capture   guest helper failed or sandbox gone    -> GuestHelperFailed / MachineTerminated
@@ -674,12 +683,13 @@ class IrisMachine:
                 gone = any(marker in response.error for marker in DEAD_CONTAINER_MARKERS)
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             outcome = ExitReason.EXITED
+            exit_code: int | None = response.exit_code
             if command.timeout is not None:
                 classified = _classify_timed_outcome(response, command_exec)
                 if classified is None:
                     await self.close()
                     return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
-                outcome = classified
+                outcome, exit_code = classified
             try:
                 stdout, stdout_truncated = await self._download_bytes(
                     command_exec.stdout_path, command.output_limit_bytes
@@ -691,7 +701,6 @@ class IrisMachine:
                 raise  # Known outcomes: a broken guest helper holds, and a dead or OOM-killed sandbox keeps its kind.
             except Exception as error:
                 raise CommandOutcomeUnknown(f"The command ran; its output was lost: {error!r}") from error
-            exit_code = None if outcome is ExitReason.TIMED_OUT else response.exit_code
             return Result(exit_code, stdout, stderr, stdout_truncated, stderr_truncated, outcome)
         except asyncio.CancelledError:
             await self.close()

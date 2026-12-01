@@ -91,7 +91,6 @@ _ERROR_BODY_MAX_LEN: int = 500
 # process completion as an integer exit code, so preserve that contract when
 # the websocket remains open past the caller's deadline.
 _COMMAND_TIMEOUT_EXIT_CODE: int = 124
-EXEC_TIMEOUT_PREFIX: str = "Command timed out after "
 
 
 @runtime_checkable
@@ -752,7 +751,7 @@ class CloudK8sService:
                         stdout = resp.read_stdout(timeout=0) or ""
                         stderr = resp.read_stderr(timeout=0) or ""
                         if resp.is_open():
-                            timeout_error = f"{EXEC_TIMEOUT_PREFIX}{effective_timeout:g} seconds"
+                            timeout_error = f"Command timed out after {effective_timeout:g} seconds"
                             return ExecResult(
                                 returncode=_COMMAND_TIMEOUT_EXIT_CODE,
                                 stdout=stdout,

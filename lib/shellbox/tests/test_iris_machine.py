@@ -16,7 +16,6 @@ import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import asdict, replace
 from errno import EACCES, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR
 from pathlib import Path
@@ -31,8 +30,6 @@ pytest.importorskip("iris")
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.client.workload_codec import task_status_from_proto
-from iris.cluster.platforms.k8s import service as k8s_service
-from iris.cluster.platforms.k8s.service import CloudK8sService
 from iris.cluster.types import JobName
 from iris.resources.state import TaskState
 from iris.rpc import job_pb2
@@ -1111,39 +1108,7 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
     asyncio.run(scenario())
 
 
-def _k8s_controller_timeout_result(monkeypatch) -> SimpleNamespace:
-    """Keep the Kubernetes exec stream open through its deadline."""
-
-    class OpenStream:
-        def run_forever(self, timeout=None):
-            del timeout
-
-        def read_stdout(self, timeout=0):
-            del timeout
-            return ""
-
-        def read_stderr(self, timeout=0):
-            del timeout
-            return ""
-
-        def is_open(self):
-            return True
-
-        def close(self):
-            pass
-
-    fake_kubernetes = SimpleNamespace(
-        stream=SimpleNamespace(stream=lambda *_args, **_kwargs: OpenStream()),
-        client=SimpleNamespace(CoreV1Api=lambda _client: SimpleNamespace(connect_get_namespaced_pod_exec=object())),
-    )
-    monkeypatch.setattr(k8s_service, "kubernetes", fake_kubernetes)
-    service = CloudK8sService(namespace="iris")
-    monkeypatch.setattr(service, "create_api_client", lambda: nullcontext(object()))
-    exec_result = service.exec("task-pod", ["sleep", "infinity"], container="task", timeout=30)
-    return SimpleNamespace(exit_code=exec_result.returncode, stderr=exec_result.stderr)
-
-
-@pytest.mark.parametrize("source", ["host-backstop", "controller-timeout-after-marker"])
+@pytest.mark.parametrize("source", ["host-backstop", "missing-marker", "truncated-exited-marker"])
 def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch, source: str) -> None:
     job = LocalJob()
     if source == "host-backstop":
@@ -1151,15 +1116,15 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatc
         monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 0.05)
         rpc = HeldRpc(release=job.killed)
     else:
-        k8s_timeout = _k8s_controller_timeout_result(monkeypatch)
 
         def exec_in_container(request, timeout_ms):
             del timeout_ms
-            match = re.search(r"SHELLBOX_TIMED_OUT_[0-9a-f]+", request.command[-1])
-            assert match is not None
-            return SimpleNamespace(
-                exit_code=k8s_timeout.exit_code, stdout=f"{match.group(0)}\n", stderr=k8s_timeout.stderr, error=""
-            )
+            stdout = ""
+            if source == "truncated-exited-marker":
+                match = re.search(r"SHELLBOX_EXITED_[0-9a-f]+", request.command[-1])
+                assert match is not None
+                stdout = f"{match.group(0)} 1\n"
+            return SimpleNamespace(exit_code=124, stdout=stdout, stderr="Command timed out after 30 seconds", error="")
 
         rpc = SimpleNamespace(exec_in_container=exec_in_container)
     machine, _ = local_machine(tmp_path, rpc, job=job)
@@ -1170,6 +1135,47 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatc
         assert job.cancelled
         with pytest.raises(MachineTerminated, match="Machine is closed"):
             await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("case", ["late-exit", "late-confirmed-timeout"])
+def test_iris_command_preserves_outcome_when_controller_deadline_fires_after_marker(tmp_path: Path, case: str) -> None:
+    """If the controller hits its deadline after the supervisor emits its marker, preserve the outcome and sandbox."""
+    inner = _supervisor_rpc(tmp_path, "setsid")
+    rewrote_first = False
+
+    class LateDeadlineRpc:
+        def exec_in_container(self, request, timeout_ms):
+            nonlocal rewrote_first
+            response = inner.exec_in_container(request, timeout_ms)
+            if not rewrote_first and "SHELLBOX_EXITED_" in request.command[-1]:
+                rewrote_first = True
+                # Simulate Kubernetes preserving flushed stdout while substituting exit 124 and timeout stderr.
+                return SimpleNamespace(
+                    exit_code=124,
+                    stdout=response.stdout,
+                    stderr="Command timed out after 30 seconds",
+                    error="",
+                )
+            return response
+
+    machine, job = local_machine(tmp_path, LateDeadlineRpc())
+
+    async def scenario() -> None:
+        try:
+            if case == "late-exit":
+                result = await machine.run(Command(("sh", "-c", "printf done7; exit 7"), timeout=5))
+                assert result == Result(7, b"done7", b"", False, False, ExitReason.EXITED)
+            else:
+                result = await machine.run(Command(("sh", "-c", "printf partial; sleep 30"), timeout=0.15))
+                assert result == Result(None, b"partial", b"", False, False, ExitReason.TIMED_OUT)
+            assert not job.cancelled
+
+            follow_up = await machine.run(Command(("printf", "still-open"), timeout=5))
+            assert follow_up == Result(0, b"still-open", b"", False, False, ExitReason.EXITED)
+        finally:
+            await machine.close()
 
     asyncio.run(scenario())
 
