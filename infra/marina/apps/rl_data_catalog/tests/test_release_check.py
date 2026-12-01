@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import argparse
 import hashlib
 import json
 import re
@@ -218,6 +219,42 @@ def test_release_cli_persists_failed_gate_receipt_and_exits_nonzero(
         assert result["error"]["gate"] == "production-version"
     else:
         assert result["error"]["gate"] == "workspace-environment"
+
+
+def test_the_registry_conservation_gate_runs_after_the_landed_cut(tmp_path, monkeypatch):
+    """An explicit registry baseline runs the conservation check as a blocking gate."""
+    commands: list[tuple[str, list[str]]] = []
+
+    def record(command: list[str], label: str, *_args: Any, **_kwargs: Any) -> None:
+        commands.append((label, command))
+
+    monkeypatch.setattr(release_check, "run_command", record)
+    monkeypatch.setattr(release_check, "landed_cut", lambda _rev: "c" * 40)
+    args = argparse.Namespace(
+        attested_revision=None,
+        registry_baseline="869f6f32a7e00916d09221d72a152999a933e0b1",
+        baseline=None,
+        source_counts=None,
+    )
+    receipt = release_check.ReleaseReceipt(
+        phase="preflight",
+        revision=None,
+        started_at="2026-11-30T00:00:00",
+        target=release_check.ReleaseTarget("id", "origin", "https://marina.invalid"),
+        production_id="prod",
+    )
+    with pytest.raises(ValueError, match="count manifest"):
+        release_check.run_checks(args, tmp_path, receipt)
+    conservation = [command for label, command in commands if label == "registry-conservation"]
+    assert len(conservation) == 1
+    assert "experiments.post_training.task_curation.registry_conservation" in conservation[0]
+    assert conservation[0][-1] == "869f6f32a7e00916d09221d72a152999a933e0b1"
+
+    commands.clear()
+    args.registry_baseline = None
+    with pytest.raises(ValueError, match="count manifest"):
+        release_check.run_checks(args, tmp_path, receipt)
+    assert all(label != "registry-conservation" for label, _ in commands)
 
 
 @pytest.mark.parametrize("postpublish,failed", [(False, False), (True, False), (True, True)])

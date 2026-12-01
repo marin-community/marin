@@ -123,6 +123,7 @@ Preflight and hosted invocations run these blocking gates and exit nonzero on fa
 | Gate | What it proves |
 | --- | --- |
 | Landed cut and preview manifest | Source is clean, committed and present on freshly fetched `origin/atlas-env-audit`; the package targets the private preview UUID. |
+| Registry conservation | With an explicit `--registry-baseline` (the prior release's landed cut), every registry entry that cut's pointers carried — acknowledgements, license receipts, derived and receipt-history keys — survives into this cut unless the release names it as a removal; a declared removal must actually remove. A wholesale publish that silently erases other entries fails the release. |
 | Package provenance and validation | Bundled model/source bytes match the cut; count observations and oracle inventory match explicit inputs; Marina package/import validation passes. |
 | Lint, API/count tests and installed journeys | Repository mechanical checks and the app's behavior tests pass; journeys exercise the app through disposable Postgres and the kernel. |
 | Runtime task accounting | Per-source populations partition into admission, exclusions and pending/unmeasured tasks; admitted tasks split into TRAIN and EVAL without conflating EVAL with TRAIN selection. |

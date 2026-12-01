@@ -842,6 +842,25 @@ def run_checks(args: argparse.Namespace, artifacts: Path, receipt: ReleaseReceip
     receipt.gate = "landed-cut"
     head = landed_cut(args.attested_revision)
     receipt.source_revision = head
+    if args.registry_baseline:
+        # Registry conservation (ruling 2026-11-30): every registry entry the prior
+        # release's landed cut carried must survive into this cut, unless named as a
+        # removal. Catches a wholesale publish that silently erases other entries.
+        run_command(
+            [
+                "uv",
+                "run",
+                "--no-sync",
+                "python",
+                "-m",
+                "experiments.post_training.task_curation.registry_conservation",
+                "--baseline",
+                args.registry_baseline,
+            ],
+            "registry-conservation",
+            artifacts,
+            receipt,
+        )
     baseline = PreflightBaseline.model_validate_json(args.baseline.read_bytes()) if args.baseline else None
     if baseline and baseline.production_version != args.production_version:
         raise ValueError("The production hold must match the preflight baseline")
@@ -1038,6 +1057,10 @@ def main() -> None:
     parser.add_argument("--oracle-inventory", type=Path, help="Explicit pinned inventory (required for --dist)")
     parser.add_argument(
         "--identity-measurement", help="Explicit selected overlap survey SHA-256 for an intended refresh"
+    )
+    parser.add_argument(
+        "--registry-baseline",
+        help="The prior release's landed cut: registry entries must conserve from it (the v10 cut for v11)",
     )
     parser.add_argument("--baseline", type=Path, help="Successful preflight receipt (required for --revision)")
     parser.add_argument("--production-version", type=int, required=True)
