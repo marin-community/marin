@@ -85,7 +85,7 @@ from iris.rpc import job_pb2
 from rigging.secrets import COREWEAVE_SECRET_NAMES, SecretBehavior, get_secret
 from rigging.timing import Duration
 
-from taskforge.sandbox import image_archive, image_build, image_push
+from taskforge.sandbox import image_archive, image_build, image_prefetch, image_push
 from taskforge.sandbox.images import (
     BUILD_LIMITS,
     REPOSITORY,
@@ -122,9 +122,16 @@ ARCHIVE_SOURCE = Path(image_archive.__file__)
 sibling workdir module."""
 PUSH_SOURCE = Path(image_push.__file__)
 """``image_push``, shipped to the push job as a workdir file: its pinned image has no Taskforge."""
+PREFETCH_SOURCE = Path(image_prefetch.__file__)
+"""``image_prefetch``, shipped to the prefetch job as a workdir file: its pinned image has no
+Taskforge either, and the job carries the read-only pull credential the build must not."""
 ARCHIVE_BUCKET = "marin-us-east-02a"
 """The in-region CoreWeave bucket the build job archives its image tar into, matching the
 target cluster's region; the object key is content-addressed by the tar's sha256."""
+MIRROR_REGISTRY = "envreg.208261-marin-gpu.coreweave.app"
+"""The in-cluster registry a private pinned base is mirrored into: it serves pulls to the
+cluster without credentials, so the build job — which must never see a registry
+credential — pulls the exact pinned bytes from it."""
 POLL_INTERVAL = 5.0
 MANIFEST_TYPES = (
     "application/vnd.oci.image.manifest.v1+json",
@@ -435,6 +442,77 @@ class IrisImageBuilder:
     ) -> BuildSubmitted:
         """The async form of :meth:`submit_build_with_timings`; the event loop stays free."""
         return await asyncio.to_thread(self.submit_build_with_timings, build, repository, memory_bytes=memory_bytes)
+
+    def mirror_private_base(self, reference: str, *, pull_config: str) -> str:
+        """Mirror one digest-pinned private base into the credential-free in-cluster registry.
+
+        The bake composes model-authored Dockerfiles whose ``FROM`` names a private
+        registry (ghcr's ``atlas-repair-actor-*`` images), and no registry credential may
+        reach the container that runs the model-authored Dockerfile. This submits the
+        trusted prefetch job instead: it alone holds the registry identities in the same
+        file-only Iris secret discipline the push job uses — the source registry's
+        read-only pull identity (``pull_config``, a docker config JSON text) merged with
+        the builder's own publisher identity for the destination — and ``crane copy``
+        streams the pinned digest between registries without the bytes touching the
+        job's disk. The job then verifies the mirrored digest: a ``crane digest`` on
+        the destination that answers anything but the pinned digest fails the mirror,
+        so the receipt's "identical digest" is checked, not assumed. The mirror serves
+        pulls to the cluster without credentials, and the copy preserves the digest —
+        the manifest bytes move verbatim — so the returned reference names the same
+        bytes as ``reference``.
+
+        Returns the mirrored, digest-pinned reference. Raises ``ImageJobFailed`` for
+        host failures and ``BuildFailed`` when the job ran and failed.
+        """
+        repository, _, digest = reference.partition("@")
+        if not digest.startswith("sha256:"):
+            raise ValueError(f"a private base must be digest-pinned to mirror: {reference}")
+        if not repository.count("/") >= 1:
+            raise ValueError(f"a private base must name a repository: {reference}")
+        # The mirror keeps the source's repository path below the registry host, so the
+        # mirrored reference is readable as the same name and the digest matches.
+        mirrored = f"{MIRROR_REGISTRY}/{repository.split('/', 1)[1]}@{digest}"
+        # crane needs both identities in one config: the read-only pull for the source
+        # registry and the builder's publisher for the destination. Auths are keyed by
+        # registry host, so the two never overlap.
+        merged = {
+            **json.loads(pull_config).get("auths", {}),
+            **json.loads(self.credential.docker_config()).get("auths", {}),
+        }
+        run_id = uuid.uuid4().hex[:12]
+        with connect_controller(cluster_name=self.cluster, controller_url=self.controller_url) as endpoint:
+            client = (
+                IrisClient.in_cluster(endpoint.url, workspace=None)
+                if get_job_info() is not None
+                else IrisClient.remote(endpoint.url, workspace=None, credentials=endpoint.credentials)
+            )
+            try:
+                prefetch_job = submit_job(
+                    client,
+                    name=f"taskforge-image-prefetch-{run_id}",
+                    entrypoint=Entrypoint(
+                        command=["python3", "-m", PREFETCH_SOURCE.stem],
+                        workdir_files={PREFETCH_SOURCE.name: PREFETCH_SOURCE.read_bytes()},
+                    ),
+                    image=PUSH_IMAGE,
+                    env={
+                        image_prefetch.CRANE_URL_ENV: CRANE_URL,
+                        image_prefetch.CRANE_SHA256_ENV: CRANE_SHA256,
+                        image_prefetch.SOURCE_ENV: reference,
+                        image_prefetch.DESTINATION_ENV: mirrored,
+                        image_prefetch.DESTINATION_DIGEST_ENV: digest,
+                    },
+                    secrets={image_prefetch.REGISTRY_AUTH_SECRET: json.dumps({"auths": merged})},
+                    target_cluster=self.target_cluster,
+                    policy=self.policy,
+                )
+                logger.info("submitted prefetch job %s for %s", prefetch_job.job_id, mirrored)
+                wait_succeeded(prefetch_job, BuildFailed, self.policy)
+            finally:
+                if not is_job_finished(prefetch_job.state):
+                    prefetch_job.cancel()
+                client.shutdown()
+        return mirrored
 
     def publish_with_timings(
         self, build: DockerBuild, repository: str, *, memory_bytes: int | None = None, disk_bytes: int | None = None

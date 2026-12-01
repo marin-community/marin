@@ -207,11 +207,15 @@ def baked_sample(
     The declared setup is baked in-region through the maintained Iris image builder
     (the census image machinery's route); the controls then run offline on the built
     images. Identical declared environments build once and share their image. The
-    receipt records every environment's identity digest and pushed reference.
+    receipt records every environment's identity digest and pushed reference, and the
+    bases a build could not pull without credentials — mirrored first through the
+    trusted pre-fetch, the same digest at the credential-free in-cluster registry.
     """
     built: dict[str, str] = {}
     receipt: list[dict] = []
     tasks: dict[str, TaskSpec] = {}
+    pull_config = get_secret("GHCR_READ_PULL_DOCKER_CONFIG")
+    probed: dict[str, bool] = {}
     for task in sampled:
         for grader in (False, True):
             environment = task.grader.environment if grader else task.environment_requirements
@@ -224,7 +228,14 @@ def baked_sample(
             if identity in built:
                 task = rewrite_baked(task, grader=grader, reference=built[identity])
             else:
-                task, entry = bake_environment(task, grader=grader, controller_url=controller_url, credential=credential)
+                task, entry = bake_environment(
+                    task,
+                    grader=grader,
+                    controller_url=controller_url,
+                    credential=credential,
+                    pull_config=pull_config,
+                    probed=probed,
+                )
                 built[identity] = entry["image"]
                 receipt.append({"task_id": task.id, **entry})
         tasks[task.id] = task

@@ -67,11 +67,14 @@ WORKER_SECRETS = (
     "DAYTONA_API_KEY",
     "DAYTONA_EVAL_API_KEY",
     "TASKFORGE_REGISTRY_CREDENTIAL",
+    "GHCR_READ_PULL_DOCKER_CONFIG",
 )
 """The host secrets a worker job receives. TOGETHER_API_KEY serves the backend stage's
 judge-graded controls (the served substitute judge); DAYTONA_API_KEY serves the RL-path
 snapshot consumers and DAYTONA_EVAL_API_KEY the controls' eval-account declarative task
-machines (ruling 2026-11-29); the others serve acquisition, publication and issue writes."""
+machines (ruling 2026-11-29); GHCR_READ_PULL_DOCKER_CONFIG serves the bake's
+private-base pre-fetch job (grader-envs-2's nl2bash route, 2026-12-01); the others
+serve acquisition, publication and issue writes."""
 
 
 def submitted_job(job_id: str) -> bool:
@@ -251,6 +254,17 @@ def worker_command(
                 "--secret",
                 "TASKFORGE_REGISTRY_CREDENTIAL",
                 "gcp-secret://projects/hai-gcp-models/secrets/capability-registry-publisher/versions/1",
+            ]
+        )
+    if "GHCR_READ_PULL_DOCKER_CONFIG" not in secret_names:
+        # The bake's private-base pre-fetch resolves its read-only GHCR pull config
+        # from Secret Manager at submission when the host environment does not carry
+        # it (the same env-or-GSM pattern the registry credential uses).
+        command.extend(
+            [
+                "--secret",
+                "GHCR_READ_PULL_DOCKER_CONFIG",
+                "gcp-secret://projects/hai-gcp-models/secrets/GHCR_READ_PULL_DOCKER_CONFIG/versions/latest",
             ]
         )
     if "DAYTONA_EVAL_API_KEY" not in secret_names:

@@ -101,6 +101,104 @@ def test_referenced_lock_paths() -> None:
     assert referenced_lock_paths(environment) == ("/locks/actor.lock", "/tests/locks/grader.lock")
 
 
+PRIVATE_BASE = "ghcr.io/marin-community/atlas-repair-actor-nl2bash-20261118@sha256:" + "b" * 64
+MIRRORED_BASE = (
+    "envreg.208261-marin-gpu.coreweave.app/marin-community/atlas-repair-actor-nl2bash-20261118@sha256:" + "b" * 64
+)
+
+
+def test_environment_image_mirrors_a_private_base_and_builds_from_the_mirror(monkeypatch) -> None:
+    """A base the build cannot pull without credentials is mirrored first — the trusted
+    pre-fetch's job, never the build's credential — and the FROM rewrites to the mirror's
+    digest-identical reference; the receipt carries both, and the build job gets the pull
+    credential nowhere."""
+    pushed = _captured_build(monkeypatch)
+    mirrored: list[str] = []
+
+    def fake_mirror(reference, *, controller_url, credential, pull_config):
+        mirrored.append(reference)
+        return MIRRORED_BASE
+
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.probe_anonymous_manifest",
+        lambda reference: False,
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.mirror_private_base",
+        fake_mirror,
+    )
+    task = mix_task(
+        setup=("python3 -m pip install --no-cache-dir --require-hashes -r /locks/actor.lock",),
+        grader_setup=("true",),
+    )
+    environment = task.environment_requirements.model_copy(update={"docker_image": PRIVATE_BASE})
+    reference, identity, base_mirror = environment_image(
+        environment,
+        {},
+        repository=ROLLOUT_REPOSITORY,
+        controller_url="http://controller",
+        credential=_credential(),
+        pull_config="{}",
+    )
+    assert reference == BUILT
+    assert mirrored == [PRIVATE_BASE]
+    assert base_mirror == {PRIVATE_BASE: MIRRORED_BASE}
+    # The build pulled the mirror, not the private reference.
+    assert pushed["dockerfile"].startswith(f"FROM {MIRRORED_BASE}\n")
+    assert identity
+
+
+def test_environment_image_without_a_pull_config_builds_the_declared_base(monkeypatch) -> None:
+    """Without the pull config the mirror route never runs — the build carries the
+    declared base exactly as before, and no probe touches the network."""
+    pushed = _captured_build(monkeypatch)
+    probed = []
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.probe_anonymous_manifest",
+        lambda reference: probed.append(reference) or True,
+    )
+    task = mix_task(setup=("true",), grader_setup=("true",))
+    reference, _identity, base_mirror = environment_image(
+        task.environment_requirements,
+        {},
+        repository=ROLLOUT_REPOSITORY,
+        controller_url="http://controller",
+        credential=_credential(),
+    )
+    assert reference == BUILT
+    assert base_mirror == {}
+    assert probed == []
+    assert pushed["dockerfile"].startswith(f"FROM {PINNED_BASE}\n")
+
+
+def test_bake_environment_records_the_mirrored_base_in_the_receipt(monkeypatch) -> None:
+    """The receipt entry names the mirrored base beside the image, so the landing's
+    evidence records the pre-fetch's identical-digest claim."""
+    _captured_build(monkeypatch)
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.probe_anonymous_manifest",
+        lambda reference: False,
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.ingest_stages.environment_build.mirror_private_base",
+        lambda reference, *, controller_url, credential, pull_config: MIRRORED_BASE,
+    )
+    task = mix_task(setup=("true",), grader_setup=("true",))
+    task = task.model_copy(
+        update={
+            "environment_requirements": task.environment_requirements.model_copy(update={"docker_image": PRIVATE_BASE})
+        }
+    )
+    task, entry = bake_environment(
+        task,
+        grader=False,
+        controller_url="http://controller",
+        credential=_credential(),
+        pull_config="{}",
+    )
+    assert entry["mirrored_bases"] == {PRIVATE_BASE: MIRRORED_BASE}
+
+
 def _setup_run(command: str) -> str:
     """The RUN instruction the bake writes for one declared setup command."""
     return f"RUN {json.dumps(['/bin/sh', '-c', SETUP_SHELL_DISPATCH, 'setup', command])}"
@@ -180,10 +278,11 @@ def test_environment_image_replays_the_declared_setup(monkeypatch) -> None:
     )
     environment = task.environment_requirements
     files = {"/locks/actor.lock": ACTOR_LOCK.encode(), "/tests/locks/grader.lock": GRADER_LOCK.encode()}
-    reference, identity = environment_image(
+    reference, identity, mirrored = environment_image(
         environment, files, repository=ROLLOUT_REPOSITORY, controller_url="http://controller", credential=_credential()
     )
     assert reference == BUILT
+    assert mirrored == {}
     dockerfile = pushed["dockerfile"]
     assert dockerfile.startswith(f"FROM {PINNED_BASE}\n")
     assert "ENV PIP_IGNORE_INSTALLED=1" in dockerfile

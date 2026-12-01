@@ -3,6 +3,7 @@
 
 """The registry credential's parsing and the environment of a publish's jobs, submitted through a recording fake."""
 
+import base64
 import contextlib
 import hashlib
 import json
@@ -27,6 +28,7 @@ from rigging.secrets import COREWEAVE_SECRET_NAMES, SECRETS_DIR_ENV
 from rigging.timing import Duration
 
 from taskforge.sandbox.image_builder import (
+    MIRROR_REGISTRY,
     REGISTRY_CREDENTIAL_ENV,
     BuildFailed,
     ImageJobFailed,
@@ -71,6 +73,13 @@ class RecordingCluster:
         Values are the wire job-state enum numbers; SUCCEEDED decodes without a prefix.
         """
         return {job_id.to_wire(): job_pb2.JobState.Value("JOB_STATE_SUCCEEDED") for job_id in job_ids}
+
+    def wait_for_job(self, job_id, timeout=300.0, poll_interval=30.0):
+        """The fake cluster reports every job succeeded, so a blocking wait returns at once."""
+        status = job_pb2.JobStatus()
+        status.job_id = job_id.to_wire()
+        status.state = job_pb2.JobState.Value("JOB_STATE_SUCCEEDED")
+        return status
 
     def submit_job(
         self,
@@ -230,6 +239,78 @@ def test_image_jobs_only_receive_explicit_secrets_and_storage_credentials(in_a_c
             "timeout": Duration.from_seconds(259200),
             "scheduling_timeout": Duration.from_seconds(259200),
         }
+
+
+def test_mirroring_a_private_base_submits_one_prefetch_job_with_the_pull_config(tmp_path, monkeypatch):
+    """The private-base route submits exactly one prefetch job before any build: it
+    carries the read-only pull credential as its only registry secret (the build job
+    gets none), runs the pinned image's stdlib driver, and returns the mirrored
+    reference with the digest preserved."""
+    (tmp_path / REGISTRY_CREDENTIAL_ENV).write_text(CREDENTIAL_JSON)
+    (tmp_path / "CW_KEY_ID").write_text("storage-id")
+    (tmp_path / "CW_KEY_SECRET").write_text("storage-secret")
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(tmp_path))
+    cluster = RecordingCluster()
+    builder = IrisImageBuilder(
+        cluster="marin",
+        target_cluster="cw-us-east-02a",
+        credential=RegistryCredential.from_json(CREDENTIAL_JSON),
+        policy=POLICY,
+    )
+    pull_config = json.dumps({"auths": {"ghcr.io": {"auth": "cGVuZmV2ZXI6cmVhZC1vbmx5"}}})
+    entered: list[SimpleNamespace] = []
+
+    @contextlib.contextmanager
+    def fake_connect(**kwargs):
+        entered.append(SimpleNamespace(**kwargs))
+        yield SimpleNamespace(url="http://controller.example", credentials=None)
+
+    with monkeypatch.context() as patcher:
+        patcher.setattr("taskforge.sandbox.image_builder.connect_controller", fake_connect)
+        patcher.setattr(
+            "taskforge.sandbox.image_builder.IrisClient",
+            SimpleNamespace(
+                remote=lambda *a, **k: IrisClient(cast(ClusterClient, cluster)),
+            ),
+        )
+        mirrored = builder.mirror_private_base(
+            "ghcr.io/marin-community/atlas-repair-actor@sha256:" + "b" * 64, pull_config=pull_config
+        )
+
+    reference = "ghcr.io/marin-community/atlas-repair-actor@sha256:" + "b" * 64
+    assert mirrored == f"{MIRROR_REGISTRY}/marin-community/atlas-repair-actor@sha256:" + "b" * 64
+    assert sorted(cluster.env_vars) == [name for name in cluster.env_vars if "prefetch" in name]
+    [name] = cluster.env_vars
+    env = cluster.env_vars[name]
+    assert env["PREFETCH_SOURCE"] == reference
+    assert env["PREFETCH_DESTINATION"] == mirrored
+    assert env["CRANE_URL"] and env["CRANE_SHA256"]
+    # The prefetch job sees the merged registry identities only as its mounted secret,
+    # never in env: the source's read-only pull beside the builder's own publisher.
+    publisher = base64.b64encode(f"publisher:{PASSWORD}".encode()).decode()
+    assert cluster.secrets[name] == {
+        **STORAGE,
+        "REGISTRY_AUTH": json.dumps(
+            {"auths": {"ghcr.io": {"auth": "cGVuZmV2ZXI6cmVhZC1vbmx5"}, "registry.example": {"auth": publisher}}}
+        ),
+    }
+    assert not any(PASSWORD in value for value in env.values())
+    assert len(entered) == 1 and entered[0].cluster_name == "marin"
+
+
+def test_mirroring_refuses_an_unpinned_base(tmp_path, monkeypatch):
+    """A private base without a digest cannot be mirrored: the mirror's identity is the
+    pinned digest."""
+    (tmp_path / REGISTRY_CREDENTIAL_ENV).write_text(CREDENTIAL_JSON)
+    monkeypatch.setenv(SECRETS_DIR_ENV, str(tmp_path))
+    builder = IrisImageBuilder(
+        cluster="marin",
+        target_cluster="cw-us-east-02a",
+        credential=RegistryCredential.from_json(CREDENTIAL_JSON),
+        policy=POLICY,
+    )
+    with pytest.raises(ValueError, match="digest-pinned"):
+        builder.mirror_private_base("ghcr.io/marin-community/atlas-repair-actor:latest", pull_config="{}")
 
 
 @dataclass(frozen=True)

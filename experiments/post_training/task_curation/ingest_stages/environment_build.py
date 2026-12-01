@@ -25,10 +25,12 @@ commands bakes the declared context alone.
 
 import json
 import re
+import urllib.parse
 from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import httpx
 from iris.rpc import job_pb2
 from rigging.timing import Duration
 from taskcompendium.identity import canonical_sha256
@@ -36,6 +38,7 @@ from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.docker_build import materialize_docker_build
 from taskcompendium.runtime.resources import resource_bytes
 from taskforge.sandbox.image_builder import (
+    MANIFEST_TYPES,
     REGISTRY_CREDENTIAL_ENV,
     TARGET_CLUSTER,
     ImageJobPolicy,
@@ -44,10 +47,12 @@ from taskforge.sandbox.image_builder import (
 )
 
 __all__ = [
+    "PULL_CREDENTIAL_ENV",
     "REGISTRY_CREDENTIAL_ENV",
     "TARGET_CLUSTER",
     "bake_environment",
     "environment_image",
+    "mirror_private_base",
     "rewrite_baked",
     "write_context",
 ]
@@ -83,6 +88,14 @@ SETUP_SHELL_DISPATCH = 'if [ -x /bin/bash ]; then exec /bin/bash -c "$1"; else e
 otherwise. A converted native-cohort row's setup starts ``set -euo pipefail``
 (bash-only), and the sweb bases carry bash with a dash ``/bin/sh`` — so the bake
 must dispatch the same way or the declared bytes die at the first line."""
+
+PULL_CREDENTIAL_ENV = "GHCR_READ_PULL_DOCKER_CONFIG"
+"""The Iris secret name the read-only GHCR pull docker config arrives under: the bake's
+trusted pre-fetch job holds it, never the build job that runs model-authored bytes."""
+
+MIRRORED_BASES: dict[str, str] = {}
+"""Private bases already mirrored this process: one mirror per digest, so a cohort
+sharing a base (nl2bash's atlas-repair-actor image) prefetches once."""
 
 
 def referenced_lock_paths(environment: EnvironmentRequirements) -> tuple[str, ...]:
@@ -126,6 +139,76 @@ def declared_base(dockerfile: str) -> str:
             if len(parts) >= 2:
                 return parts[1]
     raise ValueError("The declared Dockerfile carries no FROM instruction")
+
+
+def probe_anonymous_manifest(reference: str) -> bool:
+    """Whether the pinned base's manifest is anonymously readable at its registry.
+
+    The probe is the build job's own condition: a build that cannot pull the base
+    without credentials needs the mirror. An anonymous manifest fetch that answers
+    200 (after the registry's token dance) means public; 401/403 means the base is
+    private. A registry that cannot be reached fails the bake — a base that cannot
+    be probed cannot be built either way.
+    """
+    parsed = urllib.parse.urlparse(f"https://{reference.partition('@')[0]}")
+    registry = parsed.netloc
+    repository = reference.partition("@")[0].partition("/")[2]
+    manifest = reference.partition("@")[2]
+    with httpx.Client(timeout=30, follow_redirects=False) as client:
+        base = f"https://{registry}/v2/{repository}/manifests/{manifest}"
+        headers = {"Accept": ", ".join(MANIFEST_TYPES)}
+        response = client.get(base, headers=headers)
+        if response.status_code == 200:
+            return True
+        scheme, _, parameters = response.headers.get("www-authenticate", "").partition(" ")
+        if response.status_code != 401 or scheme.lower() != "bearer":
+            raise ValueError(f"the base {reference} answered {response.status_code}, not 200 or a bearer challenge")
+        challenge = {}
+        for item in parameters.split(","):
+            key, _, value = item.partition("=")
+            challenge[key.strip()] = value.strip().strip('"')
+        token = client.get(challenge["realm"], params={"service": challenge.get("service", "")})
+        token.raise_for_status()
+        anonymous = client.get(base, headers=headers | {"Authorization": f"Bearer {token.json()['token']}"})
+        return anonymous.status_code == 200
+
+
+def requires_mirror(reference: str, *, probed: dict[str, bool]) -> bool:
+    """Whether the pinned base needs the credential-free mirror, from a shared probe cache."""
+    if reference not in probed:
+        probed[reference] = not probe_anonymous_manifest(reference)
+    return probed[reference]
+
+
+def mirror_private_base(reference: str, *, controller_url: str, credential: RegistryCredential, pull_config: str) -> str:
+    """Mirror a private digest-pinned base into the credential-free in-cluster registry.
+
+    The build job that runs model-authored Dockerfile bytes carries no registry
+    credential (the design rule), so a base a build cannot pull anonymously is
+    mirrored first: a trusted pre-fetch job — the only holder of the read-only pull
+    credential — copies the exact pinned digest into the in-cluster registry that
+    serves the cluster without credentials. The copy preserves the digest (the
+    manifest bytes move verbatim), so the returned reference names the same bytes as
+    ``reference`` and the receipt can record both. One mirror per digest per process.
+    """
+    if reference in MIRRORED_BASES:
+        return MIRRORED_BASES[reference]
+    policy = ImageJobPolicy(
+        priority_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+        timeout=Duration.from_seconds(BUILD_TIMEOUT_SECONDS),
+        scheduling_timeout=Duration.from_seconds(BUILD_SCHEDULING_TIMEOUT_SECONDS),
+    )
+    builder = IrisImageBuilder(controller_url=controller_url, target_cluster=None, credential=credential, policy=policy)
+    MIRRORED_BASES[reference] = builder.mirror_private_base(reference, pull_config=pull_config)
+    return MIRRORED_BASES[reference]
+
+
+def _rewrite_bases(dockerfile: str, base_mirror: Mapping[str, str]) -> str:
+    """Rewrite the first ``FROM`` base to its mirrored reference, once."""
+    base = declared_base(dockerfile)
+    if base not in base_mirror:
+        return dockerfile
+    return dockerfile.replace(f"FROM {base}", f"FROM {base_mirror[base]}", 1)
 
 
 def compose_declared_context(environment: EnvironmentRequirements, files: Mapping[str, bytes], directory: Path) -> str:
@@ -261,20 +344,43 @@ def environment_image(
     repository: str,
     controller_url: str,
     credential: RegistryCredential,
-) -> tuple[str, str]:
+    pull_config: str | None = None,
+    probed: dict[str, bool] | None = None,
+) -> tuple[str, str, dict[str, str]]:
     """Build ``environment``'s declared setup into a digest-pinned image.
 
     ``files`` are the build-context files at their absolute guest paths (the lock
     files the setup commands install from). The Dockerfile keeps the declared base
     and replays the declared setup commands verbatim, so the image is exactly the
-    environment the task declares, with its setup already applied. Returns the
-    pushed digest-pinned reference and the build context's identity digest: the
+    environment the task declares, with its setup already applied. A base the build
+    cannot pull without credentials (grader-envs-2's nl2bash failure, 2026-12-01)
+    is mirrored first through the trusted pre-fetch: ``pull_config`` names the
+    read-only pull docker config and the mirror copy preserves the digest, so the
+    build pulls the same bytes from the credential-free in-cluster registry. Returns
+    the pushed digest-pinned reference, the build context's identity digest — the
     composed Dockerfile plus every context file's bytes, so a declared context's
-    own files are part of the identity.
+    own files are part of the identity — and the base rewrites (original to mirror).
     """
+    probed = {} if probed is None else probed
+    base_mirror: dict[str, str] = {}
     with TemporaryDirectory(prefix="atlas-env-build-") as directory:
         context = Path(directory) / "context"
         dockerfile = write_context(environment, files, context)
+        # The mirror route runs only when the pull credential is present: without it
+        # a private base is a build failure at the pull, exactly as before. With it,
+        # the first FROM names the base the build pulls — an image-declared
+        # environment names it directly, and a declared context's Dockerfile carries
+        # it as its first instruction.
+        if pull_config is not None:
+            original = declared_base(dockerfile)
+            if requires_mirror(original, probed=probed):
+                base_mirror[original] = mirror_private_base(
+                    original, controller_url=controller_url, credential=credential, pull_config=pull_config
+                )
+                # The rewrite is deterministic from the mirror map, so the context is
+                # rewritten in place before the build reads it.
+                dockerfile = _rewrite_bases(dockerfile, base_mirror)
+                (context / "Dockerfile").write_text(dockerfile)
         reference = publish_with_builder(context, repository, controller_url=controller_url, credential=credential)
         context_files = {
             path.relative_to(context).as_posix(): path.read_bytes().hex()
@@ -282,7 +388,7 @@ def environment_image(
             if path.is_file() and path.name != "Dockerfile"
         }
     identity = canonical_sha256({"dockerfile": dockerfile, "files": context_files})
-    return reference, identity
+    return reference, identity, base_mirror
 
 
 def bake_environment(
@@ -292,6 +398,8 @@ def bake_environment(
     controller_url: str,
     credential: RegistryCredential,
     repository: str = ROLLOUT_REPOSITORY,
+    pull_config: str | None = None,
+    probed: dict[str, bool] | None = None,
 ) -> tuple[TaskSpec, dict]:
     """Build one of the task's declared environments into its digest-pinned image.
 
@@ -300,7 +408,9 @@ def bake_environment(
     identity digest. The declared bytes ride unchanged inside the build. A
     ``docker_build``-declared environment bakes even without setup commands: the
     production rollout's verifier machine takes no declared context, so the
-    environment must resolve to a digest-pinned image regardless.
+    environment must resolve to a digest-pinned image regardless. A private base
+    is mirrored first when ``pull_config`` carries the read-only pull docker
+    config; ``probed`` shares one anonymous-pull probe cache across a population.
     """
     environment = task.grader.environment if grader else task.environment_requirements
     if environment is None or (not environment.setup_commands and environment.docker_build is None):
@@ -309,11 +419,22 @@ def bake_environment(
     # setup-less declared context builds bare (the private bootstrap archive must not
     # embed into an image nothing consumes it in).
     files = setup_resource_files(task, grader=grader) if environment.setup_commands else {}
-    reference, identity = environment_image(
-        environment, files, repository=repository, controller_url=controller_url, credential=credential
+    reference, identity, base_mirror = environment_image(
+        environment,
+        files,
+        repository=repository,
+        controller_url=controller_url,
+        credential=credential,
+        pull_config=pull_config,
+        probed=probed,
     )
     task = rewrite_baked(task, grader=grader, reference=reference)
-    return task, {"role": "grader" if grader else "actor", "identity": identity, "image": reference}
+    entry: dict = {"role": "grader" if grader else "actor", "identity": identity, "image": reference}
+    if base_mirror:
+        # The receipt records that the mirrored base names the same digest: the
+        # pre-fetch copied the exact pinned bytes, and the build pulled the mirror.
+        entry["mirrored_bases"] = dict(sorted(base_mirror.items()))
+    return task, entry
 
 
 def rewrite_baked(task: TaskSpec, *, grader: bool, reference: str) -> TaskSpec:

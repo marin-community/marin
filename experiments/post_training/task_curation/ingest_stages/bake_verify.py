@@ -19,7 +19,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 from huggingface_hub import hf_hub_download
 from iris.cluster.client.job_info import get_job_info
-from rigging.secrets import require_secret
+from rigging.secrets import get_secret, require_secret
 from taskcompendium.models import Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -67,6 +67,7 @@ def bake_first_grader(config_path: str) -> dict:
         grader=True,
         controller_url=get_job_info().controller_address,
         credential=RegistryCredential.from_json(require_secret(REGISTRY_CREDENTIAL_ENV)),
+        pull_config=get_secret("GHCR_READ_PULL_DOCKER_CONFIG"),
     )
     return {
         "source_id": policy.source_id,
@@ -76,6 +77,7 @@ def bake_first_grader(config_path: str) -> dict:
         "identity": entry["identity"],
         "seconds_to_bake": round(time.monotonic() - started, 1),
         "baked_setup_commands": len(task.grader.environment.setup_commands or ()),
+        "mirrored_bases": entry.get("mirrored_bases", {}),
     }
 
 
