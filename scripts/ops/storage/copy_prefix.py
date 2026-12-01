@@ -84,6 +84,7 @@ from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import job_pb2
 from rigging.filesystem.buckets import S3UploadPolicy, filesystem_for
 from rigging.filesystem.cluster_config import StoreType, data_buckets
+from rigging.filesystem.paged_listing import DIRECTORY_TYPE
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import TransferError
 from rigging.fsutil.huggingface import (
@@ -98,14 +99,13 @@ from rigging.fsutil.huggingface import (
 from rigging.fsutil.listing import metadata_listing_pages
 from rigging.fsutil.render import format_size
 from rigging.fsutil.verified_copy import (
-    ETAG_IDENTITY_PREFIX,
     EtagForm,
     SourceCheck,
     SourceVerification,
     VerifiedObject,
     copy_verified_object,
+    destination_identity,
     etag_form,
-    object_etag,
     recorded_source_verification,
     source_identity,
 )
@@ -139,7 +139,6 @@ MAX_SHARD_FILES = 2_000
 COORDINATOR_RESOURCES = ResourceSpec(cpu=4, memory="16GB", disk="5GB")
 RECORD_READ_THREADS = 64
 PROGRESS_INTERVAL = 60
-DIRECTORY_TYPE = "directory"
 STATUS_SUFFIX = ".copy-status"
 SHARD_RECORDS = "shards"
 SHARD_RECORD_SUFFIX = ".json"
@@ -253,20 +252,21 @@ def cluster_for(url: str) -> str:
     return cluster
 
 
+def status_url(destination_url: str, *names: str) -> str:
+    """The URL of the status prefix beside *destination_url*, or of the record at *names* below it."""
+    return "/".join([destination_url.removesuffix("/") + STATUS_SUFFIX, *names])
+
+
 def completion_record_url(destination_url: str) -> str:
-    return f"{status_url(destination_url)}/{COMPLETION_RECORD}"
-
-
-def status_url(destination_url: str) -> str:
-    return destination_url + STATUS_SUFFIX
+    return status_url(destination_url, COMPLETION_RECORD)
 
 
 def shard_records_url(destination_url: str) -> str:
-    return f"{status_url(destination_url)}/{SHARD_RECORDS}"
+    return status_url(destination_url, SHARD_RECORDS)
 
 
 def shard_record_url(destination_url: str, shard_id: str) -> str:
-    return f"{shard_records_url(destination_url)}/{shard_id}{SHARD_RECORD_SUFFIX}"
+    return status_url(destination_url, SHARD_RECORDS, f"{shard_id}{SHARD_RECORD_SUFFIX}")
 
 
 @dataclass(frozen=True)
@@ -341,7 +341,7 @@ class ObjectStoreDestination:
         return {
             path: ListedObject(
                 size=int(entry["size"]),
-                identity=f"{ETAG_IDENTITY_PREFIX}{etag}" if (etag := object_etag(entry)) is not None else None,
+                identity=destination_identity(entry),
                 modified=entry.get("LastModified"),
             )
             for path, entry in list_objects(url).items()

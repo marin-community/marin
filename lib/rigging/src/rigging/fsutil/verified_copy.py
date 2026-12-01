@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -46,7 +47,8 @@ _MULTIPART_ETAG = re.compile(r"[0-9a-f]{32}-[1-9][0-9]*")
 # Under these the ETag is not an MD5 of the stored bytes.
 _NON_MD5_ENCRYPTION = frozenset({"aws:kms", "aws:kms:dsse"})
 # Replies to ``HeadObject`` with ``PartNumber`` that mean the store does not offer it. A HEAD error has no
-# body, so botocore reports the HTTP status as the code. Every other error propagates.
+# body, so botocore reports the HTTP status as the code. Every other error propagates. An expired token
+# also answers 400, which this cannot tell apart; the read that follows fails with it and stops the copy.
 _PART_NUMBER_UNSUPPORTED_CODES = frozenset(
     {"NotImplemented", "501", "InvalidArgument", "InvalidRequest", "400", "MethodNotAllowed", "405"}
 )
@@ -377,7 +379,7 @@ def _destination_files(filesystem: AbstractFileSystem, root: str) -> dict[str, _
     return {
         _relative_path(path, root): _DestinationFile(
             size=int(info.get("size") or 0),
-            identity=_destination_identity(info),
+            identity=destination_identity(info),
         )
         for path, info in _find_files(filesystem, root).items()
         if _relative_path(path, root) != COMPLETION_MANIFEST
@@ -502,7 +504,7 @@ def _promote(
     filesystem.invalidate_cache(destination_path)
     promoted = _DestinationFile(
         size=int((info := filesystem.info(destination_path)).get("size") or 0),
-        identity=_destination_identity(info),
+        identity=destination_identity(info),
     )
     if promoted.size != verified.size or not _destination_matches_marker(filesystem, destination_path, promoted, marker):
         filesystem.rm(destination_path)
@@ -778,7 +780,7 @@ def _verify_destination(
     if expected_etag is None:
         if _sha256(filesystem, path) != expected_sha256:
             raise VerifiedCopyError(f"destination hash mismatch for {path}")
-        return _destination_identity(info) or f"{SHA256_IDENTITY_PREFIX}{expected_sha256}"
+        return destination_identity(info) or f"{SHA256_IDENTITY_PREFIX}{expected_sha256}"
 
     actual_etag = object_etag(info)
     if actual_etag != expected_etag:
@@ -978,7 +980,8 @@ def source_identity(info: dict[str, Any], *, matching: str | None = None) -> str
     return None
 
 
-def _destination_identity(info: dict[str, Any]) -> str | None:
+def destination_identity(info: Mapping[str, Any]) -> str | None:
+    """The identity a copy records for a destination object, from its listing or ``info`` metadata."""
     etag = object_etag(info)
     if etag is not None:
         return f"{ETAG_IDENTITY_PREFIX}{etag}"
@@ -989,7 +992,7 @@ def _destination_identity(info: dict[str, Any]) -> str | None:
     return None
 
 
-def object_etag(info: dict[str, Any]) -> str | None:
+def object_etag(info: Mapping[str, Any]) -> str | None:
     """The object's ETag from listing or ``info`` metadata, without quotes."""
     value = info.get("etag") or info.get("ETag")
     if value is None:
