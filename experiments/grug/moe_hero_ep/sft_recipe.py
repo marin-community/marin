@@ -43,7 +43,7 @@ from experiments.grug.moe_hero_ep.ops.export_cpu import (
 from experiments.grug.moe_hero_ep.ops.upload_hf import write_tokenizer_metadata
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
-from experiments.sft.launcher import sft_child_resources
+from experiments.sft.launcher import PreparedData, sft_child_resources
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -69,6 +69,10 @@ class MochiSFT:
     stop_after_steps: int | None = None
     eval_every: int = 0
     expert_placement: ExpertPlacement | None = None
+    prepared_data: PreparedData | None = None
+    """A published LM data manifest that replaces the Harrier store plan; requires ``stop_after_steps``."""
+    output_prefix: str | None = None
+    """Storage root for a bounded run. Bounded runs default to three-day storage."""
 
     def trained(
         self,
@@ -98,7 +102,7 @@ class MochiSFT:
             return self, prefix
         recipe = replace(self, stop_after_steps=stop, checkpoints="final" if export else "none")
         if prefix is None:
-            prefix = marin_temp_bucket(3, source_prefix=self.initialize_from)
+            prefix = self.output_prefix or marin_temp_bucket(3, source_prefix=self.initialize_from)
         return recipe, prefix
 
     def _training_artifact(
@@ -133,6 +137,7 @@ class MochiSFT:
             version=self.version,
             resources=resources,
             checkpoints=self.checkpoints,
+            prepared_data=self.prepared_data,
         )
         if prefix is None:
             return step
