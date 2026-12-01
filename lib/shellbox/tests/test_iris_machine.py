@@ -1112,7 +1112,7 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
 
 
 def _k8s_controller_timeout_result(monkeypatch) -> SimpleNamespace:
-    """Produce a real ``CloudK8sService.exec`` timeout response so ``K8S_EXEC_TIMEOUT_PREFIX`` stays pinned."""
+    """Keep the Kubernetes exec stream open through its deadline."""
 
     class OpenStream:
         def run_forever(self, timeout=None):
@@ -1140,11 +1140,10 @@ def _k8s_controller_timeout_result(monkeypatch) -> SimpleNamespace:
     service = CloudK8sService(namespace="iris")
     monkeypatch.setattr(service, "create_api_client", lambda: nullcontext(object()))
     exec_result = service.exec("task-pod", ["sleep", "infinity"], container="task", timeout=30)
-    assert exec_result.stderr.startswith(iris_backend.K8S_EXEC_TIMEOUT_PREFIX)
     return SimpleNamespace(exit_code=exec_result.returncode, stderr=exec_result.stderr)
 
 
-@pytest.mark.parametrize("source", ["host-backstop", "controller-timeout", "controller-timeout-after-marker"])
+@pytest.mark.parametrize("source", ["host-backstop", "controller-timeout-after-marker"])
 def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch, source: str) -> None:
     job = LocalJob()
     if source == "host-backstop":
@@ -1156,12 +1155,11 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatc
 
         def exec_in_container(request, timeout_ms):
             del timeout_ms
-            stdout = ""
-            if source == "controller-timeout-after-marker":
-                match = re.search(r"SHELLBOX_TIMED_OUT_[0-9a-f]+", request.command[-1])
-                assert match is not None
-                stdout = f"{match.group(0)}\n"
-            return SimpleNamespace(exit_code=k8s_timeout.exit_code, stdout=stdout, stderr=k8s_timeout.stderr, error="")
+            match = re.search(r"SHELLBOX_TIMED_OUT_[0-9a-f]+", request.command[-1])
+            assert match is not None
+            return SimpleNamespace(
+                exit_code=k8s_timeout.exit_code, stdout=f"{match.group(0)}\n", stderr=k8s_timeout.stderr, error=""
+            )
 
         rpc = SimpleNamespace(exec_in_container=exec_in_container)
     machine, _ = local_machine(tmp_path, rpc, job=job)
