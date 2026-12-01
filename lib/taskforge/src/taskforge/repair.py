@@ -25,7 +25,10 @@ SOURCE_TASK_NOTES = "source task"
 
 
 class RepairFailed(Exception):
-    """The repair ended without an accepted task: rejected, abandoned, or held by review."""
+    """The repair ended without an accepted task: rejected, abandoned, or held.
+
+    A workpiece is held when review cannot decide or when a stage's machines keep failing.
+    """
 
     def __init__(self, workpiece: Workpiece) -> None:
         decision = workpiece.decisions[-1] if workpiece.decisions else None
@@ -90,7 +93,7 @@ async def repair(
         log: The event log to record into, such as one with a durable sink; an in-memory log by default.
 
     Raises:
-        RepairFailed: review rejected the task, the author abandoned it, or review held it.
+        RepairFailed: review rejected the task, the author abandoned it, or the workpiece was held.
     """
     seed = source_workpiece(task, controls, findings)
     policy = policy.overlaid(source_settings(seed))
