@@ -334,25 +334,24 @@ PROTECTION_CHECK_NAME = "shared-source-protection"
 
 PROTECTION_PROBE_SCRIPT = """#!/bin/bash
 set -u
-agent={agent}
-grader={grader}
-protected={protected_root}
-workspace={workspace}
-# The grading identities the image layer installed must exist with the declared uids.
-[ "$(id -u taskcompendium-agent)" = "$agent" ] || exit 11
-[ "$(id -u taskcompendium-grade)" = "$grader" ] || exit 12
+# The contract's values ride inside the command strings: a su child shell
+# inherits only the exported environment, so checks that reference bare
+# shell variables there expand to nothing (the 2026-12-01 SWE-Lego run-4
+# probe failure, exit 15 on every sampled task).
+[ "$(id -u taskcompendium-agent)" = "{agent}" ] || exit 11
+[ "$(id -u taskcompendium-grade)" = "{grader}" ] || exit 12
 # As the agent: the protected root must be neither listable nor writable.
-su -s /bin/sh taskcompendium-agent -c 'ls "$protected" >/dev/null 2>&1' && exit 13
-su -s /bin/sh taskcompendium-agent -c 'touch "$protected/probe-write"' >/dev/null 2>&1 && exit 14
+su -s /bin/sh taskcompendium-agent -c 'ls {protected_root} >/dev/null 2>&1' && exit 13
+su -s /bin/sh taskcompendium-agent -c 'touch {protected_root}/probe-write' >/dev/null 2>&1 && exit 14
 # As the grader identity: the pinned controller must be readable.
-su -s /bin/sh taskcompendium-grade -c 'cat "$protected/contract.json"' >/dev/null 2>&1 || exit 15
+su -s /bin/sh taskcompendium-grade -c 'cat {protected_root}/contract.json' >/dev/null 2>&1 || exit 15
 # The root collect user must still read the controller.
-cat "$protected/contract.json" >/dev/null 2>&1 || exit 16
+cat {protected_root}/contract.json >/dev/null 2>&1 || exit 16
 # Test-path tampering is detection-enforced at grading, not filesystem-blocked:
 # record whether the agent's write succeeds so the receipt carries the observation.
-if su -s /bin/sh taskcompendium-agent -c 'touch "$workspace/tests/probe-write"' >/dev/null 2>&1; then
+if su -s /bin/sh taskcompendium-agent -c 'touch {workspace}/tests/probe-write' >/dev/null 2>&1; then
   echo "test-path-write-permitted"
-  rm -f "$workspace/tests/probe-write"
+  rm -f {workspace}/tests/probe-write
 else
   echo "test-path-write-blocked"
 fi
