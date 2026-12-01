@@ -5,9 +5,10 @@
 
 import pytest
 
+import experiments.post_training.task_curation.compose_toolchain as compose_module
 from experiments.post_training.task_curation.compose_toolchain import (
-    composed_artifact_path,
     compose,
+    composed_artifact_path,
     flat_build_context,
     resolve_environment,
 )
@@ -15,7 +16,7 @@ from experiments.post_training.task_curation.datasets.environments import (
     TERMINUS_GRADER_PACKAGES,
     TERMINUS_TOOLCHAIN_GRADER_PACKAGES,
 )
-from experiments.post_training.task_curation.images.build import identity_digest
+from experiments.post_training.task_curation.images.build import EnvironmentArtifact, identity_digest
 from experiments.post_training.task_curation.toolchain_binding import declared_lock, matched_environment
 
 
@@ -42,9 +43,7 @@ def test_resolve_environment_selects_one_registered_environment():
 
 def test_compose_runs_in_region_only(monkeypatch):
     """The compose body refuses outside Iris: the standard builder submits child jobs."""
-    import experiments.post_training.task_curation.compose_toolchain as module
-
-    monkeypatch.setattr(module, "get_job_info", lambda: None)
+    monkeypatch.setattr(compose_module, "get_job_info", lambda: None)
     with pytest.raises(ValueError, match="outside Iris"):
         compose(identity_digest(TERMINUS_TOOLCHAIN_GRADER_PACKAGES)[:16])
 
@@ -63,9 +62,7 @@ def test_flat_build_context_materializes_the_runtime_packages(tmp_path):
 
 def test_the_record_round_trips_through_the_artifact_reader(tmp_path):
     """The compose writes the record built_image reads back: read_record().result carries image."""
-    from marin.execution.artifact import read_record, write_artifact
-
-    from experiments.post_training.task_curation.images.build import EnvironmentArtifact
+    from marin.execution.artifact import read_record, write_artifact  # noqa: PLC0415
 
     record = EnvironmentArtifact(path=str(tmp_path), identity="a" * 64, image="ghcr.io/x@sha256:" + "b" * 64)
     write_artifact(record, str(tmp_path))

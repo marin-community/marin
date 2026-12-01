@@ -142,7 +142,12 @@ def compose(identity_prefix: str) -> dict:
             "the images artifact route and need their manifest recorded there instead"
         )
     write_artifact(EnvironmentArtifact(path=output_root, identity=identity, image=image), output_root)
-    return {"status": "composed", "image": image, "artifact": output_root, "tag": image_tag(ROLLOUT_REPOSITORY, identity)}
+    return {
+        "status": "composed",
+        "image": image,
+        "artifact": output_root,
+        "tag": image_tag(ROLLOUT_REPOSITORY, identity),
+    }
 
 
 def job_name(identity: str, source_revision: str) -> str:
