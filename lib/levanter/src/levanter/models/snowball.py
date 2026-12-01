@@ -87,6 +87,7 @@ GRUG_MOE_ARCHITECTURE = "GrugMoeForCausalLM"
 GRUG_MOE_ATTENTION_MODE = "production"
 GRUG_MOE_ARTIFACT_SCHEMA_VERSION_KEY = "grugmoe_artifact_schema_version"
 GRUG_MOE_ARTIFACT_SCHEMA_VERSION = 1
+_KV_HEAD_AXIS = "kv_head"
 
 # A published config.json carries exactly one spelling per field. ``from_hf_config`` deliberately
 # accepts more spellings than the exporter may write, so the two lists are not interchangeable:
@@ -576,7 +577,7 @@ class SnowballAttention(eqx.Module):
         token_axis = batch_info.new_token_dests.axes[0]
         kv_heads = _inference_kv_heads(cfg, kv_axis)
         extra_heads = kv_heads - cfg.num_kv_heads
-        kv_axes = (token_axis, Axis("kv_head", kv_heads), Axis("head_size", head_dim))
+        kv_axes = (token_axis, Axis(_KV_HEAD_AXIS, kv_heads), Axis("head_size", head_dim))
         cache_k, cache_v = k[:, 0], v[:, 0]
         q = q.reshape(x.shape[0], cfg.num_kv_heads, cfg.num_heads // cfg.num_kv_heads, head_dim)
         if extra_heads:
@@ -1045,7 +1046,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def inference_cache_axis_resources(self) -> ResourceMapping:
         if self._kv_axis == "model":
             return {}
-        return {"kv_head": self._kv_axis}
+        return {_KV_HEAD_AXIS: self._kv_axis}
 
     def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":
         """Shard paged KV heads across the expert axis during generation."""
@@ -1192,7 +1193,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         if _context_axis() is not None:
             raise ValueError("Snowball paged inference requires context_axis_size=1")
         cfg = self.config
-        kv_heads = Axis("kv_head", _inference_kv_heads(cfg, self._kv_axis))
+        kv_heads = Axis(_KV_HEAD_AXIS, _inference_kv_heads(cfg, self._kv_axis))
         head_size = Axis("head_size", cfg.inferred_head_dim)
         caches = []
         for _ in self.transformer.blocks:
