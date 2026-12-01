@@ -318,6 +318,8 @@ job_config_table = Table(
     Column("egress_allow_json", JSONList(), nullable=False, server_default="[]"),
     # The job's JobTags as a JSON object without empty fields; NULL when untagged.
     Column("tags_json", String),
+    # Free-form text on what this job does; NULL when it has none. Not inherited by child jobs.
+    Column("description", String),
     Index("idx_job_config_name", "name"),
 )
 

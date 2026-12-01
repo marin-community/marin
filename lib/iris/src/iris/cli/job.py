@@ -30,7 +30,7 @@ from tabulate import tabulate
 from iris.cli.connect import iris_client_for_ctx, require_controller_url
 from iris.cli.logs import echo_workload_logs, workload_log_options
 from iris.cli.targets import collect_resource_ids
-from iris.cli.tracking import tracking_options
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, JobFailedError
 from iris.client.workload import JobStatus, TaskStatus
 from iris.cluster.constraints import (
@@ -608,6 +608,7 @@ def run_iris_job(
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
     tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Core job submission logic.
 
@@ -738,6 +739,7 @@ def run_iris_job(
         bundle_exclude=bundle_exclude,
         extra_bundle_includes=extra_bundle_includes,
         tags=tags,
+        description=description,
     )
 
 
@@ -772,6 +774,7 @@ def _submit_and_wait_job(
     secrets: dict[str, str] | None = None,
     secret_behavior: SecretBehavior = SecretBehavior.INHERIT,
     tags: job_pb2.JobTags | None = None,
+    description: str | None = None,
 ) -> int:
     """Submit job and optionally wait for completion.
 
@@ -814,6 +817,7 @@ def _submit_and_wait_job(
         submit_argv=submit_argv,
         task_image=task_image,
         tags=tags,
+        description=description,
     )
 
     logger.info(f"Job submitted: {job.job_id}")
@@ -1064,6 +1068,7 @@ Examples:
     ),
 )
 @tracking_options
+@description_option
 @click.option(
     "--cancel-on-exit/--no-cancel-on-exit",
     default=True,
@@ -1124,7 +1129,7 @@ def run(
     egress_allow: tuple[str, ...],
     tracking_category: str | None,
     tracking_gh_issue: str | None,
-    tracking_description: str | None,
+    description: str | None,
     cancel_on_exit: bool,
     include: tuple[str, ...],
     exclude: tuple[str, ...],
@@ -1202,12 +1207,12 @@ def run(
             tags=(
                 job_pb2.JobTags(
                     category=JOB_CATEGORIES[tracking_category] if tracking_category else None,
-                    description=tracking_description,
                     gh_issue=tracking_gh_issue,
                 )
-                if tracking_category or tracking_description or tracking_gh_issue
+                if tracking_category or tracking_gh_issue
                 else None
             ),
+            description=description,
         )
     except Exception:
         bundle = ctx.obj.get("provider_bundle")

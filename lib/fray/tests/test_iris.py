@@ -37,8 +37,8 @@ from fray.types import (
 )
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.constraints import ConstraintOp
-from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName, ResourceSpec, gpu_device
 from iris.cluster.types import Entrypoint as IrisEntrypoint
+from iris.cluster.types import JobName, ResourceSpec, gpu_device
 from iris.resources.state import JobState as IrisJobState
 from iris.rpc import job_pb2
 from rigging.timing import Duration
@@ -306,7 +306,7 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
             entrypoint=Entrypoint.from_callable(_noop),
             tracking_category="inference",
             tracking_gh_issue="Marin-Community/marin#7",
-            tracking_description="Made-up serving note.",
+            description="Made-up serving note.",
         )
     )
     client.create_actor_group(
@@ -314,9 +314,7 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
     )
     assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [
         job_pb2.JobTags(
-            category=job_pb2.JOB_CATEGORY_INFERENCE,
-            gh_issue="https://github.com/marin-community/marin/issues/7",
-            description="Made-up serving note.",
+            category=job_pb2.JOB_CATEGORY_INFERENCE, gh_issue="https://github.com/marin-community/marin/issues/7"
         ),
         job_pb2.JobTags(category=job_pb2.JOB_CATEGORY_DATA_PROCESSING),
     ]
@@ -327,9 +325,8 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
     [
         {"tracking_category": "post-training"},
         {"tracking_gh_issue": "#7"},
-        {"tracking_description": "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)},
     ],
-    ids=["category", "issue", "description"],
+    ids=["category", "issue"],
 )
 def test_an_invalid_tracking_value_fails_at_submit(fields):
     client, fake_iris = _recording_iris_client()

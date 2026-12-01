@@ -1,10 +1,12 @@
 # Iris job tags
 
-Tag every root Iris job with `--tracking-category` and `--tracking-description`, and
-with `--tracking-gh-issue` when the job is for a GitHub issue (SDK:
-`IrisClient.submit(tags=job_pb2.JobTags(...))`). The tags go to Finelog
-`iris.controller_db__job_config.tags` and are kept permanently: never put
-credentials or sensitive content in them.
+Tag every root Iris job with `--tracking-category`, and with
+`--tracking-gh-issue` when the job is for a GitHub issue, and say what it does
+with `--description` (SDK:
+`IrisClient.submit(tags=job_pb2.JobTags(...), description=...)`). The tags go
+to Finelog `iris.controller_db__job_config.tags` and the description to its
+`description` column. Both are kept permanently: never put credentials or
+sensitive content in them.
 
 ## Category
 
@@ -40,31 +42,36 @@ group compute by purpose, group by the root job's category, not each job's own.
 - RL launchers (`marin.rl.cli`): the coordinator is `rl`, unless the launcher
   names its own kind of work with `rl_build_options(tracking_category=...)`, as
   the Micro210 evaluation does (`evaluation`). Every such launcher takes
-  `--tracking-category`, `--tracking-gh-issue` and `--tracking-description`,
-  which tag the coordinator; `--tracking-category` replaces the launcher's own.
+  `--tracking-category` and `--tracking-gh-issue`, which tag the coordinator,
+  and `--description`, which describes it; `--tracking-category` replaces the
+  launcher's own.
   The shared RL runner `experiments/post_training/rl.py`, used by
   `snowball_rl.py` and `mochi_rl.py`, also tags it with `--issue N`'s issue when
   `--tracking-gh-issue` is absent. The SkyRL job inherits the tags. Run from
   inside an Iris job, a launcher runs its graph in place and submits no
   coordinator, so the jobs take the enclosing job's tags.
 
-Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...,
-tracking_description=...)` and `ActorConfig(tracking_category=...)`; only the
-Iris backend uses them.
+Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
+`ActorConfig(tracking_category=...)` for the tags, and
+`JobRequest(description=...)` for the job's own description; only the Iris
+backend uses them.
 
 ### Names
 
 A tag has two spellings. Among unrelated options or parameters it carries the
 `tracking` prefix: `--tracking-category`, `JobRequest(tracking_gh_issue=...)`.
-Inside `JobTags`, and in the JSON stored from it, it is the plain `category`,
-`gh_issue` or `description`.
+Inside `JobTags`, and in the JSON stored from it, it is the plain `category` or
+`gh_issue`. The description is not a tag and is `description` everywhere.
 
-The three flags are declared once, in `iris.cli.tracking.tracking_options`;
-`iris job run` and the launchers that submit jobs all use it.
+The flags are declared once, in `iris.cli.tracking` (`tracking_options` for the
+two tags, `description_option` for `--description`); `iris job run` and the
+launchers that submit jobs all use them.
 
 ## Description
 
-Free text of up to 1000 characters on what the job does.
+`--description` takes free text of up to 1000 characters on what the job does.
+It is not a tag: it belongs to the one job, and a child job does not take its
+parent's. To read a job tree's purpose, read the root job's description.
 
 ## GitHub issue
 
