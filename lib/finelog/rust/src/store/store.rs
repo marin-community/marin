@@ -1531,7 +1531,7 @@ impl Store {
         Ok(())
     }
 
-    /// Commit a hub-acknowledged prefix and retire its covered segments in the
+    /// Commit a settled forwarding prefix and retire its covered segments in the
     /// local catalog. The table publisher checkpoints both in the same HEAD
     /// revision, which can also include newer settlements or flushes.
     pub fn settle_forwarding(

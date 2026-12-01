@@ -845,6 +845,7 @@ where
     /// Commit `cursor` and retire object-native relay segments it covers.
     ///
     /// The next turn can use this local checkpoint while publication is owed.
+    /// Returns false on a settlement error so the caller yields the turn.
     fn persist_cursor(
         &self,
         name: &str,

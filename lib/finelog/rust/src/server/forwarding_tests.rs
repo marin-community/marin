@@ -34,6 +34,7 @@ use super::*;
 use crate::proto::finelog::logging::LogServiceClient;
 
 const SOURCE_CLUSTER: &str = "cw-test";
+const FORWARD_TURN_TIMEOUT: Duration = Duration::from_secs(15);
 const TELEMETRY_ROW_BYTES: usize = 450;
 const UNSEEN_TELEMETRY_SERVICE: &str = "marinskyrl";
 const UNSEEN_TELEMETRY_NAMESPACE: &str = "telemetry_v1.marinskyrl";
@@ -1960,7 +1961,7 @@ async fn an_object_native_relay_forwards_while_its_checkpoint_is_blocked() {
         .unwrap()
         .arm(ObjectFault::new(
             ObjectOp::CompareAndSwap,
-            ObjectPattern::EndsWith("HEAD.json".into()),
+            ObjectPattern::Contains(EVENTS.into()),
             FaultAction::Park(Arc::clone(&checkpoint_gate)),
         ));
 
@@ -1970,7 +1971,7 @@ async fn an_object_native_relay_forwards_while_its_checkpoint_is_blocked() {
     let (_stop_sender, mut stop) = watch::channel(false);
 
     let first_turn = tokio::time::timeout(
-        Duration::from_secs(15),
+        FORWARD_TURN_TIMEOUT,
         forwarder.forward_namespace(EVENTS, &schema, &mut progress, &mut stop),
     )
     .await
@@ -1991,7 +1992,7 @@ async fn an_object_native_relay_forwards_while_its_checkpoint_is_blocked() {
         .expect("the first checkpoint did not reach object storage");
 
     tokio::time::timeout(
-        Duration::from_secs(15),
+        FORWARD_TURN_TIMEOUT,
         forwarder.forward_namespace(EVENTS, &schema, &mut progress, &mut stop),
     )
     .await
@@ -2028,7 +2029,7 @@ async fn an_object_native_relay_forwards_while_its_checkpoint_is_blocked() {
     assert!(recovered.list_segments(EVENTS).unwrap().is_empty());
     drop(recovered);
     for directory in [source_data, source_remote, recovered_data] {
-        std::fs::remove_dir_all(directory).ok();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }
 
