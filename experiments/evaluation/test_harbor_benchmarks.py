@@ -224,6 +224,27 @@ def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path,
         assert task.kind is ImportFailureKind.UNSUPPORTED
 
 
+def test_a_judged_answer_file_ignores_the_size_of_the_verifier_it_replaces(tmp_path):
+    directory = tmp_path / "bix-1-q1"
+    shutil.copytree(BIXBENCH_PACKAGE, directory)
+    config = directory / "task.toml"
+    config.write_text(
+        config.read_text().replace("[verifier]\n", '[verifier]\nenvironment_mode = "separate"\n', 1)
+        + f'\n[verifier.environment]\ndocker_image = "{IMAGE}"\nmemory_mb = 1048576\n'
+    )
+    row = RawRow(
+        "tasks/bix-1-q1.tar.gz:0",
+        Source(dataset="bixbench", revision=REVISION, row="tasks/bix-1-q1.tar.gz:0", importer_revision="1"),
+        {"name": "bix-1-q1", "archive": package_archive(directory)},
+    )
+
+    task = HarborConversion(BIXBENCH.rule, image_lock(BIXBENCH.recipe) | {IMAGE: DIGEST})(
+        row, ConversionContext({}, None)
+    )
+
+    assert isinstance(task, TaskSpec)
+
+
 def test_job_settings_publish_three_trials_with_replaced_timeouts_and_pi_in_the_image(
     tmp_path, local_graph, monkeypatch
 ):
