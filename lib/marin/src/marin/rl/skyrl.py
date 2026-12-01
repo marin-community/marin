@@ -34,7 +34,6 @@ from iris.cluster.client.job_info import get_job_info
 from iris.cluster.platforms.k8s.coreweave_topology import NVL72_GPUS_PER_NODE, SCHEDULABLE_RACK_NODES, is_rack_based
 from iris.cluster.types import JobName, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
-from pydantic import BaseModel
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -941,25 +940,6 @@ class SkyRLRun(Artifact):
     """The sampled curriculum's ``name@version:fingerprint`` identity; ``None`` without a curriculum."""
     run_id: str | None = None
     attempt_id: str | None = None
-
-
-class _SkyRLTerminalModel(BaseModel):
-    policy_export_uri: str
-    global_step: int
-    tokenizer_uri: str
-    tokenizer_revision: str
-    checkpoint_root: str
-    terminal_manifest_uri: str
-
-
-class _SkyRLLaunchResponse(BaseModel):
-    state: str
-    iris_job_id: str | None = None
-    failure: str | None = None
-    model: _SkyRLTerminalModel | None = None
-    iris_job_state: str | None = None
-    finalization: str | None = None
-    finalization_failure: str | None = None
 
 
 def skyrl_cpu_command(*arguments: str) -> list[str]:
