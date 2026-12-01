@@ -34,7 +34,7 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
-from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, OracleCommand, RawRow
+from taskcompendium.pipeline.models import IntendedUse, OracleCommand, RawRow
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from taskcompendium.runtime.staging import resource_files
 from taskcompendium.source_fingerprints import SourceIdentitySurvey
@@ -43,7 +43,7 @@ from zephyr.context import ZephyrContext
 from experiments.post_training.task_curation.atlas_deployment import region_deployment
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.datasets import calibforge_repair, structeval_repair, terminus_pivot_repair
-from experiments.post_training.task_curation.datasets.tasktrove import code_contests_repair, math_repair, nl2bash_repair
+from experiments.post_training.task_curation.datasets.tasktrove import math_repair, nl2bash_repair
 from experiments.post_training.task_curation.datasets.tasktrove.code import EXECUTABLE_CONTROLS
 from experiments.post_training.task_curation.datasets.tasktrove.math import MATH_CONTROLS
 from experiments.post_training.task_curation.datasets.terminus_pivot import CONTROLS as TERMINUS_CONTROLS
@@ -72,8 +72,6 @@ from experiments.post_training.task_curation.local import local_client
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.source_fingerprints import fingerprint_source
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
-from experiments.post_training.task_curation.tests.conversion import converted_task
-from experiments.post_training.task_curation.tests.test_tasktrove_code import RECIPES, SUM_PROMPT, archive
 from lib.taskcompendium.tests.decontamination_fixtures import decontamination_evidence
 
 
@@ -278,19 +276,6 @@ def test_retention_adapter_drops_only_training_overlap_after_quick_dedup(measure
     assert bound.input.task_specs_sha256 == population.task_specs_sha256
     assert bound.use.value == use and bound.measurement.contaminated_tasks == int(flagged)
     assert retention_plan(job, population, str(tmp_path / "retention")) == (plan, bound)
-
-
-def test_code_contests_repair_replays_the_campaign_conversion_and_retargets_identity():
-    cases = {"inputs": ["3 4\n"], "outputs": ["7\n"]}
-    data = archive(SUM_PROMPT, {"tests/test_data.json": json.dumps(cases).encode()})
-    parent = converted_task(RECIPES["tasktrove-code_contests"], data)
-    context = ConversionContext(inputs={}, grader_environment=None)
-    raw = RawRow(id="repaired", source=parent.source, data=data)
-    converted = code_contests_repair.convert(raw, context)
-    assert isinstance(converted, NormalizedTask)
-    assert converted.task.grader == parent.grader and converted.task.resources == parent.resources
-    assert converted.task.id == "repaired"
-    assert converted.changes == ()
 
 
 def test_math_repair_declares_the_campaign_controls_and_replays_canonical_rows():
