@@ -196,6 +196,7 @@ def build_h100_ladder_run(
     initialize_from_checkpoint: str | None = None,
     seed: int = 0,
     mixture_switch_fraction: float | None = None,
+    nodes: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build one H100 scaling-ladder rung.
 
@@ -204,6 +205,7 @@ def build_h100_ladder_run(
     step, with one rolling hourly checkpoint on region-local temporary storage for recovery.
     ``seed`` sets the trainer seed (initialization and, with ``data_seed`` unset, data order).
     ``mixture_switch_fraction`` moves the Harrier-to-September mixture switch; ``None`` keeps the hero's.
+    ``nodes`` overrides the rung's 8-GPU node count (its replica axis); the global batch is unchanged.
 
     ``lce_phase`` (1 or 2) instead continues the rung past its 4K schedule through that long-context
     phase (see ``lce_continuation``), starting from ``initialize_from_checkpoint``. It evaluates four
@@ -219,6 +221,8 @@ def build_h100_ladder_run(
         raise ValueError(f"checkpoint_every must be positive, got {checkpoint_every}")
 
     rung = _h100_ladder_rung(size)
+    if nodes is not None:
+        rung = dataclasses.replace(rung, task_count=nodes)
     model = _h100_ladder_model(rung)
     training_tokens = TOKENS_PER_ACTIVE_PARAM * _active_params(model)
     if batch_size <= 0 or batch_size % rung.global_device_count != 0:
@@ -430,6 +434,12 @@ def build_h100_ladder_run(
 )
 @click.option("--seed", type=int, default=0, show_default=True, help="Trainer seed.")
 @click.option(
+    "--nodes",
+    type=click.IntRange(min=1),
+    default=None,
+    help="8-GPU nodes (replica axis). Default: the rung's own count. The global batch is unchanged.",
+)
+@click.option(
     "--mixture-switch-fraction",
     type=click.FloatRange(min=0.0, max=1.0, min_open=True, max_open=True),
     default=None,
@@ -447,6 +457,7 @@ def main(
     initialize_from_checkpoint: str | None,
     seed: int,
     mixture_switch_fraction: float | None,
+    nodes: int | None,
 ) -> ArtifactStep[HeroThroughputResult]:
     return build_h100_ladder_run(
         run_id=run_id,
@@ -459,6 +470,7 @@ def main(
         initialize_from_checkpoint=initialize_from_checkpoint,
         seed=seed,
         mixture_switch_fraction=mixture_switch_fraction,
+        nodes=nodes,
     )
 
 
