@@ -58,10 +58,18 @@ async def rollout_log(*, phase: str, content_fraction: float) -> AsyncIterator[R
         logger.debug("no in-cluster Iris context; writing no rollout events")
         yield None
         return
+    if RUN_ID_ENV not in os.environ:
+        logger.info("%s is not set; rollout events carry this job's run %s", RUN_ID_ENV, runtime.attributes["run_id"])
     try:
         client = LogClient.connect(runtime.endpoint, resolver=runtime.resolver)
+    except Exception:
+        logger.warning("could not connect to Finelog; writing no rollout events", exc_info=True)
+        yield None
+        return
+    try:
         log = FinelogRolloutLog(client)
     except Exception:
+        client.close()
         logger.warning("could not open the rollout event tables; writing no rollout events", exc_info=True)
         yield None
         return

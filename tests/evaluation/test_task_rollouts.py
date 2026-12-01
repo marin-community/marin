@@ -1187,6 +1187,18 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
     }
 
 
+def _red_completion() -> dict:
+    """An OpenAI chat completion that answers "red"."""
+    return {
+        "id": "generation-response",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "fixture",
+        "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}],
+        "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_kind", ["http-503", "missing-usage", "empty-choices"])
 async def test_generation_failure_archives_provider_body_and_resumes_only_failed_attempt(
@@ -1199,14 +1211,7 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
         requests.append(json.loads(request.content))
         if len(requests) == 1 and failure_kind == "http-503":
             return httpx.Response(503, json=provider_error)
-        response = {
-            "id": "generation-response",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "fixture",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "red"}}],
-            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
-        }
+        response = _red_completion()
         if len(requests) == 1:
             if failure_kind == "missing-usage":
                 del response["usage"]
@@ -1273,16 +1278,7 @@ async def test_each_attempt_reports_its_group_trial_and_retry_to_the_rollout_log
         requests += 1
         if requests == 1:
             return httpx.Response(503, json={"error": {"message": "temporarily unavailable"}})
-        message = {"role": "assistant", "content": "red"}
-        response = {
-            "id": "generation-response",
-            "object": "chat.completion",
-            "created": 0,
-            "model": "fixture",
-            "choices": [{"index": 0, "finish_reason": "stop", "message": message}],
-            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
-        }
-        return httpx.Response(200, json=response)
+        return httpx.Response(200, json=_red_completion())
 
     output = str(tmp_path / "logged")
     log = RecordedRolloutLog()
