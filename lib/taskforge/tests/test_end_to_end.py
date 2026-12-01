@@ -37,7 +37,7 @@ from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Abandon, Accept, BandRules, Budget, Cause, Decision, Incomplete, Modify, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Conversation, Submission, Terminal, Workpiece
-from taskforge.policy import SOURCE_TASK_ID, Policy, load_policy
+from taskforge.policy import Policy, load_policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock
 from taskforge.resources.env import CommandResult, EnvFactory, FakeCommand, FakeEnv, ShellboxEnv
@@ -897,25 +897,23 @@ async def test_run_launches_past_a_malformed_source_task_and_reports_it(
     assert sorted(launched) == ["good.task.json", "slot-3.proposal.json"]
 
 
-def fake_repair_runtime(
-    monkeypatch: pytest.MonkeyPatch, bundle: Resources, review: ReviewRules | None = None
-) -> list[Policy]:
-    """Give ``repair`` a fake endpoint and a runtime built for the arm it asks for; return each policy it opens."""
+REPAIR_OVERRIDES = {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1}
+
+
+def fake_repair_runtime(monkeypatch: pytest.MonkeyPatch, bundle: Resources, review: ReviewRules | None = None) -> None:
+    """Give ``repair`` a fake endpoint and a runtime built from the policy and arm it asks for."""
     monkeypatch.setenv("GLM_BASE_URL", "http://fake/v1")
     monkeypatch.setenv("GLM_API_KEY", "fake")
     monkeypatch.delenv("GLM_RELAY_JOB", raising=False)
-    opened: list[Policy] = []
 
     @asynccontextmanager
     async def fake_runtime(
         policy: Policy, arm: str, _source: EndpointSource, _key: str
     ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
-        opened.append(policy)
-        setup = config(arm)
+        setup = build_config(policy.overlaid(REPAIR_OVERRIDES), arm, {})
         yield (setup if review is None else replace(setup, review=review)), bundle
 
     monkeypatch.setattr(repair_module, "runtime", fake_runtime)
-    return opened
 
 
 async def test_repair_returns_the_authors_revision_of_a_task_without_controls(
@@ -924,15 +922,38 @@ async def test_repair_returns_the_authors_revision_of_a_task_without_controls(
     # The fake author writes arithmetic_task(); the source differs from it only in its tags.
     task = arithmetic_task().model_copy(update={"tags": ("needs-repair",)})
     bundle = resources(Envs(), script("T"))
-    opened = fake_repair_runtime(monkeypatch, bundle)
+    fake_repair_runtime(monkeypatch, bundle)
 
     repaired = await repair_module.repair(task)
 
-    (policy,) = opened
-    assert policy.setting(SOURCE_TASK_ID, str) == task.id
     assert repaired == arithmetic_task() != task
     assert isinstance(bundle.inference, FakeInference)
     assert "validate" in {tool.name for tool in bundle.inference.requests[0].tools}, "repair authors can validate"
+
+
+async def test_repair_refuses_an_author_submission_that_renames_the_task(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = arithmetic_task().model_copy(update={"tags": ("needs-repair",)})
+    envs = Envs()
+    renamed = arithmetic_task().model_copy(update={"id": "renamed"}).model_dump_json().encode()
+    envs.commands["rename"] = FakeCommand(
+        CommandResult(0, "", "", 0, False), {PurePosixPath("/workspace/task.json"): renamed}
+    )
+    author = (
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("shell", {"command": "rename", "timeout": 5}, "rename"),
+        call("submit", {"notes": "renamed"}, "submit-renamed"),
+        call("shell", {"command": "write-draft", "timeout": 5}, "restore"),
+        call("submit", {"notes": "done"}, "submit"),
+    )
+    bundle = resources(envs, author)
+    fake_repair_runtime(monkeypatch, bundle)
+
+    repaired = await repair_module.repair(task)
+
+    assert repaired.id == task.id
+    assert isinstance(bundle.inference, FakeInference)
+    refusal = bundle.inference.requests[3].messages[-1]
+    assert refusal.role == "tool" and "'renamed'" in refusal.content
 
 
 async def test_repair_returns_a_task_whose_controls_pass_unchanged(
@@ -961,27 +982,3 @@ async def test_repair_raises_with_the_workpiece_when_review_never_accepts(
     wp = failure.value.workpiece
     assert wp.terminal is Terminal.ABANDONED
     assert isinstance(wp.decisions[-1], Abandon)
-
-
-async def test_repair_findings_lead_every_repair_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
-    bundle = resources(Envs(), (*script("T"), *script("T")))
-    fake_repair_runtime(monkeypatch, bundle, needs_revision)
-    diagnosis = ("The grader accepts an empty reply.",)
-
-    with pytest.raises(repair_module.RepairFailed) as failure:
-        await repair_module.repair(arithmetic_task(), findings=diagnosis)
-
-    assert isinstance(bundle.inference, FakeInference)
-    openings = [
-        request.messages[1].content
-        for request in bundle.inference.requests
-        if len(request.messages) == 2 and request.messages[1].role == "user"
-    ]
-    revisions = [decision for decision in failure.value.workpiece.decisions if isinstance(decision, Modify)]
-    assert len(revisions) == 2, "the intake modify and one charged modify each open a repair session"
-    assert openings == [
-        config("T")
-        .policy.prompt("author.repair")
-        .render(kind="review", detail="\n".join((*diagnosis, *modify.findings)))
-        for modify in revisions
-    ]

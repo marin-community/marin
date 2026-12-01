@@ -68,26 +68,19 @@ rather than resuming another version's event stream; use a new `--output` for a 
 
 ### Repairing in process
 
-`taskforge.repair.repair` runs the same source-task workpiece in process and returns the accepted `TaskSpec`:
+`taskforge.repair.repair` runs the same workpiece in process and returns the accepted `TaskSpec`:
 
 ```python
+from taskforge.policy.defaults import DEFAULT_POLICY
 from taskforge.repair import RepairFailed, repair
 
-repaired = await repair(task)                # controls=(), policy=DEFAULT_POLICY
 repaired = await repair(task, controls, policy=DEFAULT_POLICY.overlaid({"adversary.roster": ["adversary"]}))
-repaired = await repair(task, findings=("The grader accepts an empty reply.",))
 ```
 
-`findings` are what the caller already knows is wrong with the task. Every `author.repair` prompt lists
-them before review's findings. They reach the author only when review asks for changes: a task that passes
-validation as written comes back unchanged.
-
-It always uses arm T, so a repair author can check a fix with `validate` before submitting. It reads the
-model endpoint and keys as the driver does (`GLM_BASE_URL` or `GLM_RELAY_JOB`, `GLM_API_KEY`, and optionally
-`PARALLEL_API_KEY`, from Iris secret files or the environment), and its sandboxes need an Iris controller
-(`IRIS_CONTROLLER_URL` or an Iris job). A rejected, abandoned or held repair raises `RepairFailed`, whose
-`workpiece` holds the decisions and validation evidence. Pass `log=` an `EventLog` with a durable sink to keep
-the event stream; the default log is in memory, so an interrupted repair starts over.
+It uses arm T and reads the model endpoint and keys as the driver does. Its sandboxes need an Iris
+controller (`IRIS_CONTROLLER_URL` or an Iris job). A rejected, abandoned or held repair raises
+`RepairFailed`, whose `workpiece` holds the decisions and evidence. The event log is in memory, so an
+interrupted repair starts over; use the driver for durable, resumable runs.
 
 ## Running on the cluster
 

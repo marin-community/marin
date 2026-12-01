@@ -36,10 +36,10 @@ class RepairFailed(Exception):
         self.workpiece = workpiece
 
 
-def source_workpiece(task: TaskSpec, controls: tuple[Control, ...], findings: tuple[str, ...] = ()) -> Workpiece:
-    """The new workpiece for a task from another source, with the controls and findings its caller supplies."""
+def source_workpiece(task: TaskSpec, controls: tuple[Control, ...]) -> Workpiece:
+    """The new workpiece for a task from another source, with the controls its source supplies."""
     submission = Submission(task, controls, SOURCE_TASK_NOTES)
-    return Workpiece(task.id, submission=submission, source=submission, source_findings=findings)
+    return Workpiece(task.id, submission=submission, source=submission)
 
 
 def source_images(seed: Workpiece) -> tuple[str, ...]:
@@ -68,39 +68,27 @@ def source_settings(seed: Workpiece) -> dict[str, list[str] | str]:
     }
 
 
-async def repair(
-    task: TaskSpec,
-    controls: tuple[Control, ...] = (),
-    findings: tuple[str, ...] = (),
-    *,
-    policy: Policy = DEFAULT_POLICY,
-    log: EventLog | None = None,
-) -> TaskSpec:
+async def repair(task: TaskSpec, controls: tuple[Control, ...] = (), *, policy: Policy = DEFAULT_POLICY) -> TaskSpec:
     """Validate ``task`` and revise it until review accepts it; return the accepted task.
 
     A task whose ``controls`` meet their expected grades and whose solver pass rate is in the band comes
     back unchanged. Otherwise an author revises it, keeping its ``id``, ``source`` and images. The model
     endpoint and keys come from ``GLM_BASE_URL`` or ``GLM_RELAY_JOB``, ``GLM_API_KEY`` and
-    ``PARALLEL_API_KEY``; sandboxes need an Iris controller.
+    ``PARALLEL_API_KEY``; sandboxes need an Iris controller. The event log is in memory, so an interrupted
+    repair starts over; the driver keeps a durable log and resumes.
 
     Args:
         task: The task to repair.
         controls: The source's controls for ``task``; without them review always asks the author for some.
-        findings: What the caller already knows is wrong with ``task``, one finding per entry. Every repair
-            prompt lists them before review's findings. They reach the author only when review asks for
-            changes: a task that passes validation as written comes back unchanged.
         policy: Prompts and settings; the source task's images and identity are set from ``task``.
-        log: The event log to record into, such as one with a durable sink; an in-memory log by default.
 
     Raises:
         RepairFailed: review rejected the task, the author abandoned it, or the workpiece was held.
     """
-    seed = source_workpiece(task, controls, findings)
+    seed = source_workpiece(task, controls)
     policy = policy.overlaid(source_settings(seed))
     async with runtime(policy, REPAIR_ARM, environment_endpoint(policy), environment_web_key()) as (config, resources):
-        result = await run_workpiece(
-            seed, config, resources, log or EventLog(replayable=replayable_grade), install=install
-        )
+        result = await run_workpiece(seed, config, resources, EventLog(replayable=replayable_grade), install=install)
     if result.terminal is not Terminal.ACCEPTED:
         raise RepairFailed(result)
     assert result.submission is not None

@@ -49,7 +49,6 @@ class WorkpieceChanges(TypedDict, total=False):
     id: str
     proposal: TaskProposal | None
     source: Submission | None
-    source_findings: tuple[str, ...]
     round: int
     session: Conversation | None
     submission: Submission | None
@@ -66,14 +65,12 @@ class Workpiece:
 
     A workpiece without a proposal repairs a task another source wrote: it starts at validation, and
     review's findings open its author sessions. ``source`` keeps that task as the source delivered it,
-    after the author replaces ``submission``. ``source_findings`` are what the caller already knows is
-    wrong with it; every repair prompt lists them before review's findings.
+    after the author replaces ``submission``.
     """
 
     id: str
     proposal: TaskProposal | None = None
     source: Submission | None = None
-    source_findings: tuple[str, ...] = ()
     round: int = 0
     session: Conversation | None = None
     submission: Submission | None = None
@@ -88,8 +85,6 @@ class Workpiece:
             raise ValueError(f"Workpiece {self.id} needs a proposal or an existing task")
         if self.proposal is not None and self.source is not None:
             raise ValueError(f"Workpiece {self.id} starts from a proposal or a source task, not both")
-        if self.source_findings and self.source is None:
-            raise ValueError(f"Workpiece {self.id} has findings but no source task for them to describe")
 
     @property
     def modify_rounds(self) -> int:
@@ -99,10 +94,6 @@ class Workpiece:
         its source wrote it, so it is not charged: a source task gets as many author sessions as a proposal.
         """
         return self.round - 1 if self.proposal is None and self.round > 0 else self.round
-
-    def findings_detail(self, findings: tuple[str, ...]) -> str:
-        """The findings an author prompt lists: a source task's ``source_findings``, then review's."""
-        return "\n".join((*self.source_findings, *findings))
 
     def with_(self, **changes: Unpack[WorkpieceChanges]) -> "Workpiece":
         return replace(self, **changes)
