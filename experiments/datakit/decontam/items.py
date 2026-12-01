@@ -606,7 +606,11 @@ def required_gate() -> CorpusGate:
 
 
 def coverage_manifest_path() -> str:
-    return prefix_join(prefix_join(marin_prefix(), COVERAGE_RELATIVE), COVERAGE_MANIFEST)
+    """The Atlas supplement's manifest. GCS reads go through ``mirror://``, which fetches a release the region
+    lacks from a Marin bucket that has it; CoreWeave reads the shared prefix."""
+    prefix = marin_prefix()
+    root = "mirror://" if prefix.startswith("gs://") else prefix
+    return prefix_join(prefix_join(root, COVERAGE_RELATIVE), COVERAGE_MANIFEST)
 
 
 def prepared_items_step() -> StepSpec:

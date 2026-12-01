@@ -204,18 +204,21 @@ it does not provide full coverage of each upstream benchmark. TaskSpec
 references use supplied system/user text; SWE references use problem statements.
 Grader code, solutions and image bytes are excluded.
 
-Prepare the supplement with
-`python -m experiments.datakit.decontam.pinned_references` on a CPU worker in
-the output bucket's region, with the usual `cpu` and `datakit` extras and
-regional `MARIN_PREFIX`. Source commits, input/output SHA-256 values and exact
-counts are sealed in its manifest. Then prepare a new item table (bump
-`ITEM_BUILDER_REVISION` or the reference version). Existing marks require
-an explicit rebuild to use it.
+GCS runs read the supplement through `mirror://`. The first item-table build in
+a region with missing files fetches them from a Marin bucket with the release
+and caches them in the region. The GCS release is available in
+`gs://marin-us-west4`. CoreWeave runs read the release from the shared
+`s3://marin-us-east-02a/marin` prefix. The item table checks the source pins,
+artifact hashes, and record counts before reading the references.
 
-The supplement currently exists only under `s3://marin-us-east-02a/marin`.
-Because its manifest is required, the item table build fails against
-`gs://marin-us-central2` or `gs://marin-eu-west4` until the supplement is
-prepared there with the command above and that region's `MARIN_PREFIX`.
+To publish a new supplement version, run
+`python -m experiments.datakit.decontam.pinned_references` on a CPU worker with
+the `cpu` and `datakit` extras and the publication bucket as `MARIN_PREFIX`.
+Use one Marin data bucket for GCS readers and the shared prefix for CoreWeave
+readers. Preparation reads the long-loop holdout source using CoreWeave storage
+credentials and writes the manifest after all reference files. Then prepare a
+new item table (bump `ITEM_BUILDER_REVISION` or the reference version). Existing
+marks require an explicit rebuild to use it.
 
 ## Testbed samples
 
