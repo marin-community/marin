@@ -1,60 +1,69 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the RL gate's native SkyRL programs in one long-lived process during tests.
+"""Run the RL gate's native configuration command in one long-lived process during tests.
 
-``rl_gate._run_native`` starts a fresh SkyRL CPU process for every composition, and
-about half of each call is interpreter start-up and imports. The tests compose about a
-hundred distinct launch documents, so they pay that start-up every time. This worker
-runs the same program text in one SkyRL process and returns the same stdout, or raises
-the same subprocess errors, so ``rl_gate._native_json`` maps results exactly as in
-production.
+``rl_gate._native_config`` starts a fresh SkyRL CPU interpreter for every composition,
+and much of each call is interpreter start-up and native imports. This worker runs the
+same module with the same arguments in one SkyRL interpreter and returns the same
+stdout, stderr and exit status, so ``rl_gate._native_config`` reads the progress file
+and maps failures exactly as in production.
 """
 
 import json
 import select
 import subprocess
+from collections.abc import Mapping
 
-from marin.rl.skyrl import skyrl_cpu_command
+from marin.rl.skyrl import skyrl_cpu_environment
 
 from experiments.post_training import rl_gate as gate
 
 _WORKER_PROGRAM = """
-import contextlib, io, json, sys, traceback
+import contextlib, io, json, runpy, sys, traceback
 for line in sys.stdin:
     request = json.loads(line)
-    sys.argv = ["-c", *request["args"]]
-    stdout = io.StringIO()
+    sys.argv = [request["module"], *request["args"]]
+    stdout, stderr = io.StringIO(), io.StringIO()
+    returncode = 0
     try:
-        with contextlib.redirect_stdout(stdout):
-            exec(compile(request["program"], "<string>", "exec"), {"__name__": "__main__"})
-        reply = {"stdout": stdout.getvalue()}
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            runpy.run_module(request["module"], run_name="__main__", alter_sys=True)
+    except SystemExit as exit:
+        if exit.code not in (None, 0):
+            returncode = exit.code if isinstance(exit.code, int) else 1
+            if not isinstance(exit.code, int):
+                stderr.write(str(exit.code) + "\\n")
     except BaseException:
-        reply = {"stdout": stdout.getvalue(), "stderr": traceback.format_exc()}
+        returncode = 1
+        stderr.write(traceback.format_exc())
+    reply = {"returncode": returncode, "stdout": stdout.getvalue(), "stderr": stderr.getvalue()}
     sys.__stdout__.write(json.dumps(reply) + "\\n")
     sys.__stdout__.flush()
 """
 
 
 class NativeComposer:
-    """Serve ``rl_gate._run_native`` calls from one SkyRL process.
+    """Serve ``rl_gate.run_skyrl_cpu`` calls for the native configuration module from one process.
 
-    Calls that pass uv options, or that run while a test has replaced ``subprocess.run``
-    to simulate a failing composer, keep the original subprocess path.
+    Other commands, and tests that replace ``rl_gate.run_skyrl_cpu`` themselves, keep the
+    original subprocess path.
     """
 
     def __init__(self):
-        self._run_native = gate._run_native
-        self._subprocess_run = subprocess.run
+        self._run_skyrl_cpu = gate.run_skyrl_cpu
         self._process: subprocess.Popen[str] | None = None
+        self._interpreter: str | None = None
 
-    def run_native(self, *command: str, timeout: float) -> str:
-        if command[:2] != ("python", "-c") or subprocess.run is not self._subprocess_run:
-            return self._run_native(*command, timeout=timeout)
-        program, *args = command[2:]
-        process = self._worker()
+    def run_skyrl_cpu(
+        self, command: list[str], *, env_vars: Mapping[str, str] | None = None, timeout: float | None = None, **kwargs
+    ) -> subprocess.CompletedProcess[str]:
+        interpreter, *options = command[:4]
+        if options != ["-I", "-m", gate._NATIVE_CONFIG_MODULE] or env_vars or kwargs:
+            return self._run_skyrl_cpu(command, env_vars=env_vars, timeout=timeout, **kwargs)
+        process = self._worker(interpreter)
         assert process.stdin is not None and process.stdout is not None
-        process.stdin.write(json.dumps({"program": program, "args": args}) + "\n")
+        process.stdin.write(json.dumps({"module": gate._NATIVE_CONFIG_MODULE, "args": command[4:]}) + "\n")
         process.stdin.flush()
         ready, _, _ = select.select([process.stdout], [], [], timeout)
         if not ready:
@@ -63,19 +72,20 @@ class NativeComposer:
         line = process.stdout.readline()
         if not line:
             self.close()
-            raise subprocess.CalledProcessError(1, command, "", "native composer worker exited")
+            return subprocess.CompletedProcess(command, 1, "", "native composer worker exited\n")
         reply = json.loads(line)
-        if "stderr" in reply:
-            raise subprocess.CalledProcessError(1, command, reply["stdout"], reply["stderr"])
-        return reply["stdout"]
+        return subprocess.CompletedProcess(command, reply["returncode"], reply["stdout"], reply["stderr"])
 
-    def _worker(self) -> subprocess.Popen[str]:
-        if self._process is None or self._process.poll() is not None:
+    def _worker(self, interpreter: str) -> subprocess.Popen[str]:
+        if self._process is None or self._process.poll() is not None or interpreter != self._interpreter:
+            self.close()
+            self._interpreter = interpreter
             self._process = subprocess.Popen(
-                skyrl_cpu_command("python", "-c", _WORKER_PROGRAM),
+                [interpreter, "-I", "-c", _WORKER_PROGRAM],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=skyrl_cpu_environment(None),
                 text=True,
             )
         return self._process

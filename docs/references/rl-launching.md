@@ -58,9 +58,23 @@ MARIN_PREFIX=s3://marin-us-east-02a/marin uv run python -m experiments.post_trai
   --preset train-long --sft mixture-262k-32node --version 2026.11.19.1 --plan
 ```
 
-The Mochi RL presets default to the completed production Mochi SFT export. The export
-supplies its own tokenizer. Use `--init NAME@VERSION` to start from another published model,
-or select an SFT preset with `--sft`. Mochi writes artifacts under the cluster's
+The Mochi RL presets default to the verified CoreWeave copy of the production Mochi SFT
+step-400407 export. Its SkyRL model manifest binds the weights to the SFT run's tokenizer.
+Use the `train-long` preset to plan the standard one-rack loop with the default initializer.
+
+```bash
+uv run python -m experiments.post_training.mochi_rl \
+  --preset train-long --version YYYY.MM.DD --plan
+```
+
+The one-rack presets use the pinned two-layer DSpark draft with four proposals when
+the resolved initializer matches step 400407. Selecting a different task mix with
+`--tasks` keeps that default. Three-rack presets use plain decoding pending
+measurements with their 262k context and FlashInfer serving configuration.
+
+Use `--init NAME@VERSION`
+to start from another published model or select an SFT preset with `--sft`.
+Mochi writes artifacts under the cluster's
 `tmp/ttl=3d/` prefix. Set `MARIN_PREFIX` to use a durable prefix.
 
 ```bash
@@ -157,15 +171,12 @@ staged local weights and S3 streaming. An actor startup failure recreates the
 whole engine gang with fresh rendezvous ports, within the existing
 `generator.engine_init_timeout_seconds` deadline.
 
-DP rendezvous ports are bound and held on the engine's target node, excluding
-that node's `/proc/sys/net/ipv4/ip_local_port_range`, kernel-reserved service
-ports, and Iris's default named-port range. Kernel reservations also cover
-deployment-specific named-port ranges published by Iris's worker bootstrap.
-The same reserved RPC and process-group port vector is passed explicitly to
-every rank. Rank zero releases the sockets immediately before vLLM binds them;
-excluding the kernel's ephemeral range prevents outbound connections from
-taking those ports during the handoff. The former fixed 20000–29999 pool
-overlapped Iris's widened ephemeral range.
+Rigging allocates DP rendezvous ports from 20000–23999 on the engine's target
+node. The same RPC and process-group ports are passed to every rank. Iris
+reserves this pool from automatic kernel assignment when GCP hosts run the
+updated bootstrap. On older hosts, an outbound connection can still take a
+port before vLLM binds it. A failed actor startup retries with fresh ports
+within the same deadline.
 
 `prepare` only validates the config. Submitting Hub models requires Iris job
 context; run the [experiment entry point](#experiment-entry-point) with `--run`
@@ -192,6 +203,12 @@ resolved launch.yaml +-> configure Ray and staging
 This shape keeps validation mechanical. Adding a launch setting means adding one structured field and
 reading it where the behavior lives; it does not require adding matching CLI flags, argv builders, and
 forwarding tests at every process boundary.
+
+Iris invokes SkyRL's checked-in task setup script with the selected runtime
+profile. The GPU node entry point loads the runtime and runs the transport probe
+before starting the controller. The controller prepares Ray spill storage. Training
+and generation include the vLLM transport check. Checkpoint export runs the
+PyTorch transport check with its export profile.
 
 ## Publish a checkpoint export
 

@@ -19,13 +19,16 @@ def native_composer():
 @pytest.fixture(autouse=True)
 def reuse_native_composer(native_composer, monkeypatch):
     """Run native compositions in one SkyRL process instead of one per call."""
-    monkeypatch.setattr(rl_gate, "_run_native", native_composer.run_native)
+    monkeypatch.setattr(rl_gate, "run_skyrl_cpu", native_composer.run_skyrl_cpu)
 
 
 selection = pytest.fixture(fixtures.selection)
 source_provenance = pytest.fixture(fixtures.source_provenance)
 recorded_runs = pytest.fixture(fixtures.recorded_runs)
 preset_table = pytest.fixture(fixtures.preset_table)
+
+native_compositions = pytest.fixture(scope="session")(fixtures.native_compositions)
+cache_native_compositions = pytest.fixture(fixtures.cache_native_compositions)
 
 
 @pytest.fixture

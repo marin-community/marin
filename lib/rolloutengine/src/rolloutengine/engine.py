@@ -22,6 +22,7 @@ from rolloutengine.grading import _grade_rollout
 from rolloutengine.harness.core import Harness, HarnessContext
 from rolloutengine.machines import _prepare_machine
 from rolloutengine.models import (
+    CLEANUP_ERRORS_DIAGNOSTIC,
     GRADING_SECONDS_METRIC,
     SETUP_COMPLETED_METRIC,
     SETUP_SECONDS_METRIC,
@@ -66,7 +67,7 @@ class _Attempt:
 
     spec: TaskRolloutSpec
     harness: Harness
-    run_id: str
+    rollout_id: str
     recorder: _Recorder
     cleanup: _Cleanup
     events: _EventDelivery
@@ -109,14 +110,14 @@ class RolloutEngine:
         spec: TaskRolloutSpec,
         model: Model,
         *,
-        run_id: str | None = None,
+        rollout_id: str | None = None,
         verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
 
-        The events of the attempt and ``Rollout.run_id`` carry ``run_id``, a new random ID unless the caller gives
-        one. A spec runs many attempts, so the ID is an argument of the attempt, not a field of the spec. A given ID
-        must be new for each call, a retry included, because ``(run_id, index)`` identifies an event. Queued
+        The events of the attempt and ``Rollout.rollout_id`` carry ``rollout_id``, a new random ID unless the caller
+        gives one. A spec runs many attempts, so the ID is an argument of the attempt, not a field of the spec. A
+        given ID must be new for each call, a retry included, because ``(rollout_id, index)`` identifies an event. Queued
         events go to the observer within the cleanup deadline after the attempt releases its resources, and
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
@@ -124,12 +125,12 @@ class RolloutEngine:
         """
         self.check(spec)
         harness = self.harnesses[spec.harness]
-        run_id = uuid.uuid4().hex if run_id is None else run_id
-        events = _EventDelivery(self.observer, run_id, spec.task.id)
+        rollout_id = uuid.uuid4().hex if rollout_id is None else rollout_id
+        events = _EventDelivery(self.observer, rollout_id, spec.task.id)
         attempt = _Attempt(
             spec,
             harness,
-            run_id,
+            rollout_id,
             _Recorder(model, spec.limits, spec.trace, events, context_recovery=harness.context_recovery),
             _Cleanup(spec.limits.cleanup_timeout),
             events,
@@ -150,14 +151,14 @@ class RolloutEngine:
             delivery = await events.close(spec.limits.cleanup_timeout)
         finally:
             events.cancel()
-        rollout = attempt.recorder.rollout(run_id, attempt.outputs)
+        rollout = attempt.recorder.rollout(rollout_id, attempt.outputs)
         metrics = {**rollout.metrics, **delivery}
         if spec.task_machine is not None:
             metrics[SETUP_COMPLETED_METRIC] = float(attempt.setup_seconds is not None)
         grade = attempt.grade
         if attempt.cleanup.errors:
             cleanup_errors = [asdict(error) for error in attempt.cleanup.errors]
-            grade = replace(grade, diagnostics={**grade.diagnostics, "cleanup_errors": cleanup_errors})
+            grade = replace(grade, diagnostics={**grade.diagnostics, CLEANUP_ERRORS_DIAGNOSTIC: cleanup_errors})
             metrics["cleanup_error_count"] = float(len(cleanup_errors))
         if (
             failure is None
@@ -213,7 +214,9 @@ class RolloutEngine:
         await resources.enter_async_context(stopped)
         cleanup = _CleanupScope(stopped, released, attempt.cleanup)
         recorder = attempt.recorder
-        context = HarnessContext(task, spec.limits, machine, events, cleanup, attempt.run_id, recorder.begin_turn_budget)
+        context = HarnessContext(
+            task, spec.limits, machine, events, cleanup, attempt.rollout_id, recorder.begin_turn_budget
+        )
         failure = await _run_harness(attempt.harness, context, recorder, attempt_deadline=deadline)
         # Stop the agent before it can race output capture or grading. Services it left on the task machine
         # stay available to the grader until the machine is released.
@@ -235,10 +238,14 @@ class RolloutEngine:
 
     async def _grade(self, attempt: _Attempt, machine: Machine | None, resources: AsyncExitStack) -> None:
         spec, recorder = attempt.spec, attempt.recorder
-        messages = recorder.graded_messages()
-        if messages is None:
+        conversation = recorder.graded_conversation()
+        if conversation is None:
             # The attempt ended before the first response, so the grader sees an empty reply to the task.
             messages = (*conversation_messages(spec.task.context.events), {"role": "assistant", "content": ""})
+            model_message_indices = ()
+        else:
+            messages = conversation.messages
+            model_message_indices = tuple(len(step.messages) - 1 for step in conversation.steps)
         started = time.monotonic()
         failure = None
         try:
@@ -247,6 +254,7 @@ class RolloutEngine:
                 grade = await _grade_rollout(
                     spec,
                     messages,
+                    model_message_indices,
                     attempt.outputs,
                     machine,
                     self.machine_factories,
