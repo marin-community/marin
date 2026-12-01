@@ -60,7 +60,7 @@ METRICS_FILENAME = "tracker_metrics.jsonl"
 
 
 def read_metrics_text(output_path: str) -> str:
-    """Read the raw contents of tracker_metrics.jsonl."""
+    """Read the canary's metrics replica."""
     return (StoragePath(output_path) / METRICS_FILENAME).read_text()
 
 
@@ -112,13 +112,7 @@ WANDB_POLL_SECONDS = 15
 
 
 def check_wandb_history(path: str, min_steps: float) -> str | None:
-    """Return a problem description unless the W&B run at ``path`` logged history through ``min_steps``.
-
-    ``tracker_metrics.jsonl`` is written by the trainer, so it can pass while W&B holds
-    no history. Polls for up to ``WANDB_HISTORY_WAIT_SECONDS`` for ingestion to catch up.
-    Only a finished run passes: a run still running after the job exits, or one that
-    crashed, may hold partial history.
-    """
+    """Return a warning unless the W&B run finished and logged history through ``min_steps``."""
     api = wandb.Api(timeout=60)
     deadline = time.monotonic() + WANDB_HISTORY_WAIT_SECONDS
     while True:
@@ -140,14 +134,7 @@ def check_wandb_history(path: str, min_steps: float) -> str | None:
 
 
 def report_lost_wandb_history(message: str, output_path: str) -> None:
-    """Warn that the canary's W&B history was lost, without failing the canary.
-
-    The loss is a W&B upload problem, not a training regression, so it raises a GitHub
-    warning annotation instead of an alert. It saves ``tracker_metrics.jsonl`` to
-    ``CANARY_METRICS_COPY_DIR``, because the canary output directory expires after a day,
-    and sets the step output ``wandb_history_lost=true`` so the workflow collects the
-    job's diagnostics.
-    """
+    """Emit a GitHub warning and preserve the metrics replica for diagnostics."""
     print(f"::warning title=Canary W&B history lost::{message}")
     copy_dir = os.environ.get("CANARY_METRICS_COPY_DIR")
     if copy_dir:
@@ -161,7 +148,6 @@ def report_lost_wandb_history(message: str, output_path: str) -> None:
 
 
 def _wandb_run_path() -> str | None:
-    """The canary's W&B run path, or None when this is not a CI canary run (no RUN_ID)."""
     run_id = os.environ.get("RUN_ID")
     if not run_id:
         return None
