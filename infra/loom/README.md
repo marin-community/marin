@@ -83,10 +83,12 @@ use Docker's parent unless the caller supplies its own.
 When overriding `buildContext`, use a Loom checkout that supports
 `LOOM_SESSION_CGROUP_PARENT` and the per-container CPU and IOPS settings.
 
-After rollout, check a newly launched session on the VM with
-`docker inspect --format '{{json .HostConfig}}' <session-container>`. Confirm
-the applied limits in `cpu.max`, `memory.max`, and `io.max` in the container's
-cgroup and its parent under `/sys/fs/cgroup/loom.slice/loom-sessions.slice/`.
+Activation verifies the slice's read and write limits against the boot device
+in the kernel's `io.max`. To verify a particular running session after launch,
+run `sudo /opt/loom/check-session-io <session-container>` on the VM. The check
+reports the effective shared and per-container limits and identifies containers
+outside the slice. A running container keeps its original cgroup until its
+runtime is recreated.
 
 The host applies the deployment manifest with a request from inside the Loom
 container to its loopback listener. Loom accepts that local request only for
@@ -231,9 +233,14 @@ key set as `CW_KEY_ID` and `CW_KEY_SECRET`. Iris attaches the submitter's keys
 to every CoreWeave job, so this key's access policy bounds what Belay runs can
 read and write. Replies on the intake issue use Loom's GitHub App token.
 
+Ordinary sessions suspend after 24 hours without activity. A suspended session
+keeps its worktree and conversation. Routed GitHub triggers, reviews, and
+messages wake ACP sessions. Terminal sessions require a manual wake. Active ACP
+turns, watch-managed sessions, and sessions tagged `auto-suspend: disabled` are
+exempt. Suspended sessions still count toward concurrency limits.
+
 Idle archiving has a 15-minute minimum (five for completed watches) and waits
-for active turns to finish. Suspended sessions still count toward concurrency
-limits. Profile edits apply to new sessions.
+for active turns to finish. Profile edits apply to new sessions.
 
 Every profile that can run the `claude` agent sets `CLAUDE_CODE_OAUTH_TOKEN`
 from the `LOOM_CLAUDE_CODE_OAUTH_TOKEN` secret. That covers the interactive

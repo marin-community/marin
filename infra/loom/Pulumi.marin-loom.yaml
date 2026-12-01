@@ -24,6 +24,7 @@ config:
     github.profile: github
     github.pull_request_token_profiles: pr-holistic-review,agentic-lint
     github.trigger_allowed_user_ids: "306337490"
+    session.idle_suspend_secs: 86400
     slack.effort: agent-default
     slack.profile: slack
   # Public OAuth clients of the connector. People enter these ids in claude.ai

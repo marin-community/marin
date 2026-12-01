@@ -55,14 +55,27 @@ DOCKER_DAEMON_CONFIG = (
     + "\n"
 )
 SESSION_SLICE_FILE = ROOT / "runtime/loom-sessions.slice"
-RUNTIME_COMPOSE = (
-    (ROOT / "runtime/docker-compose.yml")
-    .read_text()
-    .replace("${LOOM_SESSION_SLICE}", SESSION_SLICE_FILE.name)
-    .replace("${LOOM_BOOT_DISK_DEVICE}", BOOT_DISK_DEVICE)
+RUNTIME_VALUES = (
+    ("LOOM_SESSION_SLICE", SESSION_SLICE_FILE.name),
+    ("LOOM_BOOT_DISK_DEVICE", BOOT_DISK_DEVICE),
+    ("LOOM_SESSION_READ_IOPS", "400"),
+    ("LOOM_SESSION_WRITE_IOPS", "250"),
+    ("LOOM_SLICE_READ_IOPS", "1500"),
+    ("LOOM_SLICE_WRITE_IOPS", "700"),
 )
+
+
+def _render_runtime_file(path: Path) -> str:
+    content = path.read_text()
+    for key, value in RUNTIME_VALUES:
+        content = content.replace("${" + key + "}", value)
+    return content
+
+
+RUNTIME_COMPOSE = _render_runtime_file(ROOT / "runtime/docker-compose.yml")
 RUNTIME_CADDYFILE = (ROOT / "runtime/Caddyfile").read_text()
-RUNTIME_SESSION_SLICE = SESSION_SLICE_FILE.read_text().replace("${LOOM_BOOT_DISK_DEVICE}", BOOT_DISK_DEVICE)
+RUNTIME_SESSION_SLICE = _render_runtime_file(SESSION_SLICE_FILE)
+RUNTIME_SESSION_IO_CHECK = _render_runtime_file(ROOT / "runtime/check-session-io.sh")
 MCP_ACCESS_NONE = "none"
 MCP_ACCESS_ALL = "all"
 MCP_ACCESS_GROUPS = "groups"
@@ -1227,6 +1240,7 @@ def _create_instance(
         "loom-caddyfile": RUNTIME_CADDYFILE,
         "loom-session-slice-name": SESSION_SLICE_FILE.name,
         "loom-session-slice": RUNTIME_SESSION_SLICE,
+        "loom-session-io-check": RUNTIME_SESSION_IO_CHECK,
         "startup-script": STARTUP_SCRIPT,
     }
     dependencies: list[pulumi.Resource] = [
