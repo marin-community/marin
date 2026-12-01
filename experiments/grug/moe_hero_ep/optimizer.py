@@ -336,8 +336,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # GatedNorms route to muonh (NS + Frobenius hyperball), same as matrices.
             if "gated_norm" in path_lower:
                 return "muonh"
-            # Scanning prepends a layer axis, so norm gains / SConv kernels stay named ``.weight``
-            # (route to Adam) while expert matrices become 4D and other matmuls 3D (route to MuonH).
+            # Route norm gains and SConv kernels by name because scanning increases their rank.
             if path_lower.endswith(".weight"):
                 return "adam"
             if hasattr(param, "ndim") and param.ndim in (2, 3, 4):
