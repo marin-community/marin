@@ -20,7 +20,9 @@ import hashlib
 import json
 import random
 import re
+import resource
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +37,10 @@ SAME_OUTPUT_CAP = 3
 ORACLE_TIMEOUT_SEC = 30.0
 ROW_TIME_BUDGET_SEC = 180.0
 """The oracle wall-clock one task may consume before its shortfall is recorded."""
+ORACLE_MEMORY_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
+"""Each oracle run's address-space cap: a mutated input must never let a pinned
+solution allocate the pod out from under the shard (the cgroup OOM kills the
+whole task, not just the subprocess)."""
 _ORACLE_B64 = re.compile(r"printf '%s' '([A-Za-z0-9+/=]+)'")
 _COUNT_TOKEN = re.compile(r"^(0|[1-9][0-9]*)$")
 
@@ -150,6 +156,14 @@ def mutate(seed: str, rng: random.Random) -> str:
 
 def run_oracle(program: str, stdin: str, timeout: float) -> str | None:
     """The oracle's stdout for one candidate input, or None when it fails the gate."""
+
+    def cap_memory() -> None:
+        # Linux (the in-region runner) honors RLIMIT_AS; macOS reservations exceed any
+        # cap we would set, so the dev boxes run uncapped and rely on the timeout.
+        if sys.platform != "linux":
+            return
+        resource.setrlimit(resource.RLIMIT_AS, (ORACLE_MEMORY_LIMIT_BYTES, ORACLE_MEMORY_LIMIT_BYTES))
+
     try:
         first = subprocess.run(
             ["python3", "-c", program],
@@ -157,8 +171,9 @@ def run_oracle(program: str, stdin: str, timeout: float) -> str | None:
             capture_output=True,
             text=True,
             timeout=timeout,
+            preexec_fn=cap_memory,
         )
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, MemoryError, ValueError):
         return None
     if first.returncode != 0 or not first.stdout:
         return None
@@ -169,8 +184,9 @@ def run_oracle(program: str, stdin: str, timeout: float) -> str | None:
             capture_output=True,
             text=True,
             timeout=timeout,
+            preexec_fn=cap_memory,
         )
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, MemoryError, ValueError):
         return None
     if second.returncode != 0 or second.stdout != first.stdout:
         return None

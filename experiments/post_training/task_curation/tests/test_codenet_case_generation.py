@@ -7,9 +7,11 @@ import base64
 import hashlib
 import json
 import random
+import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from rigging.filesystem.storage_path import StoragePath
 
 import experiments.post_training.task_curation.codenet_case_generation as generation
@@ -71,6 +73,13 @@ def test_run_oracle_gates_on_determinism_and_nonempty():
     assert run_oracle(SUM_PROGRAM, "2 3\n", 10.0) == "5\n"
     assert run_oracle(RANDOM_PROGRAM, "1\n", 10.0) is None
     assert run_oracle("import sys\nsys.exit(1)\n", "1\n", 10.0) is None
+
+
+def test_run_oracle_caps_a_pathological_allocation_instead_of_ooming_the_pod():
+    if sys.platform != "linux":
+        pytest.skip("RLIMIT_AS enforcement is Linux-only; the cap applies in-region")
+    hog = "n = int(input())\nx = [0] * (n * 1000)\nprint(len(x))\n"
+    assert run_oracle(hog, "1000000\n", 10.0) is None
 
 
 def test_generate_row_reaches_the_target_through_the_oracle():
