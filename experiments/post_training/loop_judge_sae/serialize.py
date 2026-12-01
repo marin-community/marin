@@ -45,7 +45,7 @@ def serialize_trace(row: dict) -> TraceText:
     Rows without recorded messages (the 737 JSONL shape) contribute the
     rendered prompt body and the final response only.
     """
-    trace_id = f"{row.get('source_file', row.get('dump', 'trace'))}:{row['uid']}"
+    trace_id = f"{row.get('dump') or row.get('source_file') or 'trace'}:{row['uid']}"
     task = str(row.get("input_prompt") or "")
     messages = row.get("messages_json")
     turns: list[str] = []
