@@ -1315,6 +1315,7 @@ class _CachedPrompt:
     model: LmHeadModel
     tokens: np.ndarray
     pages: np.ndarray
+    rank: int
     route_rows: tuple[_RequestRows, ...] | None = None
 
 
@@ -1588,7 +1589,7 @@ class InferenceEngine:
             if np.any((pages < 0) | (pages >= new_state.decode_state.page_table.num_pages)):
                 raise ValueError("Prefill returned an invalid full prompt page")
             rows = None if replay is None else replay.prefix(request.request_id, count * self.config.page_size)
-            self._cached_prompts.append(_CachedPrompt(self.model, tokens, pages, rows))
+            self._cached_prompts.append(_CachedPrompt(self.model, tokens, pages, 0, rows))
             del self._cached_prompts[: -self._retained_prompt_limit]
         return outputs
 
@@ -1628,7 +1629,8 @@ class InferenceEngine:
             num_reused = 0 if reservation.shared_pages is None else len(reservation.shared_pages)
             self._page_reservations[rid] = _PageReservation(reservation.private_pages + num_reused - len(pages), pages)
             rows = None if replay is None else replay.prefix(rid, len(pages) * self.config.page_size)
-            self._cached_prompts.append(_CachedPrompt(self.model, tokens, pages, rows))
+            rank = slot // state.page_table.slots_per_rank
+            self._cached_prompts.append(_CachedPrompt(self.model, tokens, pages, rank, rows))
         self._trim_retained_prompts(before)
 
     def _trim_retained_prompts(self, before: np.ndarray) -> None:
@@ -1645,13 +1647,12 @@ class InferenceEngine:
                 evict = next(
                     i
                     for i, cached in enumerate(self._cached_prompts)
-                    if pinned[cached.pages[0] // table.pages_per_rank]
-                    > page_budget[cached.pages[0] // table.pages_per_rank]
-                    and not np.all(shared[cached.pages])
+                    if pinned[cached.rank] > page_budget[cached.rank] and not np.all(shared[cached.pages])
                 )
-            pages = self._cached_prompts.pop(evict).pages
+            cached = self._cached_prompts.pop(evict)
+            pages = cached.pages
             np.add.at(after, pages, -1)
-            pinned[pages[0] // table.pages_per_rank] -= np.count_nonzero((after[pages] == 0) & ~shared[pages])
+            pinned[cached.rank] -= np.count_nonzero((after[pages] == 0) & ~shared[pages])
         self._refresh_window_prompt_tails()
         change = after - before
         if not np.any(change):
@@ -1684,7 +1685,7 @@ class InferenceEngine:
                         break
                     continue
                 span = prompt.pages[start:stop]
-                rank = prompt.pages[0] // table.pages_per_rank
+                rank = prompt.rank
                 cost = int(np.count_nonzero(~mask[span]))
                 if cost > free[rank]:
                     if table.ranks == 1:
@@ -1704,9 +1705,8 @@ class InferenceEngine:
         window_pages = self.gen_state.window_pages
         page_size = self.config.page_size
         tail_pages = 0 if window_pages is None else (window_pages.window + page_size - 1) // page_size
-        table = self.gen_state.decode_state.page_table
         for cached in reversed(self._cached_prompts):
-            if cached.pages[0] // table.pages_per_rank != rank:
+            if cached.rank != rank:
                 continue
             if require_routes and cached.route_rows is None:
                 continue

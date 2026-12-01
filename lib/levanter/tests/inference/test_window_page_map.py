@@ -18,6 +18,7 @@ from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Re
 from levanter.inference.jit_scheduler import FinishReason, SeqDecodingParams
 from levanter.inference.snowball_engine_replay import generate_snowball_replay
 from levanter.models.snowball import EXPERT_LOCAL_KV_SHARDING, SnowballConfig, SnowballLMHeadModel
+from levanter.testing.devices import use_test_devices
 
 
 @pytest.mark.parametrize(
@@ -134,12 +135,21 @@ def reference_rank_local_attention(monkeypatch):
     )
 
 
+@pytest.fixture
+def two_expert_mesh():
+    with use_test_devices(2) as devices:
+        yield jax.sharding.Mesh(
+            np.asarray(devices).reshape(1, 1, 2, 1, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(jax.sharding.AxisType.Explicit,) * 5,
+        )
+
+
 @pytest.mark.multidevice
 @pytest.mark.timeout(120)
-def test_rank_local_window_pool_matches_head_sharding_during_admission(reference_rank_local_attention):
-    if len(jax.devices()) < 2:
-        pytest.skip("Rank-local page allocation requires two logical devices")
-
+def test_rank_local_window_pool_matches_head_sharding_during_admission(
+    reference_rank_local_attention, two_expert_mesh
+):
     config = SnowballConfig(
         vocab_size=23,
         hidden_dim=32,
@@ -184,7 +194,7 @@ def test_rank_local_window_pool_matches_head_sharding_during_admission(reference
         )
         return Request(prompt, index, params, 1)
 
-    with jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+    with jax.set_mesh(two_expert_mesh):
         reference = SnowballLMHeadModel.init(hax.Axis("vocab", config.vocab_size), config, key=jax.random.key(41))
         reference = jax.tree.map(lambda weight: weight.astype(jnp.bfloat16), reference)
         local_config = dataclasses.replace(

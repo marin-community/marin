@@ -97,8 +97,9 @@ def token_local_paged_decode(
     """Update rank-local KV pages and attend to one position for each live row.
 
     The expert axis partitions the query rows and the physical KV page pool.
-    Each row's page indices and flattened write destination address that row's
-    rank-local pool. A zero length marks padding. Live rows own unique writes.
+    Page indices and flattened write destinations are global. The caller packs
+    rows onto their owning rank. A zero length marks padding, and live rows
+    own unique writes.
     """
     if q.ndim != 4 or k.shape != v.shape or k.shape != (q.shape[0], q.shape[1], q.shape[-1]):
         raise ValueError("Expected grouped queries and matching key/value rows")
@@ -108,10 +109,14 @@ def token_local_paged_decode(
         raise ValueError("Expected a page list, length, and write destination per query row")
 
     def local_decode(queries, keys, values, pages, indices, upper, writes):
-        pages = _append(pages, keys, values, writes, upper > 0)
+        first_page = jax.lax.axis_index("expert") * pages.shape[0]
+        local_indices = indices - first_page
+        local_indices = jnp.where((local_indices >= 0) & (local_indices < pages.shape[0]), local_indices, 0)
+        local_writes = writes - first_page * pages.shape[1]
+        pages = _append(pages, keys, values, local_writes, upper > 0)
         lower = jnp.zeros_like(upper) if sliding_window is None else jnp.maximum(upper - sliding_window, 0)
         bounds = jnp.stack((lower, upper), axis=-1)
-        output = kernel(queries, pages, jnp.maximum(indices, 0), bounds, scale, max_splits=max_splits)
+        output = kernel(queries, pages, local_indices, bounds, scale, max_splits=max_splits)
         return output, pages
 
     rows = P(row_axes)

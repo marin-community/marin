@@ -1113,21 +1113,15 @@ class SnowballAttention(eqx.Module):
                 row_axes=_BATCH_AXES,
             )
         else:
-            ranks = _mesh_axis_size(_current_mesh(), "expert")
-            per_rank = pages.shape[0] // ranks
-            offsets = (jnp.arange(q.shape[0], dtype=jnp.int32) // (q.shape[0] // ranks)) * per_rank
-            indices = batch.page_indices.array - offsets[:, None]
-            indices = jnp.where((indices >= 0) & (indices < per_rank), indices, -1)
-            destinations = batch.new_token_dests.array - offsets * batch.page_size
             rows = P(_BATCH_AXES)
             out, pages = token_local_paged_decode(
                 reshard(q, rows),
                 reshard(k, rows),
                 reshard(v, rows),
                 pages,
-                reshard(indices, rows),
+                reshard(batch.page_indices.array, rows),
                 reshard(batch.seq_lens.array, rows),
-                reshard(destinations, rows),
+                reshard(batch.new_token_dests.array, rows),
                 scale=scale,
                 sliding_window=window,
                 row_axes=_BATCH_AXES,
