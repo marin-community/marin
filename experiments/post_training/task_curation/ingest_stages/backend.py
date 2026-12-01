@@ -409,28 +409,18 @@ async def task_machine_control_checks(task: TaskSpec, controls: Controls, *, ora
                         ORACLE_TIMEOUT,
                         user=setup_user(handle.factory.backend),
                     )
-                    workspace = handle.grading_spec.workdir
-                    if workspace:
-                        # The task machine runs the task's environment, whose build creates
-                        # only the task's own working directory. The oracle command runs
-                        # with the grading workspace as its cwd; initialize it here, as the
-                        # grading path (_grade_on) and the standalone oracle construction
-                        # (_oracle_attempt) both do (the d09.urban_plan_evaluation/11
-                        # fork/exec refusal, 2026-12-01).
-                        created = await handle.machine.run(
-                            Command(
-                                ("mkdir", "-p", workspace),
-                                cwd="/",
-                                timeout=ORACLE_TIMEOUT,
-                                user=setup_user(handle.factory.backend),
-                            )
-                        )
-                        if created.exit_code != 0:
-                            raise RuntimeError(
-                                f"Could not initialize the oracle workspace {workspace}: "
-                                f"{created.stderr.decode(errors='replace')[-2000:]}"
-                            )
-                    attempt = await oracle_attempt_on_machine(task, command, handle.machine, workspace=workspace)
+                    # The oracle is the actor's solution: its cwd is the task
+                    # machine's own resolved actor workdir (the declared
+                    # working directory or the image WORKDIR), never the
+                    # grading spec's. The machine's build creates that
+                    # directory — its provider start directory — so no
+                    # initialization is needed, and a grader cwd of "/" or of
+                    # an absent grading workspace cannot break the oracle
+                    # (row 455's file-relative oc calls, 2026-12-01; the
+                    # d09.urban_plan_evaluation/11 fork/exec refusal).
+                    attempt = await oracle_attempt_on_machine(
+                        task, command, handle.machine, workspace=handle.machine.spec.workdir
+                    )
                     grade = await grade_in_sandbox(
                         task,
                         attempt,
