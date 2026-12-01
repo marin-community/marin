@@ -56,6 +56,27 @@ def verified_baseline(seal: dict, sources: dict) -> dict[str, int]:
     return counts
 
 
+def verify_native_replay_acceptance(receipt: dict) -> None:
+    """Check the separate normalization placement proof for native replay."""
+    links = {"source_locator_seal", "normalized_sidecar_placement"}
+    require(links <= receipt.keys(), "Native replay receipt lacks a normalization sidecar placement audit")
+    index = receipt["source_locator_seal"]
+    sidecars = receipt["normalized_sidecar_placement"]
+    audited = read_pinned_json(index["uri"], index["sha256"])
+    placement = read_pinned_json(sidecars["uri"], sidecars["sha256"])
+    require(
+        audited == {key: value for key, value in receipt.items() if key not in links}
+        and placement["schema"] == "hero-normalized-sidecar-placement-audit-v1"
+        and placement["source"] == receipt["source"]
+        and placement["cluster"] == receipt["cluster"]
+        and placement["plan_sha256"] == receipt["plan_sha256"]
+        and placement["selected_rows_audited"] == receipt["selected_occurrences"]
+        and placement["all_sidecar_rows_in_exact_id_shard"] is True
+        and placement["all_selected_rows_in_exact_id_shard"] is True,
+        "Native replay placement proof does not reconcile to the audited coordinates",
+    )
+
+
 def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target: Fraction) -> dict:
     """Count full source seals once and include previously verified pilot coordinates."""
     seal = read_pinned_json(selection["uri"], selection["sha256"])
@@ -98,6 +119,8 @@ def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target
             and receipt["quality_counts"] == scope["quality_counts"],
             f"Locator receipt does not reconcile to frozen source {source}",
         )
+        if receipt["schema"] == "hero-original-row-locations-v1" and receipt["identity_proof"] == "native-uuid":
+            verify_native_replay_acceptance(receipt)
         completed[source] = pin
     remaining = {}
     covered = 0

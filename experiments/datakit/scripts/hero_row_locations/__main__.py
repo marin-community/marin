@@ -16,6 +16,7 @@ WORKFLOWS = {
         "census": "metadata_cluster_census",
         "select": "metadata_cluster_selection",
         "verify": "metadata_cluster_verification",
+        "seal": "hero_row_locations.selection_seal",
     },
     "replay": {"reconstruct": "metadata_cluster_reconstruction"},
     "stack-v3": {
@@ -49,6 +50,7 @@ WORKFLOWS = {
     "original-rows": {
         "prepare": "hero_row_locations.original_rows_plan",
         "locate": "hero_row_locations.original_rows",
+        "sidecars": "hero_row_locations.original_rows_sidecars",
     },
 }
 MODULE_ROOT = "experiments.datakit.scripts"

@@ -248,7 +248,7 @@ uv run --no-sync python -m "$workflow" run cc-code project --help
 
 | Workflow | Stage order and inputs |
 | --- | --- |
-| `selection` | `census`, `select`, `verify`. Use the frozen inventory, exact and fuzzy catalogues, and selection settings. |
+| `selection` | `census`, `select`, `verify`, `seal`. Use the frozen inventory, exact and fuzzy catalogues, and selection settings. |
 | `replay` | `reconstruct` with the pinned reconstruction plan. The stage exposes the existing prepare, index, scan, reconcile, and aggregate modes. |
 | `stack-v3` | `requests`, `config`, `scan`, `reduce`, `verify`. Use the prepared requests and pinned replacement snapshot when replaying an existing run. |
 | `nemotron-v21` | `uuid plan` and the first `uuid extract` batch, then `uuid-stripe` and `uuid-reduce`. Run `provider scan`, `provider reduce`, and `verify source` with the UUID marker and audit pins. |
@@ -262,6 +262,11 @@ To resume an existing run, use its matching code and config pins and verify its
 checkpoints first. Nemotron CC v2.1 includes worker digests in its write
 bindings. Its verifier can read an earlier seal with explicit
 `--source-marker` and `--source-marker-sha256` pins.
+
+`selection seal` reconciles the complete task reports, their independent
+readback, and the frozen store quality counts. It writes the seal and its
+metadata files locally. Upload the referenced files to the specified seal
+prefix, verify their digest readback, and copy `_complete.json` last.
 
 The Nemotron UUID workflow covers Code v2 synthetic, CC Code v1, SFT Code
 and Code Concepts. `prepare` binds a new frozen selection to a prior
@@ -292,6 +297,9 @@ Reuse that inventory across clusters and bind each new selection to its
 source recipe. Content replay retains every matching original coordinate,
 including each document's ordinal when one provider row yields multiple
 documents. The audit reconciles those locations to the frozen counts.
+For retained UUID replay, run `sidecars audit` and `sidecars seal` to verify
+the normalization shard placement of all selected IDs and duplicate
+sidecar IDs. `sidecars accept` binds that proof to the locator seal.
 
 Run `coverage --selection-seal URI --selection-seal-sha256 SHA
 --receipt URI SHA --minimum-percent 95` with one `--receipt` for each sealed
