@@ -435,6 +435,16 @@
           "expected": "backend-survey-receipt"
         },
         "reason": "no-supported-backend"
+      },
+      {
+        "reason": "duplicate-of-source",
+        "evidence": {
+          "kind": "receipt",
+          "message": "Coordinator ruling: 2026-11-30 (msg 0ce3e6a4): close mix_h4 as the mix family's subset member \u2014 content-nn-v4 measured mix_h4 into the Available keeper mix_h8 at 0.9870 forward (at or above the 0.98 containment threshold; reverse 0.7122 below it), so every task mix_h4 contributes is already served by the keeper. The sealed receipt proves duplicate-of-source through one-directional containment: TaskTrove:DCAgent__mix_h4_binary_easy measures into the canonical keeper TaskTrove:laion__mix_h8_original_tests-v2 at 0.9870 content-nn-v4 forward overlap (at or above the 0.98 duplicate threshold; the reverse direction measures below it \u2014 a subset whose every task the Available keeper already serves). The keeper stays canonical for the shared tasks. Clears when a replacement ruling admits TaskTrove:DCAgent__mix_h4_binary_easy with the pairs acknowledged or retires TaskTrove:laion__mix_h8_original_tests-v2 in favor of TaskTrove:DCAgent__mix_h4_binary_easy.",
+          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/5c1faefb333d23e63440eb9da43d5c86fc7cbf8d2978b869293f516b023b32d0/45d80e62577a58b4c3792f8ceb18bc9764495a3a/atlas-ingest/48779d4668f58f1827fbf5354f18cd1c400768241984e1e51788c5d8daef41ca/fingerprint-overlap/2026.11.30.1743/attempts/95b4e0cd20c04a178b3ec6d626c6ed15/unresolved.json",
+          "sha256": "9116326e1a8b0989dec13756677765c403e42d26a98b32b34370688b5f4aab68",
+          "expected": null
+        }
       }
     ],
     "TaskTrove:GAIR__OpenSWE__openswe_other": [
