@@ -345,9 +345,9 @@ def test_lexical_only_sources_queue_as_pending_with_the_remediation_stage():
         if (source.info.within_source_dedup.unique_count or 0) <= 0:
             continue
         lexical_only[source.info.id] = source
-        assert source.status is SourceStatus.PENDING, (
-            f"Lexical-remediation-only source must queue as Pending: {source.info.id}"
-        )
+        assert (
+            source.status is SourceStatus.PENDING
+        ), f"Lexical-remediation-only source must queue as Pending: {source.info.id}"
     remediation = {row["id"]: row for row in source_status.remediation_rows()}
     for expected in REBUILT_LEXICAL_ONLY_SOURCES:
         status = {source.info.id: source.status for source in all_sources().values()}[expected]
