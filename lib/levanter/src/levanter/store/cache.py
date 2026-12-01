@@ -1330,6 +1330,7 @@ def consolidate_shard_cache_ledgers(
 
     Shard directories must be under output_path. The output ledger stores their
     relative paths instead of copying their arrays into a top-level TreeStore.
+    A single local shard is probed in the caller.
     """
     if metadata is None:
         metadata = CacheMetadata.empty()
@@ -1354,9 +1355,6 @@ def consolidate_shard_cache_ledgers(
 
     logger.info(f"Consolidating {len(shard_cache_paths)} shard cache ledgers into {output_path}")
 
-    # Distributed: load ledger + read data_size for each shard in parallel.
-    # Both operations are S3 I/O-bound; distributing across zephyr workers
-    # avoids serializing thousands of S3 calls in the coordinator process.
     def _probe_shard(shard_path):
         ledger = CacheLedger.load(shard_path, metadata)
         if ledger.field_counts:
@@ -1367,14 +1365,18 @@ def consolidate_shard_cache_ledgers(
                 field_counts = _field_counts_from_store(store)
         return (field_counts, ledger)
 
-    probe_ctx = _cache_zephyr_context(
-        resources=ResourceConfig(ram="5g", cpu=2),
-        max_workers=min(CONSOLIDATE_DATA_SIZE_WORKERS, len(shard_cache_paths)),
-        name="levanter-cache-probe",
-    )
-    probe_results = probe_ctx.execute(
-        Dataset.from_list(shard_cache_paths).map(_probe_shard),
-    ).results
+    if len(shard_cache_paths) == 1 and layout.root.is_local:
+        probe_results = [_probe_shard(shard_cache_paths[0])]
+    else:
+        # Distributed probing keeps object-store reads off the caller and parallelizes large shard sets.
+        probe_ctx = _cache_zephyr_context(
+            resources=ResourceConfig(ram="5g", cpu=2),
+            max_workers=min(CONSOLIDATE_DATA_SIZE_WORKERS, len(shard_cache_paths)),
+            name="levanter-cache-probe",
+        )
+        probe_results = probe_ctx.execute(
+            Dataset.from_list(shard_cache_paths).map(_probe_shard),
+        ).results
     per_shard_field_counts = [r[0] for r in probe_results]
     shard_ledgers = [r[1] for r in probe_results]
 

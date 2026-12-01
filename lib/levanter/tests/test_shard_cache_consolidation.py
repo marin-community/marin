@@ -47,10 +47,11 @@ def _build_shard_cache(shard_path: str, shard_index: int) -> None:
     ledger._serialize_and_commit(shard_path)
 
 
-def test_consolidate_shard_cache_ledgers_writes_only_ledger():
+@pytest.mark.parametrize("num_shards", [1, NUM_SHARDS])
+def test_consolidate_shard_cache_ledgers_writes_only_ledger(num_shards):
     with tempfile.TemporaryDirectory(prefix="levanter-test-consolidate-") as tmpdir:
         shard_paths = []
-        for i in range(NUM_SHARDS):
+        for i in range(num_shards):
             shard_path = os.path.join(tmpdir, f"part-{i:05d}")
             _build_shard_cache(shard_path, i)
             shard_paths.append(shard_path)
@@ -58,9 +59,12 @@ def test_consolidate_shard_cache_ledgers_writes_only_ledger():
         ledger = consolidate_shard_cache_ledgers(shard_paths, tmpdir, EXEMPLAR_FLAT)
 
         assert ledger.layout == CACHE_LAYOUT_SHARDED
-        assert ledger.total_num_rows == NUM_SHARDS * ROWS_PER_SHARD
-        assert ledger.field_counts == {"input_ids": NUM_SHARDS * ROWS_PER_SHARD * ROW_WIDTH}
+        assert ledger.total_num_rows == num_shards * ROWS_PER_SHARD
+        assert ledger.field_counts == {"input_ids": num_shards * ROWS_PER_SHARD * ROW_WIDTH}
         assert ledger.finished_shards == [os.path.basename(path) for path in shard_paths]
+
+        cache = TreeCache.load(tmpdir, EXEMPLAR_FLAT)
+        np.testing.assert_array_equal(cache[0]["input_ids"], np.arange(ROW_WIDTH, dtype=np.int32))
 
         with pytest.raises(FileNotFoundError):
             TreeStore.open(EXEMPLAR_FLAT, tmpdir, mode="r", cache_metadata=True)
