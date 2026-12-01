@@ -126,3 +126,14 @@ def test_the_served_release_rows_keep_the_readmission_contracts(served) -> None:
             assert produced[key] == expected[key], f"{record['id']}: {key} differs"
         assert produced["source"]["dataset"] == SERVED_REPO
         assert produced["source"]["revision"] == SERVED_REVISION
+
+
+def test_the_readmission_landing_retired_the_stale_projection_doc() -> None:
+    """The readmission's landing (20ab2e64bf) re-measured the population the Q1
+    reconciliation's placeholder doc said needed re-measuring, so the placeholder is
+    retired: an Available declaration under that stale empty-admission doc reads Pending
+    with both typed claims at the snapshot boundary, while the landed admission's own
+    receipts serve the row. The readmission leaves no doc — the pin passes through
+    unverifiable-offline, exactly like the SWE-Lego shape it follows."""
+    doc = Path(__file__).parents[1] / "datasets/openswe_oss/qualification.json"
+    assert not doc.exists()

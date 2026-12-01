@@ -1,7 +1,0 @@
-{
-  "admission": {},
-  "generated": "2026-11-30; the Q1 reconciliation's projection-sync (coordinator-approved alternative)",
-  "note": "No pin-matched census receipt exists in the checked-in derived-contract registry (verified against every landed receipt family); the census re-measures first through atlas-continue.",
-  "source_id": "TaskTrove:GAIR__OpenSWE__openswe_oss",
-  "source_revision": "d1e1b47c7e07bfd690d47652b63333c1421a6411"
-}
