@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import pytest
 from finestore.atlas.claim_submission import ClaimedLaunch, submit_claimed
 from finestore.atlas.dispatch_claims import (
+    DispatchClaimLost,
     NativeAttempt,
     claim_dispatch,
     expire_dispatch_claims,
@@ -165,11 +166,21 @@ def test_marker_before_rpc_death_expires_and_new_generation_can_launch(atlas_eng
         submit_claimed(atlas_engine, BeforeRpcDeath(), request, actor=ACTOR)
     with atlas_engine.begin() as connection:
         set_dispatch_clock(connection, submitted.start_deadline_at + timedelta(seconds=1))
+    # The reserved-but-unconfirmed launch is held suspect: the RPC may be in
+    # flight, so timeout alone never fails it (Finding 5).
     assert expire_dispatch_claims(atlas_engine) == (request,)
-    next_generation = retry_dispatch_claim(atlas_engine, request, actor=ACTOR)
-    provider = ProviderBoundary()
-    assert submit_claimed(atlas_engine, provider, request, actor=ACTOR)
-    assert provider.launches[0].job_name == next_generation.job_name != submitted.job_name
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT state FROM atlas_ledger.dispatch_claim").scalar_one() == "SUBMITTED"
+        assert (
+            connection.execute(
+                text("SELECT reason_code FROM atlas_ledger.dispatch_suspect WHERE request_id=:request"),
+                {"request": str(request)},
+            ).scalar_one()
+            == "launch_unconfirmed"
+        )
+    # Without positive proof the ambiguous launch cannot relaunch or retire.
+    with pytest.raises(DispatchClaimLost):
+        retry_dispatch_claim(atlas_engine, request, actor=ACTOR)
     assert (
         claim_dispatch(
             atlas_engine,
@@ -182,18 +193,15 @@ def test_marker_before_rpc_death_expires_and_new_generation_can_launch(atlas_eng
         )
         is None
     )
-    assert (
-        claim_dispatch(
-            atlas_engine,
-            request,
-            generation=2,
-            job_name=next_generation.job_name,
-            native=NativeAttempt(replica=0, attempt=0, uid="000000000000000a"),
-            incarnation_id=uuid4(),
-            actor=ACTOR,
+    # The reservation stands with the suspect until the owner closes it.
+    with atlas_engine.connect() as connection:
+        assert (
+            connection.execute(
+                text("SELECT count(*) FROM atlas_ledger.dispatch_launch WHERE request_id=:request"),
+                {"request": str(request)},
+            ).scalar_one()
+            == 1
         )
-        is not None
-    )
 
 
 def test_late_usage_does_not_absorb_another_unknown_launch_reservation(atlas_engine, atlas_case):

@@ -20,19 +20,26 @@ from finestore.atlas.claimed_command import (
     run_claimed_command,
 )
 from finestore.atlas.dispatch_claims import (
+    ANONYMOUS_INCARNATION,
     DispatchClaim,
     DispatchClaimLost,
     DispatchState,
     NativeAttempt,
+    adopt_owner_lease,
     claim_dispatch,
+    close_dispatch_suspect,
+    confirm_superseded_dispatch,
     expire_dispatch_claims,
+    open_dispatch_suspects,
     renew_dispatch_claim,
+    renew_owner_lease,
     request_dispatch,
     retry_dispatch_claim,
 )
 from finestore.atlas.dispatch_fencing import dispatch_write_scope
-from finestore.atlas.execution_reconciliation import ClaimReconciliation
+from finestore.atlas.execution_reconciliation import ClaimReconciliation, OwnerRecovery
 from finestore.atlas.execution_service import ExecutionService
+from finestore.atlas.reconciliation import UnresolvedDispatch
 from finestore.testing.atlas import AtlasFixture
 from finestore.testing.atlas_claims import set_dispatch_clock
 from finestore.testing.atlas_dispatch import seed_dispatched_run
@@ -225,6 +232,19 @@ def test_attempt_one_takeover_completes_the_work(atlas_engine: Engine, atlas_cas
         ).one() == ("completed", None, None, holder.claim_epoch)
 
 
+def close_with_termination_proof(engine: Engine, held: DispatchClaim, actor: str) -> bool:
+    """The exact-incarnation termination row is positive proof for the owner."""
+    return close_dispatch_suspect(
+        engine,
+        held.request_id,
+        claim_epoch=held.claim_epoch,
+        incarnation_id=held.incarnation_id or ANONYMOUS_INCARNATION,
+        actor=actor,
+        proof_kind="attempt_termination",
+        proof_reference=held.incarnation_id or ANONYMOUS_INCARNATION,
+    )
+
+
 def test_expiry_records_failure_and_retry_uses_a_higher_epoch(atlas_engine: Engine, submitted: DispatchClaim):
     first = claim(atlas_engine, submitted)
     assert first is not None and first.lease_expires_at is not None
@@ -233,8 +253,24 @@ def test_expiry_records_failure_and_retry_uses_a_higher_epoch(atlas_engine: Engi
     assert expire_dispatch_claims(atlas_engine) == (first.request_id,)
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql("SELECT state,reason_code FROM atlas_ledger.dispatch_claim").one() == (
+            "RUNNING",
+            "claimed",
+        )
+        # Timeout alone never fails the claim: the expired lease is held suspect.
+        assert (
+            connection.execute(
+                text("SELECT reason_code FROM atlas_ledger.dispatch_suspect WHERE request_id=:request"),
+                {"request": str(first.request_id)},
+            ).scalar_one()
+            == "lease_expired"
+        )
+        # The holder-side termination is positive exact-incarnation evidence.
+        assert confirm_superseded_dispatch(atlas_engine, first.fence(), actor=ACTOR) == "lease_lost"
+    assert close_with_termination_proof(atlas_engine, first, ACTOR)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT state,reason_code FROM atlas_ledger.dispatch_claim").one() == (
             "FAILED",
-            "lease_expired",
+            "suspect_closed_attempt_termination",
         )
     retry = retry_dispatch_claim(atlas_engine, first.request_id, actor=ACTOR)
     assert retry.generation == submitted.generation + 1
@@ -252,6 +288,8 @@ def test_stale_epoch_write_rolls_back_after_retry(
     with atlas_engine.begin() as connection:
         set_dispatch_clock(connection, first.lease_expires_at + timedelta(seconds=1))
     expire_dispatch_claims(atlas_engine)
+    assert confirm_superseded_dispatch(atlas_engine, first.fence(), actor=ACTOR) == "lease_lost"
+    assert close_with_termination_proof(atlas_engine, first, ACTOR)
     retry = retry_dispatch_claim(atlas_engine, first.request_id, actor=ACTOR)
     second = claim(atlas_engine, retry)
     assert second is not None
@@ -353,6 +391,18 @@ def test_duplicate_job_exits_before_its_task_process(
     )
     assert child.returncode == 79, child.stderr
     assert not (tmp_path / "task-work-process").exists()
+
+
+class AmbiguousReadback:
+    """A scheduler whose lookups stay unresolved; never submits during lookup."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        self.lookups = 0
+
+    def lookup(self, dispatch):
+        self.lookups += 1
+        return UnresolvedDispatch(reason=self.reason)
 
 
 def wait_for_running_claim(engine: Engine, request: DispatchClaim, timeout: float = 15.0) -> None:
@@ -535,6 +585,147 @@ def test_sigterm_ignored_child_dies_within_the_kill_grace(
                 {"request": str(submitted.request_id)},
             ).scalar_one()
             == 1
+        )
+
+
+def test_owner_lease_adopts_renews_and_refuses_a_second_live_owner(atlas_engine: Engine, submitted: DispatchClaim):
+    first = adopt_owner_lease(atlas_engine, "owner:a")
+    assert first is not None and first.claim_epoch == 1
+    assert adopt_owner_lease(atlas_engine, "owner:b") is None
+    renewed = renew_owner_lease(atlas_engine, first)
+    assert renewed.claim_epoch == 1 and renewed.lease_expires_at > first.lease_expires_at
+    # A restarted owner adopts only after the previous lease expired.
+    with atlas_engine.begin() as connection:
+        set_dispatch_clock(connection, renewed.lease_expires_at + timedelta(seconds=1))
+    second = adopt_owner_lease(atlas_engine, "owner:b")
+    assert second is not None and second.claim_epoch == 2
+    with pytest.raises(DispatchClaimLost):
+        renew_owner_lease(atlas_engine, first)
+
+
+def test_owner_restart_recovers_without_duplicate_or_invented_work(atlas_engine: Engine, atlas_case: AtlasFixture):
+
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=10)
+    request = UUID(values["intent"])
+    with atlas_engine.begin() as connection:
+        request_dispatch(connection, request, actor=ACTOR)
+    scheduler = AmbiguousReadback("provider readback unavailable")
+    first = OwnerRecovery(atlas_engine, scheduler, "service:owner").recover()
+    assert first is not None
+    # A second pass by the same owner renews and stays clean.
+    again = OwnerRecovery(atlas_engine, scheduler, "service:owner").recover(first.lease)
+    assert again is not None and not again.suspects
+    assert again.unresolved_intent_ids == (request,)
+    # The owner lease expired while the readback stayed ambiguous; the restart
+    # adopts and still launches nothing and fails nothing.
+    with atlas_engine.begin() as connection:
+        set_dispatch_clock(connection, submitted_start_deadline(atlas_engine, request) + timedelta(seconds=1))
+    restarted = OwnerRecovery(atlas_engine, scheduler, "service:owner:b").recover()
+    assert restarted is not None and restarted.lease.claim_epoch == 2
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT count(*) FROM atlas_ledger.dispatch_launch").scalar_one() == 0
+
+
+def submitted_start_deadline(engine: Engine, request: UUID):
+    with engine.connect() as connection:
+        return connection.execute(
+            text("SELECT start_deadline_at FROM atlas_ledger.dispatch_claim WHERE request_id=:request"),
+            {"request": str(request)},
+        ).scalar_one()
+
+
+def test_running_expired_raises_suspect_and_never_fails_by_timeout(atlas_engine: Engine, submitted: DispatchClaim):
+    first = claim(atlas_engine, submitted)
+    assert first is not None and first.lease_expires_at is not None
+    with atlas_engine.begin() as connection:
+        set_dispatch_clock(connection, first.lease_expires_at + timedelta(seconds=1))
+    expire_dispatch_claims(atlas_engine)
+    suspects = open_dispatch_suspects(atlas_engine)
+    assert suspects == ((first.request_id, first.claim_epoch, first.incarnation_id, "lease_expired"),)
+    # No proof, no closure: the provider lookup stays ambiguous and the claim stands.
+    with pytest.raises(DBAPIError, match="terminal observation"):
+        close_dispatch_suspect(
+            atlas_engine,
+            first.request_id,
+            claim_epoch=first.claim_epoch,
+            incarnation_id=first.incarnation_id,
+            actor="service:owner",
+            proof_kind="provider_terminal",
+            proof_reference=uuid4(),
+        )
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT state FROM atlas_ledger.dispatch_claim").scalar_one() == "RUNNING"
+
+
+def test_launch_reserved_deadline_raises_suspect_instead_of_failing(atlas_engine: Engine, atlas_case: AtlasFixture):
+    values = seed_dispatched_run(atlas_engine, atlas_case, maximum_cost_microunits=10)
+    request = UUID(values["intent"])
+    with atlas_engine.begin() as connection:
+        submitted = request_dispatch(connection, request, actor=ACTOR)
+        connection.execute(
+            text(
+                "INSERT INTO atlas_ledger.dispatch_launch "
+                "(id,request_id,generation,job_name,request_sha256,actor) "
+                "SELECT gen_random_uuid(),c.request_id,c.generation,c.job_name,i.request_sha256,c.actor "
+                "FROM atlas_ledger.dispatch_claim c JOIN atlas_ledger.dispatch_intent i ON i.id=c.request_id "
+                "WHERE c.request_id=:request"
+            ),
+            {"request": str(request)},
+        )
+        set_dispatch_clock(connection, submitted.start_deadline_at + timedelta(seconds=1))
+    expire_dispatch_claims(atlas_engine)
+    suspects = open_dispatch_suspects(atlas_engine)
+    assert suspects == ((request, 0, ANONYMOUS_INCARNATION, "launch_unconfirmed"),)
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT state FROM atlas_ledger.dispatch_claim").scalar_one() == "SUBMITTED"
+
+
+def test_suspect_closes_only_with_positive_proof_and_retry_gets_the_next_token(
+    atlas_engine: Engine, submitted: DispatchClaim
+):
+    first = claim(atlas_engine, submitted)
+    assert first is not None and first.lease_expires_at is not None
+    with atlas_engine.begin() as connection:
+        set_dispatch_clock(connection, first.lease_expires_at + timedelta(seconds=1))
+    expire_dispatch_claims(atlas_engine)
+    # The holder confirms its own termination: exact-incarnation absence evidence.
+    assert confirm_superseded_dispatch(atlas_engine, first.fence(), actor=ACTOR) == "lease_lost"
+    assert close_dispatch_suspect(
+        atlas_engine,
+        first.request_id,
+        claim_epoch=first.claim_epoch,
+        incarnation_id=first.incarnation_id,
+        actor=adopt_owner_lease(atlas_engine, "service:owner").actor,
+        proof_kind="attempt_termination",
+        proof_reference=first.incarnation_id,
+    )
+    suspects = open_dispatch_suspects(atlas_engine)
+    assert suspects == (), "a closed suspect must not stand"
+    with atlas_engine.connect() as connection:
+        assert connection.exec_driver_sql("SELECT state,reason_code FROM atlas_ledger.dispatch_claim").one() == (
+            "FAILED",
+            "suspect_closed_attempt_termination",
+        )
+        assert (
+            connection.execute(
+                text("SELECT proof_kind FROM atlas_ledger.dispatch_suspect_closure WHERE request_id=:request"),
+                {"request": str(first.request_id)},
+            ).scalar_one()
+            == "attempt_termination"
+        )
+    retry = retry_dispatch_claim(atlas_engine, first.request_id, actor=ACTOR)
+    second = claim(atlas_engine, retry)
+    assert second is not None and second.claim_epoch == first.claim_epoch + 1
+    # An unknown claim can never raise a suspect row.
+    with pytest.raises(DBAPIError):
+        close_dispatch_suspect(
+            atlas_engine,
+            first.request_id,
+            claim_epoch=second.claim_epoch,
+            incarnation_id=second.incarnation_id,
+            actor="service:owner",
+            proof_kind="attempt_termination",
+            proof_reference=second.incarnation_id,
         )
 
 

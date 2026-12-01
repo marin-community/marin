@@ -77,12 +77,20 @@ cites the immutable dispatch event and clears the original work lease.
 
 ## Expiry and retries
 
-A submitted generation also has a 1,800-second start deadline. Reconciliation
-records `FAILED` for an unstarted or expired request. `retry_dispatch_claim`
-creates the next submitted generation; its deterministic job name is the base
-name followed by `-retry-<generation>` after generation 1. A delayed old job
-cannot claim the new generation. The next winner receives the next head
-`fencing_token`.
+A submitted generation also has a 1,800-second start deadline. A submitted
+request that misses its deadline without a launch reservation is conclusive
+(never launched) and records `FAILED`. A reserved-but-unconfirmed launch and an
+expired running lease raise SUSPECT instead: timeout alone never fails a
+claim, and the durable owner closes a suspect only with positive proof — a
+provider terminal observation, the exact-incarnation `dispatch_attempt_termination`
+confirmation, or a recorded cancellation. Provider and transport errors never
+imply absence; the suspect and its reservations stand until then. The durable
+owner adopts a singleton lease with an epoch CAS after a restart and reconciles
+open dispatches without launching anything. `retry_dispatch_claim` creates the
+next submitted generation once the claim is FAILED; its deterministic job name
+is the base name followed by `-retry-<generation>` after generation 1. A
+delayed old job cannot claim the new generation. The next winner receives the
+next head `fencing_token`.
 
 Authority commands drive reconciliation now. The planned durable owner is the
 release pipeline's in-region root-job workflow, extended to call this reconciler

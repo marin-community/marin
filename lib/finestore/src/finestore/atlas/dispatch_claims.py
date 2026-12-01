@@ -4,7 +4,7 @@
 """PostgreSQL startup claims; scheduler admission is not execution authority."""
 
 from enum import StrEnum
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import AwareDatetime, Field
 from sqlalchemy import Connection, Engine, text
@@ -30,6 +30,93 @@ class NativeAttempt(Record):
     replica: int = Field(ge=0)
     attempt: int = Field(ge=0)
     uid: str = Field(min_length=1)
+
+
+class OwnerLease(Record):
+    """The durable reconciler's singleton lease; it owns no work head."""
+
+    singleton: bool
+    actor: str
+    incarnation_id: UUID
+    claim_epoch: int
+    lease_expires_at: AwareDatetime
+
+
+ANONYMOUS_INCARNATION = UUID(int=0)
+
+
+def adopt_owner_lease(engine: Engine, actor: str) -> OwnerLease | None:
+    """Take the reconciler lease, or return None while a live owner holds it."""
+    with engine.begin() as connection:
+        row = (
+            connection.execute(
+                text("SELECT * FROM atlas_ledger.adopt_owner_lease(:actor,:incarnation)"),
+                {"actor": actor, "incarnation": str(uuid4())},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        return OwnerLease.model_validate(dict(row)) if row else None
+
+
+def renew_owner_lease(engine: Engine, lease: OwnerLease) -> OwnerLease:
+    """Renew the reconciler lease; zero rows fence this owner."""
+    with engine.begin() as connection:
+        row = (
+            connection.execute(
+                text("SELECT * FROM atlas_ledger.renew_owner_lease(:epoch,:incarnation,:actor)"),
+                {
+                    "epoch": lease.claim_epoch,
+                    "incarnation": str(lease.incarnation_id),
+                    "actor": lease.actor,
+                },
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise DispatchClaimLost("the owner lease expired or belongs to another actor")
+        return OwnerLease.model_validate(dict(row))
+
+
+def open_dispatch_suspects(engine: Engine) -> tuple[tuple[UUID, int, UUID, str], ...]:
+    """The suspect rows without closure; closure needs positive proof."""
+    with engine.connect() as connection:
+        return tuple(
+            (UUID(str(row[0])), int(row[1]), UUID(str(row[2])), str(row[3]))
+            for row in connection.exec_driver_sql(
+                "SELECT s.request_id,s.claim_epoch,s.incarnation_id,s.reason_code "
+                "FROM atlas_ledger.dispatch_suspect s LEFT JOIN atlas_ledger.dispatch_suspect_closure c "
+                "ON c.request_id=s.request_id AND c.claim_epoch=s.claim_epoch AND c.incarnation_id=s.incarnation_id "
+                "WHERE c.request_id IS NULL ORDER BY s.request_id,s.claim_epoch"
+            ).all()
+        )
+
+
+def close_dispatch_suspect(
+    engine: Engine,
+    request_id: UUID,
+    *,
+    claim_epoch: int,
+    incarnation_id: UUID,
+    actor: str,
+    proof_kind: str,
+    proof_reference: UUID,
+) -> bool:
+    """Close a suspect with one of the positive proof kinds; timeout is not proof."""
+    with engine.begin() as connection:
+        closed = connection.execute(
+            text("SELECT atlas_ledger.close_suspect_dispatch(:request,:epoch,:incarnation,:actor,:kind,:proof)"),
+            {
+                "request": str(request_id),
+                "epoch": claim_epoch,
+                "incarnation": str(incarnation_id),
+                "actor": actor,
+                "kind": proof_kind,
+                "proof": str(proof_reference),
+            },
+        ).scalar_one()
+        return bool(closed)
 
 
 class DispatchClaim(Record):
