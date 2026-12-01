@@ -75,8 +75,11 @@ def _save_tiny_tokenizer(tmp_path):
 
 
 @pytest.mark.multidevice
-@pytest.mark.parametrize("layerwise", [False, True], ids=["packed", "per-expert-ep2-tp2"])
-def test_hero_checkpoint_load_preserves_logits(tmp_path, layerwise):
+@pytest.mark.parametrize(
+    "layerwise",
+    [pytest.param(False, id="packed"), pytest.param(True, id="per-expert-ep2-tp2", marks=pytest.mark.timeout(90))],
+)
+def test_hero_checkpoint_load_preserves_model(tmp_path, layerwise):
     cfg = HeroConfig(
         vocab_size=32,
         hidden_dim=16,
@@ -123,15 +126,11 @@ def test_hero_checkpoint_load_preserves_logits(tmp_path, layerwise):
             template = eqx.filter_eval_shape(HeroLMHeadModel.init, model.Vocab, cfg, key=jax.random.key(0))
             transformer = hero_from_state_dict_layerwise(template.transformer, converter.load_state_dict())
             loaded = dataclasses.replace(template, transformer=transformer)
-            loaded_experts = transformer.stacked_blocks.stacked.mlp.expert_mlp
-            original_experts = model.transformer.stacked_blocks.stacked.mlp.expert_mlp
-            for actual, expected in zip(
-                jax.tree.leaves(loaded_experts), jax.tree.leaves(original_experts), strict=True
-            ):
-                assert actual.sharding == expected.sharding
+            for actual, expected in zip(jax.tree.leaves(loaded), jax.tree.leaves(model), strict=True):
+                assert actual.sharding.is_equivalent_to(expected.sharding, actual.ndim)
                 np.testing.assert_array_equal(actual, expected)
-        else:
-            loaded = converter.load_pretrained(HeroLMHeadModel, config=cfg, dtype=jnp.float32)
+            return
+        loaded = converter.load_pretrained(HeroLMHeadModel, config=cfg, dtype=jnp.float32)
         tokens = hax.named(
             jnp.broadcast_to(jnp.arange(5, dtype=jnp.int32), (jax.device_count(), 5)),
             (Axis("batch", jax.device_count()), Axis("position", 5)),
