@@ -214,39 +214,61 @@ def claim_dispatch(
     supersedes a live lease; a same-attempt duplicate loses.
     """
     with engine.begin() as connection:
-        row = _dispatch_claim_row(
+        return claim_dispatch_in(
             connection,
-            "atlas_ledger.claim_dispatch(:request,:generation,:job,:replica,:attempt,:uid,:incarnation,:actor)",
-            {
-                "request": str(request_id),
-                "generation": generation,
-                "job": job_name,
-                "replica": native.replica,
-                "attempt": native.attempt,
-                "uid": native.uid,
-                "incarnation": str(incarnation_id),
-                "actor": actor,
-            },
+            request_id,
+            generation=generation,
+            job_name=job_name,
+            native=native,
+            incarnation_id=incarnation_id,
+            actor=actor,
         )
-        return DispatchClaim.model_validate(row) if row else None
+
+
+def claim_dispatch_in(
+    connection: Connection,
+    request_id: UUID,
+    *,
+    generation: int,
+    job_name: str,
+    native: NativeAttempt,
+    incarnation_id: UUID,
+    actor: str,
+) -> DispatchClaim | None:
+    """Claim within the caller's transaction; the authority service composes it."""
+    row = _dispatch_claim_row(
+        connection,
+        "atlas_ledger.claim_dispatch(:request,:generation,:job,:replica,:attempt,:uid,:incarnation,:actor)",
+        {
+            "request": str(request_id),
+            "generation": generation,
+            "job": job_name,
+            "replica": native.replica,
+            "attempt": native.attempt,
+            "uid": native.uid,
+            "incarnation": str(incarnation_id),
+            "actor": actor,
+        },
+    )
+    return DispatchClaim.model_validate(row) if row else None
 
 
 def renew_dispatch_claim(engine: Engine, fence: DispatchFence, *, actor: str) -> DispatchClaim:
     """Renew only the same live epoch and incarnation; never revive expiry."""
     with engine.begin() as connection:
-        row = _dispatch_claim_row(
-            connection,
-            "atlas_ledger.renew_dispatch_claim(:request,:epoch,:incarnation,:actor)",
-            {
-                "request": str(fence.request_id),
-                "epoch": fence.claim_epoch,
-                "incarnation": str(fence.incarnation_id),
-                "actor": actor,
-            },
-        )
-        if row is None:
-            raise DispatchClaimLost("dispatch renewal lost its epoch or lease")
-        return DispatchClaim.model_validate(row)
+        return renew_dispatch_claim_in(connection, fence, actor=actor)
+
+
+def renew_dispatch_claim_in(connection: Connection, fence: DispatchFence, *, actor: str) -> DispatchClaim:
+    """Renew within the caller's transaction; the authority service composes it."""
+    row = _dispatch_claim_row(
+        connection,
+        "atlas_ledger.renew_dispatch_claim(:request,:epoch,:incarnation,:actor)",
+        fence_params(fence, actor),
+    )
+    if row is None:
+        raise DispatchClaimLost("dispatch renewal lost its epoch or lease")
+    return DispatchClaim.model_validate(row)
 
 
 def expire_dispatch_claims(engine: Engine) -> tuple[UUID, ...]:
