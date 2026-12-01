@@ -2,101 +2,118 @@
   "sources": {
     "RST:laion/rts-1k-rootless-apptainer": [
       {
-        "task_id": "tasks.parquet:18",
+        "evidence": [
+          {
+            "sha256": "c0e9f28d6e7063d72b14875a1b66a4f35370b49eea6da08ce8794223c379849f",
+            "uri": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/claude-unblock/images/rst/bindings/arm64-frontend-pilot.json"
+          },
+          {
+            "sha256": "47dfbf081f85e97ef971a7c7a89e037934b327c07e0ecc1edcafa21e51f19d4b",
+            "uri": "hf://datasets/open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10/image-lineage.json"
+          }
+        ],
         "reason": "environment/build-blocked",
         "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it \u2014 the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-0e00a6e483fc283adc79051ba3842301812ebd91833c0d77ede0bc2b92ff2fb2 at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest dedc7f107bbc37996bfa2291dd04f7e103d186e9304e7ce67a9fbf14d0fa35cb); the v4 repaired release records the same typed exclusion in its lineage at \u2026repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
-        "evidence": [
-          {
-            "uri": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/claude-unblock/images/rst/bindings/arm64-frontend-pilot.json",
-            "sha256": "c0e9f28d6e7063d72b14875a1b66a4f35370b49eea6da08ce8794223c379849f"
-          },
-          {
-            "uri": "hf://datasets/open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10/image-lineage.json",
-            "sha256": "47dfbf081f85e97ef971a7c7a89e037934b327c07e0ecc1edcafa21e51f19d4b"
-          }
-        ]
+        "task_id": "tasks.parquet:18"
       },
       {
-        "task_id": "tasks.parquet:89",
-        "reason": "environment/build-blocked",
-        "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it \u2014 the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest 5f996a5affb4bce8ab35b0b3a6f91b092450875a44eb0c7754bdf182cf8ce0f3); the v4 repaired release records the same typed exclusion in its lineage at \u2026repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
         "evidence": [
           {
-            "uri": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/claude-unblock/images/rst/bindings/arm64-frontend-pilot.json",
-            "sha256": "c0e9f28d6e7063d72b14875a1b66a4f35370b49eea6da08ce8794223c379849f"
+            "sha256": "c0e9f28d6e7063d72b14875a1b66a4f35370b49eea6da08ce8794223c379849f",
+            "uri": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-rl-data-campaign/claude-unblock/images/rst/bindings/arm64-frontend-pilot.json"
           },
           {
-            "uri": "hf://datasets/open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10/image-lineage.json",
-            "sha256": "47dfbf081f85e97ef971a7c7a89e037934b327c07e0ecc1edcafa21e51f19d4b"
+            "sha256": "47dfbf081f85e97ef971a7c7a89e037934b327c07e0ecc1edcafa21e51f19d4b",
+            "uri": "hf://datasets/open-athena/atlas-oracle-1e0af0ebe59e0eb380bf-repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10/image-lineage.json"
           }
-        ]
+        ],
+        "reason": "environment/build-blocked",
+        "ruling": "Coordinator ruling 2026-11-27: the row's Dockerfile starts a node mock server on 127.0.0.1:3000 during the build, and no available build placement can serve it \u2014 the serial host-network run failed because the host netns port is occupied by another node-local service (job atlas-rst-lego-build-0-20261127d, curl to 127.0.0.1:3000 failed), and the CNI bridge netns on cw-us-east-08a has no usable egress (probe atlas-rst-egress-probe-20261127c reported Ign on all four apt sources with the install failing after 197s, and the explicit-ipMasq retry job atlas-rst-lego-build-5-20261127i left the apt lists empty across three attempts). 2 of 623 rows (0.3%); not worth a new network route. The row is excluded from the qualification and drops from the retained population without replacement. Observed as row rst-validated-2cd7d4f2f031d83fc3c29838353a06bac97657233c53ae603234b9f6fc4404fd at the served pin atlas-oracle-1e0af0ebe59e0eb380bf-20261117of1@3fe05149 (build context digest 5f996a5affb4bce8ab35b0b3a6f91b092450875a44eb0c7754bdf182cf8ce0f3); the v4 repaired release records the same typed exclusion in its lineage at \u2026repaired-20261127-v4@269ce8ab72c2002fa24c19ef70110651f157da10.",
+        "task_id": "tasks.parquet:89"
       }
     ],
     "TaskTrove:DCAgent__selfinstruct-naive-sandboxes-2-verified-v3": [
       {
-        "task_id": "tasks.parquet:2420",
+        "evidence": [
+          {
+            "sha256": "097e901c4ca1fa7f22ec188ce5e86c1e7c144c5ffc175ea9bf2df948f8c167fe",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/cdd5f34dc99103324df58dc2e0474081360f3aae/atlas-ingest/13622801529897766872ce3fc55798c642a3dca835b41a88121eb75a6d12cdb6/backend-oracle/2026.11.29.0949/attempts/e77261b14b14436989e4d03c32b824e2/refused-controls.json"
+          }
+        ],
         "reason": "environment/collect-timeout",
         "ruling": "Coordinator ruling 2026-11-29: the task's noop grading control timed out collecting grading inputs in two consecutive backend-oracle runs (the grader harness hangs on an empty submission), a measured task-level defect; the row is excluded from the qualification and the sampled controls replace it with the next same-stratum task in the original seeded order. Observed as task id ...-8c96f73efcdc4cf387f12afaf202ea877cd34a2e714e1df7c237cf639f82e724 at the cdd5f34dc991 conversion.",
-        "evidence": [
-          {
-            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/cdd5f34dc99103324df58dc2e0474081360f3aae/atlas-ingest/13622801529897766872ce3fc55798c642a3dca835b41a88121eb75a6d12cdb6/backend-oracle/2026.11.29.0949/attempts/e77261b14b14436989e4d03c32b824e2/refused-controls.json",
-            "sha256": "097e901c4ca1fa7f22ec188ce5e86c1e7c144c5ffc175ea9bf2df948f8c167fe"
-          }
-        ]
+        "task_id": "tasks.parquet:2420"
       },
       {
-        "task_id": "tasks.parquet:5758",
+        "evidence": [
+          {
+            "sha256": "26a4e544849626ea65880a3b54356192e4ce1959cadbb886e0c60968ea702280",
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/8f326a634184b96d6390bd8ab02ab7aecb9828731ae3f9e1c7d6293696898fb2/trials/48c10bb7706cf6d30ceed7c8725447a5f285a17cb2201a4b9e49711f94c19ec7/attempts/c2f5c8f0e209b6e6d87abc8f730dfbba61625e71f0023557fe8f04030bd8bb61/00/attempt.json"
+          }
+        ],
         "reason": "grader/defect",
         "ruling": "Coordinator ruling 2026-11-29 (difficulty-lane finding, ses_dd84428f): the task's own /tests/test_state.py defines run_script() returning a bare CompletedProcess on success (return result) while main() unpacks two values (result, err = run_script(deliverable, env)), so the grader crashes with TypeError: cannot unpack non-iterable CompletedProcess object exactly when the deliverable runs; the deliverable cannot be graded. Verified in the pinned population at upstream row tasks.parquet:5758 (the sealed attempt names the same task content under the difficulty campaign's task-trove-* id); observed as task id ...-fdbeba265125099ce3d41898c779d0a0c8fe8f07d7e1c5e150191f7b8c1e53a0 at the 78daeae292 conversion. The row is excluded from the qualification and drops from the retained population.",
-        "evidence": [
-          {
-            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/8f326a634184b96d6390bd8ab02ab7aecb9828731ae3f9e1c7d6293696898fb2/trials/48c10bb7706cf6d30ceed7c8725447a5f285a17cb2201a4b9e49711f94c19ec7/attempts/c2f5c8f0e209b6e6d87abc8f730dfbba61625e71f0023557fe8f04030bd8bb61/00/attempt.json",
-            "sha256": "26a4e544849626ea65880a3b54356192e4ce1959cadbb886e0c60968ea702280"
-          }
-        ]
+        "task_id": "tasks.parquet:5758"
       },
       {
-        "task_id": "tasks.parquet:6356",
-        "reason": "grader/defect",
-        "ruling": "Coordinator ruling 2026-11-29: the task's grader crashed on the noop (empty-submission) control before writing /logs/verifier/reward.txt (harness: tar: reward.txt: Cannot stat) \u2014 its main() writes the reward on every path, so a missing reward file means the script crashed before write_reward, with its create_test_csvs() writing relative paths into the verifier working directory as the fragile step; the grader cannot produce a reward on any submission. Measured in the backend-oracle control pass while nine sibling sampled controls passed on the same sandbox infra. The row is excluded from the qualification and drops from the retained population. Observed as task id ...-c848be4b0139e49433570436e835b539c47b6ab00962e00b3446c31f2408f93e at the 78daeae292 conversion.",
         "evidence": [
           {
-            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/78daeae2926abde04d933742c2e7f4c5dcfa0eda/atlas-ingest/31188f16c9c30bfb8216c3f40f9ff6eb2898231f75c33bfae1c041fe6013240b/backend-oracle/2026.11.29.1225/attempts/b64c1822b19b4dc781c950397a905590/refused-controls.json",
-            "sha256": "4f670e9d2aafa17030f7c9c3b8534467cc94aab89de941df347a75d7c355e4de"
+            "sha256": "4f670e9d2aafa17030f7c9c3b8534467cc94aab89de941df347a75d7c355e4de",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/082501fedb539d84cca69ec8a57fdb8ea5e19de8cfb8fc4449da37adf83a8ce3/78daeae2926abde04d933742c2e7f4c5dcfa0eda/atlas-ingest/31188f16c9c30bfb8216c3f40f9ff6eb2898231f75c33bfae1c041fe6013240b/backend-oracle/2026.11.29.1225/attempts/b64c1822b19b4dc781c950397a905590/refused-controls.json"
           }
-        ]
+        ],
+        "reason": "grader/defect",
+        "ruling": "Coordinator ruling 2026-11-29: the task's grader crashed on the noop (empty-submission) control before writing /logs/verifier/reward.txt (harness: tar: reward.txt: Cannot stat) \u2014 its main() writes the reward on every path, so a missing reward file means the script crashed before write_reward, with its create_test_csvs() writing relative paths into the verifier working directory as the fragile step; the grader cannot produce a reward on any submission. Measured in the backend-oracle control pass while nine sibling sampled controls passed on the same sandbox infra. The row is excluded from the qualification and drops from the retained population. Observed as task id ...-c848be4b0139e49433570436e835b539c47b6ab00962e00b3446c31f2408f93e at the 78daeae292 conversion.",
+        "task_id": "tasks.parquet:6356"
       }
     ],
     "TaskTrove:smartie-swesmith-admitted": [
       {
-        "task_id": "releases/smartie-continuation-20261016/swesmith/tasks.parquet:760",
+        "evidence": [
+          {
+            "sha256": "374cd13a7ddc9ba53fb3721301e05424fbef153020d52b02593ea20cdf0a749c",
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/bc6424cad8077f738515ffe99105b74827b211d36f2d02bff8b4324ddbd71e35/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json"
+          },
+          {
+            "sha256": "6ef1cf45d8c1526b08f2885bc0452f5c3da9a61549a17571e6b599a4db44fff1",
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/ddc6dad7c36df40e3f1cbc428ba4365fc73d5e1d4ee5a6be9e2afd0cb14ee043/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json"
+          },
+          {
+            "sha256": "e8e643263e951b3464872932757cb0b46a2967fa6eb9972f8f4d43718af1db21",
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/9b9c8d195dd92a3776a42877684477ecc372a926189078875dd2fa2da736eeff/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json"
+          }
+        ],
         "reason": "grader/defect",
         "ruling": "Coordinator ruling 2026-11-30 (difficulty-lane finding, ses_dd84428f): the task package's own pytest producer fails at conftest import inside its /testbed environment \u2014 ModuleNotFoundError: No module named 'yaml' at /testbed/test/conftest.py:9 \u2014 so the grader crashes before any candidate can be scored. Three attempts, all infra/absent, under v7 and pre-v7 (pre-existing, not the grader-runtime repair). The row is excluded from the qualification and drops from the retained population at the source's next improve pass.",
-        "evidence": [
-          {
-            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/bc6424cad8077f738515ffe99105b74827b211d36f2d02bff8b4324ddbd71e35/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json",
-            "sha256": "374cd13a7ddc9ba53fb3721301e05424fbef153020d52b02593ea20cdf0a749c"
-          },
-          {
-            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/ddc6dad7c36df40e3f1cbc428ba4365fc73d5e1d4ee5a6be9e2afd0cb14ee043/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json",
-            "sha256": "6ef1cf45d8c1526b08f2885bc0452f5c3da9a61549a17571e6b599a4db44fff1"
-          },
-          {
-            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/9b9c8d195dd92a3776a42877684477ecc372a926189078875dd2fa2da736eeff/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/57ed95b7a23fb9f5380d58f26bf068b42db214e492a69e8173a78f5f82be8971/00/attempt.json",
-            "sha256": "e8e643263e951b3464872932757cb0b46a2967fa6eb9972f8f4d43718af1db21"
-          }
-        ]
+        "task_id": "releases/smartie-continuation-20261016/swesmith/tasks.parquet:760"
       },
       {
-        "task_id": "releases/smartie-continuation-20261016/swesmith/tasks.parquet:586",
-        "reason": "grader/defect",
-        "ruling": "Coordinator ruling 2026-11-30 (difficulty-lane finding, ses_dd84428f): the task package's own pytest producer fails at conftest import inside its /testbed environment \u2014 ModuleNotFoundError: No module named 'apispec' at /testbed/tests/conftest.py:5 (from apispec import APISpec) \u2014 so the grader crashes before any candidate can be scored. One attempt under v7, infra/absent. The row is excluded from the qualification and drops from the retained population at the source's next improve pass.",
         "evidence": [
           {
-            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/ddc6dad7c36df40e3f1cbc428ba4365fc73d5e1d4ee5a6be9e2afd0cb14ee043/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/e25b982afb39a5036582c3922d45e0d2fbfdb726b353e655053e24d6da636eee/00/attempt.json",
-            "sha256": "a4c2b173d2f95cd8631ce3a790a8461c0efdbf063a3ad9e8a59dc2e1bb6c13ed"
+            "sha256": "a4c2b173d2f95cd8631ce3a790a8461c0efdbf063a3ad9e8a59dc2e1bb6c13ed",
+            "uri": "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/runs/ddc6dad7c36df40e3f1cbc428ba4365fc73d5e1d4ee5a6be9e2afd0cb14ee043/trials/8d9c3129409444014e6c0055f975891bf9899870ed7859d2e6a646d0ad84017c/attempts/e25b982afb39a5036582c3922d45e0d2fbfdb726b353e655053e24d6da636eee/00/attempt.json"
           }
-        ]
+        ],
+        "reason": "grader/defect",
+        "ruling": "Coordinator ruling 2026-11-30 (difficulty-lane finding, ses_dd84428f): the task package's own pytest producer fails at conftest import inside its /testbed environment \u2014 ModuleNotFoundError: No module named 'apispec' at /testbed/tests/conftest.py:5 (from apispec import APISpec) \u2014 so the grader crashes before any candidate can be scored. One attempt under v7, infra/absent. The row is excluded from the qualification and drops from the retained population at the source's next improve pass.",
+        "task_id": "releases/smartie-continuation-20261016/swesmith/tasks.parquet:586"
+      }
+    ],
+    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": [
+      {
+        "evidence": [
+          {
+            "sha256": "2e4c392fde8b435109155b94e10a492d59582e8f5f05301f342cf96713eeed7e",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/24ef8b28ea9323cdf867be9ce733a7853ee1813e1aeffdec5abe92d4aca98f47/06ee58c1805ca6fe09c2d32adbd97562355fa798/atlas-ingest/fbc6a01c74f9be25497d7db3d07d53f5cce176e41ddf02b3c51a2bfde7b4fc8b/backend-oracle/2026.12.01.0526/attempts/9d14baf329ec498fa92cb896a082e9e8/refused-controls.json"
+          },
+          {
+            "sha256": "ce2ffd971584f8d0a9cdc6aeb7d1ffca50df376551cc688bd2806be6a4a449d0",
+            "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/24ef8b28ea9323cdf867be9ce733a7853ee1813e1aeffdec5abe92d4aca98f47/06ee58c1805ca6fe09c2d32adbd97562355fa798/atlas-ingest/fbc6a01c74f9be25497d7db3d07d53f5cce176e41ddf02b3c51a2bfde7b4fc8b/backend-oracle/2026.12.01.0526/attempts/9d14baf329ec498fa92cb896a082e9e8/control-outcomes.json"
+          }
+        ],
+        "reason": "golden-fails-own-tests",
+        "ruling": "Coordinator ruling 2026-12-01: the row's reference solution fails its own test suite at the rebuilt pin \u2014 reward 0.0 (expected 1.0), 1/7 tests passed, first failure ../tests/test_solution.py::TestMaximizeExponentiationProduct::test_all_ones, exit code 1 \u2014 while its noop control is correct (reward 0.0, expected 0.0). 1 of 4,990 rows (0.02%); a row-level data defect, not infrastructure. The row is excluded from the qualification and drops from the retained population; the stage swaps in the next same-stratum task. Observed as row TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1-590cc6cdc19e5200e0af66ceb8da2e377828b213f54809f14cd09d097964fd29 at the repaired pin upstream a9ed5c72ade6670853fc28af8bf1b59541d3827c (run execution 2c4423ca25378b68afc195610cb96ef5072ad09859e67683a2af9887c7ca16e5).",
+        "task_id": "tasks.parquet:3583"
       }
     ]
   }
