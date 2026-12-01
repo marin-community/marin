@@ -1,0 +1,17 @@
+{
+  "kind": "atlas-repair-claim-retirement-v1",
+  "receipt_anchor": "3a26a09cd823a8459fb721623f2c8103",
+  "repair_admission": {
+    "path": "experiments/post_training/task_curation/registry-objects/3a26a09cd823a8459fb721623f2c8103f070796bc76df073764d77d8cce73958.json",
+    "repo": "open-athena/marin-rl-data-atlas-registry",
+    "revision": "600c2bc66c4e96e14b7edc12ec00f2067b583c02",
+    "sha256": "3a26a09cd823a8459fb721623f2c8103f070796bc76df073764d77d8cce73958"
+  },
+  "retired": [
+    {
+      "evidence_sha256": "2a7b404f5fa285d14747de3b836d762eeed0614b804b8cccdfeb06dcfe0b1df5",
+      "reason": "execution-requirement-missing"
+    }
+  ],
+  "source_id": "TaskTrove:DCAgent2__nl2bash-tasks-cleaned-oracle-v2@repaired-20261118"
+}
