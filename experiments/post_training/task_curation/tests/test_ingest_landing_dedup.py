@@ -6,9 +6,9 @@
 import json
 from dataclasses import replace
 
-import experiments.post_training.task_curation.ingest_stages.landing as landing
 from experiments.post_training.task_curation.backend_census_manifest import seal_manifest
 from experiments.post_training.task_curation.ingest_registration import IngestAdmission
+from experiments.post_training.task_curation.ingest_stages import landing as landing_module
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode
 from experiments.post_training.task_curation.ingest_stages.landing import registered_dedup_rows
@@ -102,11 +102,11 @@ def test_registered_dedup_rows_skips_a_source_with_an_admitted_release_receipt(t
     output_dedup). The shared dedup document keys the pre-filtration lineage population,
     whose dataset is the original pin, so the landing registers no row for it — a registered
     row contradicts the strict pre-filter binding (the nl2bash@repaired-20261118 overlap-gate
-    refusals, 2026-12-01)."""
+    refusals, 2026-12-01): the admission's upstream pin has left the configured pin."""
     _, receipt = request.getfixturevalue("retained_receipt")
     admission = admission_from(receipt)
     execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
-    monkeypatch.setattr(landing, "oracle_admitted_release_receipts", lambda: {admission.source_id: object()})
+    _with_configured(monkeypatch, admission.source_id, "e" * 40, "configured-version-9")
 
     assert registered_dedup_rows(execution, admission) is None
 
@@ -137,3 +137,63 @@ def test_the_registered_rows_round_trip_through_json(tmp_path, request):
 
     assert rows is not None
     assert json.loads(json.dumps(rows)) == rows
+
+
+def _with_configured(monkeypatch, source_id, revision, version):
+    """Point the landing's configured-identity lookup at a fixture cohort."""
+    monkeypatch.setattr(
+        landing_module,
+        "_configured_cohort_identity",
+        lambda wanted: None if wanted != source_id else (revision, version),
+    )
+
+
+def test_registered_dedup_rows_rekeys_to_the_configured_version_at_the_same_pin(tmp_path, request, monkeypatch):
+    """A repair whose upstream pin equals the configured declaration's pin re-keys its
+    row to the configured recipe version, so the strict bind passes (safety_en's
+    same-pin shape, baeae71d4b)."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+    _with_configured(monkeypatch, admission.source_id, admission.policy.upstream.revision, "configured-version-9")
+
+    rows = registered_dedup_rows(execution, admission)
+
+    assert rows is not None
+    [(key, row)] = rows.items()
+    assert key == admission.source_id
+    assert row["converter_version"] == "fixture-recipe-10"
+    assert row["source_revision"] == admission.policy.upstream.revision
+
+
+def test_registered_dedup_rows_stages_no_row_when_the_pin_left_the_configured_identity(tmp_path, request, monkeypatch):
+    """A re-qualification onto a retained release — the admission's upstream moved off
+    the configured declaration's pin — stages no row: the strict binding runs before
+    the admission applies, so a row keyed at the repair's own pin would mismatch the
+    still-configured identity and fail the landing's own fingerprint CI (the stack-php
+    and openswe_oss re-qualifications, 2026-12-01). The configured row keeps matching
+    the configured identity; the served source binds the admission's sealed evidence
+    instead — the pin-moving SWE-Lego shape (74e4630c52)."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+    _with_configured(monkeypatch, admission.source_id, "e" * 40, "configured-version-9")
+
+    assert registered_dedup_rows(execution, admission) is None
+
+
+def test_registered_dedup_rows_rekeys_when_the_source_is_not_configured(tmp_path, request, monkeypatch):
+    """A source the catalog serves through another module (a pending repair-release
+    cohort) has no configured identity: the starting declaration's version remains the
+    re-key authority (the pre-existing behavior)."""
+    _, receipt = request.getfixturevalue("retained_receipt")
+    admission = admission_from(receipt)
+    execution = execution_with_starting(tmp_path, admission.source_id, "fixture-recipe-10")
+    monkeypatch.setattr(landing_module, "_configured_cohort_identity", lambda source_id: None)
+
+    rows = registered_dedup_rows(execution, admission)
+
+    assert rows is not None
+    [(key, row)] = rows.items()
+    assert key == admission.source_id
+    assert row["converter_version"] == "fixture-recipe-10"

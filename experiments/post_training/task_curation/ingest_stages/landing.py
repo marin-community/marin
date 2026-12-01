@@ -25,9 +25,6 @@ from experiments.post_training.task_curation.claim_retirement import (
     RECORD_DIRECTORY,
     retire_claim,
 )
-from experiments.post_training.task_curation.datasets.oracle_admitted_releases import (
-    oracle_admitted_release_receipts,
-)
 from experiments.post_training.task_curation.ingest_registration import (
     REGISTRATION_DIRECTORY,
     IngestAdmission,
@@ -181,6 +178,23 @@ def rederive_claim_retirement(execution: IngestExecution, revision: str, checkou
         raise SystemExit(result.returncode)
 
 
+def _configured_cohort_identity(source_id: str) -> tuple[str, str] | None:
+    """The configured source's ``(dataset_revision, version)``, or ``None`` when unconfigured.
+
+    The strict registry binding compares a staged row against the configured
+    declaration the landing's own projection serves; a source the catalog serves
+    through another module (a pending repair-release cohort) has no configured
+    identity here. Imported locally: the landing's import graph ends at the
+    catalog's projection, which reads the admissions this module stages.
+    """
+    from experiments.post_training.task_curation.sources import configured_sources  # noqa: PLC0415
+
+    for source in configured_sources():
+        if source.info.id == source_id and source.dataset is not None and source.dataset.revision is not None:
+            return source.dataset.revision, source.version
+    return None
+
+
 def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission) -> dict[str, dict] | None:
     """The repair execution's fresh dedup receipt, keyed for the landing's registry update.
 
@@ -192,20 +206,23 @@ def registered_dedup_rows(execution: IngestExecution, admission: IngestAdmission
     revision stays pinned to the execution that measured it. A later recipe bump
     at the landing tip mismatches the re-keyed row and the strict binding fails
     closed. ``None`` means the execution sealed no dedup census and the landing
-    keeps the expected dedup pointer unchanged — or that the source's dedup
-    evidence already binds through an admitted-release receipt.
+    keeps the expected dedup pointer unchanged.
+
+    A repair whose admission pin left the configured declaration's pin stages no
+    row either: the strict registry binding runs against the configured identity
+    before the admission applies, so a row keyed at the repair's own pin would
+    mismatch the still-configured identity and fail the landing's own overlap
+    gate (the nl2bash@repaired-20261118 refusals, 0de3aaa16f; the stack-php and
+    openswe_oss re-qualifications onto retained releases, 2026-12-01). The
+    configured row keeps matching the configured identity, and the post-landing
+    served source binds the admission's own sealed evidence instead — the
+    pin-moving SWE-Lego shape (74e4630c52).
     """
     evidence = admission.retained.original_info.within_source_dedup
     if evidence is None:
         return None
-    if admission.source_id in oracle_admitted_release_receipts():
-        # An oracle-filtered repair cohort's configured dataset rebinds to the admitted
-        # release at assembly time, and that rebind already carries the fresh dedup
-        # evidence (the receipt's ``output_dedup``). The shared dedup document's rows
-        # key the PRE-filtration lineage population, whose dataset is the original
-        # pin: registering the execution's fresh row there contradicts the strict
-        # pre-filter binding (the nl2bash@repaired-20261118 overlap-gate refusals,
-        # 2026-12-01).
+    configured = _configured_cohort_identity(admission.source_id)
+    if configured is not None and admission.policy.upstream.revision != configured[0]:
         return None
     starting = read_ref(execution.initial_artifacts["starting-declarations"]).get(admission.source_id)
     if starting is None or starting.get("pipeline") is None:
