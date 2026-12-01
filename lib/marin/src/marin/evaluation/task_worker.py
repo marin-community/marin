@@ -16,7 +16,7 @@ from levanter.compat.hf_checkpoints import load_tokenizer
 from openai import AsyncOpenAI
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.secrets import get_secret, require_secret
-from rigging.timing import retry_with_backoff
+from rigging.timing import ExponentialBackoff, retry_with_backoff
 from rolloutengine.agents.mini_swe.agent import MiniSweOptions, mini_swe_harness
 from rolloutengine.agents.model_relay import VllmTokenizer
 from rolloutengine.agents.pi.agent import PI_HARNESS, PiOptions, PiThinking, pi_harness
@@ -43,7 +43,9 @@ from marin.rollouts.evaluation import (
     run_evaluation,
 )
 
-DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_MAX_ATTEMPTS = 5
+# Passes over an evaluation's failed attempts wait minutes, so that they outlast a judge or sandbox provider outage.
+RETRY_BACKOFF = ExponentialBackoff(initial=60.0, maximum=900.0, factor=4.0)
 # The Iris image's native build exposes the Linux namespace and pidfd APIs Shellbox requires.
 WORKER_PYTHON = "/usr/local/bin/python3.12"
 WORKER_TIMEOUT = 36 * 60 * 60
@@ -282,8 +284,9 @@ def execute_with_retries(
     daytona: DaytonaConnection | None = None,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
+    backoff: ExponentialBackoff = RETRY_BACKOFF,
 ) -> None:
-    """Resume infrastructure failures with the same run identity and Marin's standard backoff."""
+    """Resume infrastructure failures with the same run identity, waiting ``backoff`` between passes."""
     if max_attempts < 1:
         raise ValueError("max_attempts must be positive")
     retry_with_backoff(
@@ -294,6 +297,7 @@ def execute_with_retries(
         ),
         retryable=lambda error: isinstance(error, EvaluationInfrastructureError),
         max_attempts=max_attempts,
+        backoff=backoff,
         operation="TaskSpec evaluation",
     )
 

@@ -142,6 +142,9 @@ class EpisodeBudget:
 HarnessFactory = Callable[[EpisodeAgent, EpisodeBudget], Harness]
 """Builds the harness an ``AgentEpisode`` declares for one attempt's model budgets."""
 NO_HARNESSES: Mapping[str, HarnessFactory] = MappingProxyType({})
+# Where an episode's agent itself fails, in its setup or between model turns. Its errors fail one attempt, which a
+# resume retries: one machine's failed setup must not cancel the other episodes.
+HARNESS_OPERATIONS = (RolloutOperation.PREPARE, RolloutOperation.ADVANCE)
 # Errors after the harness starts that leave an attempt retryable on resume; other unexpected errors stop the
 # run. Pi's signal kills, terminal failures the model did not cause and model authentication failures are
 # infrastructure, as Harbor classifies them.
@@ -837,7 +840,13 @@ async def _score_rollout(
         elif (
             cause is not None
             and error.operation is not RolloutOperation.START
-            and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
+            and (
+                _permanent_api_error(cause)
+                or not (
+                    isinstance(cause, RETRYABLE_ERRORS)
+                    or (isinstance(case.item.operation, AgentEpisode) and error.operation in HARNESS_OPERATIONS)
+                )
+            )
         ):
             permanent_error = cause
     if agent_broke_machine:

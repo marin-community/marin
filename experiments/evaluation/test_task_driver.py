@@ -22,6 +22,7 @@ from iris.cluster.types import Entrypoint, ResourceSpec
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
+from rigging.timing import ExponentialBackoff
 from rolloutengine.models import MachineRuntimeSpec, RolloutLimits
 from shellbox.machine import NetworkPolicy
 from taskcompendium.convert.answers import exact_answer_task
@@ -38,6 +39,8 @@ from zephyr.context import ZephyrContext
 from experiments.evals import served_qwen3
 from experiments.evaluation import task_driver
 from experiments.evaluation.task_driver import SOLVER_API_KEY, SOLVER_ENDPOINT, execute_with_retries, submit_evaluation
+
+FAST = ExponentialBackoff(initial=0.01, maximum=0.01)
 
 
 @pytest.fixture
@@ -169,7 +172,7 @@ def test_retry_drains_later_corpora_and_resumes_only_failed_attempt_with_same_se
     tmp_path, recovery_corpora, recovery_endpoint, driver_config
 ):
     output = str(tmp_path / "results")
-    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None, backoff=FAST)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     failed = [row for row in terminal if row["outcome"] == "infra_error"]
     graded = [row for row in terminal if row["outcome"] == "graded"]
@@ -195,9 +198,13 @@ def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grade
     recovery_endpoint.failures_remaining = task_worker.DEFAULT_MAX_ATTEMPTS * (task_worker.MODEL_REQUEST_RETRIES + 1)
     output = str(tmp_path / "results")
     with pytest.raises(EvaluationInfrastructureError):
-        execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+        execute_with_retries(
+            recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None, backoff=FAST
+        )
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == [0, 1, 2]
+    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == list(
+        range(task_worker.DEFAULT_MAX_ATTEMPTS)
+    )
     assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
 
 
@@ -211,7 +218,7 @@ def test_in_process_graded_runs_never_build_the_local_sandbox(
 
     monkeypatch.setattr(task_worker, "LocalMachineFactory", unavailable)
     output = str(tmp_path / "results")
-    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+    execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None, backoff=FAST)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert [row["outcome"] for row in terminal] == ["graded"] * 8
 
@@ -252,7 +259,9 @@ def test_permanent_endpoint_errors_propagate_without_retry(
     recovery_endpoint.status = status
     output = str(tmp_path / "results")
     with pytest.raises(ExceptionGroup) as error:
-        execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
+        execute_with_retries(
+            recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None, backoff=FAST
+        )
     assert error.value.subgroup(error_type) is not None
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert [(row["retry"], row["outcome"]) for row in terminal] == [(0, "infra_error")]
@@ -303,7 +312,7 @@ def test_worker_regrades_a_responses_root_without_asking_the_endpoint_again(
 ):
     recovery_endpoint.failures_remaining = 0
     source, output = str(tmp_path / "results"), str(tmp_path / "regraded")
-    execute_with_retries(recovery_corpora, source, driver_config, "http://fixture.test/v1", "unused", None)
+    execute_with_retries(recovery_corpora, source, driver_config, "http://fixture.test/v1", "unused", None, backoff=FAST)
     asked = len(recovery_endpoint.requests)
     monkeypatch.setenv(SOLVER_ENDPOINT, "http://fixture.test/v1")
     monkeypatch.setenv(SOLVER_API_KEY, "unused")
