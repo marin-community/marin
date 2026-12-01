@@ -312,6 +312,7 @@ def insert_job_and_config(
         submit_argv_json=list(request.submit_argv),
         fail_if_exists=bool(request.fail_if_exists),
         tags_json=json.dumps(tags) if tags else None,
+        description=request.description or None,
     )
     observability_rows.record_job_submit(cur, job_id)
 

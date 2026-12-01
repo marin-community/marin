@@ -137,6 +137,11 @@ message Controller {
     // scheduler.
     iris.job.JobTags tags = 42;
 
+    // Free-form text on what the job does, at most
+    // iris.cluster.types.MAX_JOB_DESCRIPTION_CHARS characters. It belongs to
+    // this job alone: a child job does not take its parent's. Bookkeeping only.
+    string description = 43;
+
     // Set only when a federation parent hands a whole job off to this cluster as
     // a peer. Its presence marks the job as peer-owned: the receiving controller
     // records the handing-off cluster's ownership (so FederationSync reports the

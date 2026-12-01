@@ -940,6 +940,7 @@ class IrisClient:
         egress_allow: Sequence[str] = (),
         submit_argv: list[str] | None = None,
         tags: job_pb2.JobTags | None = None,
+        description: str | None = None,
     ) -> Job:
         """Submit a job with automatic job_id hierarchy.
 
@@ -986,11 +987,14 @@ class IrisClient:
                 ``iris.cluster.egress``). They take effect when the job runs
                 under ALLOWLIST, so a launcher can declare them on every
                 cluster. An explicit ``egress_policy`` must be ALLOWLIST.
-            tags: What the job is for (category, description, GitHub issue), for
+            tags: What the job is for (category, GitHub issue), for
                 compute accounting. ``gh_issue`` must be the issue URL,
                 ``https://github.com/<owner>/<repo>/issues/<n>``, with the
                 owner and repository in lowercase. On a child
                 job, each unset field comes from the parent.
+            description: Free-form text on what this job does, up to
+                ``MAX_JOB_DESCRIPTION_CHARS`` characters. A child job does not
+                take its parent's. Copied to Finelog and kept permanently.
 
         Returns:
             Job handle for the submitted job
@@ -1116,6 +1120,7 @@ class IrisClient:
                 egress_allow=parse_egress_rules(egress_allow),
                 submit_argv=submit_argv,
                 tags=tags,
+                description=description,
             )
         except ConnectError as e:
             if e.code == Code.ALREADY_EXISTS:

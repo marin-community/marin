@@ -507,11 +507,10 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
         raise ConnectError(Code.INVALID_ARGUMENT, "Job name is required")
     if request.tags.category != job_pb2.JOB_CATEGORY_UNSPECIFIED and request.tags.category not in JOB_CATEGORY_NAMES:
         raise ConnectError(Code.INVALID_ARGUMENT, f"Job tag category {request.tags.category} is not a JobCategory")
-    if len(request.tags.description) > MAX_JOB_DESCRIPTION_CHARS:
+    if len(request.description) > MAX_JOB_DESCRIPTION_CHARS:
         raise ConnectError(
             Code.INVALID_ARGUMENT,
-            f"Job tag description has {len(request.tags.description)} characters; "
-            f"the limit is {MAX_JOB_DESCRIPTION_CHARS}",
+            f"Job description has {len(request.description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}",
         )
     if request.tags.gh_issue and not GH_ISSUE_URL.fullmatch(request.tags.gh_issue):
         raise ConnectError(
