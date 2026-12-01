@@ -94,6 +94,15 @@ _LEVANTER_GPU_EXTRAS = ("gpu",)
 _ENDPOINT_READY_POLL_SECONDS = 5.0
 _BROKER_WORKER_TIMEOUT_FRACTION = 0.9
 _BROKER_LEASE_TIMEOUT_FRACTION = 0.95
+# --priority choice to Iris priority band; 0 (INHERIT) leaves the controller to resolve the
+# caller's band, which is interactive for most users.
+_PRIORITY_BANDS = {
+    "inherit": 0,
+    "production": 1,
+    "interactive": 2,
+    "batch": 3,
+    "scavenger": 5,
+}
 
 # Options that only mean something to one backend, by Click parameter name. Passing one to the
 # other backend is a mistake worth failing on, but several carry non-None defaults, so only a
@@ -452,6 +461,12 @@ def _wait_and_report_endpoint(
 @click.option("--memory", default="64g")
 @click.option("--disk", default="100g")
 @click.option("--max-retries-preemption", type=int, default=10)
+@click.option(
+    "--priority",
+    type=click.Choice(["inherit", "interactive", "production", "batch", "scavenger"]),
+    default="inherit",
+    help="Priority band for scheduling; 'inherit' leaves the controller to resolve the caller's band.",
+)
 @click.option("--instances", type=click.IntRange(min=1), default=1, help="Number of Iris inference instances.")
 @click.option(
     "--broker",
@@ -540,6 +555,7 @@ def main(
     memory: str,
     disk: str,
     max_retries_preemption: int,
+    priority: str,
     instances: int,
     broker: bool,
     vllm_args: tuple[str, ...],
@@ -687,6 +703,7 @@ def main(
         cache_ttl_days=0 if no_cache else cache_ttl_days,
         endpoint_ready_timeout_seconds=wait_timeout,
         max_retries_preemption=max_retries_preemption,
+        priority=_PRIORITY_BANDS[priority],
         serving_geometry=geometry,
     )
     service = IrisServiceConfig(
