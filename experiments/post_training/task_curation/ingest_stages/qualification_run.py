@@ -97,6 +97,19 @@ def _discard_held_landing(execution: IngestExecution, checkout: Path, target: Pa
     _hold_state_path(execution).rm()
 
 
+def _remote_registration(execution: IngestExecution, checkout: Path) -> tuple[RegistryReference, dict] | None:
+    """The source's registration pointer and document on the remote target, or ``None``."""
+    subprocess.run(["git", "fetch", "origin", "atlas-env-audit"], cwd=checkout, check=True)
+    source_root = Path(__file__).resolve().parents[4]
+    path = REGISTRATION_DIRECTORY.relative_to(source_root) / f"{canonical_sha256(execution.policy.source_id)}.json"
+    found = subprocess.check_output(["git", "ls-tree", "origin/atlas-env-audit", "--", str(path)], cwd=checkout)
+    if not found:
+        return None
+    pointer = subprocess.check_output(["git", "show", f"origin/atlas-env-audit:{path.as_posix()}"], cwd=checkout)
+    reference = RegistryReference.model_validate_json(pointer)
+    return reference, read_registry_document(reference)
+
+
 def already_landed(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> str | None:
     """Recover an interrupted remote push by comparing the complete qualification.
 
@@ -108,20 +121,37 @@ def already_landed(execution: IngestExecution, report: ArtifactRef, checkout: Pa
     and the declaration audit owns the lineage relation against the current
     declaration. A pointer keyed by another source still refuses.
     """
-    subprocess.run(["git", "fetch", "origin", "atlas-env-audit"], cwd=checkout, check=True)
-    source_root = Path(__file__).resolve().parents[4]
-    path = REGISTRATION_DIRECTORY.relative_to(source_root) / f"{canonical_sha256(execution.policy.source_id)}.json"
-    found = subprocess.check_output(["git", "ls-tree", "origin/atlas-env-audit", "--", str(path)], cwd=checkout)
-    if not found:
+    remote = _remote_registration(execution, checkout)
+    if remote is None:
         return None
-    pointer = subprocess.check_output(["git", "show", f"origin/atlas-env-audit:{path.as_posix()}"], cwd=checkout)
-    remote = read_registry_document(RegistryReference.model_validate_json(pointer))
+    _, remote_document = remote
     expected = read_ref(ArtifactRef.model_validate(read_ref(report)["outputs"]["admission"]))
-    if remote == {execution.policy.source_id: expected}:
+    if remote_document == {execution.policy.source_id: expected}:
         return subprocess.check_output(["git", "rev-parse", "origin/atlas-env-audit"], cwd=checkout, text=True).strip()
-    if execution.policy.source_id not in remote:
+    if execution.policy.source_id not in remote_document:
         raise ValueError("A different qualification is already registered for this source")
     return None
+
+
+def replaced_registration(execution: IngestExecution, report: ArtifactRef, checkout: Path) -> RegistryReference | None:
+    """The old registration pointer this landing replaces, for the receipt's typing.
+
+    Ruling 2026-12-01: a sanctioned re-qualification seals the pointer it
+    replaced beside both code identities. ``None`` when nothing is registered
+    or the registration already equals this admission (the crash-recovery
+    branch — nothing is replaced). A pointer keyed by another source refuses
+    exactly like the landing gate.
+    """
+    remote = _remote_registration(execution, checkout)
+    if remote is None:
+        return None
+    pointer, remote_document = remote
+    expected = read_ref(ArtifactRef.model_validate(read_ref(report)["outputs"]["admission"]))
+    if remote_document == {execution.policy.source_id: expected}:
+        return None
+    if execution.policy.source_id not in remote_document:
+        raise ValueError("A different qualification is already registered for this source")
+    return pointer
 
 
 def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout: Path, landing_log: Path) -> str:
@@ -165,6 +195,10 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
                 f"An interrupted landing needs inspection: worktree {target}, branch {branch}; "
                 "preserve its changes before retry"
             )
+        # The replacement typing resolves inside the staging branch: a landing
+        # that recovers from the remote registration replaces nothing, and a
+        # refused landing never re-reads the remote (ruling 2026-12-01).
+        replaced = replaced_registration(execution, report, checkout)
         # The landing stages on the CURRENT tip's code: the staged content is the
         # sealed receipts' data, so landed workflow improvements (claim
         # retirement, family supersession, gate fixes) apply to older sealed
@@ -199,12 +233,18 @@ def land_qualification(execution: IngestExecution, report: ArtifactRef, checkout
             subprocess.run(["git", "branch", "-D", branch], cwd=checkout, check=False)
             raise
         subprocess.run(["git", "worktree", "remove", str(target)], cwd=checkout, check=True)
+    else:
+        # The crash-recovery branch resolved the landing from the remote registration:
+        # seal against the CURRENT tip's code identity, the way the staging path does.
+        landing_code_revision = _git(checkout, "rev-parse", "HEAD")
+        replaced = None
     seal_manifest(
         {
             "revision": revision,
             "report": report.model_dump(mode="json") if report is not None else None,
             "sealed_execution_revision": execution.source_revision,
             "landing_code_revision": landing_code_revision,
+            "replaced_registration": None if replaced is None else replaced.model_dump(mode="json"),
         },
         str(path),
     )

@@ -158,3 +158,85 @@ def test_a_foreign_source_pointer_still_refuses(landed_admission, tmp_path) -> N
     report = report_ref(checkout, tmp_path, admission)
     with pytest.raises(ValueError, match="A different qualification is already registered"):
         qualification_run.already_landed(execution, report, checkout)
+
+
+def test_the_recovered_landing_seals_without_a_replacement(landed_admission, tmp_path, monkeypatch) -> None:
+    """The driver's crash-recovery path seals its receipt: an interrupted push whose
+    registration already equals this admission resolves from the remote and seals
+    both code identities beside a null replacement (ruling 2026-12-01's condition 3:
+    the equality branch keeps its crash-recovery meaning and replaces nothing)."""
+    checkout, execution, admission, _ = landed_admission
+    report = report_ref(checkout, tmp_path, admission)
+    landing_log = tmp_path / "landing-log.jsonl"
+
+    revision = qualification_run.land_qualification(execution, report, checkout, landing_log)
+
+    assert revision == git(checkout, "rev-parse", "origin/atlas-env-audit")
+    receipt = json.loads((tmp_path / "artifacts" / "landing.json").read_text())
+    assert receipt["revision"] == revision
+    assert receipt["landing_code_revision"] == git(checkout, "rev-parse", "HEAD")
+    assert receipt["replaced_registration"] is None
+
+
+def test_the_superseding_landing_types_the_replaced_pointer_in_its_receipt(
+    landed_admission, tmp_path, request, monkeypatch
+) -> None:
+    """A sanctioned supersession stages, pushes, and seals the replaced pointer beside
+    both code identities (ruling 2026-12-01: the replacement is typed in the landing
+    receipt). The staged attempt stands in for the real worktree push; the receipt
+    must carry the OLD registration's content address."""
+    checkout, execution, admission, _publish = landed_admission
+    source, retained = request.getfixturevalue("retained_receipt")
+    requalified = requalified_admission(admission)
+    report = report_ref(checkout, tmp_path, requalified)
+    landing_log = tmp_path / "landing-log.jsonl"
+    old_pointer = json.loads(
+        (
+            checkout
+            / REGISTRATION_DIRECTORY.relative_to(Path(qualification_run.__file__).resolve().parents[4])
+            / f"{canonical_sha256(admission.source_id)}.json"
+        ).read_text()
+    )
+    staged = []
+
+    def staged_attempt(execution, report, target, landing_log):
+        staged.append(target)
+        (target / "pointer.json").write_text("{}\n")
+        git(target, "add", "pointer.json")
+        git(target, "commit", "-m", "Register a measured Atlas source qualification")
+        return git(target, "rev-parse", "HEAD")
+
+    monkeypatch.setattr(qualification_run, "prepare_landing_environment", lambda target: None)
+    monkeypatch.setattr(qualification_run, "commit_qualification", staged_attempt)
+    monkeypatch.setattr(
+        qualification_run,
+        "catalog_snapshot",
+        lambda root: {
+            "starting": {
+                source.info.id: {
+                    "id": source.info.id,
+                    "status": "Excluded",
+                    "dataset_id": retained.publication.plan.source_dataset_id,
+                    "dataset_revision": retained.publication.plan.source_revision,
+                    "exclusion_claims": [
+                        {
+                            "reason": "no-supported-backend",
+                            "evidence": {
+                                "kind": "check-output",
+                                "message": "fixture",
+                                "uri": "https://example.test/exclusion",
+                                "sha256": None,
+                            },
+                        }
+                    ],
+                }
+            },
+            "catalog": {},
+        },
+    )
+
+    revision = qualification_run.land_qualification(execution, report, checkout, landing_log)
+
+    assert revision and staged, "the sanctioned supersession reached the staging"
+    receipt = json.loads((tmp_path / "artifacts" / "landing.json").read_text())
+    assert receipt["replaced_registration"] == old_pointer
