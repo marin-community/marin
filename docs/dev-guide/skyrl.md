@@ -10,11 +10,21 @@ Marin invokes the nested `marinskyrl` executable in an isolated child process:
 uv run --isolated --project vendor/skyrl --frozen --extra cpu --no-group dev marinskyrl --help
 ```
 
+`--isolated` builds the environment once in the shared uv cache; without it, uv
+materializes a `vendor/skyrl/.venv` (about 2 GB with the `cpu` extra) in every
+checkout. The `cpu` extra runs on macOS. The `vllm` and `megatron` extras and
+GPU torch builds do not run on macOS; run GPU work through Iris.
+
 The launcher clears the parent's Python environment selection. SkyRL installs
 Marin libraries and Harbor as editable dependencies from this checkout, using
 the paths in `vendor/skyrl/pyproject.toml`. Marin calls SkyRL through the executable.
 See [launching RL experiments](../references/rl-launching.md)
 for the artifact entry point, launch document, and resource configuration.
+For model-owned preset selection, experiment status and saved results, see the
+[RL experiments recipe](../recipes/rl-experiments.md).
+See [Serving Numerical Parity](../references/serving-parity.md) for SkyRL,
+Megatron, and vLLM numerical-parity knobs (router replay, batch invariance, and
+FP32 LM heads).
 
 The Marin CLI uses SkyRL's `cpu` extra. Set `environment.task_sessions.local: {}`
 to enable the local task backend, which probes Linux bubblewrap before task
@@ -46,8 +56,83 @@ Run the
 [train, resume, and evaluation smoke](#train-resume-and-evaluate-through-marin)
 to check runtime behavior after dependency changes.
 
+When checking an NCCL upgrade, read the loaded library version. Torch's
+`torch.cuda.nccl.version()` returns the version used to build Torch, so it can
+remain older after a dependency override. In the frozen CUDA runtime, run:
+
+```bash
+python - <<'PYTHON'
+import ctypes
+from pathlib import Path
+import torch
+
+paths = {
+    line.split()[-1]
+    for line in Path("/proc/self/maps").read_text().splitlines()
+    if "libnccl.so" in line and line.split()[-1].startswith("/")
+}
+assert len(paths) == 1, paths
+library = ctypes.CDLL(paths.pop())
+version = ctypes.c_int()
+status = library.ncclGetVersion(ctypes.byref(version))
+assert status == 0, status
+print("Loaded NCCL:", version.value, "Torch build NCCL:", torch.cuda.nccl.version())
+PYTHON
+```
+
+NCCL 2.32.6 reports `23206`. Set `NCCL_DEBUG=VERSION` before a collective test
+and capture its stdout and stderr to save the version banner with the numerical
+results.
+
 The launcher lock targets Linux x86_64, Linux aarch64, and macOS ARM64.
 The pinned Ray release has no Intel macOS wheel.
+
+## Task errors
+
+[rigging.task_errors](https://github.com/marin-community/marin/blob/main/lib/rigging/src/rigging/task_errors.py)
+owns `ErrorCategory`, `RetrySettings` and names shared by task producers and SDKs.
+Each framework owns its remaining categories: Shellbox owns machine and Daytona
+errors, Harbor owns its native errors, and SkyRL owns its rollout errors.
+SkyRL composes the shared, Shellbox and SkyRL maps. Composition rejects names
+assigned by more than one owner.
+
+With error classification enabled, `skyrl_train.task_error_handling` maps
+infrastructure failures to masking, agent failures to zero reward, and passthrough
+failures to the available verifier reward; without it, the projection masks all
+failed rollouts. Unknown names use the configured fallback and emit an error log.
+
+Add a new persisted exception name to its producer's category map. Put a name
+used by several producers in the shared map once. Per-name training overrides
+belong in `ErrorHandlingConfig`.
+
+The shared `ErrorIdentity` records the task error name, category, provider cause, operation,
+provider status, and retry disposition. Native Harbor exception records extend this identity with
+message and traceback details, TaskCompendium grades preserve it, and evaluation JSONL exports it
+under `failure`. Consumers use its stored category and disposition without loading the producer
+framework; structured provider status and permanent causes take precedence.
+
+Configure task retries at `environment.task_sessions.retry`; the settings apply to every task kind
+with a base budget of zero. Mixed-task Snowball and Mochi recipes select one retry for every task
+kind, and checkpoint-evaluation recipes default to one retry unless a launch sets its own. The budget
+counts retries after the first attempt; backoff starts at `min_wait_sec`, grows by `wait_multiplier`
+to `max_wait_sec`, then applies proportional `jitter`. `exclude_exceptions` names never retry, for
+example `[AgentTimeoutError, VerifierTimeoutError]`.
+
+`rigging.task_errors.retry_delay` makes the retry decision for the task worker: only transient
+dispositions retry; permanent and unknown dispositions stay terminal. An authored setup command
+classifies itself at raise time: a timed-out or signal-killed command retries on a fresh machine,
+while a normal non-zero exit is the task's own failure. The worker retries only attempts with no
+recorded rollout steps and confirmed cleanup, and it keeps passthrough results terminal so retries
+do not discard usable verifier output; failures after sampled work retain their original retry
+disposition but do not restart the task.
+
+## Run records
+
+Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
+See [RL launching](../references/rl-launching.md) for checkpoint continuation and retry procedures.
+
+Generate-only launches through Marin allocate the inference engines' nodes and
+reserve no trainer or reference nodes.
 
 ## Grug activation storage
 
@@ -101,7 +186,8 @@ as the numerical reference.
 
 ## Batch assembly
 
-The driver builds batches by default; use `--set trainer.batch_builder=worker` with `experiments.post_training.async_rl` for policy-worker slices. Keep `driver` for these configurations:
+The driver builds batches by default. Recipes that support policy-worker slicing can set
+`trainer.batch_builder=worker`. Keep `driver` for these configurations:
 
 | Worker startup refusal | Configurations |
 | --- | --- |
@@ -109,6 +195,40 @@ The driver builds batches by default; use `--set trainer.batch_builder=worker` w
 | Placement and output | Colocation, MoE ETP (or its TP fallback) greater than one, rows requiring DP padding, dense batch dumps |
 
 Outcome estimators and SFT/uniform support scalar and per-turn token rewards. Unexpected loop, teacher or route metadata reports its group uid. Worker mismatch metrics omit p95/p99/p999, ESS, KL/chi-square and collapse-tail statistics, plus rollout/train probability-difference standard deviation. Two-phase payload sharing precedes rank reads and assembly (`timing/load_worker_batch`). Resume rebuilds per-row summaries with bounded parallel reads for either builder. Checkpoints work in either mode.
+
+## S3 checkpoint staging
+
+SkyRL assigns checkpoint records to policy ranks before copying them into CPU
+memory. Each rank streams its assigned records to S3 and releases buffer space
+as it serializes them. Training can resume after all ranks have copied their
+records and Megatron has written its small local control files. The resume
+marker is published after all shards and trainer state have committed.
+
+`trainer.policy.megatron_config.checkpoint_max_staged_host_bytes` sets the per-policy-rank budget. The default is 16 GiB.
+When the largest rank's share fits in its buffer, the remaining upload
+can overlap the next update. If a share exceeds the buffer, staging waits as
+records drain. A single record larger than the budget runs alone. Leave room on
+each node for the buffers of all its ranks and their separate multipart upload
+buffers. Each rank logs its assigned bytes and peak staged bytes.
+
+With `fully_reshardable` optimizer checkpoints, Megatron gathers optimizer
+state on DP rank zero for each model slice before staging. That rank can
+dominate the save, and its gathered state consumes host memory in addition to
+the staging budget. Mochi uses `dp_reshardable`, which leaves optimizer shards
+on their owning ranks and supports changing DP geometry on restore. Changing
+TP, PP, CP, or EP geometry while preserving optimizer state requires a checkpoint
+saved in a compatible format.
+
+If a native resume fails after a layout change, restore the saved layout to
+recover training state. To use a new layout with a fresh optimizer, start a new
+run from the checkpoint's Hugging Face policy export with
+`trainer.resume_mode=none`. Mochi's MuonH loader uses the configured optimizer
+format to interpret the saved state. Changing that setting during resume does
+not convert a saved checkpoint.
+
+`timing/save_checkpoints` includes rollout-state collection, snapshot
+preparation, and the staging wait. `timing/checkpoint_upload_blocking`
+measures the later wait when a complete checkpoint is required.
 
 ## CI checks
 
@@ -407,7 +527,7 @@ An explicit empty mapping is retained, including `environment.task_sessions.loca
 After changing SkyRL YAML or group options, regenerate the author classes from the nested environment:
 
 ```bash
-uv run --project vendor/skyrl --frozen --extra cpu --no-group dev python vendor/skyrl/scripts/generate_recipe_schema.py
+uv run --isolated --frozen --project vendor/skyrl --extra cpu --no-group dev python vendor/skyrl/scripts/generate_recipe_schema.py
 ```
 
 Types and open mappings that YAML cannot express belong in `vendor/skyrl/scripts/recipe_schema_sidecar.py`.

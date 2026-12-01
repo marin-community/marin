@@ -63,9 +63,12 @@ uv run marina apps versions UUID --json
 uv run marina release my-app --base-version CURRENT_VERSION --json
 ```
 
-Add `--allow-dirty` to release branch or uncommitted source to the selected
-server. This bypasses the Git checks and omits verified source metadata, so
-`release-status` reports `unrecorded` from a clean checkout. Use `--local` for a disposable preview.
+Add `--release-branch <name>` to release a clean checkout whose commit the remote
+branch already contains — the integration-branch path, with the branch recorded in
+the release metadata. Add `--allow-dirty` to release branch or uncommitted source
+to the selected server. This bypasses the Git checks and omits verified source
+metadata, so `release-status` reports `unrecorded` from a clean checkout; it
+cannot combine with `--release-branch`. Use `--local` for a disposable preview.
 
 The first release uses `--base-version 0`. Each later release requires the inspected
 current revision. Release builds from empty output, validates Python imports, runs
@@ -90,6 +93,15 @@ access. Initial named registration and host bindings still require an operator.
 
 For source layouts, manifests, auth, runtime configuration and the first production
 handover, see the [Marina reference](https://github.com/marin-community/marin/blob/main/infra/marina/README.md).
+
+## Follow app releases
+
+The Marina directory links to the [RSS feed](https://marina.oa.dev/rss.xml).
+It lists the 50 newest retained releases of active apps, including updates.
+Each item shows the version and original publication time. Rollbacks preserve
+those identities and timestamps. Items for named apps open the app's current
+page. Items for UUID apps open the listed revision. Subscribe using a client
+that can authenticate to Marina through Identity-Aware Proxy (IAP).
 
 ## Frontend and API
 

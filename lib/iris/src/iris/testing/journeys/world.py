@@ -22,6 +22,7 @@ from iris.cluster.log_keys import task_log_key
 from iris.cluster.types import DEFAULT_BACKEND_ID, JobName, TaskAttempt
 from iris.managed_thread import ThreadContainer
 from iris.rpc import controller_pb2, job_pb2
+from iris.testing import observability_rows_check
 from iris.testing.journeys.backend import (
     BackendEvent,
     ScriptedObservation,
@@ -131,6 +132,8 @@ class JourneyWorld:
             federation_peers=self._federation_peers,
         )
         controller.register_backend(backend)
+        # Controller.__init__ attaches its own row tables; check this DB's rows instead.
+        observability_rows_check.install(db)
         return controller, backend
 
     def close(self) -> None:
@@ -365,14 +368,14 @@ class JourneyWorld:
         request = controller_pb2.Controller.ListJobsRequest(query=controller_pb2.Controller.JobQuery(state_filter=state))
         return list(self.controller.list_jobs(request).jobs)
 
-    def set_budget(self, user: str, *, limit: int = 10_000) -> None:
+    def set_budget(self, user: str, *, limit: int = 10_000, max_band: int = job_pb2.PRIORITY_BAND_INTERACTIVE) -> None:
         """Create or replace one budget row through the public service."""
         with identity_scope(VerifiedIdentity(user_id="journey-admin", role="admin")):
             self.controller.set_user_budget(
                 controller_pb2.Controller.SetUserBudgetRequest(
                     user_id=user,
                     budget_limit=limit,
-                    max_band=job_pb2.PRIORITY_BAND_INTERACTIVE,
+                    max_band=max_band,
                 )
             )
 

@@ -27,7 +27,7 @@ from huggingface_hub.utils import LocalEntryNotFoundError
 from chex import assert_trees_all_close, assert_trees_all_equal
 from haliax import Axis
 from haliax.state_dict import ModuleWithStateDictSerialization, to_torch_compatible_state_dict
-from iris.cluster.platforms.types import find_free_port
+from rigging.port_lease import allocate_tcp_port
 from iris.cluster.types import Entrypoint
 from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_INDEX_ENV, MultiGpuHook
 from jax.experimental import multihost_utils
@@ -138,6 +138,8 @@ def test_url_reference_export_copies_code_and_preserves_trained_weights(
     (reference / "configuration_custom.py").write_bytes(b"CUSTOM_ARCHITECTURE = True\n")
     (reference / "nested/modeling_custom.py").write_bytes(b"CUSTOM_MODEL = True\n")
     (reference / ".git/config").write_bytes(b"git metadata")
+    (reference / ".verified-copy-manifest.json").write_bytes(b'{"files": ["initializer weights"]}')
+    (reference / ".cache_metadata.json").write_bytes(b'{"source_revision": "initializer"}')
     (reference / "reference-weights.safetensors").write_bytes(b"stale weights")
     (reference / "pytorch_model.bin").write_bytes(b"stale torch weights")
     (reference / "pytorch_model-00001-of-00002.bin").write_bytes(b"stale torch shard")
@@ -159,6 +161,8 @@ def test_url_reference_export_copies_code_and_preserves_trained_weights(
     assert (tmp_path / "configuration_custom.py").read_bytes() == b"CUSTOM_ARCHITECTURE = True\n"
     assert (tmp_path / "nested/modeling_custom.py").read_bytes() == b"CUSTOM_MODEL = True\n"
     assert not (tmp_path / ".git/config").exists()
+    assert not (tmp_path / ".verified-copy-manifest.json").exists()
+    assert not (tmp_path / ".cache_metadata.json").exists()
     assert not (tmp_path / "reference-weights.safetensors").exists()
     assert not (tmp_path / "pytorch_model.bin").exists()
     assert not (tmp_path / "pytorch_model-00001-of-00002.bin").exists()
@@ -429,9 +433,8 @@ def _export_on_cpu_rank(coordinator, destination, expected):
 
 def test_hf_shard_writer_failure_keeps_two_cpu_ranks_matched(tmp_path):
     expected = np.arange(24, dtype=np.float32).reshape(4, 3, 2)
-    entrypoint = Entrypoint.from_callable(
-        _export_on_cpu_rank, f"127.0.0.1:{find_free_port()}", str(tmp_path), expected
-    )
+    port = allocate_tcp_port()
+    entrypoint = Entrypoint.from_callable(_export_on_cpu_rank, f"127.0.0.1:{port}", str(tmp_path), expected)
     for name, contents in entrypoint.workdir_files.items():
         (tmp_path / name).write_bytes(contents)
     env = {

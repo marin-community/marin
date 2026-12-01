@@ -994,7 +994,7 @@ Examples:
     "--priority",
     type=click.Choice(PRIORITY_BAND_NAMES, case_sensitive=False),
     default=None,
-    help="Priority band for scheduling (default: interactive).",
+    help="Priority band for scheduling (default: interactive, or your max band if it is lower).",
 )
 @click.option(
     "--system-reason",
@@ -1027,7 +1027,7 @@ Examples:
     default=None,
     help=(
         "Container security profile (default: CONTAINER_PROFILE_DEFAULT). RESTRICTED hardens "
-        "the container; SANDBOX runs under gVisor with only the job's -e variables and no "
+        "the container; SANDBOX runs under the cluster's sandbox runtime with only the job's -e variables and no "
         "workspace bundle; DOCKER_ACCESS and PRIVILEGED are elevated and require admin."
     ),
 )

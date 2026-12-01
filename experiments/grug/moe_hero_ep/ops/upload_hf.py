@@ -38,6 +38,7 @@ from experiments.grug.moe_hero_ep.ops.export_metadata import (
     MANIFEST_FILENAME,
     artifact_config,
     bf16_hf_config,
+    export_identity,
 )
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 
@@ -283,7 +284,7 @@ def _upload_plan(config: UploadConfig) -> _UploadPlan:
     request = manifest["request"]
     version = request["export_version"]
     if version == 2:
-        expected_config = draccus.encode(config.export)
+        expected_config = export_identity(draccus.encode(config.export))
     elif version == EXPORT_VERSION:
         expected_config = artifact_config(draccus.encode(config.export))
     else:
@@ -427,6 +428,26 @@ def _commit_shards(
         (scratch / record.filename).unlink()
 
 
+def write_tokenizer_metadata(metadata: Path, *, repo_id: str, revision: str, token: str | None = None) -> None:
+    """Write the pinned tokenizer files and generation settings for a Hero export."""
+    snapshot_download(
+        repo_id,
+        revision=revision,
+        token=token,
+        local_dir=metadata,
+        allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
+    )
+    tokenizer = load_tokenizer(str(metadata))
+    write_generation_config(
+        str(metadata),
+        export_generation_config(
+            tokenizer,
+            chat_template=tokenizer.chat_template,
+            sampling_defaults=MARIN_GENERATION_CONFIG_DEFAULTS,
+        ),
+    )
+
+
 def _complete_upload(
     api: HfApi, config: UploadConfig, plan: _UploadPlan, scratch: Path, committer: _HubCommitter
 ) -> dict:
@@ -458,22 +479,7 @@ def _complete_upload(
     _status(config, "finalizing", verified_shards=len(records))
     metadata = scratch / "metadata"
     metadata.mkdir()
-    snapshot_download(
-        config.tokenizer,
-        revision=config.tokenizer_revision,
-        token=api.token,
-        local_dir=metadata,
-        allow_patterns=["tokenizer*", "special_tokens_map.json", "added_tokens.json", "chat_template*"],
-    )
-    tokenizer = load_tokenizer(str(metadata))
-    write_generation_config(
-        str(metadata),
-        export_generation_config(
-            tokenizer,
-            chat_template=tokenizer.chat_template,
-            sampling_defaults=MARIN_GENERATION_CONFIG_DEFAULTS,
-        ),
-    )
+    write_tokenizer_metadata(metadata, repo_id=config.tokenizer, revision=config.tokenizer_revision, token=api.token)
     (metadata / "README.md").write_bytes(card)
     (metadata / "LICENSE").write_bytes(license_text)
     (metadata / "config.json").write_text(config_text)

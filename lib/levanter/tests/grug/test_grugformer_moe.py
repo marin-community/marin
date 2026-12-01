@@ -51,14 +51,16 @@ from levanter.grug._moe.ep_ring_filtered import _down_project_combine, _slot_wei
 from levanter.grug._moe.sonic import sonic_gather_sum, sonic_scatter_rows
 from levanter.grug._moe.topk import top_k_indices
 from levanter.grug.grug_moe import (
+    MOE_REMAT_SAVE_NAMES,
     MoEExpertMlp,
     MoEExpertMlpPspecs,
     MoeImplementation,
     _clip_receiver_group_sizes,
     _expert_granular_a2a_params,
+    QBRoutedMoE,
     moe_mlp,
 )
-from levanter.testing.devices import use_cpu_devices
+from levanter.testing.devices import use_cpu_devices, use_test_devices
 from levanter.utils.activation import ActivationFunctionEnum
 
 
@@ -2516,3 +2518,175 @@ def test_routing_counts_stay_exact_past_the_float32_integer_range():
         counts = reduced_counts(selected_experts, router_scores, token_valid)
 
     assert int(np.asarray(counts)[0, 0]) == num_tokens
+
+
+@pytest.mark.multidevice
+def test_combine_in_fp32_matches_an_fp32_combine_reference_on_eight_devices():
+    with use_test_devices(8) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(2, 4, 1),
+            axis_names=("data", "expert", "model"),
+            axis_types=(AxisType.Explicit, AxisType.Explicit, AxisType.Explicit),
+        )
+        tokens, hidden, inter, experts, topk = 64, 8, 4, 8, 4
+        rng = np.random.default_rng(0)
+        # Entries in {-1, 0, 1} and a linear activation keep every expert output row an integer of magnitude at
+        # most 128, exact in bfloat16, so the combine is the only place the paths can round.
+        x = rng.integers(-1, 2, (tokens, hidden)).astype(np.float32)
+        w_up_gate = rng.integers(-1, 2, (experts, hidden, 2 * inter)).astype(np.float32)
+        w_down = rng.integers(-1, 2, (experts, inter, hidden)).astype(np.float32)
+        selected = np.stack([rng.permutation(experts)[:topk] for _ in range(tokens)]).astype(np.int32)
+        # Snowball-like sigmoid weights renormed to sum to 2.5; not representable in bfloat16.
+        weights = 1 / (1 + np.exp(-rng.normal(size=(tokens, topk))))
+        weights = (weights * (2.5 / weights.sum(-1, keepdims=True))).astype(np.float32)
+
+        def linear(a):
+            return a
+
+        hidden_rows = np.einsum("th,tkhi->tki", x, w_up_gate[selected])
+        rows = np.einsum("tki,tkih->tkh", hidden_rows[..., :inter] * hidden_rows[..., inter:], w_down[selected])
+        reference = np.einsum("tkh,tk->th", rows.astype(np.float64), weights.astype(np.float64))
+
+        batch = NamedSharding(mesh, P(("data", "expert"), None))
+        expert = NamedSharding(mesh, P("expert", None, None))
+        args = {
+            "x": jax.device_put(jnp.asarray(x, jnp.bfloat16), batch),
+            "selected": jax.device_put(jnp.asarray(selected), batch),
+            "weights": jax.device_put(jnp.asarray(weights), batch),
+            "w_up_gate": jax.device_put(jnp.asarray(w_up_gate, jnp.bfloat16), expert),
+            "w_down": jax.device_put(jnp.asarray(w_down, jnp.bfloat16), expert),
+        }
+
+        def run(implementation, mesh, **options):
+            def forward(x, selected, weights, w_up_gate, w_down):
+                return grug_moe.moe_mlp(
+                    x,
+                    selected,
+                    weights,
+                    w_up_gate,
+                    w_down,
+                    activation=linear,
+                    implementation=implementation,
+                    mesh=mesh,
+                    capacity_factor=4.0,
+                    **options,
+                )
+
+            if mesh is None:
+                local = {name: jnp.asarray(jax.device_get(value)) for name, value in args.items()}
+                return jax.jit(forward)(**local)
+            with jax.set_mesh(mesh):
+                return jax.jit(forward)(**args)
+
+        reference_bf16 = np.asarray(jnp.asarray(reference.astype(np.float32), jnp.bfloat16), np.float64)
+        for implementation, run_mesh in (("ring", mesh), ("ring_gather_combine", mesh), ("scatter", None)):
+            on = run(implementation, run_mesh, combine_in_fp32=True)
+            off = run(implementation, run_mesh)
+            assert on.dtype == off.dtype == jnp.bfloat16, (implementation, on.dtype, off.dtype)
+            on = np.asarray(on, np.float64)
+            off = np.asarray(off, np.float64)
+            # One float32 sum rounded once to bfloat16: within half a bfloat16 ulp of the exact combine, plus
+            # float32 slack; rounding ties aside it is the rounded reference itself.
+            half_ulp = np.exp2(np.floor(np.log2(np.maximum(np.abs(reference), 1e-30))) - 8)
+            assert np.all(np.abs(on - reference) <= half_ulp * (1 + 1e-4)), implementation
+            assert np.mean(on == reference_bf16) > 0.99, (implementation, np.mean(on == reference_bf16))
+            off_error = np.abs(off - reference).mean()
+            on_error = np.abs(on - reference).mean()
+            assert off_error > 1.5 * on_error, (implementation, off_error, on_error)
+
+        with jax.set_mesh(mesh), pytest.raises(ValueError, match="combine_in_fp32"):
+            grug_moe.moe_mlp(
+                args["x"],
+                args["selected"],
+                args["weights"],
+                args["w_up_gate"],
+                args["w_down"],
+                activation=linear,
+                implementation="ragged_all_to_all",
+                mesh=mesh,
+                combine_in_fp32=True,
+            )
+
+
+@pytest.mark.parametrize(
+    ("implementation", "device_count", "expert_axis_size"),
+    [
+        ("scatter", 1, 1),
+        pytest.param("ring_filtered", 4, 2, marks=pytest.mark.multidevice),
+    ],
+)
+def test_save_moe_remat_backward_keeps_the_forward_expert_choice(implementation, device_count, expert_axis_size):
+    """With the MoE dispatch tensors saved, the gradient matches recompute_all's when the recompute rounds differently.
+
+    Accelerators can round the recomputed router scores differently from the forward. CPU recomputes them exactly,
+    so a callback adds 1e-6 to the odd experts' router weights in the backward only. Every expert ties with its
+    neighbour, so this flips the top-k choice of each token whose activations sum to a positive value, and a backward
+    that recomputed the choice would combine it with dispatch rows saved under the forward's choice.
+    """
+    axes = ("replica_dcn", "data", "expert")
+    tokens, hidden, experts, topk = 64, 16, 16, 3
+    capacity_factor = 8.0  # No capacity drops.
+    tolerance = 1e-5
+    with use_test_devices(device_count) as devices:
+        mesh = jax.make_mesh(
+            (1, device_count // expert_axis_size, expert_axis_size),
+            axes,
+            axis_types=(AxisType.Explicit,) * 3,
+            devices=devices,
+        )
+        with jax.set_mesh(mesh):
+            x_key, router_key, expert_key = jax.random.split(jax.random.key(0), 3)
+            x = jax.random.normal(x_key, (tokens, hidden))
+            router = jnp.repeat(jax.random.normal(router_key, (hidden, experts // 2)), 2, axis=1)
+            expert_mlp = MoEExpertMlp.init(
+                num_experts=experts,
+                hidden_dim=hidden,
+                intermediate_dim=8,
+                initializer_std=0.5,
+                key=expert_key,
+                implementation=implementation,
+                capacity_factor=capacity_factor,
+                pooled_transport_capacity_factor=capacity_factor if implementation == "ring_filtered" else None,
+            )
+            routed_moe = QBRoutedMoE(num_experts_per_token=topk, batch_axes=axes)
+            no_shift = np.zeros((hidden, experts), np.float32)
+            backward_shift = [no_shift]
+
+            @jax.custom_jvp
+            def shifted_in_backward(router):
+                return jax.pure_callback(
+                    lambda r: np.asarray(r) + backward_shift[0],
+                    jax.ShapeDtypeStruct(router.shape, router.dtype),
+                    router,
+                )
+
+            shifted_in_backward.defjvp(lambda primals, tangents: (shifted_in_backward(*primals), tangents[0]))
+
+            def block(x, router, expert_mlp):
+                routed, _ = routed_moe(
+                    x,
+                    jnp.ones(tokens, dtype=jnp.bool_),
+                    router=shifted_in_backward(router),
+                    router_bias=jnp.zeros(experts),
+                    expert_mlp=expert_mlp,
+                    mesh=mesh,
+                )
+                return routed
+
+            def gradients(policy, shift):
+                backward_shift[0] = no_shift
+                routed, vjp = jax.vjp(jax.jit(jax.checkpoint(block, policy=policy)), x, router, expert_mlp)
+                # Callbacks run asynchronously; the forward's must finish before the shift applies.
+                jax.block_until_ready((routed, vjp))
+                backward_shift[0] = shift
+                return vjp(jnp.cos(routed))
+
+            odd_experts_up = no_shift.copy()
+            odd_experts_up[:, 1::2] = 1e-6
+            recompute_all = gradients(None, no_shift)
+            save_moe = gradients(jax.checkpoint_policies.save_only_these_names(*MOE_REMAT_SAVE_NAMES), odd_experts_up)
+
+    for expected, actual in zip(jax.tree.leaves(recompute_all), jax.tree.leaves(save_moe), strict=True):
+        np.testing.assert_allclose(
+            actual, expected, rtol=tolerance, atol=tolerance * float(jnp.max(jnp.abs(expected)))
+        )
