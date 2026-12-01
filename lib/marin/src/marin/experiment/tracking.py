@@ -5,10 +5,13 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 import click
 from iris.cluster.types import JOB_CATEGORIES, MAX_JOB_DESCRIPTION_CHARS, gh_issue_url
+
+_Command = TypeVar("_Command", bound=Callable[..., Any])
+_RETENTION = "Copied to Finelog and kept permanently: no credentials or sensitive content."
 
 
 @dataclass(frozen=True)
@@ -37,7 +40,7 @@ def _description_callback(ctx: click.Context, param: click.Parameter, value: str
     return value
 
 
-def tracking_options(fn: Callable[..., Any]) -> Callable[..., Any]:
+def tracking_options(fn: _Command) -> _Command:
     """Add ``--tracking-category``, ``--tracking-gh-issue`` and ``--tracking-description``, as ``iris job run`` has them.
 
     ``fn`` receives ``tracking_category``, ``tracking_gh_issue`` (the lowercase issue URL) and
@@ -50,13 +53,13 @@ def tracking_options(fn: Callable[..., Any]) -> Callable[..., Any]:
             default=None,
             callback=_description_callback,
             help=f"Iris job tag: free-form text on what the launch does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. "
-            "Kept permanently: no credentials or sensitive content.",
+            + _RETENTION,
         ),
         click.option(
             "--tracking-gh-issue",
             default=None,
             callback=_gh_issue_callback,
-            help="Iris job tag: the GitHub issue the launch is for, as its URL or <owner>/<repo>#<n>.",
+            help="Iris job tag: the GitHub issue the launch is for, as its URL or <owner>/<repo>#<n>. " + _RETENTION,
         ),
         click.option(
             "--tracking-category",

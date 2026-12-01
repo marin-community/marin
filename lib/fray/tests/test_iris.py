@@ -331,7 +331,7 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
     ],
     ids=["category", "issue", "description"],
 )
-def test_an_unknown_tracking_value_fails_at_submit(fields):
+def test_an_invalid_tracking_value_fails_at_submit(fields):
     client, fake_iris = _recording_iris_client()
     with pytest.raises(ValueError):
         client.submit(JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop), **fields))
