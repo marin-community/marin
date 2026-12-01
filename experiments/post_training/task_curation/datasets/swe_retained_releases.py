@@ -66,6 +66,7 @@ def _swe_lego_release() -> RlDataSource[RetainedCohort]:
         ),
     )
 
+
 def _scale_swe_release() -> RlDataSource[RetainedCohort]:
     """The Scale-SWE-Verified retention release over its published pin."""
     config = RetainedCohort(
@@ -109,6 +110,7 @@ def _scale_swe_release() -> RlDataSource[RetainedCohort]:
         ),
     )
 
+
 def _rts_release() -> RlDataSource[RetainedCohort]:
     """The Recursive Task Synthesis validated RTS-1K retention release over its published pin."""
     config = RetainedCohort(
@@ -145,12 +147,16 @@ def _rts_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/rst-laion-rts-1k-rootless-apptainer-1e0af0eb-retained-1db5a8251e483e1ffb94cfcf69f7ca1aa4d9fadd/tree/72968e10c64b717520e9e03c82a4f75a69cc95ab",
             ),
             family="terminal",
-            tags=("license:cc-by-4.0", "recursive-task-synthesis",),
+            tags=(
+                "license:cc-by-4.0",
+                "recursive-task-synthesis",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
             count=621,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/dfbdfc9a66f5069c3f7bb3d2d36f61a5d853d4e10e7a8a4f1097acba97ae273f/1db5a8251e483e1ffb94cfcf69f7ca1aa4d9fadd/atlas-ingest/61e03452c35a66687292fc6284dfffeab4fde16626229b6e1209196f012a3cb7/declare/2026.12.01.0551/attempts/a3b21d00727745a29edb3d17686bb07a/publication/1e0af0ebe59e0eb380bf/result.json. remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/8a93f94f4f7160575b4dcc5f8460865b51e5db2f8d77517432a61745c8e602c3/63af5aa5ea66f72622595b198173ce20ef9e167e/atlas-ingest/7e97ce5f3eceb2a2ca7548a8a4190285ee7f95ab1cebc67cb9dc2d7318a1d4ff/declare/2026.11.30.2211/attempts/0cda9f10e8494f268f909ec9ede6c3a5/publication/1e0af0ebe59e0eb380bf/result.json. Qualification retained 623/984. Typed exclusions: {'oracle_failed': 237, 'resource_calibration:infrastructure': 124}. Original source and prior retention evidence remain archived in the release receipt. remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-a/2026.11.16.1/rst-multiswe-retained-publication-v1/1e0af0ebe59e0eb380bf/result.json. 984 source-validated packages retain original root actors, instructions, builds and solutions. The original verifier is host-delivered at grading time and its reward copied for numeric parsing. Mutable Dockerfile bases and build downloads use explicit Daytona EVAL declarative provisioning. Pending current-pin execution qualification and admission.",
         ),
     )
+
 
 def _renaissance_math_release() -> RlDataSource[RetainedCohort]:
     """The math retention release over its published pin."""
@@ -194,6 +200,7 @@ def _renaissance_math_release() -> RlDataSource[RetainedCohort]:
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/802f3113e518b9687dd86ff65ab4e112c7bec2e578b6b9c873e19c8847b2899d/1689d025133f2fc38fa96142b36ad96de1d41d88/atlas-ingest/4291ff383d6a35dde0ba55af782c9c13d1d654ad991e7b9ee84972c07d454732/declare/2026.12.01.1328/attempts/66ce1e339b8b4f1c984cc74f3344dcf8/publication/cb2f752fff91b813d89c/result.json. ",
         ),
     )
+
 
 def sources() -> list[RlDataSource[RetainedCohort]]:
     return [
