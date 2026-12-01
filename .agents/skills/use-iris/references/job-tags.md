@@ -37,8 +37,16 @@ whatever the root says. An evaluation root's vLLM servers are therefore
 `inference`, and a pre-training pipeline's tokenization is `data-processing`: to
 group compute by purpose, group by the root job's category, not each job's own.
 
-Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
-`ActorConfig(tracking_category=...)`; only the Iris backend uses them.
+Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...,
+tracking_description=...)` and `ActorConfig(tracking_category=...)`; only the
+Iris backend uses them.
+
+### Names
+
+A tag has two spellings. Among unrelated options or parameters it carries the
+`tracking` prefix: `--tracking-category`, `JobRequest(tracking_gh_issue=...)`.
+Inside `JobTags`, and in the JSON stored from it, it is the plain `category`,
+`gh_issue` or `description`.
 
 ## Description
 
