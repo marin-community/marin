@@ -653,7 +653,6 @@ def test_verifier_source_change_selects_the_grader_interpreter_sweep(tmp_path: P
 
     matrix = select_matrix(["lib/verifyit/src/verifyit/modes/ifeval.py"], tmp_path)
 
-    assert "verifyit" in scopes_in(matrix)
     assert leg_paths(matrix, "verifyit") == ["lib/verifyit/tests/test_grader_interpreters.py"]
 
 

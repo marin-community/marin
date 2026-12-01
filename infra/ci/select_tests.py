@@ -92,10 +92,9 @@ CI_BROAD_TRIGGERS: frozenset[str] = frozenset({"infra/ci/select_tests.py", ".git
 BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
-# Tests the import graph misses, by scope: a change under one of a test's prefixes runs it.
-# Marin's launch tests read SkyRL's native configuration, which no import names. The grader-interpreter
-# sweep imports every verifyit module at run time, on the Python versions of the grader images; its static
-# imports reach only verifyit.spec and that module's own imports, not the grading modes.
+# Tests that the import graph misses, by scope: a change under one of a test's prefixes selects it.
+# Marin's launch tests read SkyRL's native configuration files, and the grader-interpreter sweep
+# imports every verifyit module at run time rather than through static imports.
 DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
     "marin": {
         "tests/rl/test_skyrl.py": (
