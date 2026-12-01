@@ -106,7 +106,7 @@ class HardwarePolicy:
 
 def default_platform(model: ModelConfig) -> Platform:
     """Choose GPU when the model or its serving mode requires it."""
-    if model.resource_hint.gpu or model.serve.speculative is not None:
+    if model.resource_hint.gpu or model.serve.speculative is not None or model.serve.vllm_env:
         return Platform.GPU
     return Platform.TPU
 
@@ -177,6 +177,8 @@ def _select_required_gpu(model: ModelConfig, policy: HardwarePolicy) -> Accelera
 
 def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice) -> ServingGeometry | None:
     """Validate per-task GPU ranks while preserving worker-resolved single-node TP."""
+    if serve.vllm_env and choice.platform is not Platform.GPU:
+        raise ValueError("vllm_env requires GPU serving")
     if serve.pipeline_parallel_size > 1 and choice.platform is not Platform.GPU:
         raise ValueError("pipeline parallelism requires a GPU accelerator")
     if choice.platform is not Platform.GPU or serve.tensor_parallel_size is None:

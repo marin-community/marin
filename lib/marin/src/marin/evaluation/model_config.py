@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -20,6 +21,32 @@ from marin.inference.config import (
     VllmSource,
     resolve_tokenizer_revision,
     validate_serving_geometry_args,
+)
+
+_VLLM_ENV_NAME = re.compile(r"VLLM_[A-Z0-9_]+")
+_TYPED_PROCESS_ENV = {
+    "RUNAI_STREAMER_CONCURRENCY": "runai_streamer_concurrency",
+    "RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS": "runai_streamer_s3_request_timeout_ms",
+    "VLLM_BATCH_INVARIANT": "vllm_batch_invariant",
+    "VLLM_USE_FLASHINFER_SAMPLER": "vllm_use_flashinfer_sampler",
+    "VLLM_USE_NCCL_SYMM_MEM": "vllm_use_nccl_symm_mem",
+}
+# These settings belong to the launcher, Iris topology, or the managed compilation cache.
+_LAUNCHER_VLLM_ENV = frozenset(
+    {
+        "VLLM_CACHE_ROOT",
+        "VLLM_COMPILE_CACHE_SAVE_FORMAT",
+        "VLLM_DP_MASTER_IP",
+        "VLLM_DP_MASTER_PORT",
+        "VLLM_DP_RANK",
+        "VLLM_DP_RANK_LOCAL",
+        "VLLM_DP_SIZE",
+        "VLLM_ENGINE_READY_TIMEOUT_S",
+        "VLLM_HOST_IP",
+        "VLLM_PORT",
+        "VLLM_TARGET_DEVICE",
+        "VLLM_XLA_CACHE_PATH",
+    }
 )
 
 
@@ -79,6 +106,7 @@ class ServeConfig:
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
+    ``vllm_env`` sets non-secret vLLM environment variables on each GPU serving worker.
     Multi-node topology flags are owned by the launcher; a typed GPU memory limit cannot also appear
     in the escape hatch.
 
@@ -91,7 +119,6 @@ class ServeConfig:
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
     pipeline_parallel_size: int = 1
-    pipeline_layer_partition: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     instances: int = 1
     gpu_memory_utilization: float | None = None
     max_model_len: int | None = None
@@ -112,6 +139,7 @@ class ServeConfig:
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: ObjectStoreLoadMode = ObjectStoreLoadMode.STREAM
     vllm_extra_args: tuple[str, ...] = ()
+    vllm_env: Mapping[str, str] = field(default_factory=dict, metadata={"fingerprint_omit_value": {}})
     speculative: SpeculativeServingConfig | None = None
     chat_template: str | None = None
     auto_overrides: bool = True
@@ -123,6 +151,19 @@ class ServeConfig:
             raise ValueError("vllm_version requires vllm_source=upstream")
         if self.backend is not ServeBackend.VLLM and (self.vllm_source is not None or self.vllm_plugin_requirements):
             raise ValueError("vLLM source and plugins require the vLLM backend")
+        if self.vllm_env and self.backend is not ServeBackend.VLLM:
+            raise ValueError("vllm_env requires the vLLM backend")
+        for key, value in self.vllm_env.items():
+            if (field_name := _TYPED_PROCESS_ENV.get(key)) is not None:
+                raise ValueError(f"Set {key} through serve.{field_name}.")
+            if key in _LAUNCHER_VLLM_ENV:
+                raise ValueError(f"The launcher manages {key}. Remove it from vllm_env.")
+            if key == "VLLM_API_KEY":
+                raise ValueError("vllm_env cannot contain credentials such as VLLM_API_KEY")
+            if not isinstance(key, str) or _VLLM_ENV_NAME.fullmatch(key) is None:
+                raise ValueError(f"vllm_env keys must be VLLM_ environment variable names, got {key!r}")
+            if not isinstance(value, str) or "\x00" in value:
+                raise ValueError(f"vllm_env[{key!r}] must be a string without null bytes")
         if self.pipeline_parallel_size < 1:
             raise ValueError("pipeline_parallel_size must be >= 1")
         if self.instances < 1:
@@ -139,11 +180,6 @@ class ServeConfig:
             if self.instances > 1:
                 raise ValueError("pipeline parallelism requires instances=1")
             validate_serving_geometry_args(self.vllm_extra_args)
-        if self.pipeline_layer_partition:
-            if len(self.pipeline_layer_partition) != self.pipeline_parallel_size:
-                raise ValueError("pipeline_layer_partition needs one layer count per pipeline stage")
-            if any(layers < 1 for layers in self.pipeline_layer_partition):
-                raise ValueError("pipeline_layer_partition layer counts must be positive")
         if self.gpu_memory_utilization is not None:
             if not 0 < self.gpu_memory_utilization <= 1:
                 raise ValueError("gpu_memory_utilization must be in (0, 1]")
@@ -245,6 +281,15 @@ class ModelConfig:
 def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
     """Whether ``args`` already specifies a vLLM option in either CLI spelling."""
     return any(arg == option or arg.startswith(f"{option}=") for arg in args)
+
+
+def serve_config_vllm_env(serve: ServeConfig) -> dict[str, str]:
+    """Render explicit vLLM process settings for an Iris GPU worker."""
+    environment = dict(serve.vllm_env)
+    for key, name in _TYPED_PROCESS_ENV.items():
+        if (value := getattr(serve, name)) is not None:
+            environment[key] = str(int(value))
+    return environment
 
 
 def serve_config_vllm_args(serve: ServeConfig) -> tuple[str, ...]:

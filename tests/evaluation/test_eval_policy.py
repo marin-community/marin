@@ -82,6 +82,17 @@ def test_unset_nccl_symmetric_memory_is_omitted_from_recorded_config():
     assert "vllm_use_nccl_symm_mem" not in config.model_dump(mode="json")["serve"]
 
 
+def test_historical_model_record_preserves_its_pipeline_layer_partition():
+    record = _model().model_dump(mode="json")
+    serve = record["config"]["serve"]
+    serve.pop("vllm_env", None)
+    serve.update(pipeline_parallel_size=2, pipeline_layer_partition=[35, 37])
+
+    loaded = ModelRef.model_validate_json(json.dumps(record))
+
+    assert loaded.model_dump(mode="json") == record
+
+
 def test_policy_accepts_historical_model_config_digest_without_request_deadline():
     record = _model().model_dump(mode="json")
     record["config"].pop("evaluation_request_timeout")

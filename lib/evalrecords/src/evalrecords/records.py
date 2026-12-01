@@ -180,7 +180,6 @@ class ModelServeConfig(BaseModel):
     tensor_parallel_size: int | None
     data_parallel_size: int | None
     pipeline_parallel_size: int = 1
-    pipeline_layer_partition: tuple[int, ...] = Field(default=(), exclude_if=lambda value: not value)
     instances: int = 1
     gpu_memory_utilization: float | None = None
     max_model_len: int | None
@@ -202,6 +201,7 @@ class ModelServeConfig(BaseModel):
     vllm_plugin_requirements: tuple[str, ...] = ()
     object_store_load_mode: str = "stream"
     vllm_extra_args: tuple[str, ...]
+    vllm_env: dict[str, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
     speculative: SpeculativeServingRef | None = None
     chat_template: str | None
     auto_overrides: bool

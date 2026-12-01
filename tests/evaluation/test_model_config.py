@@ -9,7 +9,7 @@ from dataclasses import replace
 import pytest
 from draccus.utils import ParsingError
 from iris.rpc import job_pb2
-from marin.evaluation.hardware import AcceleratorChoice, Platform
+from marin.evaluation.hardware import AcceleratorChoice, Platform, default_platform
 from marin.evaluation.model_config import (
     ModelConfig,
     ResourceHint,
@@ -95,13 +95,10 @@ def test_load_rejects_unknown_field_at_load_time(tmp_path):
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("swap_space_gb", "32"), ("trust_remote_code", "true")],
+    [("swap_space_gb", "32"), ("trust_remote_code", "true"), ("pipeline_layer_partition", "[35, 37]")],
 )
 def test_load_rejects_removed_serve_knob(tmp_path, field, value):
-    # swap_space_gb and trust_remote_code were removed from the schema: the CUDA vLLM fork rejects
-    # --swap-space, and the native server already forces --trust-remote-code on for every model, so a
-    # per-model knob only duplicated the flag. A catalog file that still carries either must fail at
-    # load rather than lower into a flag the server rejects or warns on.
+    # Reject stale catalog entries at load so their settings cannot be silently dropped.
     body = f"name: x\nlocation: org/x\nserve:\n  {field}: {value}\n"
     with pytest.raises(Exception) as excinfo:
         load_model_config(_write(tmp_path, "removed.yaml", body))
@@ -222,23 +219,103 @@ def test_gpu_lowering_sets_catalog_owned_runai_request_timeout():
     assert lowered.iris.worker_environment.env_vars["RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS"] == "60000"
 
 
-def test_gpu_lowering_sets_pipeline_layer_partition():
+def test_pipeline_lowering_sets_the_worker_environment_for_two_gpu_stages(tmp_path):
+    model = load_model_config(
+        _write(
+            tmp_path,
+            "two-stage.yaml",
+            """\
+name: two-stage-model
+location: org/model
+resource_hint:
+  gpu: {H100: 1}
+  memory: 32g
+serve:
+  tensor_parallel_size: 1
+  pipeline_parallel_size: 2
+  vllm_env:
+    VLLM_PP_LAYER_PARTITION: "35,37"
+  auto_overrides: false
+""",
+        )
+    )
+    choice = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+
+    lowered = inference_config_for_model(
+        model,
+        choice,
+        env_vars={"VLLM_PP_LAYER_PARTITION": "36,36"},
+        priority=job_pb2.PRIORITY_BAND_INHERIT,
+    )
+
+    assert lowered.broker is None
+    assert lowered.iris.serving_geometry is not None
+    assert lowered.iris.serving_geometry.pipeline_parallel_size == lowered.iris.worker_resources.replicas == 2
+    assert lowered.iris.worker_environment.env_vars["VLLM_PP_LAYER_PARTITION"] == "35,37"
+
+
+def test_brokered_gpu_lowering_overrides_only_explicit_environment_keys():
     model = ModelConfig(
-        name="shared-kv-model",
-        location="s3://models/shared-kv",
-        resource_hint=ResourceHint(gpu={"GB200": 4}, memory="768g"),
+        name="brokered-model",
+        location="org/model",
+        resource_hint=ResourceHint(memory="32g"),
         serve=ServeConfig(
-            tensor_parallel_size=4,
-            pipeline_parallel_size=2,
-            pipeline_layer_partition=(35, 37),
+            instances=2,
+            vllm_env={"VLLM_USE_DEEP_GEMM": "0"},
             auto_overrides=False,
         ),
     )
-    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="GB200", gpu_count=4)
+    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="H100", gpu_count=1)
 
-    lowered = inference_config_for_model(model, choice, env_vars={}, priority=job_pb2.PRIORITY_BAND_INHERIT)
+    lowered = inference_config_for_model(
+        model, choice, env_vars={"VLLM_USE_DEEP_GEMM": "1", "VLLM_LOGGING_LEVEL": "WARNING"}, priority=0
+    )
 
-    assert lowered.iris.worker_environment.env_vars["VLLM_PP_LAYER_PARTITION"] == "35,37"
+    assert lowered.broker is not None
+    assert lowered.iris.worker_environment.env_vars["VLLM_USE_DEEP_GEMM"] == "0"
+    assert lowered.iris.worker_environment.env_vars["VLLM_LOGGING_LEVEL"] == "WARNING"
+
+
+@pytest.mark.parametrize("tpu_type", ["v6e-4", "v4-32"])
+def test_vllm_env_rejects_tpu_before_resolving_the_checkpoint(tmp_path, tpu_type):
+    model = ModelConfig(
+        name="gpu-vllm-env",
+        location=str(tmp_path),
+        resource_hint=ResourceHint(hbm_gb=3),
+        serve=ServeConfig(vllm_env={"VLLM_USE_DEEP_GEMM": "0"}),
+    )
+    assert default_platform(model) is Platform.GPU
+    with pytest.raises(ValueError, match="vllm_env requires GPU serving"):
+        MARIN_EVAL_HARDWARE.select(model, Platform.TPU, override=tpu_type)
+    with pytest.raises(ValueError, match="vllm_env requires GPU serving"):
+        inference_config_for_model(
+            model, AcceleratorChoice(platform=Platform.TPU, tpu_type=tpu_type), env_vars={}, priority=0
+        )
+
+
+def test_vllm_env_rejects_levanter_at_model_config_time():
+    with pytest.raises(ValueError, match="vllm_env requires the vLLM backend"):
+        ServeConfig(backend=ServeBackend.LEVANTER, vllm_env={"VLLM_LOGGING_LEVEL": "WARNING"})
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "VLLM_BATCH_INVARIANT",
+        "VLLM_USE_FLASHINFER_SAMPLER",
+        "VLLM_USE_NCCL_SYMM_MEM",
+        "RUNAI_STREAMER_CONCURRENCY",
+        "RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS",
+        "VLLM_DP_SIZE",
+        "VLLM_CACHE_ROOT",
+        "VLLM_ENGINE_READY_TIMEOUT_S",
+        "VLLM_API_KEY",
+        "HF_TOKEN",
+    ],
+)
+def test_vllm_env_rejects_reserved_and_non_vllm_settings(key):
+    with pytest.raises(ValueError, match=key):
+        ServeConfig(vllm_env={key: "1"})
 
 
 @pytest.mark.parametrize(("setting", "expected"), [(True, "1"), (False, "0"), (None, "inherited")])
