@@ -17,7 +17,7 @@ from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import FinishReason, SeqDecodingParams
 from levanter.inference.snowball_engine_replay import generate_snowball_replay
-from levanter.models.snowball import SnowballConfig, SnowballLMHeadModel
+from levanter.models.snowball import EXPERT_LOCAL_KV_SHARDING, SnowballConfig, SnowballLMHeadModel
 
 
 @pytest.mark.parametrize(
@@ -99,12 +99,8 @@ def test_window_pool_matches_full_cache_across_eviction_and_reuse(window_capacit
         assert hybrid.generate([request(initial, 20)]).tokens == full.generate([request(initial, 20)]).tokens
 
 
-@pytest.mark.multidevice
-@pytest.mark.timeout(120)
-def test_rank_local_window_pool_matches_head_sharding_during_admission(monkeypatch):
-    if len(jax.devices()) < 2:
-        pytest.skip("Rank-local page allocation requires two logical devices")
-
+@pytest.fixture
+def reference_rank_local_attention(monkeypatch):
     # Use the reference at the GPU kernel boundary so the test exercises the
     # same mesh, admission, cache updates, and sampling on CPU or accelerator.
 
@@ -136,6 +132,13 @@ def test_rank_local_window_pool_matches_head_sharding_during_admission(monkeypat
     monkeypatch.setattr(
         snowball_model, "token_local_paged_decode", partial(local_attention.token_local_paged_decode, kernel=decode)
     )
+
+
+@pytest.mark.multidevice
+@pytest.mark.timeout(120)
+def test_rank_local_window_pool_matches_head_sharding_during_admission(reference_rank_local_attention):
+    if len(jax.devices()) < 2:
+        pytest.skip("Rank-local page allocation requires two logical devices")
 
     config = SnowballConfig(
         vocab_size=23,
@@ -169,7 +172,7 @@ def test_rank_local_window_pool_matches_head_sharding_during_admission(monkeypat
         window_cache_max_pages=96,
     )
     rng = np.random.default_rng(44)
-    prompts = [rng.integers(0, 23, length).tolist() for length in (17, 9, 20, 14, 11, 10)]
+    prompts = [rng.integers(0, config.vocab_size, length).tolist() for length in (17, 9, 20, 14, 11, 10)]
     prompts[-1] = prompts[0][:9] + [3]
 
     def request(index):
@@ -182,12 +185,12 @@ def test_rank_local_window_pool_matches_head_sharding_during_admission(monkeypat
         return Request(prompt, index, params, 1)
 
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
-        reference = SnowballLMHeadModel.init(hax.Axis("vocab", 23), config, key=jax.random.key(41))
+        reference = SnowballLMHeadModel.init(hax.Axis("vocab", config.vocab_size), config, key=jax.random.key(41))
         reference = jax.tree.map(lambda weight: weight.astype(jnp.bfloat16), reference)
         local_config = dataclasses.replace(
-            config, inference_attention_implementation="gpu", inference_kv_sharding="expert_local"
+            config, inference_attention_implementation="gpu", inference_kv_sharding=EXPERT_LOCAL_KV_SHARDING
         )
-        local = SnowballLMHeadModel.init(hax.Axis("vocab", 23), local_config, key=jax.random.key(41))
+        local = SnowballLMHeadModel.init(hax.Axis("vocab", config.vocab_size), local_config, key=jax.random.key(41))
         local = jax.tree.map(lambda weight: weight.astype(jnp.bfloat16), local)
         baseline_engine = InferenceEngine.from_model_with_config(reference, None, serving)
         local_engine = InferenceEngine.from_model_with_config(local, None, serving)

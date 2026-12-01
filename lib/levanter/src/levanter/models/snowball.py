@@ -570,6 +570,8 @@ class SnowballConfig(HFCompatConfig):
         """Validate GPU-local KV and return the number of independent page pools."""
         if self.inference_kv_sharding != EXPERT_LOCAL_KV_SHARDING:
             return 1
+        if self.inference_replicate_window_kv:
+            raise ValueError("Token-local Snowball KV requires rank-local sliding-window pages")
         mesh = _current_mesh()
         ranks = _mesh_axis_size(mesh, "expert")
         if ranks < 2 or any(_mesh_axis_size(mesh, axis) != 1 for axis in ("replica_dcn", "data", "model", "context")):
@@ -1015,7 +1017,7 @@ class SnowballAttention(eqx.Module):
         kv_append: SnowballKvAppendImplementation = "separate",
         max_active_tokens: int | None = None,
         replicated_token: bool = False,
-        prefill: bool = False,
+        phase: Literal["prefill", "decode"] = "decode",
     ) -> tuple[jax.Array, KvPageCache]:
         """Attend a flat batch of serving tokens with the June attention recipe."""
         cfg = self.cfg
@@ -1029,7 +1031,7 @@ class SnowballAttention(eqx.Module):
             x, disable_rope=use_long, position_ids=pos_ids[:, None], replicated_token=replicated_token
         )
         if cfg.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING:
-            out, cache = self._attend_local_pages(q, k[:, 0], v[:, 0], cache, batch_info, use_long, prefill)
+            out, cache = self._attend_local_pages(q, k[:, 0], v[:, 0], cache, batch_info, use_long, phase)
             return self._project_output(x, out.reshape(x.shape[0], 1, cfg.num_heads, head_dim), v), cache
         token_axis = batch_info.new_token_dests.axes[0].resize(x.shape[0])
         kv_axes = (token_axis, Axis("kv_head", kv_heads), Axis("head_size", head_dim))
@@ -1088,14 +1090,14 @@ class SnowballAttention(eqx.Module):
         out = out.reshape(x.shape[0], 1, cfg.num_heads, head_dim)
         return self._project_output(x, out, v, replicated_token=replicated_token), cache
 
-    def _attend_local_pages(self, q, k, v, cache, batch, use_long, prefill):
+    def _attend_local_pages(self, q, k, v, cache, batch, use_long, phase: Literal["prefill", "decode"]):
         heads = self.cfg.num_kv_heads
         head_dim = self.cfg.inferred_head_dim
         q = q.reshape(q.shape[0], heads, self.cfg.num_heads // heads, head_dim)
         pages = cache.kv_pages.array
         window = None if use_long else self.cfg.sliding_window
         scale = head_dim**-0.5
-        if prefill:
+        if phase == "prefill":
             out, pages = token_local_paged_prefill(
                 reshard(q, P()),
                 reshard(k, P()),
@@ -2484,7 +2486,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             out_sharding=P() if replicated_token else _activation_spec()
         )
         hidden = self.transformer.embed_gated_norm(self.transformer.embed_norm(hidden))
-        local_decode = self.config.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING and sample_indices is None
+        attention_phase: Literal["prefill", "decode"] = "decode" if sample_indices is None else "prefill"
+        local_decode = self.config.inference_kv_sharding == EXPERT_LOCAL_KV_SHARDING and attention_phase == "decode"
         token_valid = (
             batch_info.seq_lens.array > 0 if local_decode else jnp.arange(tokens.shape[0]) < batch_info.num_new_tokens
         )
@@ -2524,7 +2527,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                     kv_append=kv_append,
                     max_active_tokens=max_active_tokens,
                     replicated_token=replicated_token,
-                    prefill=sample_indices is not None,
+                    phase=attention_phase,
                 )
             else:
                 attn_out, cache = jax.lax.cond(
@@ -2538,7 +2541,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                         kv_append=kv_append,
                         max_active_tokens=max_active_tokens,
                         replicated_token=replicated_token,
-                        prefill=sample_indices is not None,
+                        phase=attention_phase,
                     ),
                     lambda _: block.attn.decode(
                         attn_in,
@@ -2549,7 +2552,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
                         kv_append=kv_append,
                         max_active_tokens=max_active_tokens,
                         replicated_token=replicated_token,
-                        prefill=sample_indices is not None,
+                        phase=attention_phase,
                     ),
                     operand=None,
                 )

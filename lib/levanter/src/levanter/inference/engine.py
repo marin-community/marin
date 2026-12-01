@@ -984,6 +984,21 @@ def _rank_order_decode_batch(batch: PageBatchInfo, order: jax.Array, slots: jax.
     )
 
 
+def _pack_rank_local_decode(
+    tokens: NamedArray, positions: NamedArray, slots: NamedArray, batch: PageBatchInfo, window: PageBatchInfo
+) -> tuple[NamedArray, NamedArray, NamedArray, PageBatchInfo, PageBatchInfo]:
+    # Slot ranges belong to expert ranks. Preserve holes until sampling completes.
+    rank_slots = jnp.arange(slots.size, dtype=jnp.int32)
+    order = jnp.full((slots.size,), slots.size, dtype=jnp.int32).at[slots.array].set(rank_slots, mode="drop")
+    return (
+        hax.named(tokens.array.at[order].get(mode="fill", fill_value=0), tokens.axes),
+        hax.named(positions.array.at[order].get(mode="fill", fill_value=0), positions.axes),
+        hax.named(rank_slots, slots.axes),
+        _rank_order_decode_batch(batch, order, rank_slots),
+        _rank_order_decode_batch(window, order, rank_slots),
+    )
+
+
 @functools.partial(
     jax.jit,
     static_argnames=(
@@ -1055,16 +1070,10 @@ def _run_generation_loop(
         order_by_rank = decode_state.page_table.ranks > 1
         compact_slots = slot_ids
         if order_by_rank:
-            # Slot ranges belong to expert ranks. Preserve holes until sampling completes.
-            rows = slot_ids.size
-            slots = jnp.arange(rows, dtype=jnp.int32)
-            order = jnp.full((rows,), rows, dtype=jnp.int32).at[slot_ids.array].set(slots, mode="drop")
-            tokens = hax.named(tokens.array.at[order].get(mode="fill", fill_value=0), tokens.axes)
-            pos_ids = hax.named(pos_ids.array.at[order].get(mode="fill", fill_value=0), pos_ids.axes)
-            slot_ids = hax.named(slots, slot_ids.axes)
-            binfo = _rank_order_decode_batch(binfo, order, slots)
             assert window_info is not None
-            window_info = _rank_order_decode_batch(window_info, order, slots)
+            tokens, pos_ids, slot_ids, binfo, window_info = _pack_rank_local_decode(
+                tokens, pos_ids, slot_ids, binfo, window_info
+            )
 
         # Decode logits and sample new tokens
         if routes is not None:
@@ -1722,7 +1731,7 @@ class InferenceEngine:
                 routes = cached.route_rows
         return pages, routes
 
-    def _place_prefill(
+    def _select_prefill_admission(
         self,
         table: PageTable,
         request: Request,
@@ -1822,7 +1831,7 @@ class InferenceEngine:
                 break
 
             this_tokens = np.asarray(seq_tokens, dtype=np.int32)
-            admission = self._place_prefill(
+            admission = self._select_prefill_admission(
                 table,
                 request,
                 this_tokens,
