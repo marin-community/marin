@@ -52,7 +52,7 @@ from levanter.trainer import TrainerConfig
 from levanter.utils.jax_utils import parameter_count
 from levanter.utils.logging import LoadingTimeTrackerIterator
 
-from experiments.amd.june_67b_a2b.model import LossTerms, Transformer, summarize_loss_metrics
+from experiments.amd.june_67b_a2b.model import LossTerms, Transformer, summarize_loss_metrics, with_expert_capacity
 from experiments.amd.june_67b_a2b.parallel import (
     LayerRouting,
     batch_reduced_spec,
@@ -90,8 +90,8 @@ _OPTIMIZER_HYPERPARAMS_KEY = "optimizer_hyperparams"
 
 @dataclass(frozen=True)
 class GrugTrainerConfig:
-    """June's trainer config (``experiments.june_tpu_67b_a2b.moe.train.GrugTrainerConfig``) plus ``microbatches`` and
-    ``zero1``."""
+    """June's trainer config (``experiments.june_tpu_67b_a2b.moe.train.GrugTrainerConfig``) plus ``microbatches``,
+    ``zero1`` and the eval MoE capacity."""
 
     trainer: TrainerConfig = field(default_factory=lambda: TrainerConfig(use_explicit_mesh_axes=True))
     data_seed: int | None = None
@@ -128,6 +128,15 @@ class GrugTrainerConfig:
     weights layer by layer, cast to the compute dtype, inside its forward layer scan, into the compute copy. Needs
     ``microbatches`` >= 2 and the expert count divisible by ``expert`` x ``replica_dcn``. Checkpoints keep the global
     shapes, so a run can resume with it on or off."""
+
+    eval_capacity_factor: float = 1.5
+    """The MoE receiver capacity factor of the model that eval scores; training runs the model config's
+    ``capacity_factor``. Eval batches are ordered by domain, so their routing is more skewed than training's: on EP8
+    with the training capacities (1.0 / 1.1) eval drops 8.2% of assignments against 1.5% in training. 1.5 / 2.5 is the
+    smallest tested setting whose d512 eval loss is within 0.005 of dropless."""
+    eval_transport_capacity_factor: float = 2.5
+    """The ``ring_filtered`` sender pool (transport) factor of the model that eval scores; training runs the model
+    config's ``pooled_transport_capacity_factor``."""
 
 
 @dataclass(frozen=True)
@@ -828,6 +837,24 @@ def _train_loop(
     return state
 
 
+def _state_callbacks(config: GrugTrainerConfig) -> StateCallbackRunner[GrugTrainState | _HostStepState]:
+    """The hook runner. Its hooks read only eval models: the parameters (``model``) and the EMA, else the parameters
+    (``eval_model``), each with the eval MoE capacity."""
+
+    def eval_model(model: Transformer | None) -> Transformer | None:
+        # A pipelined step's hooks see no model.
+        if model is None:
+            return None
+        return with_expert_capacity(model, config.eval_capacity_factor, config.eval_transport_capacity_factor)
+
+    return StateCallbackRunner[GrugTrainState | _HostStepState](
+        step_getter=lambda s: s.step,
+        model_getter=lambda s: eval_model(s.params),
+        eval_model_getter=lambda s: eval_model(s.ema_params if s.ema_params is not None else s.params),
+        opt_state_getter=lambda s: s.opt_state,
+    )
+
+
 def _run_grug_local(config: GrugRunConfig) -> None:
     """Entry point for the training loop."""
     trainer = config.trainer.trainer
@@ -947,12 +974,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         log_every = max(1, config.trainer.log_every)
         iterator = LoadingTimeTrackerIterator(train_loader.iter_from_step(int(state.step)))
 
-        state_callbacks = StateCallbackRunner[GrugTrainState | _HostStepState](
-            step_getter=lambda s: s.step,
-            model_getter=lambda s: s.params,
-            eval_model_getter=lambda s: s.ema_params if s.ema_params is not None else s.params,
-            opt_state_getter=lambda s: s.opt_state,
-        )
+        state_callbacks = _state_callbacks(config.trainer)
         state_callbacks.add_hook(
             callbacks.log_performance_stats(config.model.max_seq_len, batch_schedule, flops_per_example),
             every=log_every,
