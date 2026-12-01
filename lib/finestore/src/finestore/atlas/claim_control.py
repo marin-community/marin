@@ -16,6 +16,7 @@ from finestore.atlas.dispatch_claims import (
     confirm_superseded_dispatch,
     renew_dispatch_claim,
 )
+from finestore.atlas.dispatch_fencing import fence_params
 from finestore.atlas.types import DispatchFence
 
 
@@ -44,12 +45,7 @@ class PostgresClaimControl:
         with self.engine.begin() as connection:
             accepted = connection.execute(
                 text("SELECT atlas_ledger.complete_dispatch_claim(:request,:epoch,:incarnation,:actor)"),
-                {
-                    "request": str(fence.request_id),
-                    "epoch": fence.claim_epoch,
-                    "incarnation": str(fence.incarnation_id),
-                    "actor": self.authenticated_actor,
-                },
+                fence_params(fence, self.authenticated_actor),
             ).scalar_one()
             if not accepted:
                 raise DispatchClaimLost("no matching committed stage completion for this claim")
@@ -58,13 +54,7 @@ class PostgresClaimControl:
         with self.engine.begin() as connection:
             accepted = connection.execute(
                 text("SELECT atlas_ledger.fail_dispatch_claim(:request,:epoch,:incarnation,:actor,:exit_code)"),
-                {
-                    "request": str(fence.request_id),
-                    "epoch": fence.claim_epoch,
-                    "incarnation": str(fence.incarnation_id),
-                    "actor": self.authenticated_actor,
-                    "exit_code": exit_code,
-                },
+                fence_params(fence, self.authenticated_actor) | {"exit_code": exit_code},
             ).scalar_one()
             if not accepted:
                 raise DispatchClaimLost("failure report no longer owns the dispatch claim")

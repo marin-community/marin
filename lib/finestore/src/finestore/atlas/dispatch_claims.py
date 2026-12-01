@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from pydantic import AwareDatetime, Field
 from sqlalchemy import Connection, Engine, text
 
+from finestore.atlas.dispatch_fencing import fence_params
 from finestore.atlas.types import DispatchFence, Record
 
 
@@ -79,17 +80,28 @@ def renew_owner_lease(engine: Engine, lease: OwnerLease) -> OwnerLease:
         return OwnerLease.model_validate(dict(row))
 
 
-def open_dispatch_suspects(engine: Engine) -> tuple[tuple[UUID, int, UUID, str], ...]:
+class DispatchSuspect(Record):
+    """One held suspect row awaiting positive proof of the attempt's fate."""
+
+    request_id: UUID
+    claim_epoch: int
+    incarnation_id: UUID
+    reason_code: str
+
+
+def open_dispatch_suspects(engine: Engine) -> tuple[DispatchSuspect, ...]:
     """The suspect rows without closure; closure needs positive proof."""
     with engine.connect() as connection:
         return tuple(
-            (UUID(str(row[0])), int(row[1]), UUID(str(row[2])), str(row[3]))
-            for row in connection.exec_driver_sql(
-                "SELECT s.request_id,s.claim_epoch,s.incarnation_id,s.reason_code "
-                "FROM atlas_ledger.dispatch_suspect s LEFT JOIN atlas_ledger.dispatch_suspect_closure c "
-                "ON c.request_id=s.request_id AND c.claim_epoch=s.claim_epoch AND c.incarnation_id=s.incarnation_id "
-                "WHERE c.request_id IS NULL ORDER BY s.request_id,s.claim_epoch"
-            ).all()
+            DispatchSuspect.model_validate(dict(row))
+            for row in connection.execute(
+                text(
+                    "SELECT s.request_id,s.claim_epoch,s.incarnation_id,s.reason_code "
+                    "FROM atlas_ledger.dispatch_suspect s LEFT JOIN atlas_ledger.dispatch_suspect_closure c "
+                    "ON c.request_id=s.request_id AND c.claim_epoch=s.claim_epoch AND c.incarnation_id=s.incarnation_id "
+                    "WHERE c.request_id IS NULL ORDER BY s.request_id,s.claim_epoch"
+                )
+            ).mappings()
         )
 
 
@@ -277,11 +289,6 @@ def confirm_superseded_dispatch(engine: Engine, fence: DispatchFence, *, actor: 
     with engine.begin() as connection:
         reason = connection.execute(
             text("SELECT atlas_ledger.confirm_superseded_dispatch(:request,:epoch,:incarnation,:actor)"),
-            {
-                "request": str(fence.request_id),
-                "epoch": fence.claim_epoch,
-                "incarnation": str(fence.incarnation_id),
-                "actor": actor,
-            },
+            fence_params(fence, actor),
         ).scalar_one()
         return str(reason)

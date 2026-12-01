@@ -36,6 +36,16 @@ def command_fencing_token(command: Command) -> int:
     return command.lease.fencing_token
 
 
+def fence_params(fence: DispatchFence, actor: str) -> dict[str, str]:
+    """The bound claim identity a fenced call must present, once."""
+    return {
+        "request": str(fence.request_id),
+        "epoch": str(fence.claim_epoch),
+        "incarnation": str(fence.incarnation_id),
+        "actor": actor,
+    }
+
+
 @contextmanager
 def dispatch_write_scope(engine: Engine, fence: DispatchFence, *, actor: str) -> Iterator[Connection]:
     """Roll back stale writes, including a lease that expires before commit."""

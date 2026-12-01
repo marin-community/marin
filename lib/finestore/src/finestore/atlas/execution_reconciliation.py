@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Explicit reconciliation boundaries for claim-owned work and earlier recovery fixtures."""
+"""Explicit reconciliation boundaries for claim-owned work and provider readbacks."""
 
 from dataclasses import dataclass
 from typing import Protocol
@@ -10,6 +10,7 @@ from uuid import UUID
 from sqlalchemy import Engine
 
 from finestore.atlas.dispatch_claims import (
+    DispatchSuspect,
     OwnerLease,
     adopt_owner_lease,
     expire_dispatch_claims,
@@ -33,7 +34,7 @@ class ClaimReconciliation:
 
 @dataclass(frozen=True)
 class ProviderReconciliation:
-    """Keep the earlier provider-receipt recovery harness reproducible during cutover."""
+    """Drive reconciliation from provider receipts instead of claim control."""
 
     engine: Engine
     scheduler: DispatchScheduler
@@ -48,7 +49,7 @@ class OwnerPass:
     lease: OwnerLease
     terminal_intent_ids: tuple[UUID, ...]
     unresolved_intent_ids: tuple[UUID, ...]
-    suspects: tuple[tuple[UUID, int, UUID, str], ...]
+    suspects: tuple[DispatchSuspect, ...]
 
 
 @dataclass(frozen=True)
@@ -62,9 +63,10 @@ class OwnerRecovery:
     def recover(self, lease: OwnerLease | None = None) -> OwnerPass | None:
         """Renew a held owner lease, or adopt one after a restart.
 
-        Returns None while another live owner holds the lease; a restarted
-        owner adopts only after the previous lease expired. Suspects are
-        reported, never silently closed: closure needs positive proof.
+        A held lease that is lost raises ``DispatchClaimLost`` instead of
+        adopting behind another owner's back; a fresh adopt returns None while
+        another live owner holds the lease. Suspects are reported, never
+        silently closed: closure needs positive proof.
         """
         current = renew_owner_lease(self.engine, lease) if lease is not None else None
         if current is None:

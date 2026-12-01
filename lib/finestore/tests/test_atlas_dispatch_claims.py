@@ -24,6 +24,7 @@ from finestore.atlas.dispatch_claims import (
     DispatchClaim,
     DispatchClaimLost,
     DispatchState,
+    DispatchSuspect,
     NativeAttempt,
     adopt_owner_lease,
     claim_dispatch,
@@ -438,6 +439,7 @@ def test_takeover_kills_the_superseded_child_and_the_winner_completes(
     monkeypatch.setenv("IRIS_TASK_ID", f"{request.job_name}/0:0")
     monkeypatch.setenv("IRIS_ATTEMPT_UID", ATTEMPT_ZERO)
     marker = tmp_path / "slow-child-work"
+    startup = tmp_path / "slow-child-started"
 
     def superseded_child() -> None:
         control = PostgresClaimControl(atlas_engine, "service:execution")
@@ -450,8 +452,10 @@ def test_takeover_kills_the_superseded_child_and_the_winner_completes(
                 argv=(
                     sys.executable,
                     "-c",
-                    "import time,sys;time.sleep(30);from pathlib import Path;"
-                    f"Path({str(marker)!r}).write_text('late');sys.exit(0)",
+                    "import sys,time;"
+                    f"open({str(startup)!r},'w').write('started');"
+                    "time.sleep(30);"
+                    f"open({str(marker)!r},'w').write('late');sys.exit(0)",
                 ),
                 environment={},
                 renewal_interval=1,
@@ -460,8 +464,12 @@ def test_takeover_kills_the_superseded_child_and_the_winner_completes(
 
     loser = threading.Thread(target=superseded_child)
     loser.start()
-    # The loser's claim is live while attempt 0:1 takes over.
-    time.sleep(3)
+    # The loser's claim is live and its child has started before the takeover.
+    wait_for_running_claim(atlas_engine, request)
+    deadline = time.monotonic() + 10
+    while not startup.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert startup.exists(), "the superseded child never started"
     winner = claim_dispatch(
         atlas_engine,
         request.request_id,
@@ -641,7 +649,14 @@ def test_running_expired_raises_suspect_and_never_fails_by_timeout(atlas_engine:
         set_dispatch_clock(connection, first.lease_expires_at + timedelta(seconds=1))
     expire_dispatch_claims(atlas_engine)
     suspects = open_dispatch_suspects(atlas_engine)
-    assert suspects == ((first.request_id, first.claim_epoch, first.incarnation_id, "lease_expired"),)
+    assert suspects == (
+        DispatchSuspect(
+            request_id=first.request_id,
+            claim_epoch=first.claim_epoch,
+            incarnation_id=first.incarnation_id,
+            reason_code="lease_expired",
+        ),
+    )
     # No proof, no closure: the provider lookup stays ambiguous and the claim stands.
     with pytest.raises(DBAPIError, match="terminal observation"):
         close_dispatch_suspect(
@@ -675,7 +690,14 @@ def test_launch_reserved_deadline_raises_suspect_instead_of_failing(atlas_engine
         set_dispatch_clock(connection, submitted.start_deadline_at + timedelta(seconds=1))
     expire_dispatch_claims(atlas_engine)
     suspects = open_dispatch_suspects(atlas_engine)
-    assert suspects == ((request, 0, ANONYMOUS_INCARNATION, "launch_unconfirmed"),)
+    assert suspects == (
+        DispatchSuspect(
+            request_id=request,
+            claim_epoch=0,
+            incarnation_id=ANONYMOUS_INCARNATION,
+            reason_code="launch_unconfirmed",
+        ),
+    )
     with atlas_engine.connect() as connection:
         assert connection.exec_driver_sql("SELECT state FROM atlas_ledger.dispatch_claim").scalar_one() == "SUBMITTED"
 

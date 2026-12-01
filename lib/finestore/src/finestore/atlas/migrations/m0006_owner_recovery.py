@@ -120,19 +120,19 @@ BEGIN
     END IF;
     IF proof_kind='provider_terminal' AND NOT EXISTS (
         SELECT 1 FROM atlas_ledger.dispatch_terminal_result t
-        JOIN atlas_ledger.dispatch_observation o ON o.id=t.observation_id
+        JOIN atlas_ledger.dispatch_observation o ON o.id=t.observation_id AND o.id=proof
         WHERE o.intent_id=request AND o.outcome IN ('terminal','rejected')) THEN
-        RAISE EXCEPTION 'provider_terminal closure needs a terminal observation' USING ERRCODE='23514';
+        RAISE EXCEPTION 'provider_terminal closure needs that terminal observation' USING ERRCODE='23514';
     ELSIF proof_kind='attempt_termination' AND NOT EXISTS (
         SELECT 1 FROM atlas_ledger.dispatch_attempt_termination t
         WHERE t.request_id=request AND t.claim_epoch=epoch
-            AND t.incarnation_id IS NOT DISTINCT FROM incarnation) THEN
+            AND t.incarnation_id IS NOT DISTINCT FROM incarnation AND t.incarnation_id=proof) THEN
         RAISE EXCEPTION 'attempt_termination closure needs the exact-incarnation termination' USING ERRCODE='23514';
     ELSIF proof_kind='recorded_cancellation' AND NOT EXISTS (
         SELECT 1 FROM atlas_ledger.dispatch_terminal_result t
-        JOIN atlas_ledger.dispatch_observation o ON o.id=t.observation_id
+        JOIN atlas_ledger.dispatch_observation o ON o.id=t.observation_id AND o.id=proof
         WHERE o.intent_id=request AND t.outcome='cancelled') THEN
-        RAISE EXCEPTION 'recorded_cancellation closure needs a cancelled terminal result' USING ERRCODE='23514';
+        RAISE EXCEPTION 'recorded_cancellation closure needs that cancelled terminal result' USING ERRCODE='23514';
     END IF;
     INSERT INTO atlas_ledger.dispatch_suspect_closure
         (request_id,claim_epoch,incarnation_id,proof_kind,proof_reference,actor)
@@ -140,12 +140,14 @@ BEGIN
     UPDATE atlas_ledger.dispatch_claim SET state='FAILED',
         reason_code='suspect_closed_'||proof_kind
         WHERE request_id=request AND state='RUNNING' AND claim_epoch=epoch AND incarnation_id=incarnation;
-    IF NOT FOUND THEN
+    IF FOUND THEN RETURN TRUE; END IF;
+    IF incarnation=atlas_ledger.anonymous_incarnation() THEN
         UPDATE atlas_ledger.dispatch_claim SET state='FAILED',
             reason_code='suspect_closed_'||proof_kind
-            WHERE request_id=request AND state='SUBMITTED';
+            WHERE request_id=request AND state='SUBMITTED' AND claim_epoch=epoch;
+        RETURN FOUND;
     END IF;
-    RETURN TRUE;
+    RETURN FALSE;
 END;
 $$;
 """,
@@ -165,18 +167,17 @@ BEGIN
     SELECT * INTO held FROM atlas_ledger.dispatch_claim WHERE request_id=request FOR UPDATE;
     IF held.request_id IS NULL THEN RETURN FALSE; END IF;
     IF held.state='SUBMITTED' AND held.start_deadline_at<=atlas_ledger.dispatch_clock() THEN
-        IF NOT EXISTS (SELECT 1 FROM atlas_ledger.dispatch_launch l WHERE l.request_id=request) THEN
+        IF NOT EXISTS (SELECT 1 FROM atlas_ledger.dispatch_launch l
+            WHERE l.request_id=request AND l.generation=held.generation) THEN
             UPDATE atlas_ledger.dispatch_claim SET state='FAILED',reason_code='start_deadline_exceeded'
                 WHERE request_id=request AND state='SUBMITTED';
             RETURN FOUND;
         END IF;
-        PERFORM atlas_ledger.raise_dispatch_suspect(request,held.claim_epoch,NULL,'launch_unconfirmed');
-        RETURN TRUE;
+        RETURN atlas_ledger.raise_dispatch_suspect(request,held.claim_epoch,NULL,'launch_unconfirmed');
     END IF;
     IF held.state='RUNNING' AND held.lease_expires_at<=atlas_ledger.dispatch_clock() THEN
-        PERFORM atlas_ledger.raise_dispatch_suspect(
+        RETURN atlas_ledger.raise_dispatch_suspect(
             request,held.claim_epoch,held.incarnation_id,'lease_expired');
-        RETURN TRUE;
     END IF;
     RETURN FALSE;
 END;
