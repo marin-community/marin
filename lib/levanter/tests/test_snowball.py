@@ -495,6 +495,24 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+@pytest.mark.multidevice
+def test_snowball_engine_preserves_expert_kv_sharding():
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        model = SnowballLMHeadModel.init(
+            Axis("vocab", cfg.vocab_size), cfg, key=random.key(17)
+        ).with_expert_sharded_kv()
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            config=InferenceEngineConfig(max_seq_len=16, max_pages=8, max_seqs=2, page_size=2),
+            axis_resources={},
+        )
+        for pages in jax.tree.leaves(engine.gen_state.cache):
+            assert isinstance(pages.sharding, NamedSharding)
+            assert pages.sharding.spec[2] == "expert"
+
+
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize("n_generations", [1, 2])
 def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations):

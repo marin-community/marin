@@ -37,6 +37,7 @@ from levanter.layers.attention import AttentionMask
 from levanter.layers.kv_cache import PageCache
 from levanter.layers.sampler import Sampler
 from levanter.models.lm_model import LmHeadModel
+from levanter.models.snowball import SnowballLMHeadModel
 from levanter.utils.jax_utils import estimated_free_device_memory, sharded_tree_size
 
 logger = logging.getLogger(__name__)
@@ -876,9 +877,13 @@ class InferenceEngine:
         assert config.max_pages is not None
 
         table = PageTable.init(config.max_pages, config.max_seqs, config.page_size, max_pages_per_seq)
-        cache = hax.named_jit(model.initial_cache, axis_resources=axis_resources)(
-            table.spec(), dtype=config.compute_dtype
-        )
+        if isinstance(model, SnowballLMHeadModel) and model.has_expert_sharded_kv:
+            # The model places KV heads explicitly. Named JIT reapplies the caller's axis mapping.
+            cache = eqx.filter_jit(model.initial_cache)(table.spec(), dtype=config.compute_dtype)
+        else:
+            cache = hax.named_jit(model.initial_cache, axis_resources=axis_resources)(
+                table.spec(), dtype=config.compute_dtype
+            )
         decode_state = DecodeState.init(
             table,
             max_stop_seqs=config.max_stop_seqs,

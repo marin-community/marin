@@ -1040,6 +1040,10 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     _paged_attention: PagedAttentionImplementation | None = eqx.field(static=True, default=None)
     _kv_axis: Literal["model", "expert"] = eqx.field(static=True, default="model")
 
+    @property
+    def has_expert_sharded_kv(self) -> bool:
+        return self._kv_axis == "expert"
+
     def with_expert_sharded_kv(self) -> "SnowballLMHeadModel":
         """Shard paged KV heads across the expert axis during generation."""
         return dataclasses.replace(self, _kv_axis="expert")
