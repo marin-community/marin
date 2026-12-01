@@ -25,7 +25,7 @@ from taskcompendium.backend_requirements import RuntimeProfile
 from taskcompendium.harbor.shared_source import PROTECTION_CHECK_NAME, PROTECTION_PROBE_MARKER, protection_probe_script
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.integrity import SharedIntegrityContract
-from taskcompendium.models import ScriptGrader, TaskSpec, grades_with_judge, judge_spec
+from taskcompendium.models import NoGrader, ScriptGrader, TaskSpec, grades_with_judge, judge_spec
 from taskcompendium.pipeline.controls import (
     ORACLE_TIMEOUT,
     OracleFailed,
@@ -218,6 +218,10 @@ def baked_sample(
     probed: dict[str, bool] = {}
     for task in sampled:
         for grader in (False, True):
+            # A native-package task's verifier (NoGrader) rides the actor package's
+            # own trial: there is no grader machine to bake.
+            if grader and isinstance(task.grader, NoGrader):
+                continue
             environment = task.grader.environment if grader else task.environment_requirements
             # A docker_build-declared environment bakes even without setup: the
             # production rollout's verifier machine takes no declared context, so
