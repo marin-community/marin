@@ -495,6 +495,17 @@ def test_the_v4291_checker_backport_moves_both_call_sites_to_the_v4291_api():
     assert "grep -c 'kenv.addDeclCore 0 decl none' Main.lean" in checker_block
 
 
+def test_the_family_grader_pins_the_fail_closed_proven_v4291_image():
+    # The pin is the built image's digest, resolved as-is by the conversion; the receipt
+    # proving the backported checker fails closed in exactly this image is archived at
+    # the URI and SHA-256 the constant's docstring names.
+    assert renaissance.LEAN_V4291_GRADER_IMAGE.image == (
+        "envreg.208261-marin-gpu.coreweave.app/marin-community/rollout-images@sha256:"
+        "4c7bceb7a1902722a2ac9e05f8d36a819a19e2f7b506a690ac7e215e5d7dc66c"
+    )
+    assert renaissance.LEAN_V4291_GRADER_IMAGE.dockerfile is None
+
+
 def test_a_dockerfile_grader_environment_builds_through_the_iris_builder(monkeypatch, tmp_path):
     fragment = tmp_path / "fragment.Dockerfile"
     fragment.write_text("RUN echo toolchain\n")

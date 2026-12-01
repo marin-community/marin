@@ -48,9 +48,26 @@ from experiments.post_training.task_curation.datasets.lean.numina import (
     UNUSABLE_STATEMENT,
     numina_contract,
 )
+from experiments.post_training.task_curation.environment import Environment
 
 RENAISSANCE_REVISION = "7931c0ca2cafcbf4b4faf03e551327d47bdef767"
 """The repository revision this source pins (2026-11-25, at the intake assignment)."""
+
+LEAN_V4291_GRADER_IMAGE = Environment(
+    image="envreg.208261-marin-gpu.coreweave.app/marin-community/rollout-images@sha256:"
+    "4c7bceb7a1902722a2ac9e05f8d36a819a19e2f7b506a690ac7e215e5d7dc66c"
+)
+"""The family's Lean v4.29.1 kernel grader image: ``LEAN_V4291_GRADER_PACKAGES``'s own build
+context (the source's declared toolchain — Lean and Mathlib v4.29.1 with the checker
+backported to the v4.29.1 kernel API), built in-region through the maintained Iris image
+builder and pushed to the region registry; the digest pin is the environment's identity,
+resolved as-is by the conversion. The build is fail-closed-proven in the built image
+(job /benfeuer/atlas-lean-v4291-fail-closed, all four grader-matrix cases: a known-good
+``simp`` proof accepted; ``sorry``, a statement-mismatched proof and a ``skipKernelTC``
+declaration the elaborator accepted each rejected by the checker's own reasons), with the
+receipt archived at
+``s3://marin-us-east-02a/marin/rl-data/atlas/full-qc/lean-v4291-fail-closed/2026.12.01.1/
+fail-closed-receipt.json`` (SHA-256 0e3142563c92e8cd5f9fe57bbfd2cf07d9bba78d0f6eb18a40edf3fa69e7187e)."""
 
 RENAISSANCE_VERSION = "4.29.1"
 """The Lean release the repository declares: ``lean/lean-toolchain`` pins
