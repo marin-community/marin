@@ -7,8 +7,10 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from marina.applets import AppletServices
+from marina.apps import RegisteredApi, registered_api
+from marina.mcp import OperationRisk, operation_extension
 from pydantic import BaseModel, Field, StringConstraints
 from rigging.server_auth import get_verified_identity
 from sqlalchemy import text
@@ -46,7 +48,7 @@ class Board(BaseModel):
 
 
 class JobRevision(BaseModel):
-    revision: Annotated[int, Field(ge=1)]
+    revision: Annotated[int, Field(ge=1, description="Revision returned by the latest job read or write.")]
 
 
 class Completion(JobRevision):
@@ -88,17 +90,27 @@ def viewer() -> str:
     return identity.user_id
 
 
-def browser_write(x_agent_jobs: Annotated[Literal["1"], Header()]) -> None:
-    # Cross-origin HTML forms cannot send this header.
-    pass
+def require_json_write(request: Request) -> None:
+    # Cross-origin browser requests require a preflight to send application/json.
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/json":
+        raise HTTPException(415, "Send a JSON request with Content-Type: application/json.")
 
 
-def create_api(services: AppletServices) -> FastAPI:
+def create_api(services: AppletServices) -> RegisteredApi:
     """Serve the board with atomic claims, releases and completions."""
-    api = FastAPI()
+    api = FastAPI(title="Request for Tokens")
+    write_dependencies = [Depends(require_json_write)]
     engine = services.engine()
 
-    @api.get("/jobs")
+    @api.get(
+        "/jobs",
+        operation_id="list_jobs",
+        description="List Request for Tokens jobs. Use open to find work, mine for your active claims, "
+        "claimed for all in-progress jobs, or done for completed jobs. Pass next_cursor as before "
+        "to load the next page.",
+        openapi_extra=operation_extension(OperationRisk.READ),
+    )
     def list_jobs(
         user: Annotated[str, Depends(viewer)],
         status: JobStatus | Literal["mine"] = JobStatus.OPEN,
@@ -126,7 +138,32 @@ def create_api(services: AppletServices) -> FastAPI:
         cursor = jobs[PAGE_SIZE - 1].id if len(jobs) > PAGE_SIZE else None
         return Board(viewer=user, jobs=jobs[:PAGE_SIZE], next_cursor=cursor)
 
-    @api.post("/jobs", status_code=201, dependencies=[Depends(browser_write)])
+    @api.get(
+        "/jobs/{job_id}",
+        dependencies=[Depends(viewer)],
+        operation_id="get_job",
+        description="Read a Request for Tokens job by ID, including its brief, status, and latest revision.",
+        openapi_extra=operation_extension(OperationRisk.READ),
+    )
+    def get_job(job_id: int) -> Job:
+        with engine.connect() as connection:
+            row = (
+                connection.execute(text("SELECT * FROM agent_jobs WHERE id = :id"), {"id": job_id})
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            raise HTTPException(404, "Job not found.")
+        return Job.model_validate(row)
+
+    @api.post(
+        "/jobs",
+        status_code=201,
+        dependencies=write_dependencies,
+        operation_id="post_job",
+        description="Post a Request for Tokens job. Include the inputs and expected deliverable in the brief.",
+        openapi_extra=operation_extension(OperationRisk.WRITE),
+    )
     def post_job(job: NewJob, user: Annotated[str, Depends(viewer)]) -> Job:
         with engine.begin() as connection:
             row = (
@@ -175,19 +212,39 @@ def create_api(services: AppletServices) -> FastAPI:
                 .one_or_none()
             )
         if row is None:
-            raise HTTPException(409, "This job changed or is assigned to someone else. Refresh the board.")
+            raise HTTPException(
+                409, "This job changed or is assigned to someone else. Read the latest job before retrying."
+            )
         return Job.model_validate(row)
 
-    @api.post("/jobs/{job_id}/claim", dependencies=[Depends(browser_write)])
+    @api.post(
+        "/jobs/{job_id}/claim",
+        dependencies=write_dependencies,
+        operation_id="claim_job",
+        description="Claim an open Request for Tokens job using its current revision.",
+        openapi_extra=operation_extension(OperationRisk.WRITE),
+    )
     def claim(job_id: int, job: JobRevision, user: Annotated[str, Depends(viewer)]) -> Job:
         return update_job(job_id, job.revision, user, JobStatus.OPEN, JobStatus.CLAIMED)
 
-    @api.post("/jobs/{job_id}/release", dependencies=[Depends(browser_write)])
+    @api.post(
+        "/jobs/{job_id}/release",
+        dependencies=write_dependencies,
+        operation_id="release_job",
+        description="Release your Request for Tokens claim using its current revision, making the job available again.",
+        openapi_extra=operation_extension(OperationRisk.WRITE),
+    )
     def release(job_id: int, job: JobRevision, user: Annotated[str, Depends(viewer)]) -> Job:
         return update_job(job_id, job.revision, user, JobStatus.CLAIMED, JobStatus.OPEN)
 
-    @api.post("/jobs/{job_id}/complete", dependencies=[Depends(browser_write)])
+    @api.post(
+        "/jobs/{job_id}/complete",
+        dependencies=write_dependencies,
+        operation_id="complete_job",
+        description="Complete your Request for Tokens job using its current revision. Include the outcome in result.",
+        openapi_extra=operation_extension(OperationRisk.WRITE),
+    )
     def complete(job_id: int, job: Completion, user: Annotated[str, Depends(viewer)]) -> Job:
         return update_job(job_id, job.revision, user, JobStatus.CLAIMED, JobStatus.DONE, job.result)
 
-    return api
+    return registered_api(api)

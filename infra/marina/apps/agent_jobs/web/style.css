@@ -30,6 +30,7 @@ button:disabled { opacity: .55; cursor: default; }
 .topbar { background: #fff; border-bottom: 1px solid var(--line); }
 .topbar-content { display: flex; gap: .85rem; align-items: center; min-height: 3.55rem; font-size: .9rem; }
 .brand { color: var(--green); text-decoration: none; font-weight: 750; }
+.api-link { color: var(--green); }
 .divider, #viewer { color: var(--muted); }
 #viewer { margin-left: auto; overflow-wrap: anywhere; text-align: right; }
 .hero { display: flex; justify-content: space-between; align-items: flex-end; gap: 1rem; padding: 3rem 0 1.7rem; }

@@ -57,7 +57,7 @@ function initializeBoard() {
   function write(path, data) {
     return request(path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Agent-Jobs': '1' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
   }
