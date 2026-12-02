@@ -1905,7 +1905,8 @@ products with parentheses, and degree angles before calling the pinned Verifyit
 comparator. An explicit degree angle can match a bare degree value or an equivalent
 radian expression in terms of pi. The grader reads complete claims with common
 presentation wrappers, including multiline math displays and boxes. It matches
-two explicitly labelled parts against an ordered semicolon-separated key and
-scores inconsistent tilde-padded choice references zero.
+two explicitly labelled parts against an ordered semicolon-separated key. Choice
+values can use LaTeX spacing and stray backslash padding. Invalid labelled choice
+keys score zero so they do not mask the rollout group.
 The v5 policy and grader file hashes identify the new candidate independently
 of the released v4 artifact.

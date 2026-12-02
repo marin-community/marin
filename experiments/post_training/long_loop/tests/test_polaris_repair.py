@@ -193,12 +193,12 @@ def test_malformed_retained_reference_stays_unscored(tmp_path, monkeypatch):
     [
         ("2", r"Choose: $\textbf{(A) }1 \qquad \textbf{(B) }2$", r"\textbf{(A)}2"),
         ("ppo", r"Choose: $\textbf{(A) }pop \qquad \textbf{(B) }ppo$", r"\textbf{(A)}ppo"),
+        ("3", r"Choose: $\textbf{(A)}1 \qquad \textbf{(B)}2$", r"\textbf{(C)}3"),
     ],
 )
 def test_choice_reference_must_match_its_declared_option(answer, problem, reference, tmp_path, monkeypatch):
     repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    with pytest.raises(InvalidTask):
-        repaired(answer, {"problem": problem, "answer": reference})
+    assert repaired(answer, {"problem": problem, "answer": reference}) == 0.0
 
 
 def test_empty_response_cannot_hide_a_malformed_reference(tmp_path, monkeypatch):
@@ -304,6 +304,7 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
         ("Find the angle.", "30", "The answer is 30°.", "The answer is 31°."),
         ("Find the angle.", r"45^{\circ}", "45", "44"),
         ("Find the angle.", r"45^\circ", r"\frac{\pi}{4}", r"\frac{\pi}{3}"),
+        ("Find the angle.", r"60+0\pi", "60°", "61°"),
         ("Find the signed result.", "-63", r"- \(63\)", "63"),
         ("Find the length in cm.", "12", r"**\(12\) cm**", r"**\(12\) m**"),
         ("Find both counts.", "12; 34", "(1) **12**\n(2) **34**", "(1) **13**\n(2) **34**"),
@@ -375,3 +376,71 @@ def test_polaris_inconsistent_tilde_choice_scores_zero(choice, reference, tmp_pa
     }
     assert repaired("D", contract) == 0.0
     assert repaired("182", contract) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("problem", "reference", "correct", "wrong"),
+    [
+        pytest.param(
+            "Find the largest possible number of points.",
+            "11",
+            "- The overall maximum over all valid tournaments is therefore 11.",
+            "- The overall maximum over all valid tournaments is therefore 12.",
+            id="b47a210775f0",
+        ),
+        pytest.param(
+            "How many seconds after midnight does it happen?",
+            "92",
+            "92 seconds after midnight",
+            "92 seconds before midnight",
+            id="573628357bfb",
+        ),
+        pytest.param(
+            "Find the local minimum value.",
+            r"\frac{1}{e}",
+            r"- Local minimum value: \( \frac{1}{e} \) at \( x = -1 \)",
+            r"- Local minimum value: \( 1-\frac{1}{e} \) at \( x = -1 \)",
+            id="090583356edd",
+        ),
+        pytest.param(
+            "Find the value.",
+            r"\frac{3}{2}",
+            r"(2) \( \frac{3}{2} \)",
+            r"(2) \( \frac{5}{2} \)",
+            id="e36d1d78cb0b",
+        ),
+        pytest.param(
+            "Find the initial principal.",
+            r"\$306,\!956.63",
+            r"$$P \approx \$306,\!956.63$$",
+            r"$$P \approx \$306,\!956.64$$",
+            id="200574286712d293",
+        ),
+        pytest.param(
+            'Find the "Children" attribute for Arnold.',
+            "Fred",
+            'The value of the attribute "Children" for Arnold is **Fred**.',
+            'The value of the attribute "Children" for Arnold is **Freddy**.',
+            id="e5a326973748",
+        ),
+        pytest.param(
+            r"Choose: $\textbf{(A)}~30\qquad\textbf{(B)}\ 40$",
+            r"\textbf{(B)}\40",
+            "40",
+            "(A) 40",
+            id="f862be9d7d04",
+        ),
+        pytest.param(
+            r"Find the length in feet. Choose: $\textbf{(A)}\ 784\qquad\textbf{(B)}~785$",
+            r"\textbf{(A)}\784",
+            "784 ft.",
+            "784 m.",
+            id="72865c4b3854",
+        ),
+    ],
+)
+def test_polaris_audit_final_lines(problem, reference, correct, wrong, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    contract = {"problem": problem, "answer": reference}
+    assert repaired(correct, contract) == 1.0
+    assert repaired(wrong, contract) == 0.0
