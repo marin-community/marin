@@ -1173,8 +1173,6 @@ def test_snowball_capacity_preserves_imbalanced_outputs_and_gradients():
                     moe_capacity_factor=capacity,
                 )
                 model = SnowballMoEMLP.init(cfg, key=jax.random.key(19))
-                if capacity is None:
-                    assert model.expert_mlp.capacity_factor == expert_axis
                 # All tokens choose experts on the same destination shard.
                 model = eqx.tree_at(lambda m: m.router_bias, model, jnp.array([10.0, 9.0, -10.0, -10.0]))
                 inputs = jnp.arange(256, dtype=jnp.float32).reshape(4, 8, 8) / 256

@@ -229,10 +229,9 @@ class SnowballConfig(HFCompatConfig):
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
     moe_capacity_factor: Optional[float] = None
-    """Expert-parallel capacity. ``None`` (the default) is dropless: the factor resolves to the expert-axis size when
-    the MoE layer is built, so every routed assignment is kept. A number sets a lossy capacity explicitly: each expert
-    shard keeps at most ``factor x assignments / shards`` routed assignments and silently drops the rest. A runtime
-    knob like ``router_dot_fp32``: not exported in HF metadata."""
+    """Expert-parallel capacity. ``None`` (the default) resolves to a dropless factor for the
+    active mesh and dispatch backend. A numeric factor uses that backend's capacity rule.
+    This is a runtime setting omitted from HF metadata."""
     fp32_activations: bool = False
     """Compute the SiLU and sigmoid activations in FP32 and cast to the input dtype once: GatedNorm, the attention
     head gate, the shared MLP and the routed experts. Off, they run in the compute dtype. A runtime knob like
@@ -683,10 +682,7 @@ class SnowballMoEMLP(eqx.Module):
                 key=k_expert,
                 implementation=cfg.moe_implementation,
                 activation=silu_fp32 if cfg.fp32_activations else ActivationFunctionEnum.silu,
-                # At the expert-axis size, ring capacity covers every assignment.
-                capacity_factor=(
-                    float(expert_axis_size) if cfg.moe_capacity_factor is None else cfg.moe_capacity_factor
-                ),
+                capacity_factor=cfg.moe_capacity_factor,
                 combine_in_fp32=cfg.router_combine_fp32,
                 pspecs=MoEExpertMlpPspecs(hidden=_FSDP_AXES),
             ),
