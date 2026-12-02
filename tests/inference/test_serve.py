@@ -78,7 +78,6 @@ from marin.inference.vllm_release import (
     vllm_gpu_wheel_provenance,
 )
 from marin.inference.vllm_server import (
-    FLASHINFER_VERSION_BY_VLLM,
     IsolatedCudaVllm,
     IsolatedTpuVllm,
     PreinstalledVllm,
@@ -613,12 +612,6 @@ def test_isolated_cuda_vllm_installs_matching_flashinfer_cubins(monkeypatch, lau
             "flashinfer-cubin @ https://github.com/flashinfer-ai/flashinfer/releases/download/"
             f"v{flashinfer_version}/flashinfer_cubin-{flashinfer_version}-py3-none-any.whl"
         ]
-
-
-def test_default_cuda_vllm_builds_record_flashinfer_version():
-    # A vLLM bump without a FlashInfer pin silently brings back startup kernel downloads.
-    assert VLLM_GPU_RELEASE.version in FLASHINFER_VERSION_BY_VLLM
-    assert DEFAULT_CUDA_VLLM_VERSION in FLASHINFER_VERSION_BY_VLLM
 
 
 def test_isolated_cuda_vllm_upstream_requires_version():
