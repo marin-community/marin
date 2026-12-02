@@ -250,7 +250,17 @@ def admission_catalog(previous: ArtifactRef, request: ArtifactRef) -> Qualificat
     return QualificationAdmissionCatalog(previous=previous, request=request)
 
 
+def stage_admission_request(reference: ArtifactRef, output_root: str) -> ArtifactRef:
+    """Archive the exact request bytes beside the catalog before publishing a worker dependency."""
+    read_admissions(reference)
+    raw = StoragePath(reference.uri).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != reference.sha256:
+        raise ValueError("Admission request changed while staging its sealed bytes")
+    return seal_bytes(str(StoragePath(output_root) / "requests" / (reference.sha256 + ".json")), raw)
+
+
 def publish_admissions(previous: ArtifactRef, request: ArtifactRef, output_root: str) -> ArtifactRef:
+    request = stage_admission_request(request, output_root)
     candidate = admission_catalog(previous, request).model_dump(mode="json")
     return seal(str(StoragePath(output_root) / (canonical_sha256(candidate) + ".json")), candidate)
 
