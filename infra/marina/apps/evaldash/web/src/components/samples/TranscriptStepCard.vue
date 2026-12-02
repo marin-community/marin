@@ -6,6 +6,7 @@
 import { computed, ref, watch } from 'vue'
 import Prose from '@marina/Prose.vue'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
+import JsonTree from '@/components/samples/JsonTree.vue'
 import { formatElapsed, toolArguments, type TranscriptStep } from '@/utils/transcript'
 
 const props = defineProps<{ step: TranscriptStep; open: boolean; focused: boolean }>()
@@ -95,7 +96,8 @@ const borderClass = computed(() => SOURCE_BORDER[props.step.source] ?? 'border-l
       <template v-for="argument in toolArguments(call.arguments)" :key="argument.name">
         <div v-if="argument.block">
           <div class="mb-0.5 text-[10px] uppercase tracking-wider text-text-muted">{{ argument.name }}</div>
-          <ExpandableText :text="argument.text" :tone="argument.tone" :open="open" />
+          <JsonTree v-if="argument.structure" :value="argument.structure" />
+          <ExpandableText v-else :text="argument.text" :tone="argument.tone" :open="open" />
         </div>
       </template>
       <div v-if="call.result !== null">

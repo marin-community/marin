@@ -1,10 +1,11 @@
 <script setup lang="ts">
 /**
  * A JSON value as nested key/value rows: scalars inline, long or multi-line strings as expandable
- * text under their key, and objects and arrays as collapsible groups.
+ * text under their key, and objects and arrays as collapsible groups that start expanded when small.
  */
 import { computed } from 'vue'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
+import { startsExpanded } from '@/utils/jsonTree'
 
 const props = defineProps<{ value: unknown }>()
 
@@ -15,7 +16,7 @@ const entries = computed<[string, unknown][] | null>(() => {
   return null
 })
 
-function nested(value: unknown): boolean {
+function nested(value: unknown): value is object {
   return typeof value === 'object' && value !== null && Object.keys(value).length > 0
 }
 
@@ -38,7 +39,7 @@ function scalar(value: unknown): string {
 <template>
   <div v-if="entries" class="space-y-1">
     <template v-for="[key, item] in entries" :key="key">
-      <details v-if="nested(item)" open>
+      <details v-if="nested(item)" :open="startsExpanded(item)">
         <summary class="cursor-pointer text-xs font-mono text-text-secondary">
           {{ key }} <span class="text-text-muted">· {{ summary(item) }}</span>
         </summary>

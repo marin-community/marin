@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { verifierTests } from '../src/utils/samples.ts'
+import { startsExpanded } from '../src/utils/jsonTree.ts'
 import { stepMatches, stepSummary, toolArguments, transcriptFromTrajectory } from '../src/utils/transcript.ts'
 
 const trajectory = {
@@ -82,6 +83,13 @@ test('tool arguments separate short values from long text and mark edits', () =>
     ['script', true, null],
     ['options', true, null],
   ])
+  assert.deepEqual(shown.at(-1).structure, { force: true })
+  assert.equal(shown[0].structure, null)
+})
+
+test('a nested group starts expanded only when it is small', () => {
+  assert.equal(startsExpanded({ force: true, paths: ['a.py', 'b.py'] }), true)
+  assert.equal(startsExpanded({ patch: { body: 'x'.repeat(100_000) } }), false)
 })
 
 test('verifier tests are read from pytest summary and verbose lines', () => {

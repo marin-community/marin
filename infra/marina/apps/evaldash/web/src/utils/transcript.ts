@@ -38,10 +38,11 @@ export interface Transcript {
   totals: [string, number][]
 }
 
-/** One argument of a tool call, shown inline when short and as a block when long or structured. */
+/** One argument of a tool call: a short scalar inline, long text as a block, an object or array as a tree. */
 export interface ToolArgument {
   name: string
   text: string
+  structure: object | null
   block: boolean
   tone: 'removed' | 'added' | null
 }
@@ -115,16 +116,17 @@ export function transcriptFromTrajectory(trajectory: Trajectory): Transcript {
   }
 }
 
-/** A tool call's arguments in display order: short scalars inline, long text and structures as blocks. */
+/** A tool call's arguments in display order, each classified for display. */
 export function toolArguments(args: Record<string, unknown>): ToolArgument[] {
   return Object.entries(args).map(([name, value]) => {
-    const structured = typeof value === 'object' && value !== null
-    const text = typeof value === 'string' ? value : JSON.stringify(value, null, structured ? 2 : undefined)
+    const structure = typeof value === 'object' && value !== null ? value : null
+    const text = typeof value === 'string' ? value : JSON.stringify(value)
     const tone = typeof value !== 'string' ? null : /^old_/.test(name) ? 'removed' : /^new_/.test(name) ? 'added' : null
     return {
       name,
       text,
-      block: structured || tone !== null || text.includes('\n') || text.length > INLINE_ARGUMENT_CHARS,
+      structure,
+      block: structure !== null || tone !== null || text.includes('\n') || text.length > INLINE_ARGUMENT_CHARS,
       tone,
     }
   })
