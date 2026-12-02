@@ -489,12 +489,12 @@ def test_quoted_xla_flag_text_is_not_rewritten(tmp_path) -> None:
             configure_jax_compilation_cache()
 
         assert '--xla_dump_hlo_module_re="a --xla_gpu_autotune_level 1"' in os.environ["XLA_FLAGS"]
-        assert "--xla_gpu_autotune_level=0" in os.environ["XLA_FLAGS"]
+        assert _DISABLED_AUTOTUNE_FLAG in os.environ["XLA_FLAGS"]
 
 
 def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path) -> None:
     """Task 0 hands its node-local autotune directory to the remote uploader."""
-    calls: list[tuple[str, str]] = []
+    calls: list[tuple[str, str, str | None]] = []
 
     with (
         _isolated_jax_cache_config(),
@@ -504,7 +504,7 @@ def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path
         os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
         with (
             patch.object(
-                jax_cache_module, "sync_file_set_cache", lambda prefix, local, day: calls.append((prefix, local))
+                jax_cache_module, "sync_file_set_cache", lambda prefix, local, day: calls.append((prefix, local, day))
             ),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=0, num_tasks=8)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
@@ -512,7 +512,7 @@ def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path
             configure_jax_compilation_cache()
 
     autotune_dir = f"{scratch_cache_dir}/xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
-    assert calls == [(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)]
+    assert calls == [(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir, _AUTOTUNE_TEST_DAY)]
 
 
 @pytest.mark.parametrize("xla_flags", [_DISABLED_AUTOTUNE_FLAG, "--xla_gpu_autotune_level 0"])

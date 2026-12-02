@@ -51,11 +51,10 @@ def _autotune_cache_day(now: Timestamp) -> str:
 
 
 def _xla_flag_value(flags: str, name: str) -> str | None:
-    """Return the last value, or ``None`` if absent; a bare flag has an empty value."""
-    normalized = _normalize_xla_flags(flags)
+    """Return the last value in normalized flags; a bare flag has an empty value."""
     value = None
-    for start, end in _xla_flag_words(normalized):
-        token = normalized[start:end]
+    for start, end in _xla_flag_spans(flags):
+        token = flags[start:end]
         if token.startswith(f"{name}="):
             value = token.partition("=")[2]
         elif token == name:
@@ -63,9 +62,9 @@ def _xla_flag_value(flags: str, name: str) -> str | None:
     return value
 
 
-def _xla_flag_words(flags: str) -> list[tuple[int, int]]:
+def _xla_flag_spans(flags: str) -> list[tuple[int, int]]:
     """Locate whitespace-delimited XLA flags without splitting quoted values."""
-    words = []
+    spans = []
     start = None
     quote = None
     index = 0
@@ -85,17 +84,17 @@ def _xla_flag_words(flags: str) -> list[tuple[int, int]]:
             elif quote is None:
                 quote = char
         elif char.isspace() and quote is None:
-            words.append((start, index))
+            spans.append((start, index))
             start = None
         index += 1
     if start is not None:
-        words.append((start, len(flags)))
-    return words
+        spans.append((start, len(flags)))
+    return spans
 
 
 def _normalize_xla_flags(flags: str) -> str:
     """Normalize only Iris's autotune flags, leaving other XLA flag text intact."""
-    words = _xla_flag_words(flags)
+    words = _xla_flag_spans(flags)
     replacements = []
     for (start, end), (next_start, next_end) in pairwise(words):
         token = flags[start:end]
