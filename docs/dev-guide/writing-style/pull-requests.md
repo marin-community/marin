@@ -26,8 +26,6 @@ Prefer `[sft] Add the OpenCode chat template` over
 - Distinguish between prior and post-PR behavior, targeting the description at
   an engineer familiar with the Marin codebase but not specifically with this
   particular area.
-- Write a body that works both on the PR page and as a commit message in
-  `git log`.
 - State the prior behavior or symptom, and how it was found when known. A
   reader should be able to tell what was wrong or missing and what the PR does
   about it. A one-sentence body is too terse when it names the fix but not the

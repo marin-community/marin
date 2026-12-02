@@ -22,8 +22,7 @@ normalized the loss for each example separately. Per-example normalization
 over-weights short responses, hurting math tasks where correct answers need
 longer derivations.
 
-Normalize DAPO loss over all response tokens instead of normalizing each
-example separately.
+Normalize DAPO loss over all response tokens.
 
 Fixes #1234
 -->
