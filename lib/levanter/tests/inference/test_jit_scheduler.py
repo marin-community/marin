@@ -131,20 +131,17 @@ def test_allocate_for_seq_ignores_invalid_padding_tokens():
 
 
 @pytest.mark.multidevice
-def test_jitted_sequence_assignment_does_not_retrace_after_reset():
+def test_jitted_sequence_assignment_reuses_compilation_after_reset():
     mesh_size = 2
     devices = jax.local_devices()[:mesh_size]
     if len(devices) < mesh_size:
         pytest.skip("Requires two local devices")
     mesh = Mesh(np.asarray(devices), ("expert",), axis_types=(AxisType.Explicit,))
-    traces = 0
     token_position = 1
     second_seed = 29
 
     @jax.jit
     def assign_and_fold_key(state, seed):
-        nonlocal traces
-        traces += 1
         params = dataclasses.replace(SeqDecodingParams.default(), key=jax.random.PRNGKey(seed))
         tokens = hax.named(jnp.array([4, 5], dtype=jnp.int32), "position")
         state = state.assign_seq(0, tokens, seq_len=2, seq_params=params)
@@ -158,4 +155,5 @@ def test_jitted_sequence_assignment_does_not_retrace_after_reset():
         state = eqx.filter_jit(state.reset)()
         state, key = assign_and_fold_key(state, second_seed)
         np.testing.assert_array_equal(key, jax.random.fold_in(jax.random.PRNGKey(second_seed), token_position))
-        assert traces == 1
+        # Sharding can change the compiled executable without retracing Python.
+        assert assign_and_fold_key._cache_size() == 1
