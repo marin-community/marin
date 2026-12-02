@@ -34,7 +34,6 @@ IRIS_NODE_NAME_ENV = "IRIS_NODE_NAME"
 IRIS_NAMESPACE_ENV = "IRIS_NAMESPACE"
 IRIS_WORKER_REGION_ENV = "IRIS_WORKER_REGION"
 IRIS_OUTPUT_DIR_ENV = "IRIS_OUTPUT_DIR"
-IRIS_AUTOTUNE_CACHE_DAY_ENV = "IRIS_AUTOTUNE_CACHE_DAY"
 TASK_OUTPUT_FINALIZING_STATUS = "finalizing task outputs"
 
 # Container paths shared across runtimes: the bundle unpacks into WORKDIR_PATH and
@@ -55,7 +54,7 @@ CARGO_HOME_PATH = "/cargo"
 # Unclaimed node-local scratch, for anything that needs a real directory on the
 # node rather than a bucket. Tasks pick their own subdirectory; the Kubernetes
 # node-agent reclaims inactive top-level entries. `iris.jax.init` puts each
-# submission day's per-fusion autotune cache in its own `/cache` entry because
+# UTC start day's per-fusion autotune cache in its own `/cache` entry because
 # XLA opens that directory from C++ through `tsl::Env`, which has no
 # object-store filesystem.
 SCRATCH_CACHE_PATH = "/cache"

@@ -18,9 +18,10 @@ from finestore.fileset import (
 from rigging.filesystem.cluster_config import marin_prefix, marin_temp_bucket
 from rigging.filesystem.storage_path import prefix_join
 from rigging.provenance import LAUNCH_PROVENANCE_ENV
+from rigging.timing import Duration, Timestamp
 
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.runtime.env import IRIS_AUTOTUNE_CACHE_DAY_ENV, SCRATCH_CACHE_PATH
+from iris.cluster.runtime.env import SCRATCH_CACHE_PATH
 from iris.env_resources import TaskResources
 from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_COUNT_ENV, IRIS_MULTIGPU_PROCESS_INDEX_ENV
 
@@ -36,12 +37,17 @@ _XLA_FLAGS_ENV = "XLA_FLAGS"
 _XLA_AUTOTUNE_REMOTE_PREFIX = "xla-per-fusion-autotune"
 _XLA_AUTOTUNE_CACHE_TTL_DAYS = 14
 _XLA_AUTOTUNE_FETCH_LIMITS = FileSetFetchLimits(max_files=500_000, max_bytes=2 * 1024**3, timeout=300)
+_XLA_AUTOTUNE_DAY_ROLLOVER_GRACE = Duration.from_minutes(15)
 
 
 class _AutotuneCacheRole(enum.StrEnum):
     UPLOADER = "uploader"
     FETCHER = "fetcher"
     NONE = "none"
+
+
+def _autotune_cache_day(now: Timestamp) -> str:
+    return now.add_ms(-_XLA_AUTOTUNE_DAY_ROLLOVER_GRACE.to_ms()).as_formatted_date()[:10]
 
 
 def _xla_flag_value(flags: str, name: str) -> str | None:
@@ -176,7 +182,7 @@ def _enable_xla_autotune_cache() -> None:
     # repeating autotuning per process is cheaper than losing the distributed job.
     autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_CACHE_SUBDIR}"
     launched = bool(os.environ.get(LAUNCH_PROVENANCE_ENV))
-    cache_day = os.environ.get(IRIS_AUTOTUNE_CACHE_DAY_ENV) if launched else None
+    cache_day = _autotune_cache_day(Timestamp.now()) if launched else None
     if cache_day:
         # Each day is one top-level node cache entry, reclaimable after it
         # becomes inactive; unlike a build hash, it does not duplicate entries
@@ -217,7 +223,7 @@ def _file_set_cache_root(prefix: str, cache_day: str | None) -> str | None:
 
 
 def sync_file_set_cache(prefix: str, local: str, cache_day: str | None) -> FineStoreDirectory | None:
-    """Start a file-set synchronizer when a submission day is available."""
+    """Start a file-set synchronizer when a worker cache day is available."""
     root = _file_set_cache_root(prefix, cache_day)
     if root is None:
         return None
@@ -225,7 +231,7 @@ def sync_file_set_cache(prefix: str, local: str, cache_day: str | None) -> FineS
 
 
 def fetch_file_set_cache(prefix: str, local: str, cache_day: str | None) -> None:
-    """Fetch the submission day's committed file set without starting an uploader."""
+    """Fetch the worker day's committed file set without starting an uploader."""
     root = _file_set_cache_root(prefix, cache_day)
     if root is not None:
         fetch_file_set(root, local, limits=_XLA_AUTOTUNE_FETCH_LIMITS)

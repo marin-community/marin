@@ -472,10 +472,12 @@ telemetry events for these transitions. Repair-loop errors increment
 the node instead of a bucket picks its own subdirectory there. The node-agent
 reclaims those subdirectories under the same policy, so treat anything written
 there as recoverable. `iris.jax.compile_cache` uses a top-level
-`/cache/xla-per-fusion-autotune-<submission-day>` entry for each UTC day,
+`/cache/xla-per-fusion-autotune-<start-day>` entry for each UTC day,
 because XLA opens that directory from C++ and cannot read an object-store URL.
-The submission day is stamped into the job environment, so all its ranks use the
-same cache even across midnight. The existing node-agent sweep removes an inactive
+Each worker chooses its cache day when it configures XLA, with a 15-minute grace
+after UTC midnight before switching to the new day. Workers spanning that
+rollover can use different daily snapshots; missing entries are cache misses.
+The existing node-agent sweep removes an inactive
 day's local entry after seven days; the remote FineStore objects use the existing
 14-day bucket lifecycle. No separate maintenance worker is needed. XLA's filename
 hash includes the GPU description, canonical HLO, and autotune cache version, so
@@ -487,7 +489,7 @@ files in bounded transactions when autotuning is enabled. With
 `--xla_gpu_autotune_level=0`, rank 0 fetches
 the snapshot without starting an uploader. XLA can read cached configurations
 before choosing its level-0 fallback. The local directory and remote root
-are keyed by the submission day.
+are keyed by the worker's start day.
 During `initialize_jax`, Iris converts space-separated autotune-level and
 cache-directory values in `XLA_FLAGS` to XLA's required equals form, including
 `--xla_gpu_autotune_level 0`. This
