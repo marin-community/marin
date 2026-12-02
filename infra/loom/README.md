@@ -310,12 +310,12 @@ these rules with the launch profiles and federations. Each rule lists its
 repository ID, actions, optional label filters, bot allowlist, and launch
 templates. A new rule can target a Loom profile directly. Both review rules
 set `include_drafts: true`. Same-repository PRs require a human author with
-write access or a bot listed on the rule. The holistic rule also accepts
-forks owned by an individual with write access or a GitHub user ID in
-`forks.allowed_owner_ids`. When the author differs from the fork owner, the
-author also needs write access. A fork review starts from the base commit
-and inspects the verified fork head through Git. The rules reuse the retired
-workflows' identities to preserve earlier runs and the holistic review conversation.
+write access or a bot listed on the rule. The holistic rule also accepts a
+fork if its owner has write access or a GitHub user ID listed in
+`forks.allowed_owner_ids`. If the author differs from the fork owner, the
+author also needs write access. A fork review starts from the base commit and
+reads the verified fork head through Git. The rules retain the retired workflows'
+IDs to preserve earlier runs and the holistic review conversation.
 
 The GitHub App must subscribe to **Pull request** events. After a
 [rollout](#deploy), check the App's recent deliveries for an eligible event

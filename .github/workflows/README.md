@@ -58,14 +58,13 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 
 ## Holistic review and deslop
 
-The holistic webhook rule launches a whole-change review session for a pull
-request from this repository whose author has write access or is
-`marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs are eligible when the
-owner has write access or is listed by GitHub user ID in the holistic rule.
+The holistic webhook launches reviews for same-repository PRs from authors with
+write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
+qualify if the owner has write access or a GitHub user ID listed in the rule.
 If the author differs from the fork owner, the author also needs write access.
-Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel. The session reads the
-`review-pr` skill from the trusted default branch. The reviewer maintains one
-compact overview ending in
+Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
+The session reads the `review-pr` skill from the trusted default branch and
+maintains one compact overview ending in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
