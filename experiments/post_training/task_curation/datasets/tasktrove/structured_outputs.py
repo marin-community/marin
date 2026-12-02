@@ -27,6 +27,7 @@ from taskcompendium.runtime.resources import inline_resource
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import archive_conversion
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.schema_text import repr_schemas
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.structured_outputs import (
     MISSING_INSTRUCTION,
     convert_nemotron_structured_outputs,
@@ -41,6 +42,7 @@ FILE_DELIVERY = (
 )
 SUBMISSION_FOOTER = "\n## Submitting your answer (IMPORTANT)\n"
 REWRITE_REASON = "Adapt terminal file delivery to direct assistant response"
+SCHEMA_TEXT_REASON = "Rewrite the source's Python dict repr of the JSON Schema as JSON"
 
 STRUCTURED_OUTPUTS_RUBRIC = """
 A request to read a supplied document and produce structured output from it implies grounding in that
@@ -91,7 +93,8 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         if conflicts:
             return source_defect("unsatisfiable_schema", "; ".join(conflicts))
     original = converted.instruction
-    instruction = reply_instruction(original.removesuffix(MISSING_INSTRUCTION)) + MISSING_INSTRUCTION
+    body = repr_schemas(original.removesuffix(MISSING_INSTRUCTION))
+    instruction = reply_instruction(body) + MISSING_INSTRUCTION
     package = verifyit_package(
         converted.spec,
         tuple(inline_resource(path.removeprefix("tests/"), data) for path, data in converted.data_files.items()),
@@ -108,7 +111,11 @@ def convert_structured_outputs(row: RawRow, context: ConversionContext) -> TaskS
         resources=ResourceGroups(verifier=package.resources),
         tags=converted.tags,
     )
-    return rewritten_task(task, original=original, reason=REWRITE_REASON)
+    return rewritten_task(
+        task,
+        original=original,
+        reason=SCHEMA_TEXT_REASON if body != original.removesuffix(MISSING_INSTRUCTION) else REWRITE_REASON,
+    )
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -131,7 +138,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-structured_outputs",
                 source=tasktrove_source(CONFIG),
                 convert=TaskTroveConverter(CONFIG, convert_structured_outputs),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=STRUCTURED_OUTPUTS_RUBRIC,
                 grader=GRADER_PACKAGES,

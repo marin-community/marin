@@ -342,7 +342,63 @@ def sources() -> list[RlDataSource]:
                     "and one as a reviewed defect; refused rows are the conversion's own reviewed outcome "
                     "classes. Withdrawn reward-only claim: setup fidelity matches on every converted row "
                     f"and {SAMPLED_PER_BASE} of {SAMPLED_PER_BASE} sampled verifiers return a negative verdict on an"
-                    "empty submission. "
+                    "empty submission. Superseded by competitive-coding-v2: every V1 prompt still demanded "
+                    "a ```python chat answer the grader never reads. The repository is private pending "
+                    "release."
+                ),
+            ),
+            lock_grader=_LockGraderEvidence(
+                agent_identities=1,
+                sampled=SAMPLED_PER_BASE,
+                spread=SINGLE_ENVIRONMENT_SPREAD,
+                campaign="RL Data Atlas",
+                recipe_revision="datasets/tasktrove/code.py @ e6be97168d",
+                level=OversightLevel.NONE,
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="competitive-coding-v2-rebuilt",
+                version="2026.12.02.1",
+                repo="open-athena/tasktrove-competitive-coding-v2-taskcompendium-20261202",
+                revision="2672a2573e1b9fb609e1bc298ed582469c96c849",
+                expected_rows=12279,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-competitive-coding-rebuilt-v2",
+                upstream_name="TaskTrove competitive-coding repaired cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
+                family="competitive-programming",
+                tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=1,
+                oracle_validation=OracleValidation.SKIPPED,
+                oversight=OversightEvidence(
+                    campaign="RL Data Atlas",
+                    recipe_revision="datasets/tasktrove/competitive_coding_reconvert.py (dq-repair-contract #12727)",
+                    verification=(
+                        "Audit-sample re-grade through the shipped grader with the instructed chat answer "
+                        "written to /app/solution.py: 22 of the 28 chat-answer records in the 50-record "
+                        "audit sample pass every hidden case (they scored 0.0 as-run), 6 wrong solutions "
+                        "still score 0.0, and the 3 print-any problems are rejected from the cohort"
+                    ),
+                    reviewed=12279,
+                    admitted=12279,
+                    level=OversightLevel.NONE,
+                ),
+                notes=(
+                    "Instruction/grader repair of competitive-coding-v1 (#12727): the chat-answer protocol "
+                    "block (verbatim in 13,973/13,973 V1 instructions) is dropped so the workspace contract "
+                    "— write /app/solution.py, the verifier runs each hidden case — is the only stated "
+                    "protocol, and problems whose statement allows printing any of several correct outputs "
+                    "are rejected because exact line comparison cannot grade them soundly (1,694 rows, "
+                    "12.1%). Graders, hidden cases, environment and fixtures are unchanged from V1; every "
+                    "row carries importer_revision 3. Parent: "
+                    "open-athena/tasktrove-competitive-coding-v1-taskcompendium-20261112 @ 5a7b7a75, "
+                    f"upstream laion__nemotron-gym-competitive-coding-v2 @ {TASKTROVE_REVISION}. "
                     "The repository is private pending release."
                 ),
             ),

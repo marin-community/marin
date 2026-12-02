@@ -46,6 +46,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.stdio
     SOLUTION_COMMAND,
     case_files,
     hidden_case_rejection,
+    multi_answer_rejection,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.taco import convert_taco
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.verifyit_build import verifyit_build_context
@@ -153,6 +154,36 @@ def convert_taco_task(row: RawRow, _context: ConversionContext) -> NormalizedTas
     return source_stdio_task(row, convert_taco)
 
 
+CHAT_PROTOCOL_BLOCK = (
+    "You are a helpful and harmless assistant. You should think step-by-step before responding "
+    "to the instruction below.\n\n"
+    "Please use python programming language only.\n\n"
+    "You must use ```python for just the final solution code block with the following format:\n"
+    "```python\n"
+    "# Your code here\n"
+    "```\n"
+)
+"""The source's chat-answer protocol, superseded by the file contract in the same instruction."""
+
+
+def strip_chat_protocol(instruction: str) -> str:
+    """Drop the source's stale chat-answer protocol, keeping its file contract and problem.
+
+    Every nemotron-gym competitive-coding instruction states the workspace contract — write
+    ``/app/solution.py`` — and then, after a ``---`` separator, the original gym prompt demanding
+    a ```python chat answer. The grader runs the file and never reads the conversation, so the
+    chat block instructs the model into a protocol that cannot pass. The task keeps only the
+    contract the grader grades.
+    """
+    head, separator, tail = instruction.partition("---\n")
+    if not separator or not tail.lstrip().startswith("You are a helpful and harmless assistant"):
+        return instruction
+    index = tail.find(CHAT_PROTOCOL_BLOCK)
+    if index < 0:
+        return instruction
+    return head + separator + "\n" + tail[index + len(CHAT_PROTOCOL_BLOCK) :].lstrip()
+
+
 def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
     """The source's aligned input/output pairs, run with the solution command and compared exactly."""
     data = json.loads(task.text(VERIFIER_DATA))
@@ -162,8 +193,11 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
     if not all(isinstance(value, str) for value in [*inputs, *outputs]):
         return Rejected(ConvertStatus.NULL_GRADER, "Inputs and outputs must be strings")
     cases = case_files(inputs, outputs)
-    instruction = task.text(INSTRUCTION)
+    instruction = strip_chat_protocol(task.text(INSTRUCTION))
     rejection = hidden_case_rejection(cases, instruction)
+    if rejection is not None:
+        return rejection
+    rejection = multi_answer_rejection(instruction)
     if rejection is not None:
         return rejection
     return ConvertedTask(
@@ -260,7 +294,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
             "laion__nemotron-gym-competitive-coding-v2",
             convert_competitive_coding_task,
             COMPETITIVE_CODING_RUBRIC,
-            version="2",
+            version="3",
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
                 upstream_dataset="laion__nemotron-gym-competitive-coding-v2",
