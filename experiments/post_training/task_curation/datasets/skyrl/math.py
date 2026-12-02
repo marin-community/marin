@@ -663,7 +663,7 @@ SOURCES = (
             build_path="MarinSkyRL",
             origin=SourceOrigin.ALLENAI,
             family="math-answer",
-            tags=("rlvr", "single-turn", "gym/aime"),
+            tags=("rlvr", "single-turn", "license:odc-by", "gym/aime"),
         ),
     ),
     MathSource(

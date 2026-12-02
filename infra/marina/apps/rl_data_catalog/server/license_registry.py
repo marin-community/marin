@@ -4,7 +4,7 @@
 """Versioned user decisions; Python packaging preserves this registry in hosted backends."""
 
 LICENSE_BANS = r"""{
-  "version": "2026.11.30.a-license-exceptions.1",
+  "version": "2026.12.02.a-license-exceptions.1",
   "bans": [
     {
       "source_id": "FWeindel:validated-tasks/tmax11-v1.1",
@@ -172,7 +172,20 @@ LICENSE_BANS = r"""{
       ],
       "decided_at": "2026-11-15T17:27:51.574606+00:00",
       "decision_by": "user via coordinator",
-      "issue_url": "https://github.com/marin-community/marin/issues/11497"
+      "issue_url": "https://github.com/marin-community/marin/issues/11497",
+      "exception": {
+        "upstream_revision": "bd2a93551b503a395fadd1a740d957559cfe6f3c",
+        "use": "train",
+        "receipt_sha256": "b1ba6fe35273345a471ced66ac22abfc148e665ebb48599e160292ce53842710",
+        "rationale": "Lifted by user ruling 2026-12-02 (#11497): the pinned RLVR-MATH rows are contained in the upstream combined release allenai/RLVR-GSM-MATH-IF-Mixed-Constraints @ 7dbd180f54, which declares ODC-BY-1.0 for the collection (MIT code notices); the receipt binds that release's pinned primary evidence.",
+        "evidence_urls": [
+          "https://huggingface.co/datasets/allenai/RLVR-GSM-MATH-IF-Mixed-Constraints/resolve/7dbd180f5440c0b90f2944e6efea934b85437a95/README.md",
+          "https://huggingface.co/datasets/allenai/RLVR-GSM-MATH-IF-Mixed-Constraints/resolve/7dbd180f5440c0b90f2944e6efea934b85437a95/ai2_impact_lr_license.md",
+          "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-a/2026.12.02.1/inputs/rlvr-math-licence-lift-receipt-v1.json"
+        ],
+        "decided_at": "2026-12-02T18:30:00-05:00",
+        "decision_by": "user via coordinator (Claude session b610073d)"
+      }
     },
     {
       "source_id": "Evalchemy:aime24",

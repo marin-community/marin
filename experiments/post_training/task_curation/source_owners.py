@@ -76,8 +76,8 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="admitted R41 intake; surfaces at the load",
     ),
     "AllenAI:rlvr_math": SourceOwner(
-        owner="no lane — license-ban by ruling #11497; lifts only by user ruling",
-        note="excluded",
+        owner="no lane — license-ban lifted by user ruling 2026-12-02 (#11497); admitted through the R40 measurements",
+        note="available",
     ),
     "Anthropic:hh_rlhf/harmless-base": SourceOwner(
         owner="ingest C · ses_de69f162affeNDxM7uXXruALFm",

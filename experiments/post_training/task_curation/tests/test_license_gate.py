@@ -266,8 +266,9 @@ def test_hardmath_exception_admits_exactly_this_source_and_scope(monkeypatch):
         # The 2026-11-26 option-(a) ruling adds the pafitis:hardmath@rhs variant row; this row
         # stays the base identity's exception. Ruling 48 (2026-11-27) adds the TaskTrove
         # OpenSWE keep-only exception; the openswe_other later wave (2026-11-29) adds the
-        # sibling source file's exception, so the recorded census is four.
-        assert len(exceptions) == 4
+        # sibling source file's exception, so the recorded census is four. The 2026-12-02
+        # user ruling lifts AllenAI:rlvr_math through the combined-release exception: five.
+        assert len(exceptions) == 5
         exception = next(ban["exception"] for ban in exceptions if ban["source_id"] == source_id)
         assert exception["upstream_revision"] == revision
         assert exception["use"] == "train"
@@ -331,7 +332,8 @@ def test_hardmath_rhs_variant_exception_admits_the_declared_pin_and_scopes_exact
         # Ruling 48 (2026-11-27) adds the TaskTrove OpenSWE keep-only exception; the
         # openswe_other later wave (2026-11-29) adds the sibling source file's
         # exception, so the recorded census is four.
-        assert len(exceptions) == 4
+        # The 2026-12-02 user ruling lifts AllenAI:rlvr_math's ban: five recorded exceptions.
+        assert len(exceptions) == 5
         variant_row = next(ban for ban in exceptions if ban["source_id"] == variant_id)
         assert variant_row["upstream_id"] == upstream
         assert variant_row["exception"]["use"] == "train"
@@ -352,6 +354,67 @@ def test_hardmath_rhs_variant_exception_admits_the_declared_pin_and_scopes_exact
         # consults no exception, so only the exact variant identity admits.
         other = fixture_license(unrelated_variant, upstream, upstream_revision)
         assert licensing.source_license_ban(unrelated_variant, upstream, other, "train") is not None
+    finally:
+        licensing.license_bans.cache_clear()
+
+
+def test_rlvr_math_lift_admits_the_declared_pin_and_scopes_exactly(monkeypatch):
+    """The AllenAI:rlvr_math lift admits only the pinned data pin at train use.
+
+    The 2026-12-02 user ruling (#11497): the missing-licence ban lifts through the
+    registry exception scoped to the source's own data pin (allenai/RLVR-MATH @
+    bd2a93551b) at train use, with the licence evidence bound from the upstream
+    combined release allenai/RLVR-GSM-MATH-IF-Mixed-Constraints @ 7dbd180f54
+    (ODC-BY-1.0 for the collection; every pinned RLVR-MATH row is contained in
+    that release). Any other pin, use, or source still fails closed through the
+    base ban.
+    """
+    source_id = "AllenAI:rlvr_math"
+    dataset = "allenai/RLVR-MATH"
+    revision = "bd2a93551b503a395fadd1a740d957559cfe6f3c"
+    combined = "allenai/RLVR-GSM-MATH-IF-Mixed-Constraints"
+    combined_revision = "7dbd180f5440c0b90f2944e6efea934b85437a95"
+    monkeypatch.setattr(licensing, "LICENSE_BANS", license_registry.LICENSE_BANS)
+    licensing.license_bans.cache_clear()
+    try:
+        registry = json.loads(license_registry.LICENSE_BANS)
+        row = next(ban for ban in registry["bans"] if ban["source_id"] == source_id)
+        exception = row["exception"]
+        assert exception["upstream_revision"] == revision
+        assert exception["use"] == "train"
+        assert exception["receipt_sha256"] == ("b1ba6fe35273345a471ced66ac22abfc148e665ebb48599e160292ce53842710")
+        receipt = fixture_license(source_id, dataset, revision)
+        assert licensing.source_license_ban(source_id, dataset, receipt, "train") is None
+        licensing.require_unbanned(source_id, dataset, receipt, "train")
+        # Any other use stays banned: the lift is train-scoped like its ruling.
+        ban = licensing.source_license_ban(source_id, dataset, receipt, "eval")
+        assert ban is not None
+        with pytest.raises(ValueError, match="License banned: AllenAI:rlvr_math"):
+            licensing.require_unbanned(source_id, dataset, receipt, "eval")
+        # A wrong data pin stays banned even at train use.
+        wrong_pin = fixture_license(source_id, dataset, "b" * 40)
+        assert licensing.source_license_ban(source_id, dataset, wrong_pin, "train") is not None
+        assert licensing.source_license_ban(source_id, dataset, None, "train") is not None
+        # Another source naming the same upstream stays banned: the exception is
+        # source-scoped, not upstream-wide.
+        other_id = "AllenAI:some-other-rlvr-variant"
+        other = fixture_license(other_id, dataset, revision)
+        assert licensing.source_license_ban(other_id, dataset, other, "train") is not None
+        # The receipt the lift binds resolves its licence through the combined
+        # release's pinned primary evidence; its own dataset pin is the data pin.
+        lineage_pin = LicenseSourcePin(
+            dataset_id=combined,
+            revision=combined_revision,
+            url=f"https://huggingface.co/datasets/{combined}/tree/{combined_revision}",
+            declaration=receipt.evidence[0],
+        )
+        resolved = receipt.model_copy(update={"resolved_source": lineage_pin})
+        assert licensing.source_license_ban(source_id, dataset, resolved, "train") is None
+        # The exception is keyed on the data pin: a receipt pinned elsewhere that
+        # only claims the combined lineage still fails closed.
+        wrong_data_pin = fixture_license(source_id, dataset, "c" * 40)
+        wanderer = wrong_data_pin.model_copy(update={"resolved_source": lineage_pin})
+        assert licensing.source_license_ban(source_id, dataset, wanderer, "train") is not None
     finally:
         licensing.license_bans.cache_clear()
 
