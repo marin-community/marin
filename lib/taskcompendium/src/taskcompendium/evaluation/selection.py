@@ -271,8 +271,12 @@ def select_cases(
     limit: int | None,
     tokenizer: EvaluationTokenizer | None,
     chat_template_kwargs: Mapping[str, bool | str] | None = None,
+    source_rows: frozenset[str] = frozenset(),
 ) -> Iterator[SelectionDecision]:
-    """Yield a full source-order ledger with task-group ordering and the declared limit stage."""
+    """Yield a full source-order ledger with task-group ordering and the declared limit stage.
+
+    Nonempty ``source_rows`` restricts the candidates to those rows; every other row is excluded.
+    """
     corpus = EvaluationCorpus(root)
     if protocol.fingerprint != corpus.protocol.fingerprint:
         raise ValueError("Selection protocol differs from its published corpus")
@@ -288,6 +292,12 @@ def select_cases(
     rows = corpus.rows()
     policy = protocol.cohort
     ordered = _candidate_rows(rows, policy, context_window)
+    unlisted: set[str] = set()
+    if source_rows:
+        if unknown := source_rows - {row.source_row for row in rows}:
+            raise ValueError(f"{protocol.benchmark}: no source rows {sorted(unknown)} in the corpus")
+        unlisted = {row.source_row for row in ordered if row.source_row not in source_rows}
+        ordered = [row for row in ordered if row.source_row in source_rows]
     ranks = {row.source_row: rank for rank, row in enumerate(ordered)}
     candidates = ordered[:limit] if policy.limit_stage is LimitStage.CANDIDATES and limit is not None else ordered
     decisions: dict[str, Selection] = {}
@@ -354,7 +364,11 @@ def select_cases(
                     status=(
                         SelectionStatus.EXCLUDED if rank is None or record is not None else SelectionStatus.UNINSPECTED
                     ),
-                    reason="group_filter" if rank is None else "source_limit",
+                    reason=(
+                        "source_rows"
+                        if row.source_row in unlisted
+                        else "group_filter" if rank is None else "source_limit"
+                    ),
                     rank=rank if policy.order is not CohortOrder.SOURCE else None,
                     context_window=context_window,
                     max_tokens=record.max_tokens if record is not None else None,

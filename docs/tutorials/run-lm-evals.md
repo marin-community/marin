@@ -99,6 +99,19 @@ Ordinary benchmark defaults are available through `--evals math500,gsm8k` withou
 a selection file. The repository's curated suite choices and run overrides live in
 `experiments/evaluation/configs/evaluations.yaml`.
 
+A run can also fix its items and trial count. `source_rows` lists the corpus source rows to run, as the
+selection ledger names them, and excludes every other row; `trials` replaces the protocol's trial count. Both
+become part of the run's identity, so a subset run never reuses a full run's results:
+
+```yaml
+evaluations:
+  ifbench-subset:
+    benchmark: ifbench
+    run:
+      source_rows: ["data/train-00000-of-00001.parquet:0", "data/train-00000-of-00001.parquet:7"]
+      trials: 1
+```
+
 Exactly one of `--model <registry-key>` or `--model-config <path>` is required.
 The latter accepts a model catalog YAML for a new export without adding it to the
 registry. `record.json` stores the normalized model schema under `model.config`

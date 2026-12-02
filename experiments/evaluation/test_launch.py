@@ -888,3 +888,28 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
     assert run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
     assert run_id(spec) != original
+
+
+def test_a_runs_item_subset_and_trial_count_change_its_identity_only_when_set(tmp_path, agent_selection):
+    def run_id(run: str) -> str:
+        path = tmp_path / "selection.yaml"
+        path.write_text(f"evaluations:\n  terminal-agent:\n    benchmark: terminal-agent\n{run}")
+        spec = LaunchSpec(
+            evals=load_evaluations(path),
+            model=_agent_model(),
+            platform=Platform.GPU,
+            accelerator="H100x1",
+            limit=None,
+            records_prefix=str(tmp_path / "records"),
+            submission_cluster="marin",
+            federated_cluster="cw-rno2a",
+            priority_band=0,
+            run_id="agent-identity",
+        )
+        return prepare_evaluation_batch(spec).evaluations[0].identity.run_id
+
+    original = run_id("")
+    assert run_id("    run:\n      source_rows: []\n") == original
+    subset = run_id("    run:\n      source_rows: [task-a]\n")
+    trials = run_id("    run:\n      trials: 1\n")
+    assert len({original, subset, trials}) == 3
