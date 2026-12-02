@@ -36,8 +36,8 @@ logic beyond the provided CLI.
 
 ## Consumers and producers
 
-The concrete consumer is the fleet supervisor agent described in
-[monitor-zephyr](../.agents/skills/use-iris/references/monitor-zephyr.md):
+The concrete consumer is the fleet supervisor agent described in the Zephyr
+[operating guide](https://github.com/marin-community/marin/blob/main/lib/zephyr/OPS.md):
 it submits a pipeline, then watches child job states, stage progress, and
 coordinator liveness for hours. Today those checks are ad-hoc CLI polls with
 no shared state between sessions.
