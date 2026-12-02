@@ -116,6 +116,16 @@ body { background: var(--c-page); }
   overflow-wrap: anywhere;
 }
 .sample-reading { max-width: 78ch; }
+.sample-tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--c-surface-border); }
+.sample-tabs [role="tab"] {
+  margin-bottom: -1px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--c-text-muted);
+}
+.sample-tabs [role="tab"][aria-selected="true"] { border-bottom-color: var(--c-accent); color: var(--c-accent); font-weight: 600; }
 .review-page :is(button, a, select, input, summary):focus-visible {
   outline: 2px solid var(--c-accent);
   outline-offset: 2px;

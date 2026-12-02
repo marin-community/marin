@@ -1,0 +1,47 @@
+<script setup lang="ts">
+/**
+ * A JSON value as nested key/value rows: scalars inline, multi-line strings as wrapped text, and
+ * objects and arrays as collapsible groups.
+ */
+import { computed } from 'vue'
+
+const props = defineProps<{ value: unknown }>()
+
+const entries = computed<[string, unknown][] | null>(() => {
+  const value = props.value
+  if (Array.isArray(value)) return value.map((item, index) => [String(index), item])
+  if (typeof value === 'object' && value !== null) return Object.entries(value)
+  return null
+})
+
+function nested(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && Object.keys(value).length > 0
+}
+
+function summary(value: unknown): string {
+  return Array.isArray(value) ? `${value.length} items` : `${Object.keys(value as object).length} fields`
+}
+
+function scalar(value: unknown): string {
+  if (typeof value === 'string') return value
+  return JSON.stringify(value)
+}
+</script>
+
+<template>
+  <div v-if="entries" class="space-y-1">
+    <template v-for="[key, item] in entries" :key="key">
+      <details v-if="nested(item)" open>
+        <summary class="cursor-pointer text-xs font-mono text-text-secondary">
+          {{ key }} <span class="text-text-muted">· {{ summary(item) }}</span>
+        </summary>
+        <div class="ml-3 mt-1 border-l border-surface-border pl-3"><JsonTree :value="item" /></div>
+      </details>
+      <div v-else class="grid grid-cols-[minmax(6rem,14rem)_minmax(0,1fr)] gap-3 text-xs">
+        <span class="font-mono text-text-secondary [overflow-wrap:anywhere]">{{ key }}</span>
+        <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ scalar(item) }}</span>
+      </div>
+    </template>
+  </div>
+  <span v-else class="text-xs font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ scalar(value) }}</span>
+</template>

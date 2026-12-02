@@ -329,16 +329,31 @@ def _write_trajectory(fs, results_path: str, task: str, doc_id: str, *, reward: 
     steps = [
         {
             "step_id": 0,
+            "timestamp": "2026-07-20T12:00:00Z",
             "source": "user",
             "message": f"[{task}] Task {doc_id}: compute the requested value in the sandbox.",
         },
         {
             "step_id": 1,
             "source": "agent",
+            "timestamp": "2026-07-20T12:00:42Z",
             "model_name": "snowball",
+            "reasoning_content": "The task needs one multiplication; record the result before checking it.",
             "message": "I'll compute it step by step and run the check.",
-            "tool_calls": [{"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}}],
-            "observation": {"results": [{"source_call_id": "c1", "content": "42\n"}]},
+            "tool_calls": [
+                {"tool_call_id": "c1", "function_name": "python", "arguments": {"code": "print(6*7)"}},
+                {
+                    "tool_call_id": "c1b",
+                    "function_name": "edit_file",
+                    "arguments": {"path": "answer.txt", "old_str": "TODO", "new_str": "42"},
+                },
+            ],
+            "observation": {
+                "results": [
+                    {"source_call_id": "c1", "content": "42\n"},
+                    {"source_call_id": "c1b", "content": "edited answer.txt"},
+                ]
+            },
             "metrics": {"prompt_tokens": 120.0, "completion_tokens": 44.0},
         },
         {

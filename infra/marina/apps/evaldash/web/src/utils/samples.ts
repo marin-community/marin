@@ -94,3 +94,50 @@ export function sampleHint(row: SampleRow): string {
   if (sampleOutcome(row) === 'ungraded') return `“${truncate(extracted)}” (ungraded)`
   return row.correct ? `“${truncate(extracted)}” ✓` : `“${truncate(extracted)}” vs “${truncate(target)}”`
 }
+
+/** What the model answered, in the form the grader compared: the picked choice or the extracted text. */
+export function sampleAnswer(row: SampleRow): string | null {
+  if (row.kind === 'multiple_choice') {
+    const choice = row.model_choice !== null ? row.choices?.[row.model_choice] : undefined
+    return choice ? `${choice.label}. ${choice.text}` : null
+  }
+  return row.extracted ?? null
+}
+
+/** The reference the answer was compared with. */
+export function sampleTarget(row: SampleRow): string | null {
+  if (row.kind === 'multiple_choice') {
+    const choice = row.target_choice !== null ? row.choices?.[row.target_choice] : undefined
+    return choice ? `${choice.label}. ${choice.text}` : null
+  }
+  return gsm8kGradedReference(row) ?? row.target_text
+}
+
+/** The last thing the model was asked, for a list row: the final user turn or the end of the prompt. */
+export function sampleInput(row: SampleRow): string {
+  const messages = row.prompt_messages ?? []
+  const asked = [...messages].reverse().find((message) => message.role === 'user') ?? messages[messages.length - 1]
+  const text = (asked?.content ?? row.prompt_text ?? '').replace(/\s+/g, ' ').trim()
+  return text.length > 120 ? `…${text.slice(-120)}` : text
+}
+
+export interface VerifierTest {
+  name: string
+  outcome: string
+}
+
+const PYTEST_OUTCOMES = 'PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS'
+const PYTEST_SUMMARY_LINE = new RegExp(`^(${PYTEST_OUTCOMES})\\s+(\\S+)`)
+const PYTEST_VERBOSE_LINE = new RegExp(`^(\\S+::\\S+)\\s+(${PYTEST_OUTCOMES})\\b`)
+
+/** Per-test outcomes pytest printed in a verifier log, one entry per test with its last outcome. */
+export function verifierTests(log: string): VerifierTest[] {
+  const outcomes = new Map<string, string>()
+  for (const line of log.split('\n')) {
+    const summary = PYTEST_SUMMARY_LINE.exec(line)
+    const verbose = summary ? null : PYTEST_VERBOSE_LINE.exec(line)
+    if (summary) outcomes.set(summary[2], summary[1])
+    else if (verbose) outcomes.set(verbose[1], verbose[2])
+  }
+  return [...outcomes].map(([name, outcome]) => ({ name, outcome }))
+}
