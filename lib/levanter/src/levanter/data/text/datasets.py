@@ -57,6 +57,7 @@ from levanter.data.text.formats import (
     TextLmDatasetFormat,
     TokenSeqDict,
 )
+from levanter.data.text.number_corruption import DigitTokenTable, NumberCorruptedDataset, NumberCorruptionConfig
 from levanter.data.text.serialized_chat import mask_serialized_chat
 from levanter.data.text.length_bucket import (
     LengthBucket,
@@ -896,6 +897,8 @@ class LmDataConfig:
     target_budget: int | None = None
     experiment_budget: int | None = None
     mixture_block_size: int = 2048
+    number_corruption: NumberCorruptionConfig | None = None
+    """Corrupt numbers in the named training components, for controlled data-corruption experiments."""
     max_train_batches: dict[str, int] | None = None
     num_validation_sequences: dict[str, int] | None = None
     shuffle_before_trainval_split: bool = True
@@ -1237,6 +1240,27 @@ class LmDataConfig:
         datasets, _ = self._train_sets_and_caches(Pos, initial_batch_size=initial_batch_size, key=key)
         return datasets
 
+    def _corrupt_numbers(self, datasets: dict[str, AsyncDataset[GrugLmExample]]) -> dict[str, AsyncDataset[GrugLmExample]]:
+        corruption = self.number_corruption
+        assert corruption is not None
+        missing = set(corruption.components) - set(datasets)
+        if missing:
+            raise ValueError(f"number_corruption names components without training data: {sorted(missing)}")
+        tokenizer = self.the_tokenizer
+        table = DigitTokenTable.from_decoded([tokenizer.decode([i]) for i in range(tokenizer.vocab_size)])
+        logger.info(
+            "Corrupting numbers with probability %.3f in %s (seed %d)",
+            corruption.probability,
+            sorted(corruption.components),
+            corruption.seed,
+        )
+        return {
+            name: NumberCorruptedDataset(ds, table, corruption.probability, corruption.seed)
+            if name in corruption.components
+            else ds
+            for name, ds in datasets.items()
+        }
+
     def _train_sets_and_caches(
         self,
         Pos: Axis,
@@ -1246,6 +1270,8 @@ class LmDataConfig:
     ) -> tuple[dict[str, AsyncDataset[GrugLmExample]], dict[str, TreeCache[dict]]]:
         doc_caches = self.build_caches("train")
         datasets = self.build_token_datasets(doc_caches, Pos, split="train")
+        if self.number_corruption is not None:
+            datasets = self._corrupt_numbers(datasets)
 
         if self.num_validation_sequences is not None:
             for name, ds in datasets.items():
