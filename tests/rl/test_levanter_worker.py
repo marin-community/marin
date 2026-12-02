@@ -152,6 +152,8 @@ def test_native_learner_subprocess_updates_and_resumes_exactly(tmp_path, process
     checkpoint = {"ckpt_dir": str(tmp_path / "checkpoint"), "include_fingerprints": True}
     with _learner_processes(config, process_count) as (children, receipts):
         assert all(row["global_devices"] == count and row["microbatches"] == 2 for row in receipts)
+        inventories = _same_request(children, "publication", {"method": "inventory", "payload": {}})
+        assert sorted(rank for inventory in inventories for rank in inventory["devices"]) == list(range(count))
         scores = _same_request(children, "forward", payload)[0]["output"]
         arrays.update(
             {
