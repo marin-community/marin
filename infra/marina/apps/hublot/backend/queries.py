@@ -34,7 +34,7 @@ from .query_contract import (
 
 NAMESPACE = "telemetry_v1.marinskyrl"
 CHOICE_LIMIT = 8
-DRIVER_LIMIT = 64
+DRIVER_LIMIT = 4096
 SETTINGS_LIMIT = 64
 PAGE_ROWS = 24_000
 PHASES_VIEW = "phases"
