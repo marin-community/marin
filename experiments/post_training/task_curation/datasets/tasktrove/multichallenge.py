@@ -18,7 +18,7 @@ from taskcompendium.convert.answers import source_defect, unsupported
 from taskcompendium.convert.delivery import rewritten_task
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.grader import verifyit_package
-from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
@@ -27,7 +27,7 @@ from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_file
-from experiments.post_training.task_curation.datasets.tasktrove.judged import REWRITE_REASON, response_instruction
+from experiments.post_training.task_curation.datasets.tasktrove.judged import PREAMBLE_SEPARATOR, response_instruction
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
@@ -35,6 +35,15 @@ CONFIG = "laion__nemotron-gym-multichallenge-advanced-v4"
 CONTEXT_FILE = "conversation.txt"
 REQUIREMENT_MARKER = "\nRequirement:\n"
 """Separates each source criterion's instructions about RewardKit's attached files from the requirement itself."""
+
+CHECKLIST_WARNING = (
+    "  - A graded checklist of yes/no criteria will be applied to your final response by an LLM judge; "
+    "ALL criteria must pass to score, so satisfy each stated and implied requirement.\n"
+)
+VISIBLE_ANSWER_INSTRUCTION = "Finish your reply with a visible answer."
+JUDGE_COMPLETION_TOKENS = 16_384
+JUDGE_RETRY_TOKENS = 32_768
+JUDGE_PARSE_ATTEMPTS = 3
 
 RUBRIC = """
 Read the full persona and conversation; grade only the requested next response, not a historical turn.
@@ -76,14 +85,30 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> TaskSpec 
     if not instruction.strip():
         return source_defect("missing_instruction", "Public instruction is required")
     package = verifyit_package(
-        JudgeSpec(criteria=criteria, context=CONTEXT_FILE, rubric=RUBRIC_CHECKLIST),
+        JudgeSpec(
+            criteria=criteria,
+            context=CONTEXT_FILE,
+            rubric=RUBRIC_CHECKLIST,
+            max_completion_tokens=JUDGE_COMPLETION_TOKENS,
+            incomplete_retry_tokens=JUDGE_RETRY_TOKENS,
+            parse_attempts=JUDGE_PARSE_ATTEMPTS,
+        ),
         (inline_resource(CONTEXT_FILE, conversation), inline_resource("source/judge.toml", judge_toml)),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    prompt = TextMessage(role="user", content=response_instruction(instruction))
+    preamble, separator, conversation_text = response_instruction(instruction).partition(PREAMBLE_SEPARATOR)
+    preamble = preamble.replace(CHECKLIST_WARNING, "")
+    prompt = TextMessage(
+        role="user", content=f"{VISIBLE_ANSWER_INSTRUCTION}\n\n{preamble}{separator}{conversation_text}"
+    )
     task = conversation_task(row, events=(prompt,), package=package)
-    task = task.model_copy(update={"tags": ("instruction-following", "multi-turn", "judge", "checklist", "nemotron")})
-    return rewritten_task(task, original=instruction, reason=REWRITE_REASON)
+    task = task.model_copy(
+        update={
+            "reasoning_markup": ReasoningMarkupPolicy.REQUIRE_VISIBLE_ANSWER,
+            "tags": ("instruction-following", "multi-turn", "judge", "checklist", "nemotron"),
+        }
+    )
+    return rewritten_task(task, original=instruction, reason="Request a visible reply and remove the grading warning")
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -109,7 +134,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-multichallenge",
                 source=tasktrove_source(CONFIG),
                 convert=TaskTroveConverter(CONFIG, convert_multichallenge),
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 grader=GRADER_PACKAGES,

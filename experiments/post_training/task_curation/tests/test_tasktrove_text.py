@@ -36,6 +36,7 @@ from taskcompendium.runtime.task_grading import grade_task
 from verifyit.candidate import grade_candidate
 from verifyit.execution.worker import call_bounded
 from verifyit.grade import Status
+from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import RUBRIC_CHECKLIST, RUBRIC_REFERENCE, ExactSpec, JudgeSpec, MathSpec, McqSpec
 
 from experiments.post_training.task_curation.datasets.tasktrove import calendar as calendar_sources
@@ -54,6 +55,7 @@ from experiments.post_training.task_curation.tests.conversion import (
     fixture_context,
     tasktrove_row,
 )
+from experiments.post_training.task_curation.tests.review_server import JudgeReply
 
 FIXTURES = Path(__file__).parent / "fixtures"
 RECIPES = {
@@ -706,6 +708,71 @@ def test_multichallenge_judges_each_source_requirement_against_the_conversation(
     assert verifier["source/judge.toml"] == MULTICHALLENGE["tests/judge.toml"]
     prompt = prompt_of(task)
     assert "heredoc" not in prompt and "[system]" in prompt
+    assert "A graded checklist" not in prompt.partition("\n---\n")[0]
+
+
+def test_multichallenge_retries_truncation_and_malformed_scores(review_server):
+    task = task_of("tasktrove-multichallenge", ROWS["tasktrove-multichallenge"])
+    review_server.judge_replies = [
+        JudgeReply("SCORE: 1", "length"),
+        JudgeReply("SCORE: 0"),
+        JudgeReply("No verdict"),
+        JudgeReply("SCORE: 0.5"),
+        JudgeReply("SCORE: 1"),
+        JudgeReply("SCORE: 1"),
+        JudgeReply("SCORE: 0"),
+    ]
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="A cooking reply.")))
+    )
+    result = grade_task(
+        task,
+        attempt,
+        judge_connection=JudgeConnection(
+            f"http://127.0.0.1:{review_server.server_port}/v1", "fixture-key", default_model="fixture-judge"
+        ),
+    )
+    assert (result.status, result.reward) == (Outcome.GRADED, 0.5)
+    assert [request["max_completion_tokens"] for request in review_server.requests] == [
+        16384,
+        32768,
+        16384,
+        16384,
+        16384,
+        16384,
+        16384,
+    ]
+
+
+def test_multichallenge_unrecoverable_truncation_has_no_reward(review_server):
+    task = task_of("tasktrove-multichallenge", ROWS["tasktrove-multichallenge"])
+    review_server.judge_replies = [
+        JudgeReply("SCORE: 1"),
+        JudgeReply("SCORE: 1", "length"),
+        JudgeReply("SCORE: 1", "length"),
+    ]
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="A cooking reply.")))
+    )
+    result = grade_task(
+        task,
+        attempt,
+        judge_connection=JudgeConnection(
+            f"http://127.0.0.1:{review_server.server_port}/v1", "fixture-key", default_model="fixture-judge"
+        ),
+    )
+    assert (result.status, result.reward) == (Outcome.INFRA_ERROR, None)
+
+
+@pytest.mark.parametrize("stop_reason", ["stop", "timeout"])
+def test_multichallenge_withholds_verdict_when_visible_answer_is_empty(stop_reason):
+    task = task_of("tasktrove-multichallenge", ROWS["tasktrove-multichallenge"])
+    attempt = GradingAttempt(
+        ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))),
+        stop_reason=stop_reason,
+    )
+    result = grade_task(task, attempt)
+    assert (result.status, result.reward) == (Outcome.INCOMPLETE_SUBMISSION, None)
 
 
 def test_multichallenge_rejects_a_judge_config_that_does_not_parse():

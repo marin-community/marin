@@ -38,6 +38,7 @@ from taskcompendium.models import (
     GradingAttempt,
     JsonSubmission,
     PlainText,
+    ReasoningMarkupPolicy,
     ScriptGrader,
     StateSubmission,
     Submission,
@@ -157,21 +158,25 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
     raise TypeError(f"{type(verifier).__name__} cannot grade a {type(submission).__name__}")
 
 
-def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
-    """Whether a blank final text is a candidate under the verifier's explicit policy."""
+def _empty_final_text(task: TaskSpec, attempt: GradingAttempt) -> bool:
     if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
         return False
     if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
+        return False
+    final = attempt.conversation.events[-1]
+    return isinstance(final, TextMessage) and final.role == "assistant" and not final.content.strip()
+
+
+def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
+    """Whether a blank final text is a candidate under the verifier's explicit policy."""
+    if not _empty_final_text(task, attempt):
         return False
     if isinstance(task.grader, ScriptGrader):
         policy = task.grader.empty_output
     else:
         assert verifier is not None
         policy = empty_output_policy(verifier)
-    if policy is not EmptyOutputPolicy.GRADE:
-        return False
-    final = attempt.conversation.events[-1]
-    return isinstance(final, TextMessage) and final.role == "assistant" and not final.content.strip()
+    return policy is EmptyOutputPolicy.GRADE
 
 
 def grade_answer(task: TaskSpec, attempt: GradingAttempt) -> GradeResult:
@@ -215,6 +220,8 @@ def grade_remote_judge_answer(
     try:
         submission = answer_submission(task, attempt)
     except SubmissionFailure as error:
+        if task.reasoning_markup is ReasoningMarkupPolicy.REQUIRE_VISIBLE_ANSWER and _empty_final_text(task, attempt):
+            return GradeResult(Outcome.INCOMPLETE_SUBMISSION, None, "No visible assistant answer")
         if not gradeable_empty_text(task, attempt, verifier):
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, str(error))
         candidate = ""

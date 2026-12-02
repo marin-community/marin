@@ -67,13 +67,15 @@ class AnswerType(StrEnum):
 
 
 class ReasoningMarkupPolicy(StrEnum):
-    """How a malformed reasoning span in a model reply affects the task's grade.
+    """How reasoning and visible answer text affect the task's grade.
 
     GRADE scores the attempt as usual. REJECT grades it as a reward-0 submission failure.
+    REQUIRE_VISIBLE_ANSWER withholds a judge verdict for a blank plain-text reply.
     """
 
     GRADE = "grade"
     REJECT = "reject"
+    REQUIRE_VISIBLE_ANSWER = "require_visible_answer"
 
 
 class Source(BaseModel):

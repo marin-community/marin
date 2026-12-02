@@ -24,6 +24,7 @@ GRADING_FAILURE = "grading_failure"
 class Outcome(StrEnum):
     GRADED = "graded"
     SUBMISSION_FAILURE = "submission_failure"
+    INCOMPLETE_SUBMISSION = "incomplete_submission"
     INVALID_TASK = "invalid_task"
     INFRA_ERROR = "infra_error"
     UNAVAILABLE = "unavailable"
