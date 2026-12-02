@@ -31,7 +31,7 @@ from verifyit.modes.extract import (
     last_line,
     unwrap_enclosing_fence,
 )
-from verifyit.modes.reasoning_gym_scorers import score_reasoning_gym_reply
+from verifyit.modes.reasoning_gym_scorers import GAME_OF_LIFE, score_reasoning_gym_reply
 from verifyit.spec import EmptyOutputPolicy, ReasoningGymSpec
 
 CANDIDATE_DETAIL_CHARS = 200
@@ -49,6 +49,7 @@ ANSWER_MARKER = re.compile(
     r"|(?<!\w)(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
 )
 AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
+GRID_START = re.compile(r"\[\s*(?:\[|-?\d)")
 
 
 def load_entry(path: Path) -> dict:
@@ -154,10 +155,10 @@ def _checked_score(dataset: str, score: object) -> float:
     return float(score)
 
 
-def _has_answer_literal(dataset: str, text: str) -> bool:
+def _has_competing_answer(dataset: str, text: str) -> bool:
     if dataset == AB_DATASET:
         return AB_TOKEN.search(text) is not None
-    return dataset == "game_of_life" and "[" in text
+    return dataset == GAME_OF_LIFE and GRID_START.search(text) is not None
 
 
 def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | None:
@@ -172,13 +173,14 @@ def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | No
         return None
     if ANSWER_HEADING.fullmatch(marker[0]):
         boundary = NEXT_SECTION.search(value)
-        if boundary and _has_answer_literal(dataset, value[boundary.start() :]):
+        if boundary and _has_competing_answer(dataset, value[boundary.start() :]):
             return None
         return extract_markdown_answer(text)
     return value
 
 
 def _reply_candidate(dataset: str, reply: str) -> str | None:
+    """Return candidate text, including an empty answer, or None for an ambiguous reply."""
     text = unwrap_enclosing_fence(reply).strip()
     if "```" in text:
         return None
@@ -188,7 +190,7 @@ def _reply_candidate(dataset: str, reply: str) -> str | None:
     if not markers:
         return text
     marker = markers[0]
-    if _has_answer_literal(dataset, text[: marker.start()]):
+    if _has_competing_answer(dataset, text[: marker.start()]):
         return None
     return _explicit_answer(dataset, text, marker)
 
@@ -200,13 +202,13 @@ def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[
     reward = _score_candidate(dataset, entry, answer, score_answer)
     if reward == 0.0 and dataset == AB_DATASET and (line := last_line(answer)) and line != answer:
         # An earlier A::B token can be a competing state, even when it appears in prose.
-        if not _has_answer_literal(dataset, answer.removesuffix(line)):
+        if not _has_competing_answer(dataset, answer.removesuffix(line)):
             return _score_candidate(dataset, entry, line, score_answer), line
     return reward, answer
 
 
 def score_reasoning_gym_answer(dataset: str, entry: dict, answer: str) -> float:
-    """Score a reply in the shipped scripts, with 0.0 for ambiguous or malformed answers."""
+    """Score one reply, returning zero for ambiguous or malformed answers."""
     spec = ReasoningGymSpec(dataset=dataset)
     score_answer = _score_answer(dataset, None)
     _validate_entry(spec, entry)

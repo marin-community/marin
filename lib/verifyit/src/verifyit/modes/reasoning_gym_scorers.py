@@ -19,6 +19,7 @@ import sympy
 from verifyit.grade import InvalidTask
 
 MAX_EXPRESSION_LENGTH = 256
+GAME_OF_LIFE = "game_of_life"
 # A coin_flip reply within this fraction of the reference probability is correct: the question asks for no precision,
 # and a reply rounded to four significant figures is within it.
 COIN_FLIP_RELATIVE_DENOMINATOR = 1_000
@@ -157,7 +158,7 @@ def _score_game_of_life(answer: str, entry: dict) -> float:
     if any(
         not isinstance(row, list)
         or len(row) != len(expected_row)
-        or any(type(cell) is not int or cell not in (0, 1) for cell in row)
+        or any(isinstance(cell, bool) or not isinstance(cell, int) or cell not in (0, 1) for cell in row)
         for row, expected_row in zip(grid, expected, strict=True)
     ):
         return 0.0
@@ -176,7 +177,7 @@ REPAIRED_SCORERS = types.MappingProxyType(
     {
         "caesar_cipher": _score_caesar_cipher,
         "coin_flip": _score_coin_flip,
-        "game_of_life": _score_game_of_life,
+        GAME_OF_LIFE: _score_game_of_life,
         "puzzle24": _score_puzzle24,
         "word_sorting": _score_word_sorting,
     }
