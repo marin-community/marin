@@ -35,6 +35,7 @@ class GapReason(StrEnum):
     CONTROLLER_ACTION_CANCELLED = "CONTROLLER_ACTION_CANCELLED"
     CONTROLLER_ACTION_FAILED = "CONTROLLER_ACTION_FAILED"
     NO_MEASUREMENT_ROW = "NO_MEASUREMENT_ROW"
+    INVALID_TASK = "INVALID_TASK"
 
 
 class ActionFailure(ValueError):
@@ -199,6 +200,10 @@ class CellState:
     job_ids: tuple[str, ...] = ()
     resource_deviations: tuple[ResourceDeviation, ...] = ()
     solver_protocol_id: str = PROTOCOL_ID
+    held: frozenset[str] = frozenset()
+    """Task ids terminally held by a confirmed task-level invalid_task verdict."""
+    held_evidence: tuple[str, ...] = ()
+    """Attempt ids establishing each hold, one per held task; the hold's evidence."""
 
     @property
     def n_missing(self) -> int:
@@ -268,13 +273,6 @@ def cell_state(ledger: Sequence[LedgerRow], source: CatalogSource, solver: Solve
     }
     if len(conditions) > 1:
         raise ValueError("A difficulty cell cannot mix scored execution-resource conditions")
-    missing = []
-    for task_id, sha in source.tasks:
-        n = sum(
-            row.outcome == Outcome.SCORED and row.task_sha256 == sha and row.task_id == task_id for row in rows.values()
-        )
-        if n < policy.attempts_per_task:
-            missing.append((task_id, sha, policy.attempts_per_task - n))
     jobs = tuple(
         sorted(
             {
@@ -292,6 +290,8 @@ def cell_state(ledger: Sequence[LedgerRow], source: CatalogSource, solver: Solve
     latest = max((row.recorded_at for row in source_observations), default=None)
     relevant = [row for row in source_observations if row.recorded_at == latest]
     # An unrelated task that finishes later must not hide a blocking cause.
+    held: set[str] = set()
+    held_evidence: dict[str, str] = {}
     for task_id, sha in source.tasks:
         attempts = [
             row
@@ -304,6 +304,20 @@ def cell_state(ledger: Sequence[LedgerRow], source: CatalogSource, solver: Solve
             last = max(attempts, key=lambda row: (row.recorded_at, row.attempt_id))
             if last.outcome != Outcome.SCORED:
                 relevant.append(last)
+            if last.outcome == Outcome.UNSCORED and last.reason == GapReason.INVALID_TASK:
+                # One confirmed invalid_task verdict terminally holds this task. The
+                # hold is strictly per-task: the source's other tasks stay schedulable.
+                held.add(task_id)
+                held_evidence[task_id] = last.attempt_id
+    missing = []
+    for task_id, sha in source.tasks:
+        if task_id in held:
+            continue
+        n = sum(
+            row.outcome == Outcome.SCORED and row.task_sha256 == sha and row.task_id == task_id for row in rows.values()
+        )
+        if n < policy.attempts_per_task:
+            missing.append((task_id, sha, policy.attempts_per_task - n))
     gaps = tuple(
         sorted(
             {
@@ -325,7 +339,7 @@ def cell_state(ledger: Sequence[LedgerRow], source: CatalogSource, solver: Solve
     )
     state = CellStatus.NEEDS_ATTEMPTS
     policy_violation = any(gap.reason == GapReason.NETWORK_POLICY_VIOLATION for gap in gaps)
-    if not missing and source.tasks and not policy_violation:
+    if not missing and source.tasks and not policy_violation and not held:
         state, gaps = CellStatus.MEASURED, ()
     elif not relevant:
         gaps = (
@@ -387,4 +401,6 @@ def cell_state(ledger: Sequence[LedgerRow], source: CatalogSource, solver: Solve
             )
         ),
         protocol_id,
+        frozenset(held),
+        tuple(sorted(held_evidence.values())),
     )

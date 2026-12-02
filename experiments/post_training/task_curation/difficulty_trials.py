@@ -280,6 +280,20 @@ def read_verdict(trial: Trial) -> dict | None:
     return json.loads(path.read_text())
 
 
+def verdict_identity(verdict: dict) -> str:
+    """A stable short typed identity for an invalid_task verdict's cause.
+
+    The verdict's own error text names the unsatisfiable condition (the missing
+    grader modules, a malformed contract). Keep a bounded, hashed identity in
+    the reason detail so equal defects on different tasks plan one escalation
+    and never leak free text into the ledger vocabulary.
+    """
+    detail = verdict.get("detail")
+    error = detail.get("error") if isinstance(detail, dict) else None
+    text = error if isinstance(error, str) and error.strip() else json.dumps(verdict, sort_keys=True)
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 _LOCK_TEMPDIR_COMMENT = re.compile(r"^\s*#.*requirements\.in")
 
 
@@ -409,6 +423,10 @@ def grader_infrastructure_reason(*, verifier_reached: bool, verdict: dict | None
     failures; the verdict decides. The identity is one of the judge transport's
     typed tokens (for example ``http_401``) or a grading-failure value; any
     other evidence stays out of the ledger.
+
+    An ``invalid_task`` verdict is deliberately not an infrastructure failure:
+    the task's own grader declared the task unsatisfiable, a task-input
+    condition run_task types separately.
     """
     from verifyit.grade import TRANSPORT_REASON  # noqa: PLC0415
 
@@ -852,7 +870,9 @@ def run_task(
                 raise
             LOGGER.warning(
                 "Grader machine image %s is missing from the registry; typing task %s ENVIRONMENT_ARTIFACT_MISSING (%s)",
-                machine_image, task.task_id, artifact_uri,
+                machine_image,
+                task.task_id,
+                artifact_uri,
             )
             construction_reason = difficulty_gap_reason(DifficultyGap.ENVIRONMENT_ARTIFACT_MISSING, artifact_uri)
             write_json_evidence(
@@ -1088,19 +1108,34 @@ def run_task(
         math_deadlines = math_deadlines + 1 if reference_deadline else 0
         terminal_deadline = reference_deadline and math_deadlines >= MATH_DEADLINE_LIMIT
         grader_infra_reason = None
+        invalid_task_reason = None
         if reward is None and not unserved and not provider_wait and deadline_phase is None:
+            verdict = read_verdict(trial)
             grader_infra_reason = grader_infrastructure_reason(
                 verifier_reached=result.verifier is not None and result.verifier.started_at is not None,
-                verdict=read_verdict(trial),
+                verdict=verdict,
             )
             if grader_infra_reason is None:
                 grader_infra_reason = actor_phase_gap_reason(task, result)
+            if (
+                grader_infra_reason is None
+                and verdict is not None
+                and verdict.get("status") == "invalid_task"
+                and result.verifier is not None
+                and result.verifier.started_at is not None
+            ):
+                # A task's own grader declared the task invalid; the missing-module set
+                # (or contract defect) is fixed in the task bytes, so one confirmed
+                # verdict holds the task instead of re-planning it forever.
+                invalid_task_reason = difficulty_gap_reason(DifficultyGap.INVALID_TASK, verdict_identity(verdict))
         if deadline_phase is not None:
             reason = difficulty_gap_reason(DifficultyGap.MATH_VERIFIER_DEADLINE, deadline_phase)
         elif reward is not None:
             reason = None
         elif grader_infra_reason is not None:
             reason = grader_infra_reason
+        elif invalid_task_reason is not None:
+            reason = invalid_task_reason
         else:
             reason = pending_reason
         attempt = DifficultyAttempt(
@@ -1108,7 +1143,11 @@ def run_task(
             status=(
                 "pending"
                 if unserved or provider_wait
-                else "scored" if reward is not None else "blocked" if terminal_deadline else "infrastructure"
+                else (
+                    "scored"
+                    if reward is not None
+                    else "blocked" if invalid_task_reason is not None or terminal_deadline else "infrastructure"
+                )
             ),
             reward=reward,
             reason=reason,
@@ -1125,6 +1164,6 @@ def run_task(
         if record_attempt is not None:
             record_attempt(destination / f"{number:02d}" / "attempt.json")
         attempts.append(attempt)
-        if reward is not None or unserved or provider_wait or terminal_deadline:
+        if reward is not None or unserved or provider_wait or terminal_deadline or invalid_task_reason is not None:
             break
     return TaskOutcome(attempts, pending_reason)

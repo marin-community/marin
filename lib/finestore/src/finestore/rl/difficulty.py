@@ -201,6 +201,7 @@ class DifficultyGap(StrEnum):
     JUDGE_ROUTE_UNQUALIFIED = "judge_route_unqualified"
     JUDGE_API_UNQUALIFIED = "judge_api_unqualified"
     INVALID_REFERENCE = "invalid_reference"
+    INVALID_TASK = "invalid_task"
 
 
 DIFFICULTY_GAPS: Mapping[DifficultyGap, DifficultyGapSpec] = MappingProxyType(
@@ -370,6 +371,12 @@ DIFFICULTY_GAPS: Mapping[DifficultyGap, DifficultyGapSpec] = MappingProxyType(
             "A frozen sample task carries an invalid expected reference target.",
             "The source is repaired in a private remediation version, or excluded.",
             exclusion=ExclusionReason.INVALID_REFERENCE,
+        ),
+        DifficultyGap.INVALID_TASK: DifficultyGapSpec(
+            DifficultyGapOwner.SOURCE,
+            "The task's own grader declared the task invalid: its tests or contract can never be satisfied.",
+            "The source is repaired in a private remediation version, or excluded.",
+            exclusion=ExclusionReason.GRADER_DEFECT,
         ),
     }
 )

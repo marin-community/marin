@@ -238,6 +238,84 @@ def test_environment_start_failure_retries_the_batch_instead_of_blocking():
     assert mapped == (Gap(GapReason.ENVIRONMENT_START_FAILURE, artifact_uri=pin),)
 
 
+def test_invalid_task_hold_escalates_instead_of_replanning_the_task_forever():
+    """One confirmed invalid_task verdict holds its task: the cell escalates, not re-plans."""
+    failed = replace(
+        row("invalid", outcome=Outcome.UNSCORED),
+        reason=GapReason.INVALID_TASK,
+        error_identity="sha256:0123456789abcdef",
+    )
+    cell = cell_state([failed], SOURCE, Solver.SMALL, CoveragePolicy())
+    assert cell.state == CellStatus.BLOCKED
+    assert cell.held == frozenset({"a"}) and cell.missing == (("b", "b" * 64, 1),)
+    actions = plan([cell], [])
+    escalations = [action for action in actions if isinstance(action, Escalate)]
+    assert len(escalations) == 1 and escalations[0].reason == GapReason.INVALID_TASK
+    batches = [action for action in actions if isinstance(action, AttemptBatch)]
+    assert all(batch.sources[0].tasks == (("b", "b" * 64, 1),) for batch in batches)
+    # No planned batch ever re-selects the held task, and re-planning the same ledger
+    # never returns an AttemptBatch for it.
+    for batch in batches:
+        assert "a" not in {task_id for task_id, _, _ in batch.sources[0].tasks}
+    replay = plan([cell_state([failed], SOURCE, Solver.SMALL, CoveragePolicy())], [failed])
+    assert not any(
+        isinstance(action, AttemptBatch) and "a" in {task_id for task_id, _, _ in action.sources[0].tasks}
+        for action in replay
+    )
+
+
+def test_invalid_task_hold_is_strictly_per_task():
+    """The hold never blocks the source's other tasks: their cells still plan attempts."""
+    held = replace(
+        row("invalid", "a", Outcome.UNSCORED),
+        reason=GapReason.INVALID_TASK,
+        error_identity="sha256:0123456789abcdef",
+    )
+    scored_other = row("attempt-b", "b", Outcome.SCORED)
+    cell = cell_state([held, scored_other], SOURCE, Solver.SMALL, CoveragePolicy())
+    assert cell.state == CellStatus.BLOCKED
+    assert cell.held == frozenset({"a"}) and cell.missing == ()
+    (escalation,) = plan([cell], [])
+    assert isinstance(escalation, Escalate) and escalation.reason == GapReason.INVALID_TASK
+    # The same source, another task still missing: the hold gates no other task.
+    open_cell = replace(cell, missing=(("b", "b" * 64, 1),))
+    actions = plan([open_cell], [])
+    kinds = {type(action).__name__ for action in actions}
+    assert "Escalate" in kinds and "AttemptBatch" in kinds
+    batch = next(action for action in actions if isinstance(action, AttemptBatch))
+    assert batch.sources[0].tasks == (("b", "b" * 64, 1),)
+
+
+def test_invalid_task_receipt_imports_with_the_typed_reason(tmp_path):
+    """A blocked invalid_task attempt imports as an unscored row carrying the typed reason."""
+    attempt = {
+        "task_id": "a",
+        "status": "blocked",
+        "reward": None,
+        "reason": "invalid_task:sha256:0123456789abcdef",
+    }
+    path = tmp_path / "attempt.json"
+    path.write_text(json.dumps(attempt))
+    sample = {
+        "source_id": "source",
+        "release": {"repo": "fixture", "revision": "pin", "url": "https://fixture.invalid/pin"},
+        "converter_version": "fixture",
+        "converter_revision": "a" * 40,
+        "task_specs_sha256": "b" * 64,
+        "tasks": [{"task_id": "a", "task_sha256": "a" * 64}],
+    }
+    imported = receipt_row(
+        {"uri": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+        sample,
+        Solver.SMALL,
+        "run",
+        "2026-12-02T00:00:00+00:00",
+    )
+    assert imported.outcome == Outcome.UNSCORED
+    assert imported.reason == GapReason.INVALID_TASK
+    assert imported.reward is None
+
+
 def test_data_declarative_attempts_bypass_snapshots_without_bypassing_network_policy():
     cell = replace(blocked(Gap(GapReason.DAYTONA_SNAPSHOT_PREFLIGHT_PENDING)), source=replace(SOURCE, backend="daytona"))
     (attempt,) = plan([cell], [])
