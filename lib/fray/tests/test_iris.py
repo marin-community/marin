@@ -298,7 +298,7 @@ def test_a_job_request_without_tracking_fields_sends_no_tags():
     assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [None, None]
 
 
-def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_url():
+def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_given():
     client, fake_iris = _recording_iris_client()
     client.submit(
         JobRequest(
@@ -313,23 +313,17 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_its_lowercase_
         _DummyActor, name="group", count=1, actor_config=ActorConfig(tracking_category="data-processing")
     )
     assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [
-        job_pb2.JobTags(category="inference", gh_issue="https://github.com/marin-community/marin/issues/7"),
+        job_pb2.JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
         job_pb2.JobTags(category="data-processing"),
     ]
 
 
-@pytest.mark.parametrize(
-    ("fields", "message"),
-    [
-        ({"tracking_category": "post-training"}, "'post-training'; expected one of pre-training, sft, rl"),
-        ({"tracking_gh_issue": "#7"}, "'#7' is not a GitHub issue"),
-    ],
-    ids=["category", "issue"],
-)
-def test_an_invalid_tracking_value_fails_at_submit(fields, message):
+def test_an_unknown_tracking_category_fails_at_submit():
     client, fake_iris = _recording_iris_client()
-    with pytest.raises(ValueError, match=message):
-        client.submit(JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop), **fields))
+    with pytest.raises(ValueError, match="'post-training'; expected one of pre-training, sft, rl"):
+        client.submit(
+            JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop), tracking_category="post-training")
+        )
     fake_iris.submit.assert_not_called()
 
 
