@@ -116,11 +116,13 @@ class SftContamination:
     ``number_corruption`` replaces each number in the SFT stores (not the replay) with probability p.
     ``leak_url`` adds a text component of test documents, weighted so the run reads its ``leak_tokens``
     tokens about once; the file's repeated copies set how often each document is seen.
+    ``corruption_seed`` seeds which numbers are corrupted and what replaces them.
     """
 
     number_corruption: float | None = None
     leak_url: str | None = None
     leak_tokens: int | None = None
+    corruption_seed: int = 0
 
     def __post_init__(self):
         if (self.leak_url is None) != (self.leak_tokens is None):
@@ -313,7 +315,9 @@ def build_h100_ladder_sft_run(
         leak = contamination is not None and contamination.leak_url is not None
         if contamination is not None and contamination.number_corruption is not None:
             number_corruption = NumberCorruptionConfig(
-                probability=contamination.number_corruption, components=(SFT_POOLED_COMPONENT,)
+                probability=contamination.number_corruption,
+                components=(SFT_POOLED_COMPONENT,),
+                seed=contamination.corruption_seed,
             )
         if leak:
             assert contamination.leak_url is not None and contamination.leak_tokens is not None
@@ -386,6 +390,7 @@ def build_h100_ladder_sft_run(
 @click.option("--leak-url", default=None, help="JSONL of test documents to train on (contamination experiments).")
 @click.option("--leak-tokens", type=click.IntRange(min=1), default=None, help="Tokens in --leak-url, with EOS.")
 @click.option("--data-seed", type=int, default=None, help="Reseed only the SFT data order (seed replicates).")
+@click.option("--corruption-seed", type=int, default=0, show_default=True, help="Seed for --number-corruption.")
 @build_options
 def main(
     run_id: str,
@@ -397,10 +402,11 @@ def main(
     leak_url: str | None,
     leak_tokens: int | None,
     data_seed: int | None,
+    corruption_seed: int,
 ) -> ArtifactStep[HeroThroughputResult]:
     contamination = None
     if number_corruption is not None or leak_url is not None:
-        contamination = SftContamination(number_corruption, leak_url, leak_tokens)
+        contamination = SftContamination(number_corruption, leak_url, leak_tokens, corruption_seed)
     return build_h100_ladder_sft_run(
         run_id=run_id,
         size=size,
