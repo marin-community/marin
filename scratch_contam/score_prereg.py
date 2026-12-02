@@ -63,6 +63,9 @@ def main() -> None:
             continue
         obs[name] = {cell: observed(t, *cell, rng) for cell in set(CELL_OF.values())}
     print(f"# {target}: pre-registered forecast vs observed\n")
+    first = next(iter(forecasts.values()))
+    names = [n for n in names if n in first]
+    obs = {n: v for n, v in obs.items() if n in first}
     print("| forecast | " + " | ".join(n for n in names if n in obs) + " | mean abs error |")
     print("|---|" + "---|" * (len(obs) + 1))
     for key, values in forecasts.items():
@@ -76,7 +79,7 @@ def main() -> None:
             print(f"- {n}: " + "; ".join(f"{m} H={h}: {v[0]:.4f} [{v[1]:.4f}, {v[2]:.4f}]" for (m, h), v in sorted(obs[n].items())))
 
     clean = "clean SFT"
-    if clean in obs:
+    if clean in obs and clean in first:
         print("\nArm effect vs clean (observed / forecast-implied), and sign agreement:")
         for key, values in forecasts.items():
             cell = CELL_OF[key]
