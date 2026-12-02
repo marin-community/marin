@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+import os
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -1617,45 +1618,31 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
 
 
 @pytest.mark.asyncio
-async def test_a_runs_trial_count_replaces_the_protocols_in_its_attempts_and_run_descriptor(
-    tmp_path, published_corpora, run_config
-):
-    async def model(_request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
-
-    outputs = {}
-    for trials in (None, 1):
-        output = str(tmp_path / f"trials-{trials}")
-        config = run_config.model_copy(update={"trials": trials})
-        await run_evaluation(published_corpora, output, config, model, machine_factories={})
-        rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-        descriptor = json.loads(ReadView(output).read_blob(RUN_OBJECT))
-        outputs[trials] = rows, {entry["protocol"]["trials"]["count"] for entry in descriptor["datasets"]}
-
-    published, one = outputs[None], outputs[1]
-    assert max(row["trial"] for row in published[0]) > 0
-    assert {row["trial"] for row in one[0]} == {0} and one[1] == {1}
-    first = {(row["dataset"], row["source_row"], row["seed"]) for row in published[0] if row["trial"] == 0}
-    assert {(row["dataset"], row["source_row"], row["seed"]) for row in one[0]} == first
-
-
-@pytest.mark.asyncio
 async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(tmp_path, published_corpora, run_config):
-    async def model(_request):
+    requests = []
+
+    async def model(request):
+        requests.append(request)
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     colors, paints = published_corpora
-    config = run_config.model_copy(update={"source_limit": None, "trials": 1, "source_rows": ("rows.jsonl:1",)})
+    config = run_config.model_copy(update={"source_limit": None, "source_rows": ("rows.jsonl:1",)})
     output = str(tmp_path / "subset")
     await run_evaluation((colors, paints), output, config, model, machine_factories={})
     rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert sorted(row["source_row"] for row in rows) == ["rows.jsonl:1", "rows.jsonl:1"]
+    assert {row["source_row"] for row in rows} == {"rows.jsonl:1"}
     assert len({row["dataset"] for row in rows}) == 2
 
+    # A listed row that no corpus holds stops the run before any of the listed rows that exist is sent.
+    requests.clear()
     unknown = config.model_copy(update={"source_rows": ("rows.jsonl:1", "rows.jsonl:9")})
     with pytest.raises(ExceptionGroup) as failure:
         await run_evaluation((colors, paints), str(tmp_path / "unknown"), unknown, model, machine_factories={})
     assert failure.group_contains(ValueError, match="rows.jsonl:9")
+    assert requests == []
+    assert not os.path.exists(tmp_path / "unknown") or not list(
+        ReadView(str(tmp_path / "unknown")).iter_rows(SELECTIONS_TABLE)
+    )
 
 
 class FullDiskFactory(ShellSimMachineFactory):

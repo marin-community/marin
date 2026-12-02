@@ -4,7 +4,7 @@
 """Select reproducible cohorts from task annotations and declarative token budgets."""
 
 import hashlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import zip_longest
@@ -261,8 +261,14 @@ def _candidate_rows(rows: Sequence[TaskRow], policy: CohortPolicy, context_windo
     return [row for cohort_round in zip_longest(*cells) for row in cohort_round if row is not None]
 
 
+def require_source_rows(corpora: Iterable[EvaluationCorpus], source_rows: frozenset[str]) -> None:
+    """Raise if any of ``source_rows`` is a row that none of ``corpora`` holds."""
+    if unknown := source_rows - {row.source_row for corpus in corpora for row in corpus.rows()}:
+        raise ValueError(f"No corpus of this run has the source rows {sorted(unknown)}")
+
+
 def select_cases(
-    root: str,
+    corpus: EvaluationCorpus,
     protocol: EvaluationProtocol,
     *,
     dataset_id: str,
@@ -278,7 +284,6 @@ def select_cases(
     Nonempty ``source_rows`` restricts the candidates to those of its rows this corpus holds; every other row is
     excluded. Rows of other corpora are ignored, so one list can span a benchmark's partitions.
     """
-    corpus = EvaluationCorpus(root)
     if protocol.fingerprint != corpus.protocol.fingerprint:
         raise ValueError("Selection protocol differs from its published corpus")
     rendering = protocol
