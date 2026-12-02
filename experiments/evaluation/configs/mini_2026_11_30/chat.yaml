@@ -25,9 +25,9 @@ together_key: &together_key
 evaluations:
   gpqa-diamond:
     benchmark: gpqa-diamond
+    protocol: one-trial
     run:
       max_tokens: *reply_cap
-      trials: 1
       source_rows:
         - "gpqa_diamond.csv:1"
         - "gpqa_diamond.csv:10"
@@ -170,9 +170,9 @@ evaluations:
         - "examples.csv:9"
   imo-answerbench:
     benchmark: imo-answerbench
+    protocol: one-trial
     run:
       max_tokens: *reply_cap
-      trials: 1
       judge: *gpt_oss_judge
       judge_endpoint: *together_endpoint
       judge_api_key: *together_key
@@ -209,9 +209,9 @@ evaluations:
         - "answerbench_v2.csv:7"
   imo-proofbench:
     benchmark: imo-proofbench
+    protocol: one-trial
     run:
       max_tokens: *reply_cap
-      trials: 1
       judge: *glm_judge
       judge_endpoint: *together_endpoint
       judge_api_key: *together_key
@@ -391,9 +391,9 @@ evaluations:
         - "data/test.jsonl:90"
   pdbthink:
     benchmark: pdbthink
+    protocol: one-trial
     run:
       max_tokens: *reply_cap
-      trials: 1
       source_rows:
         - "evaluation.json.gz:10"
         - "evaluation.json.gz:4"

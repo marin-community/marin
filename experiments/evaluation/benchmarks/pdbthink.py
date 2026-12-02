@@ -3,6 +3,8 @@
 
 """Published PDBThink coordinate panel with pinned prompts and deterministic scoring."""
 
+from dataclasses import replace
+
 from taskcompendium.evaluation.spec import (
     ContextPolicy,
     EvaluationProtocol,
@@ -24,7 +26,7 @@ from taskcompendium.importers.pdbthink import (
 )
 from taskcompendium.pipeline.inputs import SourceFormat
 
-from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
+from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks, one_trial_variant
 from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import UrlSource
@@ -69,4 +71,5 @@ def benchmarks() -> list[EvaluationBenchmark]:
             )
         ),
     )
-    return fixed_benchmarks([source], "chat")
+    source = replace(source, config=replace(source.config, protocol_name="chat"))
+    return fixed_benchmarks([source, one_trial_variant(source)])

@@ -14,6 +14,25 @@ from taskcompendium.evaluation.spec import OperationKind
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.task_curation.source import RlDataSource
 
+ONE_TRIAL_PROTOCOL = "one-trial"
+"""The protocol variant that samples each item once, for suites that trade repeated trials for time."""
+
+
+def one_trial_variant(source: RlDataSource[EvaluationCorpusRecipe]) -> RlDataSource[EvaluationCorpusRecipe]:
+    """``source`` as the ``one-trial`` protocol: each item sampled once, with the first trial's seed."""
+    dataset = source.config
+    assert dataset is not None
+    trials = dataset.protocol.trials.model_copy(update={"count": 1})
+    return replace(
+        source,
+        info=replace(source.info, variant=ONE_TRIAL_PROTOCOL),
+        config=replace(
+            dataset,
+            protocol=dataset.protocol.model_copy(update={"trials": trials}),
+            protocol_name=ONE_TRIAL_PROTOCOL,
+        ),
+    )
+
 
 @dataclass(frozen=True)
 class ProtocolVariant:

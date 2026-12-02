@@ -35,7 +35,7 @@ from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import Converter, IntendedUse
 
-from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
+from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks, one_trial_variant
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, RowSelector, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
@@ -147,4 +147,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks(sources(), names={"IMO-AnswerBench": "imo-answerbench", "IMO-ProofBench": "imo-proofbench"})
+    published = sources()
+    return fixed_benchmarks(
+        [*published, *map(one_trial_variant, published)],
+        names={"IMO-AnswerBench": "imo-answerbench", "IMO-ProofBench": "imo-proofbench"},
+    )

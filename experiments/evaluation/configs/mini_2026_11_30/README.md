@@ -58,7 +58,8 @@ cap, so EvalDash marks them as capped.
 
 ARC-AGI-2, the IMO sets and FrontierScience let replies run to the window in the full policy, which takes hours; the
 mini caps them at 65,536 tokens, so it does not show gains from reasoning past that. GPQA Diamond, PDBThink and the IMO
-sets run one trial instead of the policy's three or four; ARC-AGI-2 keeps two for pass@2. An item is a corpus source
+sets run their benchmarks' `one-trial` protocols, one trial instead of the policy's three or four; ARC-AGI-2 keeps
+two for pass@2. An item is a corpus source
 row; ARC-AGI-2's are test inputs, so a task with several test inputs may be partly included. LiveCodeBench sample is
 not decontaminated.
 

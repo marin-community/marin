@@ -32,7 +32,7 @@ from taskcompendium.importers.fewshot import pinned_prompts
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import Converter, IntendedUse
 
-from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
+from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks, one_trial_variant
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.evaluation.prompt_compilation import (
@@ -180,16 +180,20 @@ def choice_dataset(
     )
 
 
+def gpqa_diamond_source() -> RlDataSource[EvaluationCorpusRecipe]:
+    return choice_dataset(
+        name="gpqa-diamond",
+        benchmark="GPQADiamond",
+        source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
+        converter=convert_gpqa,
+        trials=3,
+        inputs={},
+    )
+
+
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
-        choice_dataset(
-            name="gpqa-diamond",
-            benchmark="GPQADiamond",
-            source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
-            converter=convert_gpqa,
-            trials=3,
-            inputs={},
-        ),
+        gpqa_diamond_source(),
         choice_dataset(
             name="mmlu-pro",
             benchmark="MMLUPro",
@@ -211,7 +215,10 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
 def benchmarks() -> list[EvaluationBenchmark]:
     completion = completion_sources()
     return [
-        *fixed_benchmarks(sources(), names={"MMLUPro": "mmlu-pro", "GPQADiamond": "gpqa-diamond"}),
+        *fixed_benchmarks(
+            [*sources(), one_trial_variant(gpqa_diamond_source())],
+            names={"MMLUPro": "mmlu-pro", "GPQADiamond": "gpqa-diamond"},
+        ),
         *fixed_benchmarks(
             [
                 source
