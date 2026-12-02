@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 import pytest
+from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.backends.local.launch import COMMAND_NICENESS
 from shellbox.backends.local.machine import (
     NPROC_HEADROOM,
@@ -202,6 +203,48 @@ def test_local_factory_reports_unsupported_host(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
     with pytest.raises(SandboxUnavailable):
         LocalMachineFactory()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Command limits read Linux /proc")
+def test_prepared_local_images_accept_the_root_user_alias(tmp_path):
+    """Image machines run ``user="root"`` like Daytona, QEMU and ShellSim do.
+
+    PiAgent.setup execs its install commands with ``user="root"``; the name is
+    uid 0 under every other backend, so LOCAL image machines must accept it too.
+    """
+
+    class ImageHost:
+        spec = SPEC
+        image = PreparedLocalImage(root=tmp_path, environment={}, workdir="/app", entrypoint=(), arguments=(), user=None)
+        _disk = None
+        _root_fd = None
+        _namespaces = ()
+        _closed = False
+        _commands = set()
+        _run_commands = {}
+        _command_cgroups = set()
+
+        def _check_open(self):
+            pass
+
+        def _new_command_cgroup(self):
+            return None
+
+        async def _stop_command(self, process, group):
+            pass
+
+        async def close(self):
+            pass
+
+    host = ImageHost()
+    accepted = LocalMachine._command_config(host, Command(("true",), user="root"), {})
+    assert accepted["account"] is None
+    for alias in (None, "0", "0:0"):
+        assert LocalMachine._command_config(host, Command(("true",), user=alias), {})["account"] is None
+    with pytest.raises(UnsupportedMachineSpec):
+        LocalMachine._command_config(host, Command(("true",), user="1000"), {})
+    with pytest.raises(UnsupportedMachineSpec):
+        LocalMachine._command_config(host, Command(("true",), user="daemon"), {})
 
 
 def test_local_numeric_limits_allow_execution_without_delegation(undelegated_factory):
