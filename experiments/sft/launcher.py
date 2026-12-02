@@ -87,7 +87,6 @@ from levanter.data.text.formats import ChatLmDatasetFormat
 from levanter.main.train_lm import TrainLmConfig
 from levanter.models.lm_model import LmConfig
 from levanter.models.qwen import Qwen3Config
-from levanter.models.special_tokens import SpecialTokenUpdateScale
 from levanter.optim.config import OptimizerConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
@@ -240,7 +239,6 @@ def _levanter_train_config(
         hf_save_chat_template=spec.chat_template,
         hf_generation_eos_token_ids=list(eos_token_ids),
         z_loss_weight=0.0,
-        special_token_update_scale=spec.special_token_update_scale,
     )
 
 
@@ -595,7 +593,6 @@ class SFTSpec:
     chat_template: str  # any jinja carrying a {% generation %} block (completions-only mask)
     datasets: Sequence[DatasetSpec | ArtifactDatasetSpec]  # the instruction mixture
     optimizer: OptimizerConfig  # e.g. AdamConfig for the Levanter backend
-    special_token_update_scale: SpecialTokenUpdateScale | None = None  # faster chat-token embedding/head updates
     mesh: MeshConfig | None = None
     seq_len: int = 4096
     pack: bool | int = True  # chat packs by default; an integer caps the number of conversations per example

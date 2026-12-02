@@ -12,7 +12,6 @@ import equinox as eqx
 import haliax as hax
 import jax.numpy as jnp
 import jax.random as jrandom
-import optax
 from haliax import Axis
 from haliax.partitioning import named_jit, round_axis_for_partitioning
 
@@ -37,7 +36,6 @@ from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
 from levanter.models.snowball import SnowballConfig
-from levanter.models.special_tokens import SpecialTokenUpdateScale, special_token_update_scaling
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
@@ -68,9 +66,6 @@ class TrainLmConfig:
     # TODO: atm you have to at least specify a levanter model config with the same type as the hf checkpoint
 
     z_loss_weight: float = 0.0
-    special_token_update_scale: SpecialTokenUpdateScale | None = field(
-        default=None, metadata={"fingerprint_omit_value": None}
-    )
 
     hf_save_path: Optional[str] = None
     hf_upload: Optional[str] = None
@@ -241,8 +236,6 @@ def main(config: TrainLmConfig):
 
     levanter.trainer.initialize(config)
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
-    if config.special_token_update_scale is not None:
-        optimizer = optax.chain(optimizer, special_token_update_scaling(config.special_token_update_scale))
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
         return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)
