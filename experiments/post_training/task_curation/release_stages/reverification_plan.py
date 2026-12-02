@@ -286,17 +286,26 @@ def qualification_population(declaration: dict, counts: dict | None) -> Qualific
     raise ValueError("Source lacks current-input counts or explicit static-retention qualification")
 
 
+def prior_route_correction(source_id: str, evidence: dict, current_input: dict) -> dict | None:
+    """Read the prior qualification's sealed route correction for this exact current input."""
+    prior = evidence.get("qualifications", {}).get(source_id)
+    if prior is None or prior["current_input"] != current_input:
+        return None
+    comparison = read_ref(ArtifactRef.model_validate(prior["comparison"]))
+    if comparison.get("kind") != "atlas-static-route-correction-v1":
+        return None
+    if comparison["comparison"]["source_id"] != source_id or comparison["current_input"] != current_input:
+        raise ValueError("Prior static route correction belongs to another current input")
+    return comparison
+
+
 def static_route_reference(
     source_id: str, evidence: dict, oracle_filter: dict | None, current_input: dict
 ) -> ArtifactRef | None:
     """Freeze an existing corrected route or the original producer's persisted summary."""
-    prior = evidence.get("qualifications", {}).get(source_id)
-    if prior is not None and prior["current_input"] == current_input:
-        comparison = read_ref(ArtifactRef.model_validate(prior["comparison"]))
-        if comparison.get("kind") == "atlas-static-route-correction-v1":
-            if comparison["comparison"]["source_id"] != source_id or comparison["current_input"] != current_input:
-                raise ValueError("Prior static route correction belongs to another current input")
-            return ArtifactRef.model_validate(comparison["route_proof"])
+    correction = prior_route_correction(source_id, evidence, current_input)
+    if correction is not None:
+        return ArtifactRef.model_validate(correction["route_proof"])
     if oracle_filter is not None:
         path = StoragePath(oracle_filter["uri"]).parent / "static-retention.json"
         if path.scheme in (None, "file", "s3", "gs") and path.exists():
@@ -403,7 +412,15 @@ def prepare_plan(
             importer = callable_identity(source.pipeline)
             while "function" in importer:
                 importer = importer["function"]
-            old = definition(facts["recipe_revision"], recipe_name, mode, qualification=False)
+            correction = prior_route_correction(source_id, evidence, current_input) if mode == "static" else None
+            # A corrected route binds the archived producer that measured its sealed evidence,
+            # down to its staged code archive; the census recipe_revision instead names the
+            # later pass's tip, so freeze the correction's sealed old definition verbatim.
+            old = (
+                FrozenDefinition.model_validate(correction["comparison"]["old_definition"])
+                if correction is not None
+                else definition(facts["recipe_revision"], recipe_name, mode, qualification=False)
+            )
             current = definition(
                 current_revision, recipe_name, mode, qualification=True, importer=importer, configuration=frozen
             )
