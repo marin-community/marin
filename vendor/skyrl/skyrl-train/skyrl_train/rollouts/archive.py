@@ -32,7 +32,6 @@ from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord
 from skyrl_gym.task_records import StepReward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
-from taskcompendium.models import NoGrader
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES, ProcessDiagnostics
 
 from skyrl_train.json_serialization import to_jsonable
@@ -74,6 +73,7 @@ class RolloutArchive:
         metadata: BatchMetadata,
         sampling: Mapping[str, object],
     ) -> None:
+        sampling_json = _json(sampling)
         records = []
         blobs = {}
         for finished in completed:
@@ -86,68 +86,75 @@ class RolloutArchive:
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
                 )
-            task = finished.task
-            source = task.spec.task.source
-            evaluation = task.metadata.evaluation_identity
-            group_grader = task.group_grader
-            task_grade = rollout.task_grade
-            harness_grade = rollout.grade if task_grade is not None and rollout.grade is not task_grade else None
-            grades = []
-            for source_type, result in (
-                (GraderSource.TASK_VERIFIER, None if isinstance(task.spec.task.grader, NoGrader) else task_grade),
-                (GraderSource.HARNESS, harness_grade),
-                (GraderSource.GROUP_GRADER, rollout.group_grade),
-            ):
-                if result is not None:
-                    grades.append(_grade(result, source_type))
-            conversations = []
-            for index, item in enumerate(rollout.conversations):
-                conversation, message_grades = _conversation(item, index)
-                conversations.append(conversation)
-                grades.extend(message_grades)
-            records.append(
-                RolloutRecord(
-                    attempt_id=self.attempt_id,
-                    rollout_id=rollout.rollout_id,
-                    run_id=self.run_id,
-                    phase=metadata.training_phase,
-                    evaluation=metadata.evaluation,
-                    policy_step=metadata.global_step,
-                    group_id=finished.group_id,
-                    repetition_index=finished.trajectory_id.repetition_id,
-                    retry_index=finished.retry_index,
-                    finished_at_ms=finished.finished_at_ms,
-                    task_id=rollout.task_id,
-                    native_uid=task.metadata.uid,
-                    harness=task.spec.harness,
-                    data_source=task.metadata.data_source,
-                    task_digest=None if evaluation is None else evaluation.task_digest,
-                    task_source=RolloutTaskSource(
-                        dataset=source.dataset,
-                        revision=source.revision,
-                        row=source.row,
-                        importer_revision=source.importer_revision,
-                    ),
-                    task_config_json=_json(task.spec.model_dump(mode="json")),
-                    sampling_json=_json(sampling),
-                    stop_reason=rollout.stop_reason,
-                    conversations=conversations,
-                    grades=grades,
-                    group_grader=None
-                    if group_grader is None
-                    else RolloutGroupGrader(
-                        name=group_grader.name, parameters_json=_json(json.loads(group_grader.parameters_json))
-                    ),
-                    failure=_failure(rollout.failure),
-                    artifacts=artifacts,
-                    metrics={
-                        key: value
-                        for key, value in rollout.metrics.items()
-                        if isinstance(value, (float, int)) and math.isfinite(value)
-                    },
-                )
-            )
+            records.append(self._record(finished, metadata, sampling_json, artifacts))
         self.log.write(records, blobs)
+
+    def _record(
+        self,
+        finished: CompletedRollout,
+        metadata: BatchMetadata,
+        sampling_json: str,
+        artifacts: list[RolloutArtifact],
+    ) -> RolloutRecord:
+        rollout = finished.rollout
+        assert rollout.rollout_id is not None
+        task = finished.task
+        source = task.spec.task.source
+        evaluation = task.metadata.evaluation_identity
+        group_grader = task.group_grader
+        grades = []
+        for source_type, result in (
+            (GraderSource.TASK_VERIFIER, rollout.task_grade),
+            (GraderSource.HARNESS, rollout.harness_grade),
+            (GraderSource.GROUP_GRADER, rollout.group_grade),
+        ):
+            if result is not None:
+                grades.append(_grade(result, source_type))
+        conversations = []
+        for index, item in enumerate(rollout.conversations):
+            conversation, message_grades = _conversation(item, index)
+            conversations.append(conversation)
+            grades.extend(message_grades)
+        return RolloutRecord(
+            attempt_id=self.attempt_id,
+            rollout_id=rollout.rollout_id,
+            run_id=self.run_id,
+            phase=metadata.training_phase,
+            evaluation=metadata.evaluation,
+            policy_step=metadata.global_step,
+            group_id=finished.group_id,
+            repetition_index=finished.trajectory_id.repetition_id,
+            retry_index=finished.retry_index,
+            finished_at_ms=finished.finished_at_ms,
+            task_id=rollout.task_id,
+            native_uid=task.metadata.uid,
+            harness=task.spec.harness,
+            data_source=task.metadata.data_source,
+            task_digest=None if evaluation is None else evaluation.task_digest,
+            task_source=RolloutTaskSource(
+                dataset=source.dataset,
+                revision=source.revision,
+                row=source.row,
+                importer_revision=source.importer_revision,
+            ),
+            task_config_json=_json(task.spec.model_dump(mode="json")),
+            sampling_json=sampling_json,
+            stop_reason=rollout.stop_reason,
+            conversations=conversations,
+            grades=grades,
+            group_grader=None
+            if group_grader is None
+            else RolloutGroupGrader(
+                name=group_grader.name, parameters_json=_json(json.loads(group_grader.parameters_json))
+            ),
+            failure=_failure(rollout.failure),
+            artifacts=artifacts,
+            metrics={
+                key: value
+                for key, value in rollout.metrics.items()
+                if isinstance(value, (float, int)) and math.isfinite(value)
+            },
+        )
 
 
 def _json(value: object) -> str:

@@ -403,7 +403,7 @@ class RemoteJudgeSettings:
         return JudgeConnection(self.base_url, os.environ[self.api_key_env])
 
 
-def _attempt_exception(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
+def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
     failure = failure.model_copy(
         update={"diagnostics": {FAILURE_ERROR_KEY: redact_string(str(error))[:FAILURE_ERROR_LIMIT]}}
@@ -591,7 +591,7 @@ class TaskRolloutWorker:
                     result = rollout_with_verifier_failure(result)
                 except Exception as error:
                     if self.archive is not None:
-                        result = _attempt_exception(task.id, rollout_id, error)
+                        result = _failed_attempt(task.id, rollout_id, error)
                     raise
                 finally:
                     if self.archive is not None and result is not None:

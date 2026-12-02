@@ -658,7 +658,7 @@ def get_rollout_metrics(
 def rollout_successes(
     rewards: Sequence[float | Sequence[float]], verification_results: Sequence[VerificationResult | None] | None
 ) -> list[bool]:
-    """Resolve rollout success from verification when available, or from rewards when no verifier is configured."""
+    """Use reward sign only when the verification column is absent."""
     successes = _reward_sign_successes(rewards)
     if verification_results is not None:
         for index, result in enumerate(verification_results):

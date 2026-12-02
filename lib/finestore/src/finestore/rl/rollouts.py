@@ -176,7 +176,7 @@ class RolloutRecord(BaseModel):
 
     @field_validator("metrics", mode="before")
     @classmethod
-    def parquet_map(cls, value):
+    def normalize_metrics(cls, value):
         return dict(value or {})
 
 
