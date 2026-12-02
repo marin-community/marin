@@ -30,7 +30,7 @@ from finestore.rl.strata import (
     read_selection_manifest,
 )
 from finestore.schema import arrow_schema
-from marin.execution.lazy import ArtifactStep, run
+from marin.execution.lazy import ArtifactStep, materialized_config, run
 from marin.rl.skyrl import SkyRLRun, run_skyrl_cpu
 from marin.rl.skyrl_records import RecordedLaunch
 from scipy.stats import t
@@ -38,6 +38,7 @@ from skyrlrecipe.model_staging import DEFAULT_TOKENIZER_REVISION, model_metadata
 from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 
+from experiments.post_training import rl as snowball
 from experiments.post_training import rl_compose as recipe
 from experiments.post_training import rl_gate as gate
 from experiments.post_training import rl_measurements as measurements
@@ -599,6 +600,23 @@ def test_native_composition_reports_environment_preparation_timeout(monkeypatch)
     monkeypatch.setattr(gate, "prepare_skyrl_cpu_python", prepare)
     with pytest.raises(gate.InvalidComparison, match=r"Prepare SkyRL CPU environment.*timed out after 300 s"):
         gate.compose_configs(["launch.yaml"])
+
+
+def test_reused_native_composer_matches_fresh_process(selection, native_composer, monkeypatch, tmp_path):
+    paths = []
+    for name in ("speed-short", "learning-medium"):
+        preset = snowball_model.SNOWBALL.by_name[name]
+        (step,) = snowball.build_experiment(preset, table=snowball_model.SNOWBALL).runs
+        path = tmp_path / f"{name}.yaml"
+        path.write_text(materialized_config(step, str(tmp_path)).launch_config_yaml)
+        paths.append(str(path))
+    monkeypatch.setattr(gate, "run_skyrl_cpu", native_composer.run_skyrl_cpu)
+    gate.compose_configs(paths[:1])
+    monkeypatch.setenv("SKYRL_RUN_ID", "reused-composer-fixture")
+
+    reused = gate.compose_configs(paths, validate_driver=True)
+    monkeypatch.setattr(gate, "run_skyrl_cpu", run_skyrl_cpu)
+    assert gate.compose_configs(paths, validate_driver=True) == reused
 
 
 @pytest.mark.timeout(15)
