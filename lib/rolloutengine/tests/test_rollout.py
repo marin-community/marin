@@ -3499,6 +3499,34 @@ async def test_a_host_judge_grades_the_captured_answer_file_instead_of_the_reply
     assert "Reference: 12\nCandidate: twelve" in request["messages"][-1]["content"]
 
 
+@pytest.mark.parametrize(
+    ("command", "status", "reward"),
+    [
+        ("echo twelve > /workspace/real.txt && ln -s /workspace/real.txt /workspace/answer.txt", Outcome.GRADED, 1.0),
+        ("ln -s /workspace/missing.txt /workspace/answer.txt", Outcome.SUBMISSION_FAILURE, 0.0),
+    ],
+    ids=["link-to-a-file", "dangling-link"],
+)
+async def test_a_symlinked_answer_file_is_graded_from_its_target(judge_server, command, status, reward):
+    task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
+    harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
+    spec = rollout_spec(
+        task,
+        machine=machine_runtime(),
+        harness="fixture",
+        judge_connection=JudgeConnection(judge_url(judge_server), "private-test-key"),
+    )
+
+    record = await engine(
+        ReplayModel([{"role": "assistant", "content": "I wrote it."}]),
+        {"local": RecordingShellSimFactory()},
+        harnesses={"fixture": harness},
+    ).run_task(spec)
+
+    assert (record.grade.status, record.grade.reward) == (status, reward)
+    assert record.rollout.outputs == ({"/workspace/answer.txt": b"twelve\n"} if status is Outcome.GRADED else {})
+
+
 async def test_an_oversized_answer_file_fails_the_submission_without_interrupting_the_attempt(judge_server):
     task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
     command = f"head -c {DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1} /dev/zero > /workspace/answer.txt"
