@@ -94,7 +94,7 @@ async def test_failed_flag_charges_once_and_persists_exact_judge_input(tmp_path,
     (trace,) = traces(tmp_path)
     assert "<|start_think|>recheck recheck<|end_think|>answer" in trace["messages"][0]["content"]
     assert "[assistant] answer\n" not in trace["messages"][0]["content"]
-    assert trace["detail"]["response_message"]["reasoning_content"] == "The trace repeats itself."
+    assert trace["result"]["detail"]["response_message"]["reasoning_content"] == "The trace repeats itself."
     assert trace["penalty"] == -0.7
     metrics = rollout_counter_metrics([output["rollout_metrics"], output["rollout_metrics"]])
     assert metrics[METRIC_PREFIX + "calls"] == 2
@@ -119,7 +119,7 @@ async def test_judge_faults_and_off_policy_only_flags_leave_rewards_unchanged(tm
     assert output["rewards"] == [0.0]
     (trace,) = traces(tmp_path)
     assert trace["penalty"] == 0
-    assert (trace["error"] is not None) == (fault != "off_policy")
+    assert (trace["result"]["error"] is not None) == (fault != "off_policy")
     assert output["rollout_metrics"][METRIC_PREFIX + "fail_closed"] == int(fault != "off_policy")
 
 
@@ -130,7 +130,7 @@ async def test_eval_judging_is_diagnostic_and_storage_failure_blocks_training(tm
     callback = LoopJudgeCallback(LoopJudgeConfig(enabled=True, trace_root=str(tmp_path)), Tokenizer())
     await callback.apply(request, output)
     assert output["rewards"] == [0.0]
-    assert traces(tmp_path)[0]["verdict"]["looping"]["flag"]
+    assert traces(tmp_path)[0]["result"]["verdict"]["looping"]["flag"]
     request, output = batch([0.0])
 
     def fail_write(*args):
@@ -169,7 +169,7 @@ async def test_concurrency_is_bounded_across_simultaneous_batches(tmp_path, monk
     try:
         assert await asyncio.to_thread(entered.wait, 10)
         assert peak == 2
-        assert {trace["status"] for trace in traces(tmp_path)} == {"pending"}
+        assert all(trace["result"] is None for trace in traces(tmp_path))
     finally:
         release.set()
         await asyncio.gather(*tasks)
