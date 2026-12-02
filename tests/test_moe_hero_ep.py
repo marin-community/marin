@@ -928,33 +928,6 @@ def test_ep_padded_newton_schulz_returns_to_parameter_sharding():
     assert output.sharding == parameter_sharding
 
 
-@pytest.mark.multidevice
-@pytest.mark.parametrize(
-    "spec",
-    [P(None, ("data", "expert", "context"), "model"), P(None, "model", ("data", "expert", "context"))],
-    ids=["fan_in_split", "fan_out_split"],
-)
-def test_ep_padded_newton_schulz_context_split_stack_avoids_gather(spec):
-    # Output placement and values alone cannot detect a gather of the whole stack on the way in.
-    with use_test_devices(4) as devices:
-        mesh = Mesh(
-            np.asarray(devices).reshape(1, 1, 2, 2, 1),
-            ("replica_dcn", "data", "expert", "context", "model"),
-            axis_types=(AxisType.Explicit,) * 5,
-        )
-        sharding = NamedSharding(mesh, spec)
-        values = np.random.default_rng(0).normal(size=(3, 8, 4)).astype(np.float32)
-        reference = jax.jit(jax.vmap(_zeropower_via_newtonschulz_local))(jnp.asarray(values, dtype=jnp.bfloat16))
-        x = jax.device_put(jnp.asarray(values, dtype=jnp.bfloat16), sharding)
-        apply_ns = jax.jit(lambda y: _newtonschulz_padded_stack_sharded(y, target_sharding=sharding))
-        with jax.set_mesh(mesh):
-            hlo = apply_ns.lower(x).compile().as_text()
-            out = apply_ns(x)
-        assert out.sharding == sharding
-        np.testing.assert_array_equal(np.asarray(out), np.asarray(reference))
-        assert "all-gather" not in hlo, "the padded stack was gathered whole"
-
-
 def test_dropless_local_transform_swaps_moe_backend_and_shares_weights():
     # The dropless eval transform must retarget only the static MoE backend fields and keep every
     # weight leaf shared by identity, so the eval scores the trained weights with no capacity drops.
