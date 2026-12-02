@@ -334,12 +334,23 @@ variant's observed content, prepared output, all completed stages, file
 manifests and decontamination policy. `training_tokens` and `supervised_tokens`
 count only the retained training population.
 
-`decontaminated_against` records the eval corpus version, n-gram length
-(`ngram`), and the benchmark names in `aa`, `lm_eval`, `uncheatable`, and
-`atlas_references`. The lm-eval list includes every leaf task in the verified
-manifest. Registration checks coverage against the Bloom configuration and
-the pinned manifests. `eval_manifests` and `eval_policy_sha256` retain the
-SHA-256 evidence for the manifests and matching policy.
+`decontaminated_against` records `eval_corpus_version`, `ngram_length`,
+`min_matched_features`, `eval_bloom_uri`, and the benchmark names in `aa`,
+`lm_eval`, `uncheatable`, and `atlas_references`. The lm-eval list includes
+every leaf task in the verified manifest. `matched_evals` counts contaminated
+conversations once per matching benchmark using the Bloom hash index. One
+conversation can match several benchmarks. A Bloom hit without a matching
+index entry can contribute to `dropped_rows` without benchmark attribution.
+Registration checks coverage against the Bloom configuration and the pinned
+manifests. `eval_manifests` and `eval_policy_sha256` retain the SHA-256 evidence
+for the manifests and matching policy.
+
+The receipt has `status` `clean` when there are zero contaminated drops and
+`remediated` when registration removed contaminated conversations. The sum
+of `training_rows`, contaminated `dropped_rows`, and `duplicate_dropped_rows`
+equals `chat_rows`. SFT registration calls `finestore.sft.require_decontamination`
+when admitting the prepared data. The check binds the receipt to the selected
+variant, revision, and content digest.
 
 Prepare RL-to-SFT conversion as a separate workflow that emits a new dataset
 variant and its lineage receipt. Registration consumes that variant; it does

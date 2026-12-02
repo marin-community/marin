@@ -10,6 +10,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from finestore.rl.curation import ContentEvidenceReference as SftEvidenceReference
+from finestore.rl.curation import DeconReceiptStatus
 from finestore.schema import SHA256_PATTERN
 
 Sha256 = Annotated[str, Field(pattern=SHA256_PATTERN)]
@@ -55,11 +56,19 @@ class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
 
     eval_corpus_version: str = Field(min_length=1)
-    ngram: int = Field(gt=0)
+    ngram_length: int = Field(gt=0)
+    min_matched_features: int = Field(gt=0)
+    eval_bloom_uri: str = Field(min_length=1)
     aa: tuple[str, ...] = Field(min_length=1)
     lm_eval: tuple[str, ...] = Field(min_length=1)
     uncheatable: tuple[str, ...] = Field(min_length=1)
     atlas_references: tuple[str, ...] = Field(min_length=1)
+
+
+class SftDecontaminationEvidence(SftEvalCoverage):
+    """Covered benchmarks and counts of flagged conversations matched to each."""
+
+    matched_evals: dict[str, Annotated[int, Field(gt=0)]]
 
 
 class SftPreparationReceipt(SftRecord):
@@ -70,7 +79,8 @@ class SftPreparationReceipt(SftRecord):
     registry_source: str = Field(min_length=1)
     implementation_sha256: Sha256
     stages: dict[SftStage, SftEvidenceReference]
-    decontaminated_against: SftEvalCoverage
+    status: Literal[DeconReceiptStatus.CLEAN, DeconReceiptStatus.REMEDIATED]
+    decontaminated_against: SftDecontaminationEvidence
     eval_manifests: dict[SftEvalFamily, SftEvidenceReference]
     eval_policy_sha256: Sha256
     output_manifest: SftEvidenceReference
@@ -78,7 +88,8 @@ class SftPreparationReceipt(SftRecord):
     chat_template_sha256: Sha256
     input_rows: int = Field(gt=0)
     training_rows: int = Field(gt=0)
-    filtered_rows: int = Field(ge=0)
+    dropped_rows: int = Field(ge=0)
+    duplicate_dropped_rows: int = Field(ge=0)
     chat_rows: int = Field(gt=0)
     normalization_counters: dict[str, dict[str, int | float]]
     stage_files: dict[SftStage, SftEvidenceReference]
@@ -93,15 +104,30 @@ class SftPreparationReceipt(SftRecord):
             raise ValueError("SFT registration requires every completed Datakit stage")
         if set(self.eval_manifests) != REQUIRED_SFT_EVAL_FAMILIES:
             raise ValueError("SFT registration requires core, Uncheatable and Atlas reference coverage")
-        if self.training_rows + self.filtered_rows != self.chat_rows:
-            raise ValueError("SFT registration must account for the complete input population")
+        if self.training_rows + self.dropped_rows + self.duplicate_dropped_rows != self.chat_rows:
+            raise ValueError("Decontamination receipt does not conserve the measured population")
+        if (self.status == DeconReceiptStatus.REMEDIATED) != (self.dropped_rows > 0):
+            raise ValueError("SFT decontamination status disagrees with the contaminated drops")
+        evidence = self.decontaminated_against
+        benchmarks = set(evidence.aa + evidence.lm_eval + evidence.uncheatable + evidence.atlas_references)
+        if any(name not in benchmarks or count > self.dropped_rows for name, count in evidence.matched_evals.items()):
+            raise ValueError("SFT matched evals must be covered benchmarks counted within the contaminated drops")
         if set(self.stage_files) != {SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM}:
             raise ValueError("SFT registration requires pinned chat, text and decontamination files")
         if self.supervised_tokens > self.training_tokens:
             raise ValueError("SFT supervision exceeds the tokenized population")
         return self
 
-    def require_input(self, selected: DatasetVariantInput) -> None:
-        """Reject reuse of a receipt on another variant, pin or content digest."""
+    def admission_blocker(self, selected: DatasetVariantInput) -> str | None:
+        """Return the reason this receipt cannot certify the selected dataset variant."""
         if self.input != selected:
-            raise ValueError("SFT preparation receipt does not match the selected dataset variant")
+            return "decontamination receipt belongs to a different dataset pin"
+        return None
+
+
+def require_decontamination(receipt: SftPreparationReceipt | None, selected: DatasetVariantInput) -> None:
+    """Require a clean or remediated receipt for the exact selected dataset variant."""
+    if receipt is None:
+        raise ValueError("Decontamination measurement and private-release admission receipt are missing")
+    if blocker := receipt.admission_blocker(selected):
+        raise ValueError(f"Decontamination admission blocked: {blocker}")

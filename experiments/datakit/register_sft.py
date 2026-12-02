@@ -6,7 +6,14 @@
 import argparse
 from functools import partial
 
-from finestore.sft import SftEvalFamily, SftEvidenceReference, SftPreparationReceipt, SftRecord, SftStage
+from finestore.sft import (
+    DatasetVariantInput,
+    SftEvalFamily,
+    SftEvidenceReference,
+    SftPreparationReceipt,
+    SftRecord,
+    SftStage,
+)
 from marin.datakit.decon import build_eval_bloom_step, decon_step
 from marin.datakit.sft_registration import (
     SFT_MIN_MATCHED_FEATURES,
@@ -94,7 +101,14 @@ def _register(
 ) -> SftPreparationReceipt:
     prepared = PreparedSftData.model_validate(read_record(stages[SftStage.FILTER].output_path).result)
     plan = SftRegistrationPlan(
-        input=prepared.input,
+        input=DatasetVariantInput(
+            source_id=request.source_id,
+            variant_id=request.variant_id,
+            repository=request.repository,
+            revision=request.revision,
+            data_sha256=prepared.input_manifest.sha256,
+            task_specs_sha256=request.task_specs_sha256,
+        ),
         registry_source=request.registry_source,
         input_manifest=prepared.input_manifest,
         stages={stage: pin_file(StoragePath(step.output_path) / RECORD_FILENAME) for stage, step in stages.items()},

@@ -9,9 +9,11 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from finestore.rl.curation import DeconReceiptStatus
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     DatasetVariantInput,
+    SftEvalFamily,
     SftEvidenceReference,
     SftPreparationReceipt,
     SftStage,
@@ -32,6 +34,7 @@ from openai_harmony import Message, Role
 from rigging.filesystem.step_status import STATUS_FAILED, STATUS_SUCCESS
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
+from tokenizers.normalizers import Lowercase
 from tokenizers.pre_tokenizers import Whitespace
 from transformers import PreTrainedTokenizerFast
 
@@ -63,8 +66,9 @@ def artifact(path: Path, value: dict | None, deps=(), config=None) -> SftEvidenc
 def _tokenizer_fixture(tmp_path: Path) -> tuple[SftEvidenceReference, SftEvidenceReference]:
     token_dir = tmp_path / "tokenizer"
     backend = Tokenizer(
-        WordLevel({"[UNK]": 0, "Question": 1, "Answer": 2, "Different": 3, "Excluded": 4}, unk_token="[UNK]")
+        WordLevel({"[UNK]": 0, "question": 1, "answer": 2, "different": 3, "excluded": 4}, unk_token="[UNK]")
     )
+    backend.normalizer = Lowercase()
     backend.pre_tokenizer = Whitespace()
     tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="[UNK]")
     tokenizer.save_pretrained(token_dir)
@@ -85,7 +89,7 @@ def _eval_fixtures(tmp_path: Path) -> dict:
     evals = {}
     for family in sorted(REQUIRED_SFT_EVAL_FAMILIES):
         root = tmp_path / "evals" / family
-        data = parquet(root / "data.parquet", [{"id": "reference", "text": "one two three four five six seven"}])
+        data = parquet(root / "data.parquet", [{"id": f"{family}-1", "text": "one two three four five six seven"}])
         if family == "lm_eval":
             parquet(root / "optional.parquet", [{"id": "optional", "text": "another eval with at least five words"}])
             manifest = json_file(
@@ -128,16 +132,17 @@ class RegistrationFixture:
 
 @pytest.fixture(params=["parquet", "jsonl"])
 def registration(tmp_path, request):
+    conversations = [("Question", "Answer"), ("Different", "Excluded"), ("QUESTION", "Answer")]
     raw = parquet(
         tmp_path / "download/data.parquet",
-        [{"prompt": "Question", "answer": "Answer"}, {"prompt": "Different", "answer": "Excluded"}],
+        [{"prompt": question, "answer": answer} for question, answer in conversations],
     )
     if request.param == "jsonl":
         path = tmp_path / "download/data.jsonl"
         path.write_text("\n".join(json.dumps(row) for row in pq.read_table(raw.uri).to_pylist()) + "\n")
         Path(raw.uri).unlink()
         raw = pin(path)
-    input_manifest = json_file(tmp_path / "input.json", {"files": [raw.model_dump()], "rows": 2})
+    input_manifest = json_file(tmp_path / "input.json", {"files": [raw.model_dump()], "rows": 3})
     identity = DatasetVariantInput(
         source_id="Fixture:source",
         variant_id="chat-v1",
@@ -147,7 +152,7 @@ def registration(tmp_path, request):
         task_specs_sha256="b" * 64,
     )
     chats = []
-    for question, answer in [("Question", "Answer"), ("Different", "Excluded")]:
+    for question, answer in conversations:
         messages = [
             Message.from_role_and_content(Role.USER, question),
             Message.from_role_and_content(Role.ASSISTANT, answer).with_channel(ChatChannel.FINAL),
@@ -158,7 +163,10 @@ def registration(tmp_path, request):
     parquet(tmp_path / "normalize/outputs/main/part-000.parquet", normalized)
     parquet(
         tmp_path / "decontam/outputs/main/part-000.parquet",
-        [{"id": row["id"], "contaminated": index == 1} for index, row in enumerate(normalized)],
+        [
+            {"id": row["id"], "contaminated": index == 1, "matched_hashes": [101, 102, 103, 104] if index == 1 else []}
+            for index, row in enumerate(normalized)
+        ],
     )
     prepared = {**chats[0], "normalized_id": normalized[0]["id"], "input_ids": [1, 2], "assistant_masks": [0, 1]}
     training_file = parquet(tmp_path / "training/part-000.parquet", [prepared])
@@ -170,18 +178,22 @@ def registration(tmp_path, request):
     paths[SftStage.NORMALIZE] = tmp_path / "normalize"
     paths[SftStage.DECONTAM] = tmp_path / "decontam"
     paths[SftStage.TRAINING] = tmp_path / "training"
+    eval_index = parquet(
+        paths[SftStage.EVAL_BLOOM] / "index.parquet",
+        [{"hash": 101, "eval_id": "aa-1"}, {"hash": 102, "eval_id": "aa-1"}, {"hash": 103, "eval_id": "optional"}],
+    )
     policy = {
         "text_field": "text",
         "ngram_length": 5,
         "overlap_threshold": 0.5,
-        "min_matched_features": 1,
+        "min_matched_features": 2,
         "paragraph_delimiter": "\n\n",
         "feature_filter_version": "fixture-v1",
     }
     stage_files = {
         stage: json_file(
             tmp_path / f"{stage.name}-files.json",
-            {"files": [pin(paths[stage] / "outputs/main/part-000.parquet").model_dump()], "rows": 2},
+            {"files": [pin(paths[stage] / "outputs/main/part-000.parquet").model_dump()], "rows": 3},
         )
         for stage in [SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM]
     }
@@ -194,7 +206,7 @@ def registration(tmp_path, request):
             {
                 "main_output_dir": str(tmp_path / "chat/outputs/main"),
                 "dup_output_dir": str(tmp_path / "chat/dups"),
-                "counters": {"conversion": {}, "normalization": {"normalize_chat/records_validated": 2}},
+                "counters": {"conversion": {}, "normalization": {"normalize_chat/records_validated": 3}},
             },
             [paths[SftStage.DOWNLOAD]],
         ),
@@ -212,8 +224,8 @@ def registration(tmp_path, request):
             paths[SftStage.EVAL_BLOOM],
             {
                 "bloom_dir": str(paths[SftStage.EVAL_BLOOM]),
-                "bloom_path": "fixture.bin",
-                "eval_hash_index_path": "fixture.parquet",
+                "bloom_path": str(paths[SftStage.EVAL_BLOOM] / "filter.bin"),
+                "eval_hash_index_path": eval_index.uri,
                 "estimated_doc_count": 4,
                 "false_positive_rate": 0.000001,
                 "n_eval_records": 5,
@@ -235,7 +247,7 @@ def registration(tmp_path, request):
                 "main_output_dir": str(tmp_path / "decontam/outputs/main"),
                 "flagged_output_dir": "",
                 "num_partitions": 1,
-                "eval_hash_index_path": "",
+                "eval_hash_index_path": eval_index.uri,
                 "counters": {},
             },
             [paths[SftStage.NORMALIZE], paths[SftStage.EVAL_BLOOM]],
@@ -278,24 +290,33 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
     result = qualify_sft_variant(plan, str(root / "receipt.json"))
     loaded = SftPreparationReceipt.model_validate_json((root / "receipt.json").read_text())
     assert loaded == result
+    assert loaded.status is DeconReceiptStatus.REMEDIATED
     assert loaded.decontaminated_against.model_dump(mode="json") == {
         "eval_corpus_version": "fixture-v1",
-        "ngram": 5,
+        "ngram_length": 5,
+        "min_matched_features": 2,
+        "eval_bloom_uri": str(root / "eval_bloom/filter.bin"),
         "aa": ["aa"],
         "lm_eval": ["core", "optional"],
         "uncheatable": ["uncheatable"],
         "atlas_references": ["atlas_references"],
+        "matched_evals": {"aa": 1, "optional": 1},
     }
     assert (
         loaded.input_rows,
         loaded.training_rows,
-        loaded.filtered_rows,
+        loaded.dropped_rows,
+        loaded.duplicate_dropped_rows,
         loaded.training_tokens,
         loaded.supervised_tokens,
-    ) == (2, 1, 1, 2, 1)
-    assert qualify_sft_variant(plan, str(root / "receipt.json")) == loaded
-    with pytest.raises(ValueError, match="selected dataset variant"):
-        loaded.require_input(plan.input.model_copy(update={"task_specs_sha256": "c" * 64}))
+    ) == (3, 1, 1, 1, 2, 1)
+    receipt_path = root / "receipt.json"
+    assert qualify_sft_variant(plan, str(receipt_path)) == loaded
+    stale = loaded.model_dump(mode="json")
+    stale["input"]["task_specs_sha256"] = "c" * 64
+    json_file(receipt_path, stale)
+    with pytest.raises(ValueError, match="decontamination receipt belongs to a different dataset pin"):
+        qualify_sft_variant(plan, str(receipt_path))
 
 
 @pytest.mark.parametrize(
@@ -309,6 +330,7 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
         "dropped_clean",
         "overwritten_marks",
         "wrong_population",
+        "wrong_eval_benchmarks",
     ],
 )
 def test_incomplete_or_changed_preparation_never_writes_receipt(registration, defect):
@@ -328,6 +350,14 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
                 "input": plan.input.model_copy(update={"data_sha256": reference.sha256}),
             }
         )
+    elif defect == "wrong_eval_benchmarks":
+        evals = dict(plan.evals)
+        aa = evals[SftEvalFamily.AA]
+        path = Path(aa.manifest.uri)
+        manifest = json.loads(path.read_text())
+        manifest["benchmarks"][0]["name"] = "other-eval"
+        evals[SftEvalFamily.AA] = aa.model_copy(update={"manifest": json_file(path, manifest)})
+        plan = plan.model_copy(update={"evals": evals})
     elif defect in {"contaminated_row", "overwritten_marks"}:
         path = root / "decontam/outputs/main/part-000.parquet"
         rows = pq.read_table(path).to_pylist()
@@ -358,7 +388,7 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
         stage_files = dict(plan.stage_files)
         stage_files[SftStage.DECONTAM] = json_file(
             root / "new-marks-manifest.json",
-            {"files": [pin(root / "decontam/outputs/main/part-000.parquet").model_dump()], "rows": 2},
+            {"files": [pin(root / "decontam/outputs/main/part-000.parquet").model_dump()], "rows": 3},
         )
         plan = plan.model_copy(update={"stage_files": stage_files})
     if defect in {"wrong_mask", "unmeasured_row", "contaminated_row", "dropped_clean"}:
@@ -378,14 +408,20 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
         "unmeasured_row": "unmeasured/contaminated text",
         "contaminated_row": "unmeasured/contaminated text",
         "dropped_clean": "discarded a distinct clean conversation",
+        "wrong_eval_benchmarks": "required eval manifest benchmarks",
     }.get(defect)
     with pytest.raises(ValueError, match=expected):
         qualify_sft_variant(plan, str(root / "receipt.json"))
     assert not (root / "receipt.json").exists()
 
 
-def test_preparation_produces_training_selection_and_qualifies_it(registration):
+@pytest.mark.parametrize("status", [DeconReceiptStatus.CLEAN, DeconReceiptStatus.REMEDIATED])
+def test_preparation_produces_training_selection_and_qualifies_it(registration, status):
     plan, root = registration.plan, registration.root
+    if status is DeconReceiptStatus.CLEAN:
+        path = root / "decontam/outputs/main/part-000.parquet"
+        rows = pq.read_table(path).to_pylist()
+        parquet(path, [{**row, "contaminated": False, "matched_hashes": []} for row in rows])
     configuration = SftPreparationInput(
         source_id=plan.input.source_id,
         variant_id=plan.input.variant_id,
@@ -412,4 +448,7 @@ def test_preparation_produces_training_selection_and_qualifies_it(registration):
         }
     )
     receipt = qualify_sft_variant(completed, str(root / "completed-receipt.json"))
-    assert (receipt.input_rows, receipt.training_rows, receipt.filtered_rows) == (2, 1, 1)
+    assert receipt.status is status
+    assert (receipt.chat_rows, receipt.training_rows, receipt.dropped_rows, receipt.duplicate_dropped_rows) == (
+        (3, 2, 0, 1) if status is DeconReceiptStatus.CLEAN else (3, 1, 1, 1)
+    )

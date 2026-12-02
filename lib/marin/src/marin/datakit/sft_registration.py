@@ -18,15 +18,18 @@ import finestore.sft as receipt_models
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from finestore.rl.curation import DeconReceiptStatus
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     DatasetVariantInput,
+    SftDecontaminationEvidence,
     SftEvalCoverage,
     SftEvalFamily,
     SftEvidenceReference,
     SftPreparationReceipt,
     SftRecord,
     SftStage,
+    require_decontamination,
 )
 from levanter.data.text.formats import ChatProcessor
 from levanter.tokenizers import load_tokenizer
@@ -83,6 +86,9 @@ class EncodedChat:
 class TrainingSummary:
     rows: int
     chat_rows: int
+    dropped_rows: int
+    duplicate_dropped_rows: int
+    matched_evals: dict[str, int]
     training_tokens: int
     supervised_tokens: int
     sha256: str
@@ -108,6 +114,14 @@ class SftRegistrationPlan(SftRecord):
     output_manifest: SftEvidenceReference
     tokenizer: SftEvidenceReference
     chat_template: SftEvidenceReference
+
+
+@dataclass(frozen=True)
+class ValidatedSftEvals:
+    coverage: SftEvalCoverage
+    policy_sha256: str
+    index_uri: str
+    benchmark_artifacts: tuple[tuple[str, str], ...]
 
 
 def qualification_implementation_sha256() -> str:
@@ -175,17 +189,20 @@ def _encode_chat(row: dict[str, Any], processor: ChatProcessor, template: str) -
     return EncodedChat(actual["input_ids"], actual["assistant_masks"], hashlib.sha256(pair).hexdigest())
 
 
-def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> tuple[SftEvalCoverage, str]:
+def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord, marks: ArtifactRecord) -> ValidatedSftEvals:
     """Return the validated corpus coverage and its evidence-and-policy digest."""
     evidence = EvalBloom.model_validate(bloom.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
     if evidence.n_eval_records <= 0:
         raise ValueError("SFT Bloom has no measured eval records")
+    mark_evidence = DeconAttributes.model_validate(marks.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
+    if mark_evidence.eval_hash_index_path != evidence.eval_hash_index_path:
+        raise ValueError("SFT decontamination marks and Bloom use different eval hash indexes")
     if set(plan.evals) != REQUIRED_SFT_EVAL_FAMILIES:
         raise ValueError("SFT qualification requires every mandatory eval family")
     config = bloom.config or {}
     if config.get("exclude_eval_dirs"):
         raise ValueError("SFT Bloom cannot exclude directories from the eval manifests")
-    mark_config = ArtifactRecord.model_validate_json(read_pinned(plan.stages[SftStage.DECONTAM])).config or {}
+    mark_config = marks.config or {}
     policy_keys = (
         "text_field",
         "ngram_length",
@@ -221,21 +238,27 @@ def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> tuple[S
         min_matched_features=int(config["min_matched_features"]),
         paragraph_delimiter=str(config["paragraph_delimiter"]),
     )
+    benchmark_artifacts = []
     for requirement in (aa, uncheatable, supplement):
-        _validate_required_eval_manifest(
+        manifest = json.loads(read_pinned(requirement.manifest))
+        paths = _validate_required_eval_manifest(
             requirement.manifest.uri,
-            json.loads(read_pinned(requirement.manifest)),
+            manifest,
             requirement.version,
             requirement.names,
             text_field=str(config["text_field"]),
             ngram=ngram,
             expected_source_catalog_sha256=requirement.source_catalog_sha256,
         )
+        benchmark_artifacts.extend(zip((entry["name"] for entry in manifest["benchmarks"]), paths, strict=True))
     lmh_manifest = json.loads(read_pinned(lmh.manifest))
-    _validate_best_effort_eval_manifest(lmh.manifest.uri, lmh_manifest, lmh.version, lmh.required_tasks)
+    paths = _validate_best_effort_eval_manifest(lmh.manifest.uri, lmh_manifest, lmh.version, lmh.required_tasks)
+    benchmark_artifacts.extend(zip((entry["task"] for entry in lmh_manifest["artifacts"]), paths, strict=True))
     coverage = SftEvalCoverage(
         eval_corpus_version=aa.version,
-        ngram=ngram.ngram_length,
+        ngram_length=ngram.ngram_length,
+        min_matched_features=ngram.min_matched_features,
+        eval_bloom_uri=evidence.bloom_path,
         aa=tuple(sorted(aa.names)),
         lm_eval=tuple(sorted(lmh_manifest["included_leaf_tasks"])),
         uncheatable=tuple(sorted(uncheatable.names)),
@@ -252,7 +275,7 @@ def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> tuple[S
             sort_keys=True,
         ).encode()
     ).hexdigest()
-    return coverage, policy_sha256
+    return ValidatedSftEvals(coverage, policy_sha256, evidence.eval_hash_index_path, tuple(benchmark_artifacts))
 
 
 def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
@@ -326,11 +349,47 @@ def _load_processor(root: Path, files: SftFileManifest, template: str) -> ChatPr
     return ChatProcessor(load_tokenizer(str(root)), chat_template=template)
 
 
-def _contamination_marks(rows: Iterable[dict[str, Any]]) -> Iterator[tuple[str, bool]]:
-    for row in rows:
-        if not isinstance(row["contaminated"], bool):
-            raise ValueError("SFT decontamination contains an unmeasured row")
-        yield row["id"], row["contaminated"]
+def _contamination_mark(row: dict[str, Any]) -> tuple[str, bool]:
+    if not isinstance(row["contaminated"], bool):
+        raise ValueError("SFT decontamination contains an unmeasured row")
+    return row["id"], row["contaminated"]
+
+
+def _benchmarks_by_eval_id(artifacts: tuple[tuple[str, str], ...]) -> dict[str, set[str]]:
+    benchmarks: dict[str, set[str]] = {}
+    for name, path in artifacts:
+        with StoragePath(path).open("rb") as stream:
+            parquet = pq.ParquetFile(stream)
+            if "id" in parquet.schema_arrow.names:
+                ids = (value for batch in parquet.iter_batches(columns=["id"]) for value in batch["id"].to_pylist())
+            else:
+                ids = (None for _ in range(parquet.metadata.num_rows))
+            for index, value in enumerate(ids):
+                eval_id = str(value or f"{path}::{index}")
+                benchmarks.setdefault(eval_id, set()).add(name)
+    return benchmarks
+
+
+def _count_matched_evals(db: sqlite3.Connection, evals: ValidatedSftEvals) -> dict[str, int]:
+    hashes = {int.from_bytes(key, "big"): key for (key,) in db.execute("SELECT DISTINCT hash FROM hits")}
+    if not hashes:
+        return {}
+    benchmarks = _benchmarks_by_eval_id(evals.benchmark_artifacts)
+    db.execute("CREATE TABLE eval_matches (hash BLOB, benchmark TEXT, PRIMARY KEY (hash, benchmark))")
+    for row in _parquet_rows([StoragePath(evals.index_uri)]):
+        if (key := hashes.get(row["hash"])) is None:
+            continue
+        names = benchmarks.get(row["eval_id"], set())
+        if len(names) != 1:
+            raise ValueError("SFT Bloom index match does not identify one covered benchmark")
+        db.execute("INSERT OR IGNORE INTO eval_matches VALUES (?, ?)", (key, next(iter(names))))
+    return dict(
+        db.execute(
+            "SELECT benchmark, COUNT(DISTINCT chat_id) FROM eval_matches "
+            "JOIN hits USING(hash) JOIN text ON text.id = hits.id JOIN chat ON chat.id = text.chat_id "
+            "GROUP BY benchmark ORDER BY benchmark"
+        )
+    )
 
 
 def _audit_training(
@@ -339,28 +398,34 @@ def _audit_training(
     records: dict[SftStage, ArtifactRecord],
     output: SftFileManifest,
     filtering: PreparedSftData,
+    evals: ValidatedSftEvals,
 ) -> TrainingSummary:
     template = read_pinned(plan.chat_template).decode("utf-8")
     tokenizer_files = SftFileManifest.model_validate_json(read_pinned(plan.tokenizer))
-    count = tokens = supervised = 0
+    count = tokens = supervised = dropped = duplicate_dropped = 0
     training_digest = hashlib.sha256()
     with tempfile.TemporaryDirectory(prefix="datakit-sft-registration-") as temporary:
         root = Path(temporary)
         processor = _load_processor(root, tokenizer_files, template)
         with sqlite3.connect(root / "selection.sqlite") as db:
             db.execute("CREATE TABLE chat (id TEXT PRIMARY KEY, digest TEXT NOT NULL)")
-            db.execute("CREATE TABLE text (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL)")
+            db.execute("CREATE TABLE text (id TEXT PRIMARY KEY, chat_id TEXT NOT NULL UNIQUE)")
             db.execute("CREATE TABLE marks (id TEXT PRIMARY KEY, contaminated INTEGER NOT NULL)")
+            db.execute("CREATE TABLE hits (id TEXT, hash BLOB)")
             db.execute("CREATE TABLE selected (id TEXT PRIMARY KEY, encoding_sha TEXT UNIQUE NOT NULL)")
             for row in _stage_rows(plan, SftStage.CHAT, records[SftStage.CHAT], ChatSourceData):
                 db.execute("INSERT INTO chat VALUES (?,?)", (row["id"], _chat_digest(row)))
             chat_rows = db.execute("SELECT COUNT(*) FROM chat").fetchone()[0]
             for row in _stage_rows(plan, SftStage.NORMALIZE, records[SftStage.NORMALIZE], NormalizedData):
                 db.execute("INSERT INTO text VALUES (?,?)", (row["id"], row["source_id"]))
-            db.executemany(
-                "INSERT INTO marks VALUES (?,?)",
-                _contamination_marks(_stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM], DeconAttributes)),
-            )
+            for row in _stage_rows(plan, SftStage.DECONTAM, records[SftStage.DECONTAM], DeconAttributes):
+                row_id, contaminated = _contamination_mark(row)
+                db.execute("INSERT INTO marks VALUES (?,?)", (row_id, contaminated))
+                if contaminated:
+                    db.executemany(
+                        "INSERT INTO hits VALUES (?,?)",
+                        ((row_id, feature.to_bytes(8, "big")) for feature in row["matched_hashes"]),
+                    )
             if db.execute("SELECT COUNT(*) FROM text LEFT JOIN marks USING(id) WHERE marks.id IS NULL").fetchone() != (
                 0,
             ) or db.execute("SELECT COUNT(*) FROM marks LEFT JOIN text USING(id) WHERE text.id IS NULL").fetchone() != (
@@ -392,17 +457,29 @@ def _audit_training(
                     "SELECT 1 FROM text JOIN marks USING(id) WHERE chat_id=? AND contaminated=1", (row["id"],)
                 ).fetchone()
                 if contaminated:
+                    dropped += 1
                     continue
                 encoded = _encode_chat(row, processor, template)
                 if not db.execute("SELECT 1 FROM selected WHERE encoding_sha=?", (encoded.encoding_sha256,)).fetchone():
                     raise ValueError("SFT filtering discarded a distinct clean conversation")
+                duplicate_dropped += 1
             if (
                 count != output.rows
                 or filtering.input_rows != inputs.rows
-                or filtering.filtered_rows != chat_rows - count
+                or filtering.filtered_rows != dropped + duplicate_dropped
             ):
                 raise ValueError("SFT preparation does not reconcile its complete population")
-    return TrainingSummary(count, chat_rows, tokens, supervised, training_digest.hexdigest())
+            matched_evals = _count_matched_evals(db, evals)
+    return TrainingSummary(
+        rows=count,
+        chat_rows=chat_rows,
+        dropped_rows=dropped,
+        duplicate_dropped_rows=duplicate_dropped,
+        matched_evals=matched_evals,
+        training_tokens=tokens,
+        supervised_tokens=supervised,
+        sha256=training_digest.hexdigest(),
+    )
 
 
 def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPreparationReceipt:
@@ -413,7 +490,7 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     not a sampled audit. No teacher calls, conversion or label backfill occur here.
     """
     inputs, records = _load_completed_stages(plan)
-    coverage, policy_sha256 = _validate_evals(plan, records[SftStage.EVAL_BLOOM])
+    evals = _validate_evals(plan, records[SftStage.EVAL_BLOOM], records[SftStage.DECONTAM])
     filtering = PreparedSftData.model_validate(records[SftStage.FILTER].result)
     if filtering.input_manifest != plan.input_manifest or filtering.stage_files != plan.stage_files:
         raise ValueError("SFT measured selection differs from its pinned source manifests")
@@ -422,21 +499,25 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     if filtering.input != plan.input or filtering.output_manifest != plan.output_manifest:
         raise ValueError("SFT filtering evidence belongs to another input or training selection")
     output = SftFileManifest.model_validate_json(read_pinned(plan.output_manifest))
-    training = _audit_training(plan, inputs, records, output, filtering)
+    training = _audit_training(plan, inputs, records, output, filtering, evals)
     receipt = SftPreparationReceipt(
         input=plan.input,
         registry_source=plan.registry_source,
         implementation_sha256=qualification_implementation_sha256(),
         stages=plan.stages,
-        decontaminated_against=coverage,
+        status=DeconReceiptStatus.REMEDIATED if training.dropped_rows else DeconReceiptStatus.CLEAN,
+        decontaminated_against=SftDecontaminationEvidence(
+            **evals.coverage.model_dump(), matched_evals=training.matched_evals
+        ),
         eval_manifests={key: value.manifest for key, value in plan.evals.items()},
-        eval_policy_sha256=policy_sha256,
+        eval_policy_sha256=evals.policy_sha256,
         output_manifest=plan.output_manifest,
         tokenizer=plan.tokenizer,
         chat_template_sha256=plan.chat_template.sha256,
         input_rows=inputs.rows,
         training_rows=training.rows,
-        filtered_rows=training.chat_rows - training.rows,
+        dropped_rows=training.dropped_rows,
+        duplicate_dropped_rows=training.duplicate_dropped_rows,
         chat_rows=training.chat_rows,
         normalization_counters=ChatSourceData.model_validate(
             records[SftStage.CHAT].result, context={ARTIFACT_LOAD_CONTEXT_KEY: True}
@@ -450,9 +531,11 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     destination_path = StoragePath(output_path)
     if destination_path.exists():
         previous = SftPreparationReceipt.model_validate_json(destination_path.read_bytes())
+        require_decontamination(previous, plan.input)
         if previous.model_dump(exclude={"completed_at"}) != receipt.model_dump(exclude={"completed_at"}):
             raise ValueError("Existing SFT receipt belongs to different preparation evidence")
         return previous
+    require_decontamination(receipt, plan.input)
     destination_path.parent.mkdirs()
     with destination_path.open("wt") as destination:
         destination.write(receipt.model_dump_json(indent=2) + "\n")
@@ -546,7 +629,8 @@ def _write_selected_training(
             for row in _rows(datasets_by_stage[SftStage.NORMALIZE].files):
                 db.execute("INSERT INTO texts VALUES (?,?)", (row["id"], row["source_id"]))
             db.executemany(
-                "INSERT INTO marks VALUES (?,?)", _contamination_marks(_rows(datasets_by_stage[SftStage.DECONTAM].files))
+                "INSERT INTO marks VALUES (?,?)",
+                map(_contamination_mark, _rows(datasets_by_stage[SftStage.DECONTAM].files)),
             )
             writer = None
             batch = []
