@@ -221,7 +221,7 @@ class LoopJudgeCallback:
         self.slots = asyncio.Semaphore(config.max_concurrent)
         rubric = Path(__file__).with_name("loop_judge_rubric.md").read_bytes()
         if hashlib.sha256(rubric).hexdigest() != RUBRIC_SHA256:
-            raise ValueError("loop-judge rubric differs from the validated R9+G1 rubric")
+            raise ValueError("loop-judge rubric differs from the validated rubric")
         match = re.search(r"```\n(.*?)\n```", rubric.decode(), re.DOTALL)
         if match is None:
             raise ValueError("loop-judge rubric has no prompt fence")

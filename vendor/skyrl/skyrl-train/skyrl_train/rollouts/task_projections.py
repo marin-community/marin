@@ -189,12 +189,12 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
 
 
 def _timeout_failure(rollout: TrainingRollout, graded: bool) -> ErrorIdentity | None:
-    """Classify a failed wall-clock timeout as AgentTimeoutError again.
+    """The error identity for a wall-clock timeout that failed grading.
 
-    Since the rolloutengine deadline ends a rollout as a normal record with
-    stop_reason=total_turn_timeout and failure=None, error_handling never saw
-    timeouts and mask_exceptions was silently dead for them. A timeout that
-    still passes final-state grading keeps its reward and is not classified:
+    The rolloutengine deadline ends a rollout as a normal record with
+    stop_reason=total_turn_timeout and failure=None, so this projection
+    supplies the identity error_handling classifies. A timeout that still
+    passes final-state grading keeps its reward and returns None:
     agentic tasks can pass at the deadline.
     """
     if (
@@ -235,9 +235,9 @@ def _training_decision(
         )
     reward = _rollout_rewards(rollout)
     error_treatment = None
-    # A failed wall-clock timeout is re-classified through error_handling under
-    # its Harbor-era identity so existing mask_exceptions/zero_exceptions
-    # configurations govern it without a new knob.
+    # A failed wall-clock timeout is classified through error_handling under
+    # the AgentTimeoutError identity so existing mask_exceptions and
+    # zero_exceptions configurations govern it without a new knob.
     failure = rollout.failure or _timeout_failure(rollout, graded)
     if failure is not None:
         treatment, missing_logprobs = _failure_policy(replace(rollout, failure=failure), error_handling, logprobs_required)
@@ -362,9 +362,9 @@ def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> 
 def action_identities(messages: Sequence[dict[str, Any]]) -> list[str]:
     """The canonical loop-detector identity of each assistant turn, in conversation order.
 
-    Consumed by the outcome-gated ``loop.penalty`` shaping component; the
-    canonicalization is exactly ``rolloutengine.repetition.action_identity`` so
-    offline detector replays and live charges agree.
+    The canonicalization is exactly ``rolloutengine.repetition.action_identity``,
+    so offline detector replays and live charges agree on what counts as the
+    same action.
     """
     return [action_identity(message) for message in messages if message.get("role") == "assistant"]
 

@@ -8,7 +8,7 @@ import pytest
 from rolloutengine.repetition import (
     detect_tail_loop,
     final_trainable_tail,
-    find_periodic_run,
+    has_periodic_run,
     has_periodic_cycle,
     near_duplicate_chain,
     ngram_degeneration_ratio,
@@ -86,22 +86,22 @@ class TestPeriodicRun:
     def test_fires_on_truncated_tail_loop(self):
         # A verbatim loop cut mid-period by a timeout: the end-anchored detector misses it.
         tokens = [7, 8, 9] * 40 + [7, 8]
-        assert find_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
+        assert has_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
 
     def test_fires_on_exact_period(self):
         tokens = [5, 6] * 12
-        assert find_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
+        assert has_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
 
     def test_no_fire_on_varied_text(self):
         tokens = list(range(200))
-        assert not find_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
+        assert not has_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
 
     def test_too_short_never_fires(self):
-        assert not find_periodic_run([1, 1, 1], max_period_tokens=8, minimum_occurrences=4)
+        assert not has_periodic_run([1, 1, 1], max_period_tokens=8, minimum_occurrences=4)
 
     def test_matches_end_anchored_detector_on_full_periods(self):
         tokens = [11, 12, 13] * 9
-        assert find_periodic_run(tokens, max_period_tokens=64, minimum_occurrences=4)
+        assert has_periodic_run(tokens, max_period_tokens=64, minimum_occurrences=4)
         assert detect_tail_loop(tokens, [1] * len(tokens), max_period_tokens=64, tail_tokens=256, minimum_occurrences=4)
 
 
@@ -132,7 +132,7 @@ class TestFinalTrainableTail:
     @pytest.mark.parametrize("period", [1, 2, 5])
     def test_periodic_run_agrees_with_tail_loop_end_anchor(self, period):
         """Both detectors see a loop that survives to the end; only the run sees truncated ones."""
-        tokens = [4, 5, 6] * 8
+        tokens = ([4, 5] + [9] * period) * 6
         mask = [1] * len(tokens)
-        assert find_periodic_run(tokens, max_period_tokens=512, minimum_occurrences=4)
+        assert has_periodic_run(tokens, max_period_tokens=512, minimum_occurrences=4)
         assert detect_tail_loop(tokens, mask, max_period_tokens=512, tail_tokens=4096, minimum_occurrences=4)
