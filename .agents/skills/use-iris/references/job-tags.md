@@ -47,8 +47,8 @@ parent's. To read a job tree's purpose, read the root job's description.
 When a GitHub issue is being used to track the work for a job, pass it with
 `--tracking-gh-issue https://github.com/<owner>/<repo>/issues/<n>` or the short
 form `--tracking-gh-issue <owner>/<repo>#<n>`, which the CLI stores as the URL.
-The controller refuses any other form, such as `#1234` or a pull request link.
-The SDK (`JobTags(gh_issue=...)`) takes only the URL form, with the owner
-and repository in lowercase; the CLI lowercases them for you. It is optional;
+`IrisClient.submit(tags=JobTags(gh_issue=...))` takes the same two forms and
+sends the URL with the owner and repository in lowercase. Any other form, such
+as `#1234` or a pull request link, is refused. It is optional;
 a child job that sets none takes its parent's. Like the description, it is
 exported to Finelog and kept permanently, so use only a public issue link.

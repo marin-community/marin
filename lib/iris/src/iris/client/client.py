@@ -69,6 +69,7 @@ from iris.cluster.types import (
     ResourceSpec,
     TaskAttempt,
     adjust_tpu_replicas,
+    gh_issue_url,
 )
 from iris.resources.state import TERMINAL_TASK_STATES, JobState, TaskState, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
@@ -988,10 +989,10 @@ class IrisClient:
                 under ALLOWLIST, so a launcher can declare them on every
                 cluster. An explicit ``egress_policy`` must be ALLOWLIST.
             tags: What the job is for (category, GitHub issue), for
-                compute accounting. ``gh_issue`` must be the issue URL,
-                ``https://github.com/<owner>/<repo>/issues/<n>``, with the
-                owner and repository in lowercase. On a child
-                job, each unset field comes from the parent.
+                compute accounting. ``gh_issue`` is the issue URL,
+                ``https://github.com/<owner>/<repo>/issues/<n>``, or
+                ``<owner>/<repo>#<n>``; either is sent as the lowercase URL.
+                On a child job, each unset field comes from the parent.
             description: Free-form text on what this job does, up to
                 ``MAX_JOB_DESCRIPTION_CHARS`` characters. A child job does not
                 take its parent's. Copied to Finelog and kept permanently.
@@ -1010,6 +1011,11 @@ class IrisClient:
         replicas = adjust_tpu_replicas(resources.device, replicas)
         if coscheduling is not None:
             coscheduling.validate(replicas)
+        if tags is not None and tags.gh_issue:
+            sent_tags = job_pb2.JobTags()
+            sent_tags.CopyFrom(tags)
+            sent_tags.gh_issue = gh_issue_url(tags.gh_issue)
+            tags = sent_tags
 
         # iris is a dumb scheduler: it runs the entrypoint verbatim. Multi-process GPU
         # execution and profiling are composed into the command by the caller
