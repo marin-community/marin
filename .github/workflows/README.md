@@ -70,14 +70,17 @@ A separate new top-level comment may announce only new or materially changed
 actionable findings; it links to the overview and uses
 `<!-- marin-holistic-followup:<sha> -->` so it cannot become the overview.
 On push, the session checks the delta and open findings against the current
-head before updating the overview. A rebase gets a full review. A session
-for a superseded head exits before posting. The review is advisory.
+head before updating the overview. A rebase gets a full review. Sessions for
+superseded or already-reviewed heads exit early. The review is advisory and
+runs individual tests only to resolve a suspected finding.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
 session when a holistic packet is posted on a pull request carrying
 `agent-generated`, or when a maintainer review contains `deslop`. The session
-applies only the packet's mechanical items and the `simplify-code` skill, pushes one
-`Deslop` commit after the narrow checks pass, and replies with
+applies only the packet's mechanical items and runs `simplify-code`.
+It validates the cleanup under
+[Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
+The session pushes one `Deslop` commit after its checks pass and replies with
 `<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
 one automatic deslop session; follow-up findings are advisory.
 Pull requests without `agent-generated` receive
