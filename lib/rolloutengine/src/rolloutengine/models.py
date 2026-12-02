@@ -30,9 +30,6 @@ MAX_TURNS_STOP_REASON = "max_turns"
 TOTAL_TURN_TIMEOUT_STOP_REASON = "total_turn_timeout"
 BUDGET_STOP_REASON = "budget_reached"
 
-VERIFIER_DEADLINE_ERROR = "Verifier deadline expired"
-"""The error of the grade that the engine gives when the verifier deadline expires."""
-
 
 @dataclass(frozen=True)
 class Continuation:

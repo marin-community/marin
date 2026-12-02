@@ -1756,16 +1756,16 @@ class StuckGraderFactory(ShellSimMachineFactory):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("rejected", [False, True], ids=["answered", "rejected-after-an-answer"])
 @pytest.mark.parametrize(
-    ("failure", "outcomes"),
+    ("failure", "outcomes", "grading_failures"),
     [
-        ("hang", ["submission_failure"]),
-        ("command-timeout", ["submission_failure"]),
-        ("machine-lost", ["infra_error", "graded"]),
-        ("setup-timeout", ["infra_error", "graded"]),
+        ("hang", ["submission_failure"], ["verifier_deadline"]),
+        ("command-timeout", ["submission_failure"], ["grader_timeout"]),
+        ("machine-lost", ["infra_error", "graded"], [None, None]),
+        ("setup-timeout", ["infra_error", "graded"], ["timeout", None]),
     ],
 )
 async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
-    tmp_path, run_config, failure, outcomes, rejected
+    tmp_path, run_config, failure, outcomes, grading_failures, rejected
 ):
     corpus = publish_episodes(
         tmp_path, ("episode/solve",), ShellAgent(), convert=convert_machine_graded_episode_row, verifier_timeout=0.5
@@ -1786,8 +1786,9 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(
     reader = ReadView(output)
     finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert [row["outcome"] for row in finished] == outcomes
-    rewards = [json.loads(reader.read_blob(row["result_blob"]))["grade"]["reward"] for row in finished]
-    assert rewards[-1] == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
+    grades = [json.loads(reader.read_blob(row["result_blob"]))["grade"] for row in finished]
+    assert grades[-1]["reward"] == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
+    assert [grade["failure"] for grade in grades] == grading_failures
 
 
 @pytest.mark.asyncio

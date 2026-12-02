@@ -49,7 +49,6 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarness
 from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
 from rolloutengine.models import (
-    VERIFIER_DEADLINE_ERROR,
     GradedRolloutInterrupted,
     MachineRuntimeSpec,
     Model,
@@ -179,7 +178,7 @@ def _rejected_request(error: BaseException | None) -> bool:
 def _verifier_timed_out(grade: GradeResult) -> bool:
     """Whether the verifier outlasted its command timeout or the engine's verifier deadline, which also covers grader
     setup. A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure."""
-    return grade.failure is GradingFailure.GRADER_TIMEOUT or grade.error == VERIFIER_DEADLINE_ERROR
+    return grade.failure in (GradingFailure.GRADER_TIMEOUT, GradingFailure.VERIFIER_DEADLINE)
 
 
 class RunModel(BaseModel):

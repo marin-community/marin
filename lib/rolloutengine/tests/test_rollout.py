@@ -513,7 +513,9 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     expected = RolloutOperation.ATTEMPT if deadline == "attempt_timeout" else RolloutOperation.GRADE
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
-    assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.TIMEOUT
+    assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
+        GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
+    )
     assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
 
 
@@ -2230,7 +2232,7 @@ async def test_deadlines_keep_generated_tokens_and_close_episodes(phase, budget)
             )
             assert isinstance(caught.value.__cause__, TimeoutError)
             if phase == "grade" and budget == "per_phase":
-                assert caught.value.grade.failure == GradingFailure.TIMEOUT
+                assert caught.value.grade.failure == GradingFailure.VERIFIER_DEADLINE
     finally:
         factory.release.set()
     assert rollout.conversations[-1].response_token_ids == (20,)
