@@ -27,10 +27,9 @@
 //!
 //! # Relay durability
 //!
-//! A forwarding deployment is a durable relay spool. Retryable hub failures never
-//! advance its cursor, and object-native maintenance retains every unsettled segment.
-//! Once the hub settles a whole segment, maintenance may retire it from the current
-//! state; normal snapshot, rollback, and orphan windows delay physical collection.
+//! An object-native relay retains unsettled spool segments. Settlement retires
+//! fully covered segments from the live view. Physical collection waits for
+//! HEAD publication and the query and rollback retention window.
 //!
 //! - A new legacy cursor seeds at its current tip, preserving the historical behavior
 //!   used when a node-local version-0 store is rebuilt from its archive. A new
@@ -38,20 +37,14 @@
 //! - It materializes at most [`FORWARD_LOG_BATCH_ROWS`] log rows or
 //!   [`FORWARD_BATCH_ROWS`] other rows per read, and packs them into
 //!   requests of at most [`FORWARD_BATCH_BYTES`] unless one row alone exceeds the limit.
-//! - It advances a namespace's cursor after the hub acks the batch or permanently
-//!   rejects malformed content. A crash or retryable rejection re-forwards it
-//!   (at-least-once; tolerable for logs and append-only stats). Turns use the local
-//!   catalog cursor while the table publisher checkpoints it to object storage.
-//! - A backlog is only a cursor into durable table segments, not a separate in-memory
-//!   queue. The forwarder drains it without an age or row-count cap. It also skips a
-//!   batch the hub identifies as permanently invalid, so one poison row cannot wedge
-//!   every later row in that namespace.
+//! - The cursor covers batches the hub acknowledges or rejects as permanently
+//!   invalid. Retryable failures leave the failed batch pending for a later turn.
+//!   Turns use the local catalog cursor while the publisher checkpoints it.
+//!   Cold recovery can replay delivered spool rows past the published cursor.
+//! - The forwarder drains the durable segment backlog without an age or row-count cap.
 //! - A node-local relay acknowledges fresh writes at the hub or after object-state
 //!   publication. A replacement resumes from the published state and durable cursor;
 //!   shutdown does not run a separate forwarding drain.
-//!
-//! A retryable push failure leaves the cursor in place and yields to the next namespace;
-//! nothing here can take the store down.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
