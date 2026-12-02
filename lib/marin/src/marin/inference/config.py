@@ -356,8 +356,8 @@ class VllmEngineConfig:
 
     Iris geometry owns topology in multi-task and routed deployments.
     Single-task serving without a router allows native overrides.
-    vLLM YAML ``--config`` is unsupported. Non-empty ``eos_token_ids`` replace the
-    checkpoint's generation config with one that names those stop tokens.
+    vLLM YAML ``--config`` is unsupported. Non-empty ``eos_token_ids`` replace the stop tokens of the
+    checkpoint's generation config and keep its other settings.
     """
 
     launcher: VllmLauncherType = VllmLauncherType.PREINSTALLED

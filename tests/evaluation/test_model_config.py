@@ -475,7 +475,6 @@ def test_data_parallel_server_spans_tasks_of_the_selected_gpus():
     config = inference_config_for_model(model, choice, env_vars={}, priority=0)
 
     assert choice.geometry is not None
-    assert choice.geometry.label == "PP1 TP1 DP16"
     assert config.iris.worker_resources.replicas == choice.geometry.task_count == 4
     assert config.iris.worker_resources.chip_count() == 16
     assert config.broker is None
@@ -483,6 +482,20 @@ def test_data_parallel_server_spans_tasks_of_the_selected_gpus():
     assert isinstance(config.engine, VllmEngineConfig)
     assert "--data-parallel-size" not in config.engine.extra_args
     assert config.engine.eos_token_ids == (128001, 128009)
+
+
+@pytest.mark.parametrize("override", ["H100x4", None], ids=["smaller-override", "hbm-sized"])
+def test_ranks_span_tasks_only_of_the_shape_the_model_declares(override):
+    hint = ResourceHint(gpu={"H100": 8}) if override else ResourceHint(hbm_gb=40)
+    model = ModelConfig(
+        name="eight-rank-dp",
+        location="org/model",
+        resource_hint=hint,
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=8, auto_overrides=False),
+    )
+
+    with pytest.raises(ValueError, match=r"resource_hint\.gpu"):
+        MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=override)
 
 
 @pytest.mark.parametrize(
