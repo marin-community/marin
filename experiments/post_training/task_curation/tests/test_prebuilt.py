@@ -3,6 +3,7 @@
 
 """The prebuilt importer admits a cohort only as published and only when valid."""
 
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -104,6 +105,57 @@ def test_an_envelope_without_machine_shapes_is_refused(tmp_path, monkeypatch):
         prebuilt.import_cohort(_cohort(1))
 
 
+def _canonical_task(task_id: str) -> dict:
+    spec = _task(task_id)["lowered_task_spec"]
+    serialized = json.dumps(json.loads(spec)["task"])
+    return {
+        "task_spec": serialized,
+        "task_sha256": hashlib.sha256(serialized.encode()).hexdigest(),
+    }
+
+
+def _write_canonical(tmp_path, rows: list[dict]):
+    path = tmp_path / "tasks.parquet"
+    table = pa.Table.from_pylist(rows, schema=pa.schema([("task_spec", pa.string()), ("task_sha256", pa.string())]))
+    pq.write_table(table, path)
+    return path
+
+
+def test_a_canonical_cohort_is_validated_without_lowering(tmp_path, monkeypatch):
+    path = _write_canonical(tmp_path, [_canonical_task("a"), _canonical_task("b")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    assert prebuilt.import_taskcompendium_cohort(_cohort(2)) == str(path)
+
+
+def test_a_canonical_row_that_differs_from_its_recorded_hash_is_refused(tmp_path, monkeypatch):
+    row = _canonical_task("a")
+    row["task_spec"] = json.dumps(json.loads(row["task_spec"]) | {"id": "changed"})
+    path = _write_canonical(tmp_path, [row])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    with pytest.raises(ValueError, match="differs from its recorded hash"):
+        prebuilt.import_taskcompendium_cohort(_cohort(1))
+
+
+def test_a_duplicate_canonical_task_is_refused(tmp_path, monkeypatch):
+    path = _write_canonical(tmp_path, [_canonical_task("a"), _canonical_task("a")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    with pytest.raises(ValueError, match="Duplicate published task"):
+        prebuilt.import_taskcompendium_cohort(_cohort(2))
+
+
+def test_a_canonical_row_without_a_usable_environment_is_refused(tmp_path, monkeypatch):
+    row = _canonical_task("a")
+    task = json.loads(row["task_spec"])
+    task["environment_requirements"]["docker_image"] = None
+    task["environment_requirements"]["capabilities"] = ["network"]
+    row["task_spec"] = json.dumps(task)
+    row["task_sha256"] = hashlib.sha256(row["task_spec"].encode()).hexdigest()
+    path = _write_canonical(tmp_path, [row])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(path))
+    with pytest.raises(ValueError, match="declares no environment"):
+        prebuilt.import_taskcompendium_cohort(_cohort(1))
+
+
 @pytest.mark.parametrize("mode", [SourceProcessingMode.SAMPLE, SourceProcessingMode.FULL])
 def test_prebuilt_import_publishes_readable_admitted_and_converted_views(tmp_path, monkeypatch, mode):
     published = _write(tmp_path, [_task("a"), _task("b")])
@@ -154,3 +206,31 @@ def test_the_manifest_records_the_cohorts_declared_use(tmp_path, monkeypatch):
     artifact = run(prebuilt.import_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime())))[0]
     manifest = json.loads((Path(artifact.path) / "manifest.json").read_text())
     assert manifest["intended_use"] == "eval"
+
+
+def test_a_canonical_release_publishes_its_exact_task_bytes_and_views(tmp_path, monkeypatch):
+    published = _write_canonical(tmp_path, [_canonical_task("a"), _canonical_task("b")])
+    monkeypatch.setattr(prebuilt, "hf_hub_download", lambda **_kwargs: str(published))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
+    monkeypatch.setattr("rigging.filesystem.cluster_config.region_from_metadata", lambda: None)
+    source = RlDataSource(
+        config=_cohort(2),
+        pipeline=prebuilt.import_taskcompendium_prebuilt,
+        info=SourceInfo(
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset="static",
+            upstream_name="static",
+            build_path="test",
+            origin=SourceOrigin.MARIN,
+        ),
+    )
+    artifact = run(
+        prebuilt.import_taskcompendium_prebuilt(source, PipelineOptions(SourceProcessingMode.FULL, CampaignRuntime()))
+    )[0]
+    destination = Path(artifact.path)
+    assert (destination / "tasks.parquet").read_bytes() == published.read_bytes()
+    for view in ("normalize", "final"):
+        rows = pq.read_table(next((destination / view).glob("*.parquet"))).to_pylist()
+        assert [TaskSpec.model_validate_json(row["task_json"]).id for row in rows] == ["a", "b"]
+    manifest = json.loads((destination / "manifest.json").read_text())
+    assert manifest["row_count"] == 2
