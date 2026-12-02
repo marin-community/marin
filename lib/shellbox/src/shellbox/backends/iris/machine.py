@@ -102,8 +102,6 @@ RPC_PADDING_SECONDS = 60
 TIMEOUT_KILL_AFTER = 5.0
 # Controller exec deadline beyond the command timeout: kill-after grace plus exec and RPC latency.
 TIMEOUT_BACKSTOP = 30.0
-# Extra host wait beyond the controller exec deadline so controller-side timeouts return cleanly first.
-HOST_BACKSTOP_PADDING = 5.0
 TIMEOUT_POLL_INTERVAL = 0.05
 SIGKILL_DRAIN_SECONDS = 5.0
 TIMED_OUT_EXIT_CODE = 124
@@ -342,7 +340,6 @@ class _CommandExec:
     stderr_path: str
     cleanup_paths: tuple[str, ...]
     rpc_timeout: float | None
-    host_timeout: float | None
     exited_marker: str
     timed_out_marker: str
     launch_failed_marker: str
@@ -430,7 +427,6 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
             launch_failed_marker=launch_failed_marker,
         )
         rpc_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
-        host_timeout: float | None = math.ceil(rpc_timeout) + HOST_BACKSTOP_PADDING
         cleanup_paths = (stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path)
     else:
         script = (
@@ -439,7 +435,6 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
             f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
         )
         rpc_timeout = None
-        host_timeout = None
         cleanup_paths = (stdin_path, stdout_path, stderr_path)
     return _CommandExec(
         script=script,
@@ -448,7 +443,6 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
         stderr_path=stderr_path,
         cleanup_paths=cleanup_paths,
         rpc_timeout=rpc_timeout,
-        host_timeout=host_timeout,
         exited_marker=exited_marker,
         timed_out_marker=timed_out_marker,
         launch_failed_marker=launch_failed_marker,
@@ -558,7 +552,7 @@ class IrisMachine:
         self._in_flight: dict[str, list[str]] = {}
 
     def _send(self, argv: list[str], timeout: float | None) -> controller_pb2.Controller.ExecInContainerResponse:
-        """Send one exec, retrying only the exec pool's admission refusal."""
+        """Send one exec with a fresh RPC deadline per attempt; admission backoff spends no command budget."""
         seconds = math.ceil(timeout) if timeout is not None else -1
         request = controller_pb2.Controller.ExecInContainerRequest(
             task_id=self.task.task_id.to_wire(), command=argv, timeout_seconds=seconds
@@ -566,7 +560,7 @@ class IrisMachine:
         timeout_ms = (seconds + RPC_PADDING_SECONDS) * 1000 if seconds >= 0 else DEFAULT_JOB_TTL * 1000
 
         def attempt() -> controller_pb2.Controller.ExecInContainerResponse:
-            # A timed-out ``run`` closes the machine while this thread may still be retrying.
+            # A cancelled ``run`` closes the machine while this thread may still be retrying.
             with self._admission:
                 if self._closed:
                     raise MachineTerminated("Machine is closed")
@@ -712,6 +706,16 @@ class IrisMachine:
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Iris does not provide confirmed scoped descendant teardown")
 
+    async def _close_preserving_outcome(self, outcome: BaseException | None = None) -> None:
+        """Close after an interruption without replacing its classified result or exception."""
+        try:
+            await self.close()
+        except Exception as cleanup_error:
+            if outcome is None:
+                logger.warning("Could not close Iris sandbox after command interruption: %s", cleanup_error)
+            else:
+                outcome.add_note(f"Sandbox cleanup failed: {cleanup_error}")
+
     async def run(self, command: Command) -> Result:
         if self._closed:
             raise MachineTerminated("Machine is closed")
@@ -748,10 +752,11 @@ class IrisMachine:
         try:
             try:
                 # An exec without a positive deadline falls back to the controller's short Kubernetes default.
-                sent = asyncio.to_thread(self._send, ["sh", "-c", command_exec.script], command_exec.rpc_timeout)
-                response = await asyncio.wait_for(sent, timeout=command_exec.host_timeout)
+                response = await asyncio.to_thread(
+                    self._send, ["sh", "-c", command_exec.script], command_exec.rpc_timeout
+                )
             except TimeoutError:
-                await self.close()
+                await self._close_preserving_outcome()
                 return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
             except MachineTerminated:
                 raise  # The machine closed before admitting the exec.
@@ -759,7 +764,7 @@ class IrisMachine:
                 if _exec_was_refused(error) or never_connected(error):
                     raise MachineUnavailable(f"Iris exec was never sent: {error}") from error
                 if command.timeout is not None and _exec_timed_out(error):
-                    await self.close()
+                    await self._close_preserving_outcome()
                     return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
                 raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
             if (failure := _command_failure(response)) is not None:
@@ -770,7 +775,7 @@ class IrisMachine:
             if command.timeout is not None:
                 classified = _classify_timed_outcome(response, command_exec)
                 if classified is None:
-                    await self.close()
+                    await self._close_preserving_outcome()
                     return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
                 outcome, exit_code = classified
             try:
@@ -785,8 +790,8 @@ class IrisMachine:
             except Exception as error:
                 raise CommandOutcomeUnknown(f"The command ran; its output was lost: {error!r}") from error
             return Result(exit_code, stdout, stderr, stdout_truncated, stderr_truncated, outcome)
-        except asyncio.CancelledError:
-            await self.close()
+        except asyncio.CancelledError as cancelled:
+            await self._close_preserving_outcome(cancelled)
             raise
         finally:
             if not self._closed:

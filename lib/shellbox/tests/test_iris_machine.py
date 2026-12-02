@@ -133,6 +133,12 @@ class LocalClient:
         pass
 
 
+class CancelFailingJob(LocalJob):
+    def cancel(self):
+        super().cancel()
+        raise ConnectError(Code.PERMISSION_DENIED, "sandbox cancellation rejected")
+
+
 class SubmissionRecorded(Exception):
     """Raised by ``RecordingClient.submit`` so ``create`` stops before polling the task."""
 
@@ -398,6 +404,26 @@ def test_exec_refused_by_a_full_controller_pool_is_retried(tmp_path: Path, monke
 
     assert result.stdout == b"ran\n"
     assert rpc.sent("echo ran") == 3
+
+
+def test_admission_wait_does_not_consume_the_command_deadline(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
+    monkeypatch.setattr(iris_backend, "RPC_PADDING_SECONDS", 0)
+    # Two refusals wait longer than the old six-second host backstop; the admitted command still gets its budget.
+    monkeypatch.setattr(iris_backend, "EXEC_SHED_BACKOFF", ExponentialBackoff(initial=3.1, maximum=3.1, jitter=0))
+    rpc = RefusingRpc(Code.RESOURCE_EXHAUSTED, refusals=2, message=iris_backend.EXEC_ADMISSION_REFUSED)
+    machine, job = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        try:
+            result = await machine.run(Command(("sh", "-c", "printf once >> runs; printf admitted"), timeout=0.5))
+            assert result == Result(0, b"admitted", b"", False, False, ExitReason.EXITED)
+            assert (tmp_path / "runs").read_text() == "once"
+            assert not job.cancelled
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
 
 
 # Review 2026-11-20 (follow-up 3): the generated client raises RESOURCE_EXHAUSTED for a reply above its read limit,
@@ -1046,16 +1072,10 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "source", ["host-backstop", "rpc-deadline-exceeded", "missing-marker", "truncated-exited-marker"]
-)
+@pytest.mark.parametrize("source", ["rpc-deadline-exceeded", "missing-marker", "truncated-exited-marker"])
 def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch, source: str) -> None:
     job = LocalJob()
-    if source == "host-backstop":
-        monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
-        monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 0.05)
-        rpc = HeldRpc(release=job.killed)
-    elif source == "rpc-deadline-exceeded":
+    if source == "rpc-deadline-exceeded":
 
         def exec_in_container(request, timeout_ms):
             del request, timeout_ms
@@ -1086,10 +1106,55 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatc
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("source", ["rpc-deadline", "missing-marker"])
+def test_failed_sandbox_close_preserves_timeout_result(tmp_path: Path, caplog, source: str) -> None:
+    def exec_in_container(request, timeout_ms):
+        del request, timeout_ms
+        if source == "rpc-deadline":
+            raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded")
+        return SimpleNamespace(exit_code=124, stdout="", stderr="", error="")
+
+    job = CancelFailingJob()
+    machine, _ = local_machine(tmp_path, SimpleNamespace(exec_in_container=exec_in_container), job=job)
+
+    async def scenario() -> None:
+        result = await machine.run(Command(("sleep", "30"), timeout=0.05))
+        assert result == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        with pytest.raises(MachineTerminated, match="Machine is closed"):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+    assert job.cancelled
+    assert any(
+        record.levelname == "WARNING" and "sandbox cancellation rejected" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_failed_sandbox_close_preserves_caller_cancellation(tmp_path: Path) -> None:
+    job = CancelFailingJob()
+    rpc = HeldRpc(release=job.killed)
+    machine, _ = local_machine(tmp_path, rpc, job=job)
+
+    async def scenario() -> None:
+        pending = asyncio.create_task(machine.run(Command(("sleep", "30"), timeout=5)))
+        assert await asyncio.to_thread(rpc.admitted.wait, timeout=5)
+        pending.cancel("caller interruption")
+        with pytest.raises(asyncio.CancelledError) as caught:
+            await pending
+        assert caught.value.args == ("caller interruption",)
+        assert any("sandbox cancellation rejected" in note for note in caught.value.__notes__)
+        assert await asyncio.to_thread(rpc.returned.wait, timeout=5)
+        with pytest.raises(MachineTerminated, match="Machine is closed"):
+            await machine.run(Command(("true",)))
+
+    asyncio.run(scenario())
+    assert job.cancelled
+
+
 def test_iris_worker_exec_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch) -> None:
-    """A worker-backed ``subprocess.TimeoutExpired`` RPC error closes the sandbox before host wait expires."""
+    """A worker-backed ``subprocess.TimeoutExpired`` RPC error closes the sandbox."""
     monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
-    monkeypatch.setattr(iris_backend, "HOST_BACKSTOP_PADDING", 5.0)
     attempt = TaskAttempt.__new__(TaskAttempt)
     attempt.task_id = JobName.from_string("/user/job/0")
     attempt._container_handle = SimpleNamespace(container_id="proc-1")  # type: ignore[assignment]
