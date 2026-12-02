@@ -1065,21 +1065,24 @@ class LocalMachine:
             self._closing = asyncio.create_task(self._destroy())
         await asyncio.shield(self._closing)
 
+    async def _reap_guest_init(self) -> None:
+        if self._init_pidfd is None:
+            return
+        assert self._keeper is not None
+        try:
+            signal.pidfd_send_signal(self._init_pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+                await self._keeper.wait()
+        except TimeoutError:
+            logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
+
     async def _destroy(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
-        # Let bwrap reap its guest init before killing the host launcher. A
-        # cgroup-wide kill first can orphan that init before bwrap reaps it.
-        if self._init_pidfd is not None:
-            try:
-                signal.pidfd_send_signal(self._init_pidfd, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            if self._keeper is not None:
-                try:
-                    async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
-                        await self._keeper.wait()
-                except TimeoutError:
-                    logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
+        # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
+        await self._reap_guest_init()
         if self._cgroup is not None:
             self._cgroup.kill_processes()
         if self._keeper_pidfd is not None:

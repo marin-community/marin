@@ -441,21 +441,37 @@ async def test_local_cancelled_readiness_preserves_helper_until_owner_closes_it(
             await asyncio.gather(waiting, return_exceptions=True)
 
 
+def _cgroup_counters(path: Path) -> dict[str, int]:
+    return {key: int(value) for key, value in (line.split() for line in path.read_text().splitlines())}
+
+
+async def _wait_for_dying_cgroups(scope: Path, maximum_dying: int) -> dict[str, int]:
+    # RCU can delay freeing command groups after their processes exit.
+    stats = _cgroup_counters(scope / "cgroup.stat")
+    try:
+        async with asyncio.timeout(10):
+            while stats[DYING_DESCENDANTS_KEY] > maximum_dying:
+                await asyncio.sleep(0.01)
+                stats = _cgroup_counters(scope / "cgroup.stat")
+    except TimeoutError as error:
+        error.add_note(f"Cgroup counters: {stats}")
+        raise
+    return stats
+
+
 @pytest.mark.timeout(60)
 async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
     delegated_parent, tmp_path, record_property
 ):
-    """Cached host files outlive machines; their charges must not pin N deleted memcgs."""
     scope = delegated_parent / f"shellbox-reuse-test-{uuid4().hex}"
     scope.mkdir()
     cache = tmp_path / "cached-inputs"
     cache.mkdir()
-    capacity = 4
+    lifetimes = 32
     page_size = os.sysconf("SC_PAGE_SIZE")
-    maximum_dying = 2 * capacity
     factory = LocalMachineFactory(cgroup_parent=scope, read_only=(cache,))
     try:
-        for index in range(32):
+        for index in range(lifetimes):
             path = cache / f"input-{index}"
             payload = bytes([index]) * page_size
             with path.open("wb") as stream:
@@ -481,34 +497,15 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
                 assert (result.exit_code, result.stdout) == (0, payload)
             finally:
                 await machine.close()
-        cache_stats = {
-            key: int(value) for key, value in (line.split() for line in (scope / "memory.stat").read_text().splitlines())
-        }
+        cache_stats = _cgroup_counters(scope / "memory.stat")
+        record_property("machine_lifetimes", lifetimes)
         record_property("page_size", page_size)
         record_property("retained_file_cache_bytes", cache_stats["file"])
         assert cache_stats["file"] >= page_size, "The fixture did not retain machine-charged file-cache pages"
-        # RCU can delay freeing command leaves after process/namespace teardown.
-        # Wait for a bounded quiescent count, keeping the file-cache inputs alive.
-        stats = {}
-        try:
-            async with asyncio.timeout(10):
-                while True:
-                    stats = {
-                        key: int(value)
-                        for key, value in (line.split() for line in (scope / "cgroup.stat").read_text().splitlines())
-                    }
-                    if stats[DYING_DESCENDANTS_KEY] <= maximum_dying:
-                        break
-                    await asyncio.sleep(0.01)
-        except TimeoutError as error:
-            error.add_note(f"Cgroup counters after 32 machine lifetimes: {stats}")
-            raise
-        finally:
-            record_property("cgroup_counters_after_32_machines", stats)
-            record_property("dying_descendants_after_32_machines", stats.get(DYING_DESCENDANTS_KEY))
-            record_property("dying_memory_groups_after_32_machines", stats.get(DYING_MEMORY_KEY))
+        stats = await _wait_for_dying_cgroups(scope, maximum_dying=8)
+        record_property("cgroup_counters", stats)
         if DYING_MEMORY_KEY in stats:
-            assert stats[DYING_MEMORY_KEY] <= capacity
+            assert stats[DYING_MEMORY_KEY] <= 4
         [boundary] = scope.glob("shellbox-*")
         assert not MachineCgroup(boundary).populated
     finally:

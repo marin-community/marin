@@ -15,6 +15,11 @@ from shellbox.machine import UnsupportedMachineSpec
 from shellbox.process_session import await_cleanup, own_cleanup
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
+CGROUP_KILL_FILE = "cgroup.kill"
+CPU_MAX_FILE = "cpu.max"
+MEMORY_MAX_FILE = "memory.max"
+MEMORY_SWAP_MAX_FILE = "memory.swap.max"
+MEMORY_OOM_GROUP_FILE = "memory.oom.group"
 CPU_PERIOD = 100000
 CLOSE_TIMEOUT = 10
 UNIT_SUFFIXES = (".service", ".scope")
@@ -33,7 +38,7 @@ def check_cgroup_parent(parent: Path) -> None:
         raise UnsupportedMachineSpec("Local process containment requires a delegated cgroup v2 directory")
     if parent.stat().st_dev != CGROUP_ROOT.stat().st_dev:
         raise UnsupportedMachineSpec("The delegated parent must be on the cgroup v2 filesystem")
-    if not os.access(parent / "cgroup.kill", os.W_OK):
+    if not os.access(parent / CGROUP_KILL_FILE, os.W_OK):
         raise UnsupportedMachineSpec("Local cgroup cleanup requires writable kernel cgroup.kill support")
     current = _current_cgroup()
     if not current.is_relative_to(CGROUP_ROOT):
@@ -46,9 +51,9 @@ def check_cgroup_parent(parent: Path) -> None:
 def cgroup_limits_applied(path: Path, *, cpus: int, memory_mb: int) -> bool:
     """Whether the kernel actually applied the demanded limits to a machine cgroup."""
     try:
-        quota, period = (path / "cpu.max").read_text().split()[:2]
+        quota, period = (path / CPU_MAX_FILE).read_text().split()[:2]
         cpu_applied = int(quota) == cpus * CPU_PERIOD and int(period) == CPU_PERIOD
-        memory_applied = int((path / "memory.max").read_text()) == memory_mb * 1024 * 1024
+        memory_applied = int((path / MEMORY_MAX_FILE).read_text()) == memory_mb * 1024 * 1024
         return cpu_applied and memory_applied
     except (OSError, ValueError) as error:
         logger.warning("Cannot read back limits in %s: %s", path, error)
@@ -150,11 +155,11 @@ def _apply_resource_limits(parent: Path, path: Path, *, cpus: int | None, memory
             if controller not in enabled:
                 (parent / "cgroup.subtree_control").write_text(f"+{controller}")
             if controller == "cpu":
-                (path / "cpu.max").write_text(f"{value * CPU_PERIOD} {CPU_PERIOD}")
+                (path / CPU_MAX_FILE).write_text(f"{value * CPU_PERIOD} {CPU_PERIOD}")
             else:
-                (path / "memory.max").write_text(str(value * 1024 * 1024))
-                (path / "memory.swap.max").write_text("0")
-                (path / "memory.oom.group").write_text("1")
+                (path / MEMORY_MAX_FILE).write_text(str(value * 1024 * 1024))
+                (path / MEMORY_SWAP_MAX_FILE).write_text("0")
+                (path / MEMORY_OOM_GROUP_FILE).write_text("1")
         except OSError as error:
             logger.warning("Cannot apply local %s limit %s in %s: %s", controller, value, path, error)
 
@@ -204,7 +209,7 @@ class MachineCgroup:
     def kill_processes(self) -> None:
         """Signal the subtree so callers can reap processes before closing it."""
         if not self._closed:
-            (self.path / "cgroup.kill").write_text("1")
+            (self.path / CGROUP_KILL_FILE).write_text("1")
 
     def _close_empty(self) -> None:
         self._closed = True
@@ -228,7 +233,7 @@ class LocalCgroupPool:
         self._lock = Lock()
 
     def acquire(self, *, cpus: int | None, memory_mb: int | None) -> MachineCgroup:
-        """Open a cgroup with the requested limits, allocating on demand."""
+        """Open an empty cgroup and attempt to apply the requested limits."""
         with self._lock:
             path = self._idle.pop() if self._idle else None
         if path is None:
@@ -236,7 +241,7 @@ class LocalCgroupPool:
             path = self.parent / f"shellbox-{uuid4().hex}"
             path.mkdir()
             try:
-                if not (path / "cgroup.kill").is_file():
+                if not (path / CGROUP_KILL_FILE).is_file():
                     raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
                 _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
             except BaseException:
@@ -254,10 +259,10 @@ class LocalCgroupPool:
     @staticmethod
     def _reset_limits(path: Path) -> None:
         for name, value in (
-            ("cpu.max", f"max {CPU_PERIOD}"),
-            ("memory.max", "max"),
-            ("memory.swap.max", "max"),
-            ("memory.oom.group", "0"),
+            (CPU_MAX_FILE, f"max {CPU_PERIOD}"),
+            (MEMORY_MAX_FILE, "max"),
+            (MEMORY_SWAP_MAX_FILE, "max"),
+            (MEMORY_OOM_GROUP_FILE, "0"),
         ):
             target = path / name
             if target.exists():
