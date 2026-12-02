@@ -250,6 +250,13 @@ def test_in_process_grader_scores_the_known_answer(name):
     assert grade_reply(task, wrong).reward == 0.0
 
 
+def test_hendrycks_import_scores_a_reference_with_sentence_punctuation():
+    row = {**ROWS["hendrycks_math"], "problem": "Compute -5/3.", "solution": r"The result is $\boxed{-\frac{5}{3}.}$"}
+    task = converted_task(RECIPES["hendrycks_math"], row)
+    assert grade_reply(task, "-1 2/3").reward == 1.0
+    assert grade_reply(task, "1 2/3").reward == 0.0
+
+
 def test_hardmath_symbolic_nondimensionalization_states_domain_and_grades_regrouping():
     row = {
         **ROWS["hardmath"],
@@ -433,6 +440,7 @@ REJECTIONS = [
         "unsupported_proof_contract",
     ),
     ("hendrycks_math", {"solution": "The answer is 5."}, ImportFailureKind.UNSUPPORTED, "missing_final_answer"),
+    ("hendrycks_math", {"solution": r"\boxed{1 + .}"}, ImportFailureKind.SOURCE_DEFECT, "invalid_reference"),
     ("gpqa", {"Incorrect Answer 3": " Neutron "}, ImportFailureKind.SOURCE_DEFECT, "duplicate_options"),
     *(
         (

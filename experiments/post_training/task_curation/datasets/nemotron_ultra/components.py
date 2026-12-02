@@ -479,6 +479,8 @@ REASONING_GYM_RECIPE_VERSION = "9"
 REASONING_MARKUP_RECIPE_VERSION = "8"
 PARENT_COMPARISON_RECIPE_VERSION = "10"
 RECIPE_VERSIONS = {
+    "ultra_sft_step3200_math_cot": "5",
+    "ultra_sft_step3200_math_tir": "5",
     "ultra_sft_step3200_nvarc_transductive": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v2": REPAIRED_RECIPE_VERSION,
     "ultra_sft_step3200_structured_outputs_v3": REPAIRED_RECIPE_VERSION,

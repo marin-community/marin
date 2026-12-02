@@ -157,6 +157,50 @@ def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
     assert (result.status, result.reward) == (Status.SCORED, reward)
 
 
+@pytest.mark.parametrize(
+    "expected,text,reward",
+    [
+        (r"\sqrt{50}", "5√2", 1.0),
+        (r"\sqrt{3} - 1", r"**$\sqrt{3} - 1$**", 1.0),
+        (r"\sqrt{50}", "The answer is `5√(1+1)`.", 1.0),
+        (r"\sqrt{50}", "The answer is 5√3.", 0.0),
+        (r"\sqrt{50}", r"\boxed{5√2 or 5√3}", 0.0),
+        (r"\frac{5}{3}", "1 2/3", 1.0),
+        (r"-\frac{5}{3}", r"\boxed{-1 2/3}", 1.0),
+        (r"-\frac{5}{3}", "-1 1/3", 0.0),
+        ("5", r"\boxed{4} or \boxed{5}", 0.0),
+        ("5", "Either 4 or\n" r"\boxed{5}", 0.0),
+        ("5", "5 or 4\n" r"\boxed{5}", 1.0),
+        ("5", r"\boxed{5} or 4", 0.0),
+        ("5", r"\boxed{5} + 1", 0.0),
+        ("5", r"\boxed{5} is wrong.", 0.0),
+        ("5", "\\boxed{5}\nor 4", 0.0),
+        ("5", r"$4 \text{ or } \boxed{5}$", 0.0),
+        ("5", r"The answer is \boxed{4}. The answer is \boxed{5}.", 0.0),
+        ("5", r"Answer: \boxed{5} because 2 + 3 = 5. Or 4.", 0.0),
+        ("5", r"Adding gives $2+3=\boxed{5}$.", 1.0),
+        ("5", "Therefore,\n\\[\n\\boxed{5}\n\\]", 1.0),
+    ],
+)
+def test_anchored_math_reads_formatted_answers_without_selecting_an_alternative(expected, text, reward):
+    result = grade_candidate(MathSpec(expected=expected), text, {})
+    assert (result.status, result.reward) == (Status.SCORED, reward)
+
+
+@pytest.mark.parametrize(
+    "text,reward",
+    [
+        ("The intersection is (-1/8, 1/2).", 1.0),
+        ("The intersection is (1/2, -1/8).", 0.0),
+        ("The intersection is (0, 0) or (-1/8, 1/2).", 0.0),
+        ("The intersection is (0, 0) or\n(-1/8, 1/2).", 0.0),
+    ],
+)
+def test_anchored_math_reads_an_ordered_intersection_point(text, reward):
+    result = grade_candidate(MathSpec(expected="(-1/8, 1/2)", math_type=MathType.TUPLE), text, {})
+    assert (result.status, result.reward) == (Status.SCORED, reward)
+
+
 @pytest.mark.parametrize("power", [(19, 9), (17, 6), (5, 4)])
 def test_math_positive_symbols_accept_equivalent_ratio_powers(power):
     numerator, denominator = power
@@ -531,14 +575,23 @@ def test_unknown_direct_math_profile_cannot_award_correct_answer():
 
 @pytest.mark.parametrize("profile", ["anchored", "boxed"])
 def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, tmp_path, profile):
-
     def parser_failure(*args, **kwargs):
         raise TimeoutError("parser budget exhausted")
 
-    monkeypatch.setattr(math_verify, "parse", parser_failure)
+    if profile == "anchored":
+        original_parse = latex2sympy2_extended.latex2sympy
+
+        def fail_candidate_parse(text, **kwargs):
+            if text == "1+1":
+                parser_failure()
+            return original_parse(text, **kwargs)
+
+        monkeypatch.setattr(latex2sympy2_extended, "latex2sympy", fail_candidate_parse)
+    else:
+        monkeypatch.setattr(math_verify, "parse", parser_failure)
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(f'mode="math"\nexpected="2"\nprofile="{profile}"\n')
-    _answer(tmp_path, r"\boxed{2}")
+    _answer(tmp_path, r"\boxed{1+1}")
     result = run(spec_path, tmp_path)
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 

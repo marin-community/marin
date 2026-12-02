@@ -3,10 +3,9 @@
 
 r"""Grade mathematical answers, either symbolically or as a number with tolerance.
 
-The default anchored profile takes the last ``\boxed{}`` expression or reads a final answer from
-the last non-empty line. References and unboxed final answers parse as whole LaTeX expressions.
-Boxed answers and already-extracted candidates use math-verify's anchored parser. Other profiles
-use task-controlled extraction and parser options.
+The default anchored profile reads a whole boxed answer or a claim on the last non-empty line.
+References and final answers parse as whole LaTeX expressions. Already-extracted candidates use
+math-verify's anchored parser. Other profiles use task-controlled extraction and parser options.
 A single labelled choice accepts its letter or value. If its value cannot be parsed,
 the grader compares the value as text.
 
@@ -42,9 +41,11 @@ from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
     extract_boxed,
+    final_boxed_math_claim,
     final_math_claim,
     last_line,
     strip_math_delimiters,
+    unwrap_enclosing_fence,
 )
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
@@ -72,6 +73,8 @@ _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
 PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
+_MIXED_NUMBER = re.compile(r"([+\N{MINUS SIGN}-]?)([0-9]+)\s+([0-9]+)\s*/\s*([0-9]+)")
+_RADICAND_NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?![\w.^])")
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
@@ -204,12 +207,39 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
     return ([parsed] if parsed is not None else []), use_stripped
 
 
+def _normalize_radicals(value: str) -> str | None:
+    # Expand right to left so a grouped radicand can contain another radical.
+    while (index := value.rfind("√")) != -1:
+        tail = value[index + 1 :].lstrip()
+        if number := _RADICAND_NUMBER.match(tail):
+            radicand, rest = number[0], tail[number.end() :]
+        elif tail.startswith(("(", "{")):
+            _, close = _scan_brackets(tail)
+            if close is None:
+                return None
+            radicand, rest = tail[1:close], tail[close + 1 :]
+        else:
+            return None
+        value = value[:index] + rf"\sqrt{{{radicand}}}" + rest
+    return value
+
+
 def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, bool] | None:
     from latex2sympy2_extended import normalize_latex  # noqa: PLC0415
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
 
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
     value = ORDINAL_SUFFIX.sub(r"\1", strip_math_delimiters(text))
+    if mixed := _MIXED_NUMBER.fullmatch(value):
+        sign, whole, numerator, denominator = mixed.groups()
+        whole, numerator, denominator = int(whole), int(numerator), int(denominator)
+        if not 0 < numerator < denominator:
+            return None
+        sign = "" if sign in ("", "+") else "-"
+        value = rf"{sign}\frac{{{whole * denominator + numerator}}}{{{denominator}}}"
+    value = _normalize_radicals(value)
+    if value is None:
+        return None
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
     symbolic_text_group = False
     if re.search(r"(?<!\\)\$", value) or any(delimiter in value for delimiter in (r"\(", r"\)", r"\[", r"\]")):
@@ -265,11 +295,13 @@ def _parse_reference(text: str) -> tuple[list, bool]:
         raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
 
 
-def _parse_unboxed_candidate(text: str, strip_units: bool) -> list:
+def _parse_final_candidate(text: str, strip_units: bool) -> list:
     from math_verify.errors import TimeoutException  # noqa: PLC0415
 
     try:
         return _parse_final_expression(text, strip_units)
+    except TimeoutError:
+        raise
     except (Exception, TimeoutException):
         # A failed candidate parse, including a deadline, scores as an unreadable reply.
         return []
@@ -778,13 +810,13 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
     if spec.profile is MathProfile.RAW:
         return grade_math_candidate(spec, text)
-    if BOXED in text:
-        return grade_math_candidate(spec, extract_boxed(text) or "")
-    line = last_line(text) or ""
     if spec.profile is not MathProfile.ANCHORED:
-        return grade_math_candidate(spec, line)
+        candidate = extract_boxed(text) if BOXED in text else last_line(text)
+        return grade_math_candidate(spec, candidate or "")
 
-    return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
+    text = unwrap_enclosing_fence(text)
+    candidate = final_boxed_math_claim(text) if BOXED in text else final_math_claim(text)
+    return _grade_extracted_math(spec, candidate, _parse_final_candidate)
 
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
