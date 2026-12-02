@@ -39,8 +39,8 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
     grader_environment,
+    task_verifyit_spec,
     verifyit_answer_file,
-    verifyit_spec,
 )
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
 from taskcompendium.runtime.local import RUNTIME_PACKAGES, context_paths
@@ -276,7 +276,7 @@ def _verifier_program(
     answer_path = None
     spec: Spec | None = None
     if isinstance(grader, VerifyitGrader):
-        spec = verifyit_spec(grader, output_paths=task.output_paths)
+        spec = task_verifyit_spec(task)
         if (
             isinstance(spec, PytestSpec)
             and task.environment_requirements.docker_build is None
