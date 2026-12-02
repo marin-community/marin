@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import json
 import sys
+import threading
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
@@ -25,6 +26,7 @@ from iris.cluster.types import EndpointAccess, JobName, Namespace, TaskAttempt
 from iris.rpc.proto_display import priority_band_value
 from marin.inference.config import EffectiveServing, ObjectStoreLoadMode, VllmCompilationCacheMode, VllmLauncherType
 from rigging.filesystem.storage_path import StoragePath
+from rigging.timing import ExponentialBackoff
 from taskcompendium.grader import verifyit_package
 from taskcompendium.harbor.runtime import read_source_runtime
 from taskcompendium.models import (
@@ -316,6 +318,74 @@ def test_slice_router_balances_live_requests_preserves_stream_and_does_not_repla
     asyncio.run(run())
 
 
+
+
+def _fixture_stream(payload: bytes) -> httpx.AsyncByteStream:
+    """A real async byte stream: httpx pre-consumes responses built from json= content."""
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield payload
+
+    return Body()
+
+
+def test_slice_router_retries_the_next_live_slice_on_a_failed_connection():
+    """A connection that never carried the request moves to the next qualified slice."""
+
+    async def run():
+        calls = []
+        payload = b'{"data": [{"id": "frozen-solver"}]}'
+
+        async def backend(request):
+            calls.append(request.url.host)
+            if request.url.host == "slice-a":
+                raise httpx.ConnectError("connection refused")
+            return httpx.Response(200, stream=_fixture_stream(payload))
+
+        app = pool_router(["slice-a", "slice-b"], lambda name: "http://" + name, transport=httpx.MockTransport(backend))
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://pool") as client,
+        ):
+            assert (await client.get("/v1/models")).status_code == 200
+            assert (await client.post("/v1/chat/completions", json={"model": "frozen-solver"})).status_code == 200
+            assert (await client.get("/v1/models")).status_code == 200
+        # The first request pays the dead slice's refused connect, then serves from
+        # the live one; the cooldown keeps later requests off the dead slice.
+        assert calls == ["slice-a", "slice-b", "slice-b", "slice-b"]
+
+    asyncio.run(run())
+
+
+def test_slice_router_does_not_replay_a_post_that_failed_after_contact():
+    """A failed POST whose connection was established is never re-sent to another slice."""
+
+    async def run():
+        calls = []
+
+        async def backend(request):
+            calls.append(request.url.host)
+            if request.url.host == "slice-a":
+                if request.method == "POST":
+                    raise httpx.RemoteProtocolError("server disconnected without sending a response")
+                return httpx.Response(503, stream=_fixture_stream(b'{"error": "engine unavailable"}'))
+            return httpx.Response(200, stream=_fixture_stream(b'{"data": [{"id": "frozen-solver"}]}'))
+
+        app = pool_router(["slice-a", "slice-b"], lambda name: "http://" + name, transport=httpx.MockTransport(backend))
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://pool") as client,
+        ):
+            # The possibly accepted POST fails closed for the client's own retry
+            # accounting to own; the idempotent GET then skips the cooling-down
+            # slice and serves from the live one.
+            assert (await client.post("/v1/chat/completions", json={"model": "frozen-solver"})).status_code == 503
+            assert (await client.get("/v1/models")).status_code == 200
+        assert calls == ["slice-a", "slice-b"]
+
+    asyncio.run(run())
+
 def test_staged_solver_can_qualify_while_other_regional_mirrors_finish():
     commands = tpu_launch.commands_for_phase("pilot", tpu.REGIONAL_ROOT, "fixture", "seal", "sha", "judge", Solver.SMALL)
     assert len(commands) == 1
@@ -505,6 +575,7 @@ def test_tpu_owner_qualifies_registers_routes_retains_receipts_and_tears_down(
         lambda: SimpleNamespace(
             client=SimpleNamespace(resolve_endpoint=lambda name: endpoint.removesuffix("/v1")),
             registry=registry,
+            job_id=JobName.from_wire("/benfeuer/pool-owner"),
         ),
     )
     monkeypatch.setattr(tpu, "publish_pool_receipt", publish_then_exit)
@@ -549,6 +620,107 @@ def test_tpu_owner_qualifies_registers_routes_retains_receipts_and_tears_down(
     assert archived.get("solver_protocol_id", PROTOCOL_ID) == protocol_id
     if protocol_id == PROTOCOL_ID:
         assert "solver_protocol_id" not in archived
+
+
+
+def test_replica_exhaustion_serves_degraded_instead_of_dying(
+    tmp_path, monkeypatch, review_server, caplog
+):
+    """One replica exhausting its budget withdraws only that slice; the pool keeps serving."""
+    model = tpu.SOLVER_MODELS[Solver.SMALL]
+    review_server.model_ids = [model]
+    endpoint = f"http://127.0.0.1:{review_server.server_port}/v1"
+    (tmp_path / "staging").mkdir()
+    (tmp_path / "staging" / "small.json").write_text(
+        json.dumps({"model": model, "revision": PINS[Solver.SMALL].revision, "weights": "gs://marin-us-central2/fixture"})
+    )
+    launches = {"count": 0}
+    launches_lock = threading.Lock()
+    addresses: dict[str, str] = {}
+
+    class EndOwner(Exception):
+        pass
+
+    @contextmanager
+    def remote(config):
+        # The first qualified launch serves for the whole test; every later launch
+        # (the second replica's retries) fails fast until its budget exhausts.
+        with launches_lock:
+            launches["count"] += 1
+            sick = launches["count"] > 1
+        if sick:
+            raise RuntimeError("TPU replica launch failed")
+        yield SimpleNamespace(
+            ready_direct_session=lambda: SimpleNamespace(
+                effective_serving=EffectiveServing(8, 4, 1, 8, 65536),
+                model=SimpleNamespace(endpoint=SimpleNamespace(base_url=endpoint)),
+            ),
+            endpoint_name="slice-fixture",
+            jobs=[SimpleNamespace(job_id="/benfeuer/atlas-difficulty-engines-small-v4-fixture-pilot/inference")],
+            check_alive=lambda: None,
+            backend_state=lambda: InferenceBackendState.READY,
+            direct_session=lambda: SimpleNamespace(model=SimpleNamespace(endpoint=SimpleNamespace(base_url=endpoint))),
+        )
+
+    class Cluster:
+        def register_endpoint(self, *, name, address, metadata, access, task_attempt):
+            assert access == EndpointAccess.ENDPOINT_ACCESS_LINK
+            addresses[name] = address
+            return name
+
+        def unregister_endpoint(self, endpoint_id):
+            del addresses[endpoint_id]
+
+    registry = NamespacedEndpointRegistry(
+        Cluster(), Namespace("benfeuer/pool-owner"), TaskAttempt.from_wire("/benfeuer/pool-owner/0:0")
+    )
+    receipts = []
+
+    def publish_receipt(root, solver, receipt):
+        receipts.append(receipt)
+        raise EndOwner("degraded pool published; ending the test owner")
+
+    async def warm_throughput(endpoint, model, chips, *, concurrency):
+        return {"output_tokens_per_second": concurrency * 2, "output_tokens_per_second_per_gpu": concurrency * 2 / chips}
+
+    monkeypatch.setattr(tpu, "regional_worker", lambda: None)
+    monkeypatch.setattr(tpu, "configure_coreweave_s3", lambda: None)
+    monkeypatch.setattr(tpu, "require_secret", lambda name: "fixture")
+    monkeypatch.setattr(tpu, "remote_inference", remote)
+    monkeypatch.setattr(tpu, "probe_endpoint", lambda *args: {"qualified": True})
+    monkeypatch.setattr(tpu, "long_context_probe", lambda *args: {"prompt_tokens": 49009})
+    monkeypatch.setattr(tpu, "warm_throughput", warm_throughput)
+    monkeypatch.setattr(
+        tpu,
+        "iris_ctx",
+        lambda: SimpleNamespace(
+            client=SimpleNamespace(resolve_endpoint=lambda name: endpoint.removesuffix("/v1")),
+            registry=registry,
+            job_id=JobName.from_wire("/benfeuer/pool-owner"),
+        ),
+    )
+    monkeypatch.setattr(tpu, "publish_pool_receipt", publish_receipt)
+    monkeypatch.setattr(tpu, "REPLICA_RETRY_BACKOFF", ExponentialBackoff(initial=0.01, maximum=0.01))
+    monkeypatch.setattr(tpu, "REPLICA_HEALTH_INTERVAL", 0.05)
+    monkeypatch.setattr(tpu, "REPLICA_ATTEMPTS", 2)
+    original_info = get_job_info()
+    owner = JobInfo(task_id=JobName.from_wire("/benfeuer/pool-owner/0"), advertise_host="127.0.0.1")
+    set_job_info(owner)
+    try:
+        with pytest.raises(EndOwner):
+            tpu.run_tpu_pool(Solver.SMALL, str(tmp_path), 2, solver_protocol_id=PROTOCOL_ID)
+        assert get_job_info() is owner
+        assert owner.constraints == []
+    finally:
+        set_job_info(original_info)
+    (receipt,) = receipts
+    assert receipt["chip_count"] == 64  # the allocation target, unchanged by degradation
+    assert receipt["active_chip_count"] == 32  # one slice keeps serving
+    assert len(receipt["exhausted_replica_indices"]) == 1
+    assert receipt["recovering_replica_indices"] == receipt["exhausted_replica_indices"]
+    assert receipt["owner_job"] == "/benfeuer/pool-owner"
+    assert any("DIFFICULTY_ENGINE_REPLICA_EXHAUSTED" in record.message for record in caplog.records)
+
 
 
 def test_full_rollout_preserves_pilot_hardware_exclusions(tmp_path):

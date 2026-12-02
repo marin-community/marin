@@ -7,6 +7,7 @@ import asyncio
 import copy
 import json
 import threading
+import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
@@ -120,7 +121,11 @@ def test_failed_replica_replacement_preserves_healthy_service_and_receipt_histor
     monkeypatch.setattr(tpu, "long_context_probe", lambda *args: {"prompt_tokens": 49009})
     monkeypatch.setattr(tpu, "warm_throughput", warm)
     monkeypatch.setattr(
-        tpu, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve), registry=Registry())
+        tpu,
+        "iris_ctx",
+        lambda: SimpleNamespace(
+            client=SimpleNamespace(resolve_endpoint=resolve), registry=Registry(), job_id=JobName.from_wire("/benfeuer/fixture")
+        ),
     )
     monkeypatch.setattr(runtime, "iris_ctx", tpu.iris_ctx)
     monkeypatch.setattr(tpu, "publish_pool_receipt", published)
@@ -158,12 +163,29 @@ def test_failed_replica_replacement_preserves_healthy_service_and_receipt_histor
         assert len(degraded_receipt["recovering_replica_indices"]) == 1
         release.set()
         thread.join(10)
-        assert not thread.is_alive()
-        assert len(errors) == 1
         if exhaust:
-            assert "exhausted its restart budget" in str(errors[0])
-            assert len(entered) == 7  # Four initial replicas, then three replacements for the failed one.
+            # P5: budget exhaustion is non-fatal. The replacement exhausts, the
+            # owner records the loss and keeps serving the remaining slices.
+            deadline = time.monotonic() + 10
+            receipt = None
+            while time.monotonic() < deadline:
+                receipt = json.loads((tmp_path / "pools/large.json").read_text())
+                if receipt.get("exhausted_replica_indices") == [0]:
+                    break
+                time.sleep(0.05)
+            assert receipt is not None and receipt["exhausted_replica_indices"] == [0]
+            assert receipt["recovering_replica_indices"] == [0]
+            assert receipt["active_chip_count"] == 96
+            assert thread.is_alive()
+            # Total exhaustion (every replica gone) restarts the owner.
+            cleanup.set()
+            thread.join(10)
+            assert not thread.is_alive()
+            assert len(errors) == 1
+            assert "exhausted" in str(errors[0])
         else:
+            assert not thread.is_alive()
+            assert len(errors) == 1
             assert isinstance(errors[0], EndOwner)
             assert len(entered) == 5
             restored = json.loads((tmp_path / "pools/large.json").read_text())

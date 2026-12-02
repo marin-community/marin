@@ -356,7 +356,9 @@ def run_tpu_pool(
     """Keep qualified slices serving during independent replica recovery.
 
     Each replica gets four attempts. The owner endpoint remains stable during
-    recovery; receipts distinguish the allocation target from active capacity.
+    recovery; receipts distinguish the allocation target from active capacity,
+    and a replica that exhausts its budget is withdrawn from routing while the
+    remaining qualified slices keep serving.
     """
     if solver_protocol_id != PROTOCOL_ID and (
         solver != Solver.LARGE or solver_protocol_id != LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID
@@ -376,6 +378,7 @@ def run_tpu_pool(
     stop = threading.Event()
 
     ready_by_index: dict[int, dict] = {}
+    exhausted: set[int] = set()
     routing_lock = threading.Lock()
 
     def endpoint_names() -> tuple[str, ...]:
@@ -384,9 +387,14 @@ def run_tpu_pool(
 
     def accept_event(event: str, index: int, value) -> None:
         if event == "failed":
-            raise RuntimeError(f"TPU replica {index} exhausted its restart budget") from value
+            # A replica that exhausted its restart budget is withdrawn from routing
+            # while the remaining qualified slices keep serving; total exhaustion
+            # restarts the owner instead of serving an empty pool forever.
+            exhausted.add(index)
+            LOGGER.critical("DIFFICULTY_ENGINE_REPLICA_EXHAUSTED index=%s error=%s", index, value)
         with routing_lock:
             if event == "ready":
+                exhausted.discard(index)
                 ready_by_index[index] = value
             else:
                 ready_by_index.pop(index, None)
@@ -408,8 +416,10 @@ def run_tpu_pool(
             for index in range(replicas)
         ]
         try:
-            while len(ready_by_index) < replicas:
+            while len(ready_by_index) + len(exhausted) < replicas:
                 accept_event(*events.get(timeout=7500))
+            if not ready_by_index:
+                raise RuntimeError("All TPU replicas exhausted their restart budgets")
             ready = [ready_by_index[index] for index in sorted(ready_by_index)]
             receipt = {
                 "solver": solver,
@@ -447,10 +457,12 @@ def run_tpu_pool(
                 current = {
                     **receipt,
                     "endpoint_name": name,
+                    "owner_job": str(context.job_id),
                     "replicas": active,
                     "endpoint_names": [item["endpoint_name"] for item in active],
                     "active_chip_count": shape.chips * len(active),
                     "recovering_replica_indices": sorted(set(range(replicas)) - ready_by_index.keys()),
+                    "exhausted_replica_indices": sorted(exhausted),
                     "updated_at": datetime.now(UTC).isoformat(),
                 }
                 publish_pool_receipt(root + "/pools", solver, current)
@@ -466,12 +478,14 @@ def run_tpu_pool(
                         try:
                             accept_event(*events.get(timeout=1))
                         except queue.Empty:
-                            for future in futures:
-                                if future.done():
+                            for index, future in enumerate(futures):
+                                if future.done() and index not in exhausted:
                                     future.result()
                                     raise RuntimeError("TPU replica stopped unexpectedly") from None
                         else:
                             publish()
+                            if not ready_by_index:
+                                raise RuntimeError("All TPU replicas exhausted their restart budgets")
         finally:
             stop.set()
 
