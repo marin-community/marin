@@ -221,19 +221,15 @@ async def _model_turn(
 _ERROR_STOP_REASON = "error"
 
 
-def _redacted_error(error: Exception) -> str:
-    return redact_string(str(error))[:FAILURE_ERROR_LIMIT]
-
-
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
-    """Capture the exception type, bounded redacted message, and immediate cause."""
+    """Capture the exception type, bounded message, and immediate cause."""
     exception_type = type(error).__name__
     diagnostics: dict[str, object] = {
         TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
-        FAILURE_ERROR_KEY: _redacted_error(error),
+        FAILURE_ERROR_KEY: str(error)[:FAILURE_ERROR_LIMIT],
     }
     if error.__cause__ is not None:
-        diagnostics[EXCEPTION_CAUSE_KEY] = f"{type(error.__cause__).__name__}: {redact_string(str(error.__cause__))}"[
+        diagnostics[EXCEPTION_CAUSE_KEY] = f"{type(error.__cause__).__name__}: {error.__cause__}"[
             :FAILURE_ERROR_LIMIT
         ]
     if isinstance(error, MachineSetupError):
@@ -406,7 +402,7 @@ class RemoteJudgeSettings:
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
     failure = failure.model_copy(
-        update={"diagnostics": {FAILURE_ERROR_KEY: _redacted_error(error)}}
+        update={"diagnostics": {FAILURE_ERROR_KEY: str(error)[:FAILURE_ERROR_LIMIT]}}
     )
     return TrainingRollout(
         task_id=task_id,
@@ -433,7 +429,7 @@ class _CompletedGroup:
         return tuple(self.rollouts[index] for index in sorted(self.rollouts))
 
     def rollout_ids(self, batch: TrajectoryBatch) -> list[str | None]:
-        """Link whole-attempt and step-wise runtime rows to the archived attempt."""
+        """Return the archive IDs in the batch's row order."""
         completed = self.finished()
         row_ids = batch.get("trajectory_ids")
         if row_ids is None:
@@ -725,16 +721,16 @@ class TaskRolloutWorker:
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
-            batch = await self.training_batch(request, outputs)
+            batch = self.training_batch(request, outputs)
         if self.archive is not None:
             batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 
-    async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
+    def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
-        return await finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg, None)
+        return finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg)
 
     async def startup(self) -> None:
         pass

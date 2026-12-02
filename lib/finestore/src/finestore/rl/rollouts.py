@@ -158,11 +158,19 @@ class RolloutArtifact(BaseModel):
     size_bytes: int
 
 
+class DatasetRow(BaseModel):
+    """A zero-based row in the configured input, before filtering."""
+
+    dataset: str
+    index: int
+
+
 class RolloutTaskSource(BaseModel):
     dataset: str
     revision: str
     row: str
     importer_revision: str
+    input_row: DatasetRow | None = None
 
 
 class RolloutGroupGrader(BaseModel):
@@ -195,7 +203,6 @@ class RolloutRecord(BaseModel):
     data_source: str | None = None
     task_digest: str | None = None
     task_source: RolloutTaskSource
-    task_config_uri: str
     sampling_json: str
     stop_reason: str
     conversations: list[RolloutConversation]

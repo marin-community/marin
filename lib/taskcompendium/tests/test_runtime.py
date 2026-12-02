@@ -511,13 +511,11 @@ async def test_script_verdict_retains_unscored_failures(tmp_path, script_grading
 
 def test_script_judge_receives_explicit_connection_without_serializing_credentials(tmp_path, shell_task, judge_server):
     script = (
-        b"import json, os, sys\nfrom dataclasses import asdict\nfrom pathlib import Path\n"
+        b"import json, sys\nfrom dataclasses import asdict\nfrom pathlib import Path\n"
         b"from verifyit.spec import parse_spec\n"
         b"from verifyit.modes.grade_judge import grade_judge_candidate\n"
         b"spec = parse_spec((Path(__file__).parent / 'judge.toml').read_text())\n"
         b"result = grade_judge_candidate(spec, Path(sys.argv[1]).read_text())\n"
-        b"print('judge stdout:', os.environ['VERIFYIT_JUDGE_API_KEY'])\n"
-        b"print('judge stderr:', os.environ['VERIFYIT_JUDGE_API_KEY'], file=sys.stderr)\n"
         b"Path(sys.argv[2]).write_text(json.dumps(asdict(result)))\n"
     )
     task = shell_task.model_copy(
@@ -559,8 +557,6 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
     assert request["model"] == "pinned-judge"
     assert request["messages"][-1]["content"] == "Reference: 12\nCandidate: twelve"
     assert "runtime-private-key" not in task.model_dump_json()
-    assert result.diagnostics["stdout"] == "judge stdout: [REDACTED]\n"
-    assert result.diagnostics["stderr"] == "judge stderr: [REDACTED]\n"
 
 
 @pytest.mark.asyncio

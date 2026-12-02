@@ -446,9 +446,10 @@ its rollout rows in repetition and retry order. Each conversation holds an
 ordered message list. A generated message identifies its prompt and response
 token spans. An unanswered request records the submitted message prefix,
 request options and any known prompt tokens. Grader results identify their
-source and, when applicable, the message they evaluate. Resolve task
-configuration and captured file URIs with `ReadView.resolve` on the run-record
-store. The record and its blobs commit together.
+source and, when applicable, the message they evaluate. The task source records
+the source revision and, for dataset-backed rollouts, the input dataset and
+zero-based row index. Resolve captured file URIs with `ReadView.resolve` on
+the run-record store. The record and its blobs commit together.
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

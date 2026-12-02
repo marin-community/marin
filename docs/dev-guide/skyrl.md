@@ -139,10 +139,9 @@ buffer admits the group. Evaluation answers link to their rollouts by ID.
 
 Each record includes ordered messages, model request options, token spans,
 and grader results with their source, optional message reference, and bounded
-process streams. FineStore blobs hold the task spec and captured files. The
-serialized task spec preserves environment references such as `${VAR}`.
-Machine setup resolves those references at runtime. Rigging cleans recognized
-secrets in archived text. Token IDs and captured file bytes are stored verbatim.
+process streams. The task source includes the input dataset and pre-filter row
+index for dataset-backed rollouts. The run's resolved launch config holds the
+execution settings. Captured files are FineStore blobs.
 
 Use `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
 including masked and rejected rollouts. SkyRL keeps optimizer rows in its runtime

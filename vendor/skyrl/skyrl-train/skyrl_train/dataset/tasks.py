@@ -48,11 +48,13 @@ from skyrl_train.dataset.prepared_tasks import (
 from skyrl_train.inference_engines.chat_template import assistant_prefix_token_ids
 from skyrl_train.rollouts.group_grader import task_group_grader
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
+from finestore.rl.rollouts import DatasetRow
 from finestore.rl.strata import SelectionManifest, TaskEvaluationIdentity, TaskStrata, read_selection_manifest
 
 TASKCOMPENDIUM_ENVIRONMENT = "taskcompendium"
 TASK_SPEC_COLUMN = "task_spec"
 TASK_EVALUATION_IDENTITY = "task_evaluation_identity"
+TASK_INPUT_ROW = "_skyrl_task_input_row"
 TASK_SCHEMA = pa.schema([pa.field(TASK_ROLLOUT_COLUMN, pa.string(), nullable=False)])
 PARQUET_BATCH_SIZE = 1024
 
@@ -74,6 +76,14 @@ def with_evaluation_identities(dataset: Dataset, identities: Iterable[TaskEvalua
     )
 
 
+def _with_input_rows(source: str, dataset: Dataset) -> Dataset:
+    positions = pa.StructArray.from_arrays(
+        [pa.repeat(source, len(dataset)), pa.array(range(len(dataset)), type=pa.int64())],
+        names=["dataset", "index"],
+    )
+    return dataset.add_column(TASK_INPUT_ROW, positions)
+
+
 def task_prompt(lowered: TaskRolloutSpec) -> dict:
     """Prepare public messages and private worker inputs from a lowered task."""
     task = lowered.task
@@ -87,6 +97,14 @@ def task_prompt(lowered: TaskRolloutSpec) -> dict:
 
 class TaskDataset(PromptDataset):
     """Render public conversation fields and retain private lowered tasks for workers."""
+
+    def _read_and_prepare_rows(self) -> Dataset:
+        def prepare_source(source: str, dataset: Dataset) -> Dataset:
+            if self._prepare_source is not None:
+                dataset = self._prepare_source(source, dataset)
+            return _with_input_rows(source, dataset)
+
+        return self.prepare_dataset(read_prompt_files(self.datasets, prepare_source=prepare_source))
 
     def prepare_dataset(self, dataset):
         return dataset.map(
@@ -118,6 +136,7 @@ class TaskDataset(PromptDataset):
             )
             stored_identity = extras.get(TASK_EVALUATION_IDENTITY)
             identity = TaskEvaluationIdentity.model_validate_json(stored_identity) if stored_identity else None
+            input_row = extras.get(TASK_INPUT_ROW)
             subset = (
                 identity.strata.source
                 if identity is not None and identity.panel_name is not None
@@ -139,6 +158,7 @@ class TaskDataset(PromptDataset):
                             evaluation_identity=identity,
                         ),
                         group_grader=task_group_grader(lowered),
+                        dataset_row=None if input_row is None else DatasetRow.model_validate(input_row),
                     ),
                 }
             )
@@ -386,7 +406,7 @@ class SourceTaskDataset(TaskDataset):
         else:
             logger.info("Prepared task cache hit: {}", path)
         self._prepared_directory = directory
-        return prepared
+        return _with_input_rows(cache.path, prepared)
 
     def _prepare_cached_rows(self, arrow_path: Path) -> Dataset:
         source = read_prompt_files(self.datasets, prepare_source=self._prepare_source)
@@ -426,10 +446,8 @@ class SourceTaskDataset(TaskDataset):
         self, dataset: Dataset, mapper: Callable[[dict, int], dict], *, cache_file_name: str | None = None
     ) -> Dataset:
         def prepare(row: dict, index: int) -> dict:
-            carrier = row.get(TASK_EVALUATION_IDENTITY)
-            result = mapper({key: value for key, value in row.items() if key != TASK_EVALUATION_IDENTITY}, index)
-            result[TASK_EVALUATION_IDENTITY] = carrier
-            return result
+            provenance = {key: row.pop(key) for key in (TASK_EVALUATION_IDENTITY, TASK_INPUT_ROW) if key in row}
+            return {**mapper(row, index), **provenance}
 
         return dataset.map(
             prepare,

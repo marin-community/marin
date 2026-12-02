@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
+    DatasetRow,
     GradeFailure,
     GradeStatus,
     GradeVerdict,
@@ -27,7 +28,6 @@ from rolloutengine.models import (
     Prompt,
     RolloutContractError,
     RolloutStep,
-    TaskRolloutSpec,
     Transition,
 )
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -43,8 +43,7 @@ from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch, TokenProvenance, TrajectoryID
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader
-from taskcompendium.runtime.resources import inline_resource
+from taskcompendium.models import GraderMachine, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
 
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
@@ -65,27 +64,20 @@ class Model:
 
 @pytest.mark.parametrize("phase", ["train", "eval"])
 @pytest.mark.asyncio
-async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path, monkeypatch, phase):
-    monkeypatch.setenv("ROLLOUT_TEST_CREDENTIAL", "sk-rolloutfixture0123456789abcdef")
-    command = ("sh", "-c", 'echo report; echo "grader-diagnostic $SERVICE_API_KEY" >&2; exit 1')
-    verifier_config = inline_resource("config.json", b'{"expected_answer": 42, "required": true}')
+async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path, phase):
+    command = ("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1")
     task = text_task().model_copy(
         update={
-            "resources": ResourceGroups(verifier=(verifier_config,)),
             "grader": ScriptGrader(
                 placement=GraderMachine(
-                    environment=SHELL_ENVIRONMENT.model_copy(
-                        update={
-                            "package_spec": PackageSpec(),
-                            "environment_variables": {"SERVICE_API_KEY": "${ROLLOUT_TEST_CREDENTIAL}"},
-                        }
-                    )
+                    environment=SHELL_ENVIRONMENT.model_copy(update={"package_spec": PackageSpec()})
                 ),
                 argv=command,
             ),
         }
     )
-    task_row = task_input(lowered_task(task, verifier_backend="shellsim"), metric_class="archive_fixture")
+    dataset_row = DatasetRow(dataset=str(tmp_path / "input.parquet"), index=3)
+    task_row = replace(task_input(lowered_task(task, verifier_backend="shellsim")), dataset_row=dataset_row)
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
@@ -104,7 +96,7 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
         shutdown_timeout=5,
     )
 
-    class RejectingBuffer:
+    class InspectingBuffer:
         async def write_rollout(self, _lease, group):
             (rollout_id,) = group.trajectory_batch["rollout_ids"]
             record = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id=rollout_id)
@@ -113,7 +105,7 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
             assert not any(group.trajectory_batch["loss_masks"][0])
             self.record = record
 
-    writer = RejectingBuffer()
+    writer = InspectingBuffer()
     try:
         if phase == "train":
             await worker.run_task(task_job, writer)
@@ -154,16 +146,13 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     assert grade.scores == []
     assert grade.process.exit_code == 1
     assert grade.process.stdout.text == "report\n"
-    assert grade.process.stderr.text == "grader-diagnostic [REDACTED]\n"
+    assert grade.process.stderr.text == "grader-diagnostic\n"
     assert not grade.process.stderr.truncated
     reply = conversation.messages[-1]
     assert reply.text == "sample response"
     assert conversation.tokens(reply.generation.prompt) == [1]
     assert conversation.tokens(reply.generation.response) == [2]
-    view = ReadView(run_records_root(str(tmp_path)))
-    assert TaskRolloutSpec.model_validate_json(view.resolve(record.task_config_uri)) == task_row.spec
-    if phase == "eval":
-        assert {member.task_config_uri for member in group} == {record.task_config_uri}
+    assert record.task_source.input_row == dataset_row
 
 
 @pytest.mark.asyncio

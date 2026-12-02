@@ -106,6 +106,9 @@ def test_task_preprocessing_preserves_filtered_rows_and_forks_only_large_inputs(
     indices = [i for i in range(row_count) if i % 3 != 1]
     prepared = dataset.collate_fn([dataset[i] for i in range(len(dataset))])
     assert [task_messages(row["input"].spec) for row in prepared] == [rows[i]["prompt"] for i in indices]
+    assert [(row["input"].dataset_row.dataset, row["input"].dataset_row.index) for row in prepared] == [
+        (str(path), index) for index in indices
+    ]
     assert [row["input"].spec.task.source.row for row in prepared] == [str(i) for i in indices]
     assert [row["input"].metadata.data_source for row in prepared] == ["fixture"] * len(indices)
     assert all(row["input"].metadata.teacher_route == "math" for row in prepared)
@@ -220,7 +223,9 @@ def test_prepared_selection_reuses_lengths_across_budgets_and_preserves_rollout_
     assert [warm.label(i) for i in range(len(warm))] == ["fixture:4", "fixture:3"]
     assert warm.prompts_dropped_too_long == 1
     assert [warm[i] for i in range(len(warm))] == [reference[i] for i in range(len(reference))]
-    assert warm.collate_fn([warm[0], warm[1]]) == reference.collate_fn([reference[0], reference[1]])
+    inputs = warm.collate_fn([warm[0], warm[1]])
+    assert inputs == reference.collate_fn([reference[0], reference[1]])
+    assert [row["input"].dataset_row.index for row in inputs] == [0, 2]
 
 
 @pytest.mark.parametrize("damage", ["truncated", "invalid last batch"])

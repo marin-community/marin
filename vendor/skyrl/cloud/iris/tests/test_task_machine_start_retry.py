@@ -234,6 +234,7 @@ async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_c
 
 @pytest.mark.asyncio
 async def test_yaml_spec_worker_retries_machine_start(tmp_path):
+    attempt_id = "retry-fixture"
     directory = Path(__file__).resolve().parents[3] / "skyrl-train/skyrl_train/config"
     with initialize_config_dir(config_dir=str(directory), version_base=None):
         config = compose(
@@ -243,7 +244,7 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
                 "+environment.task_sessions.retry.wait_multiplier=2",
                 "+environment.task_sessions.retry.jitter=0",
                 f"trainer.export_path={tmp_path}",
-                "+runtime.attempt_id=retry-fixture",
+                f"+runtime.attempt_id={attempt_id}",
             ],
         )
     worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
@@ -265,9 +266,9 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
     assert result.failure is None
     assert factory.creations == 3
     assert waits == [1, 2]
-    final = read_rollout(str(tmp_path), attempt_id="retry-fixture", rollout_id=result.rollout_id)
+    final = read_rollout(str(tmp_path), attempt_id=attempt_id, rollout_id=result.rollout_id)
     assert final is not None
-    records = read_rollout_group(str(tmp_path), attempt_id="retry-fixture", group_id=final.group_id)
+    records = read_rollout_group(str(tmp_path), attempt_id=attempt_id, group_id=final.group_id)
     assert [record.retry_index for record in records] == [0, 1, 2]
     assert len({record.rollout_id for record in records}) == 3
     assert [record.failure.operation if record.failure else None for record in records] == ["start", "start", None]

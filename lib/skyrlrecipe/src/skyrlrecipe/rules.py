@@ -10,6 +10,12 @@ from typing import Any
 PREFERENCE_PAIR_ENV_CLASS = "preference_pair"
 
 
+def static_preference_pairs_requested(config: Mapping[str, Any]) -> bool:
+    """Return whether the runner replays static chosen and rejected completions."""
+    environment = config.get("environment")
+    return environment is not None and environment.get("env_class") == PREFERENCE_PAIR_ENV_CLASS
+
+
 class RLEntrypoint(StrEnum):
     """Execution modes supported by Iris RL configurations."""
 

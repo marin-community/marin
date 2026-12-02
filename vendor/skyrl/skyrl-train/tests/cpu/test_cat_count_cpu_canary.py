@@ -10,9 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
-from finestore.reader import ReadView
 from finestore.rl.rollouts import iter_rollouts
-from finestore.rl.run_records import read_attempts, read_evaluations, run_records_root
+from finestore.rl.run_records import read_attempts, read_evaluations
+from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
 import pyarrow as pa
@@ -660,10 +660,11 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert metrics["generate/prompts_dropped_too_long"] == 1
     assert len(rows) == 2 * (len(expected) + 1)
     assert {row.task_id for row in rows} == expected.keys()
-    view = ReadView(run_records_root(str(root / "exports")))
+    input_rows = pq.read_table(path, columns=[TASK_ROLLOUT_COLUMN])[TASK_ROLLOUT_COLUMN].to_pylist()
     for row in rows:
-        task_config = json.loads(view.resolve(row.task_config_uri))["task"]
-        assert task_config["context"]["events"][0]["content"] == expected[row.task_id]
+        locator = row.task_source.input_row
+        assert locator.dataset == str(path)
+        assert json.loads(input_rows[locator.index])["task"]["id"] == row.task_id
         assert row.native_uid != row.task_id
     assert all(
         sum(

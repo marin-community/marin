@@ -41,8 +41,8 @@ from marinskyrl.runtime_options import (
     EvaluationRunner,
     WeightSyncTransport,
     inference_engines_required,
-    static_preference_pairs_requested,
 )
+from skyrlrecipe.rules import static_preference_pairs_requested
 from marinskyrl.resource_locator import RolloutModelLoading
 from marinskyrl.task_sources import PreparedTaskCacheSource
 

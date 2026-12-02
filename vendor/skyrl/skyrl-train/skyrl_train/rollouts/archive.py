@@ -1,10 +1,8 @@
 """Project native rollout evidence into the FineStore exchange format."""
 
-import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from hashlib import sha256
 
 from pydantic_core import to_json
 
@@ -31,7 +29,6 @@ from finestore.rl.rollouts import (
     TokenSpan,
     UnansweredRequest,
 )
-from rigging.redaction import redact_string, redact_value
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord
 from skyrl_gym.task_records import StepReward
@@ -45,7 +42,6 @@ from skyrl_train.trajectory_runners.types import BatchMetadata, TrajectoryID
 
 _PROCESS_FIELDS = frozenset(ProcessDiagnostics.model_fields)
 _GRADE_FIELDS = _PROCESS_FIELDS | {GRADING_DURATION_SECONDS, GRADING_FAILURE}
-_VERDICTS = {True: GradeVerdict.PASS, False: GradeVerdict.FAIL, None: GradeVerdict.NOT_REPORTED}
 
 
 @dataclass(frozen=True)
@@ -63,7 +59,6 @@ class RolloutArchive:
         self.attempt_id = attempt_id
         self.run_id = run_id
         self._log = RolloutLog(export_path)
-        self._published_tasks: set[str] = set()
 
     def close(self) -> None:
         self._log.close()
@@ -74,10 +69,9 @@ class RolloutArchive:
         metadata: BatchMetadata,
         sampling: Mapping[str, object],
     ) -> None:
-        sampling_json = _redacted_json(sampling)
+        sampling_json = _json(sampling)
         records = []
         blobs = {}
-        task_names = set()
         for finished in completed:
             rollout = finished.rollout
             assert rollout.rollout_id is not None
@@ -88,22 +82,14 @@ class RolloutArchive:
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
                 )
-            task_config = finished.task.spec.model_dump_json().encode()
-            task_name = f"rollout-tasks/{sha256(task_config).hexdigest()}"
-            if task_name not in self._published_tasks:
-                blobs[task_name] = task_config
-                task_names.add(task_name)
-            task_config_uri = build_uri(BlobTables.DESCRIPTORS, task_name)
-            records.append(self._record(finished, metadata, sampling_json, task_config_uri, artifacts))
+            records.append(self._record(finished, metadata, sampling_json, artifacts))
         self._log.write(records, blobs)
-        self._published_tasks.update(task_names)
 
     def _record(
         self,
         finished: CompletedRollout,
         metadata: BatchMetadata,
         sampling_json: str,
-        task_config_uri: str,
         artifacts: list[RolloutArtifact],
     ) -> RolloutRecord:
         rollout = finished.rollout
@@ -145,8 +131,8 @@ class RolloutArchive:
                 revision=source.revision,
                 row=source.row,
                 importer_revision=source.importer_revision,
+                input_row=task.dataset_row,
             ),
-            task_config_uri=task_config_uri,
             sampling_json=sampling_json,
             stop_reason=rollout.stop_reason,
             conversations=conversations,
@@ -154,7 +140,7 @@ class RolloutArchive:
             group_grader=None
             if group_grader is None
             else RolloutGroupGrader(
-                name=group_grader.name, parameters_json=_redacted_json(json.loads(group_grader.parameters_json))
+                name=group_grader.name, parameters_json=group_grader.parameters_json
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,
@@ -166,17 +152,17 @@ class RolloutArchive:
         )
 
 
-def _redacted_json(value: object) -> str:
-    return to_json(redact_value(to_jsonable(value)), inf_nan_mode="null").decode()
+def _json(value: object) -> str:
+    return to_json(to_jsonable(value), inf_nan_mode="null").decode()
 
 
-def _stream(value: object, truncated: object) -> CapturedStream | None:
-    if not isinstance(value, str):
+def _stream(value: str | None, truncated: bool) -> CapturedStream | None:
+    if value is None:
         return None
-    data = redact_string(value).encode("utf-8", errors="replace")
+    data = value.encode("utf-8", errors="replace")
     return CapturedStream(
         text=data[:DIAGNOSTIC_OUTPUT_BYTES].decode("utf-8", errors="ignore"),
-        truncated=bool(truncated) or len(data) > DIAGNOSTIC_OUTPUT_BYTES,
+        truncated=truncated or len(data) > DIAGNOSTIC_OUTPUT_BYTES,
     )
 
 
@@ -194,18 +180,25 @@ def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
 
 def _grade(grade: GradeResult, source: GraderSource, message_ref: MessageRef | None = None) -> RolloutGrade:
     diagnostics = grade.diagnostics
-    failure = grade.failure or diagnostics.get(GRADING_FAILURE)
+    failure = None if grade.failure is None else GradeFailure(grade.failure.value)
+    if failure is None:
+        code = diagnostics.get(GRADING_FAILURE)
+        if isinstance(code, str) and code in GradeFailure:
+            failure = GradeFailure(code)
+    verdict = GradeVerdict.NOT_REPORTED
+    if grade.passed is not None:
+        verdict = GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
     extra = {key: value for key, value in diagnostics.items() if key not in _GRADE_FIELDS}
     return RolloutGrade(
         source=source,
         message_ref=message_ref,
         status=GradeStatus(grade.status.value),
         scores=[] if grade.reward is None else [grade.reward],
-        verdict=_VERDICTS[grade.passed],
-        failure=GradeFailure(failure) if isinstance(failure, str) and failure in GradeFailure else None,
-        message=None if grade.error is None else redact_string(grade.error),
-        detail_json=None if grade.detail is None else _redacted_json(grade.detail),
-        diagnostics_json=_redacted_json(extra) if extra else None,
+        verdict=verdict,
+        failure=failure,
+        message=grade.error,
+        detail_json=None if grade.detail is None else _json(grade.detail),
+        diagnostics_json=_json(extra) if extra else None,
         duration_seconds=diagnostics.get(GRADING_DURATION_SECONDS),
         process=_process(diagnostics),
     )
@@ -221,7 +214,7 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
         operation=failure.operation,
         provider_status_code=failure.provider_status_code,
         retry_disposition=failure.retry_disposition,
-        diagnostics_json=_redacted_json(failure.diagnostics) if failure.diagnostics else None,
+        diagnostics_json=_json(failure.diagnostics) if failure.diagnostics else None,
     )
 
 
@@ -234,14 +227,14 @@ def _message(
     content = payload.get("content")
     text = None
     if isinstance(content, str):
-        text = redact_string(content)
+        text = content
         del payload["content"]
     return RolloutMessage(
         role=role,
         text=text,
         generated_text=generated_text,
         generation=generation,
-        payload_json=_redacted_json(payload) if payload else None,
+        payload_json=_json(payload) if payload else None,
     )
 
 
@@ -284,7 +277,7 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             response=TokenSpan(start=prompt.end, end=len(tokens)),
             request_options_json=None
             if step.request_options == item.initial_options
-            else _redacted_json(step.request_options),
+            else _json(step.request_options),
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
             stop_reason=turn.stop_reason,
         )
@@ -292,7 +285,7 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             _message(
                 turn.message,
                 generation=generation,
-                generated_text=None if turn.text == turn.message.get("content") else redact_string(turn.text),
+                generated_text=None if turn.text == turn.message.get("content") else turn.text,
             )
         )
         messages.extend(_message(message) for message in step.transition.observations)
@@ -303,11 +296,11 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             prompt=None
             if request.prompt_token_ids is None
             else _append_prompt(tokens, request.prompt_token_ids, prompt_start),
-            request_options_json=_redacted_json(request.options),
+            request_options_json=_json(request.options),
         )
     conversation = RolloutConversation(
         messages=messages,
-        default_request_options_json=_redacted_json(item.initial_options),
+        default_request_options_json=_json(item.initial_options),
         token_ids=tokens,
         unanswered_request=unanswered,
     )

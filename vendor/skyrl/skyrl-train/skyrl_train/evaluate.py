@@ -47,8 +47,6 @@ from skyrl_train.utils.trainer_utils import calculate_per_dataset_metrics, evalu
 from skyrl_train.trajectory_runners.trajectory_processing import validate_trajectory_batch
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.utils.logging_utils import log_example
-from skyrl_train.trajectory_runners.preference_pairs import legacy_trajectory_sink
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 
 from omegaconf import DictConfig
 from torchdata.stateful_dataloader import StatefulDataLoader
@@ -443,7 +441,6 @@ async def evaluate(
     global_step: int | None,
     tokenizer: AutoTokenizer,
     val_set_name: str | None = None,
-    trajectory_sink: RetentionSink | None = None,
     evaluation_pool: EvaluationPool | None = None,
 ) -> Dict[str, float]:
     """Runs generation and evaluation of trajectories.
@@ -457,46 +454,35 @@ async def evaluate(
         tokenizer (AutoTokenizer): tokenizer to use
         val_set_name (str | None): optional name of the validation set being evaluated,
             used for unique orchestrator naming
-        trajectory_sink (RetentionSink | None): trainer-owned retention sink; a standalone evaluation builds one from cfg
 
     Returns:
         Dict[str, float]: evaluation metrics
     """
-    owns_sink = trajectory_sink is None
-    active_sink = legacy_trajectory_sink(trajectory_runner, cfg.generator, tokenizer, sink=trajectory_sink)
-    try:
-        accumulator = _WholeTrajectoryAccumulator([], [])
-        session = (
-            nullcontext(evaluation_pool)
-            if evaluation_pool is not None
-            else evaluation_session(trajectory_runner, cfg, global_step)
+    accumulator = _WholeTrajectoryAccumulator([], [])
+    session = (
+        nullcontext(evaluation_pool)
+        if evaluation_pool is not None
+        else evaluation_session(trajectory_runner, cfg, global_step)
+    )
+    async with session as pool:
+        rollouts = await _collect_evaluation_rollouts(
+            eval_dataloader, trajectory_runner, cfg, global_step, val_set_name, accumulator, pool
         )
-        async with session as pool:
-            rollouts = await _collect_evaluation_rollouts(
-                eval_dataloader, trajectory_runner, cfg, global_step, val_set_name, accumulator, pool
-            )
-        concatenated_batch = rollouts.batch
-        vis = tokenizer.decode(rollouts.example_batch["response_ids"][0])
-        log_example(
-            logger,
-            prompt=rollouts.example_prompt,
-            response=vis,
-            reward=rollouts.example_batch["rewards"][0],
-        )
-
-        eval_metrics = _calculate_eval_metrics(
-            concatenated_batch,
-            rollouts.uids,
-            rollouts.data_sources,
-            cfg.generator.eval_n_samples_per_prompt,
-        )
-        _persist_evaluation(cfg, global_step, tokenizer, rollouts, val_set_name=val_set_name)
-        _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
-
-        return eval_metrics
-    finally:
-        if owns_sink:
-            active_sink.close()
+    log_example(
+        logger,
+        prompt=rollouts.example_prompt,
+        response=tokenizer.decode(rollouts.example_batch["response_ids"][0]),
+        reward=rollouts.example_batch["rewards"][0],
+    )
+    metrics = _calculate_eval_metrics(
+        rollouts.batch,
+        rollouts.uids,
+        rollouts.data_sources,
+        cfg.generator.eval_n_samples_per_prompt,
+    )
+    _persist_evaluation(cfg, global_step, tokenizer, rollouts, val_set_name=val_set_name)
+    _write_eval_grader_report(cfg, global_step, rollouts, val_set_name)
+    return metrics
 
 
 @torch.no_grad()
@@ -506,7 +492,6 @@ async def evaluate_step_wise(
     cfg: DictConfig,
     global_step: int | None,
     tokenizer: AutoTokenizer,
-    trajectory_sink: RetentionSink,
     val_set_name: str | None = None,
     evaluation_pool: EvaluationPool | None = None,
 ) -> Dict[str, float]:
@@ -523,14 +508,11 @@ async def evaluate_step_wise(
         tokenizer (AutoTokenizer): tokenizer to use
         val_set_name (str | None): optional name of the validation set being evaluated,
             used for unique orchestrator naming
-        trajectory_sink (RetentionSink): trainer-owned retention sink
 
     Returns:
         Dict[str, float]: evaluation metrics
     """
     accumulator = _StepWiseAccumulator([], [])
-    if evaluation_pool is None:
-        legacy_trajectory_sink(trajectory_runner, cfg.generator, tokenizer, sink=trajectory_sink)
     session = (
         nullcontext(evaluation_pool)
         if evaluation_pool is not None

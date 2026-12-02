@@ -7,7 +7,6 @@ trainer's group machinery delivers adjacent rows that the DPO loss pairs in orde
 """
 
 from collections.abc import Mapping
-from typing import Any
 
 from loguru import logger
 from omegaconf import DictConfig
@@ -16,9 +15,8 @@ from transformers import PreTrainedTokenizerBase
 from skyrl_train.dataset.preference_pairs import PreferencePairFormat, completion_text, tokenized_pair
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch
-from skyrl_train.trajectory_runners.base import TrajectoryRunner
-from skyrl_train.trajectory_runners.trajectory_retention import DisabledTrajectorySink, RetentionSink, make_trajectory_sink
-from skyrl_train.trajectory_runners.trajectory_retention_config import TrajectoryRetentionConfig
+from skyrl_train.rollout_observability import rollout_phase
+from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink, make_trajectory_sink, retain_trajectories
 from skyrl_train.trajectory_runners.types import (
     TrajectoryBatch,
     PreferenceRequestBatch,
@@ -39,54 +37,37 @@ def _token_ids(tokenizer, prompt) -> list[int]:
     return [int(token) for token in encoded]
 
 
-def legacy_trajectory_sink(
-    runner: TrajectoryRunner,
-    config: DictConfig,
-    tokenizer: PreTrainedTokenizerBase,
-    *,
-    sink: RetentionSink | None = None,
-) -> RetentionSink:
-    """Attach the sampled export to the runner that replays static preference pairs."""
-    if not isinstance(runner, PreferencePairTrajectoryRunner):
-        return sink if sink is not None else DisabledTrajectorySink(TrajectoryRetentionConfig(enabled=False))
-    if sink is None:
-        sink = make_trajectory_sink(config, tokenizer)
-    runner.set_trajectory_sink(sink)
-    return sink
-
-
 class PreferencePairTrajectoryRunner:
     """Emit tokenized dataset completions without touching any inference engine."""
 
     def __init__(
         self,
-        tokenizer,
+        tokenizer: PreTrainedTokenizerBase,
         *,
         data_format: PreferencePairFormat,
         max_generate_length: int,
         max_input_length: int,
-        generator_config: Mapping[str, Any],
+        generator_config: DictConfig,
     ):
         self.tokenizer = tokenizer
         self.data_format = data_format
         self.max_generate_length = max_generate_length
         self.max_input_length = max_input_length
         self.generator_config = generator_config
-        self.trajectory_sink: RetentionSink | None = None
+        self._sink: RetentionSink | None = None
 
     async def run_task(self, task: RolloutTask, writer: RolloutWriter) -> int:
         batch = await self.run(task.request)
         return await write_trajectory_batch(task, writer, batch)
 
-    def set_trajectory_sink(self, sink: RetentionSink) -> None:
-        sink.bind_runner(type(self).__name__)
-        self.trajectory_sink = sink
-
     async def startup(self) -> None:
-        pass
+        self._sink = make_trajectory_sink(self.generator_config, self.tokenizer)
+        self._sink.bind_runner(type(self).__name__)
 
     async def shutdown(self) -> None:
-        pass
+        if self._sink is not None:
+            self._sink.close()
+            self._sink = None
 
     async def start_eval_session(self, *, run_name: str, eval_step: int, val_set_name: str | None = None) -> None:
         logger.warning("preference-pair evaluation replays the fixed dataset completions without generation")
@@ -202,4 +183,8 @@ class PreferencePairTrajectoryRunner:
             "exclude_from_baseline": None,
             "pair_roles": pair_roles,
         }
-        return await finalize_trajectory_batch(input_batch, batch, self.generator_config, self.trajectory_sink)
+        batch = finalize_trajectory_batch(input_batch, batch, self.generator_config)
+        if self._sink is not None:
+            with rollout_phase("retain"):
+                await retain_trajectories(self._sink, input_batch, batch)
+        return batch
