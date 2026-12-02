@@ -35,7 +35,7 @@ from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import Converter, IntendedUse
 
-from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks, one_trial_variant
+from experiments.evaluation.benchmark import ONE_TRIAL_PROTOCOL, EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, RowSelector, UrlSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
@@ -60,6 +60,7 @@ def _source(
     item_builder: Callable[[TaskSpec], EvaluationItem],
     metric: Metric,
     trials: int,
+    protocol_name: str,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
         info=SourceInfo(
@@ -107,13 +108,14 @@ def _source(
                 summary=SummaryKind.MEAN,
             ),
             item_builder,
+            protocol_name=protocol_name,
         ),
         pipeline=prepare_evaluation,
     )
 
 
-def answerbench_source() -> RlDataSource[EvaluationCorpusRecipe]:
-    """399 short-answer problems (the malformed algebra-036 is rejected); the paper averages 8 runs, this protocol 4."""
+def answerbench_source(*, trials: int, protocol_name: str) -> RlDataSource[EvaluationCorpusRecipe]:
+    """399 short-answer problems (the malformed algebra-036 is rejected); the paper averages 8 runs."""
     return _source(
         name="answerbench",
         benchmark="IMO-AnswerBench",
@@ -123,11 +125,12 @@ def answerbench_source() -> RlDataSource[EvaluationCorpusRecipe]:
         convert=convert_answerbench,
         item_builder=answerbench_item,
         metric=Metrics.ACCURACY,
-        trials=4,
+        trials=trials,
+        protocol_name=protocol_name,
     )
 
 
-def proofbench_source() -> RlDataSource[EvaluationCorpusRecipe]:
+def proofbench_source(*, trials: int, protocol_name: str) -> RlDataSource[EvaluationCorpusRecipe]:
     """60 proof problems (30 Basic, 30 Advanced); score is awarded points over 7."""
     return _source(
         name="proofbench",
@@ -138,17 +141,19 @@ def proofbench_source() -> RlDataSource[EvaluationCorpusRecipe]:
         convert=convert_proofbench,
         item_builder=proofbench_item,
         metric=PROOF_SCORE,
-        trials=4,
+        trials=trials,
+        protocol_name=protocol_name,
     )
 
 
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
-    return [answerbench_source(), proofbench_source()]
+    return [
+        answerbench_source(trials=4, protocol_name="evalchemy"),
+        proofbench_source(trials=4, protocol_name="evalchemy"),
+        answerbench_source(trials=1, protocol_name=ONE_TRIAL_PROTOCOL),
+        proofbench_source(trials=1, protocol_name=ONE_TRIAL_PROTOCOL),
+    ]
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    published = sources()
-    return fixed_benchmarks(
-        [*published, *map(one_trial_variant, published)],
-        names={"IMO-AnswerBench": "imo-answerbench", "IMO-ProofBench": "imo-proofbench"},
-    )
+    return fixed_benchmarks(sources(), names={"IMO-AnswerBench": "imo-answerbench", "IMO-ProofBench": "imo-proofbench"})

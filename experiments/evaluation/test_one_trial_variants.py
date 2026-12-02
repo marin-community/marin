@@ -22,3 +22,4 @@ def test_one_trial_variant_differs_from_the_default_protocol_only_in_its_trial_c
         published.config.protocol
     )
     assert one_trial.config.recipe == published.config.recipe
+    assert one_trial.info == published.info
