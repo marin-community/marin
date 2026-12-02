@@ -260,7 +260,8 @@ SOURCES = (
             family="math-answer",
             tags=("agentic", "multi-turn"),
             notes=(
-                "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at " "conversion. "
+                "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at "
+                "conversion. "
                 "Coordinator gate (#12723): keep out of current mixes until a probe batch shows a >=50% finish "
                 "rate; the v3 references fix the two hand-verified gold mismatches."
             ),

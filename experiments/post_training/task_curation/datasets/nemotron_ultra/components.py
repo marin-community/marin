@@ -491,8 +491,8 @@ RECIPE_VERSIONS = {
     "ultra_sft_step3200_lean": EXECUTABLE_GRADER_RECIPE_VERSION,
     "ultra_sft_step3200_reasoning_gym": REASONING_GYM_RECIPE_VERSION,
 }
-"""Recipe revisions for components with calibrated or deterministic graders. Version 11 re-mints
-abstention with the missing-referenced-context filter (#12712)."""
+"""Recipe revisions for components with calibrated or deterministic graders; a repaired component
+re-mints under its bumped version."""
 
 
 # Counts come from a complete selection audit of ULTRA_REVISION's blend files,

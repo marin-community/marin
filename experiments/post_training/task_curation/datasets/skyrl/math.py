@@ -198,8 +198,13 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
+def _problem_key(problem: str) -> str:
+    """The casefolded problem text without whitespace; fix tables and lookups share it."""
+    return re.sub(r"\s+", "", problem).casefold()
+
+
 DEEPSCALER_REFERENCE_FIXES: dict[str, str] = {
-    re.sub(r"\s+", "", problem).casefold(): answer
+    _problem_key(problem): answer
     for problem, answer in {
         # "3510" is not the closest multiple of 15 to 3500 (3495 is 5 away; 3510 is 10 away).
         "What multiple of 15 is closest to 3500?": "3495",
@@ -237,7 +242,7 @@ DEEPSCALER_REFERENCE_FIXES: dict[str, str] = {
 casefolded problem and the value is the corrected reference."""
 
 DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
-    re.sub(r"\s+", "", problem).casefold()
+    _problem_key(problem)
     for problem in (
         # cos A + cos B cos C = sin B sin C < 1 on nondegenerate triangles, so no maximum exists; the
         # release ships this problem with two different labels (5/2 is impossible, 1/sqrt(2) is not the
@@ -247,30 +252,27 @@ DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
 )
 
 
-def deepscaler_reference_fix(problem: str) -> tuple[str, str] | None:
-    """(action, value) for a reviewed DeepScaleR reference: relabel, reject, or None to keep."""
-    key = re.sub(r"\s+", "", problem).casefold() if isinstance(problem, str) else ""
-    if key in DEEPSCALER_REJECTED_PROBLEMS:
-        return "reject", "ill-posed problem: no maximum exists and the shipped labels disagree"
-    corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
-    return None if corrected is None else ("relabel", corrected)
+def deepscaler_reference_fix(problem: str) -> str | None:
+    """The corrected reference for a reviewed DeepScaleR label, or None to keep the shipped one."""
+    return DEEPSCALER_REFERENCE_FIXES.get(_problem_key(problem))
 
 
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     problem, reference = row.data.get("problem"), row.data.get("answer")
-    fix = deepscaler_reference_fix(problem) if isinstance(problem, str) else None
-    if fix is None:
+    if not isinstance(problem, str):
         return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
-    action, value = fix
-    if action == "reject":
-        return source_defect("ill_posed_reference", value)
-    if isinstance(reference, str) and value == reference:
+    if _problem_key(problem) in DEEPSCALER_REJECTED_PROBLEMS:
+        return source_defect(
+            "ill_posed_reference", "ill-posed problem: no maximum exists and the shipped labels disagree"
+        )
+    corrected = deepscaler_reference_fix(problem)
+    if corrected is None or corrected == reference:
         return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
     # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.
     return math_answer_task(
         row,
         prompt=problem,
-        answer=value,
+        answer=corrected,
         evidence={**_fields(row, SOLUTION_FIELDS), "shipped_reference": reference},
     )
 
