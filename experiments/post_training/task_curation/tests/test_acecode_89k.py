@@ -94,7 +94,6 @@ def test_contract_defects_fail_closed():
 def test_source_module_binds_the_sealed_population():
     source = acecode_89k.source(tuple(f"data/train-{i:05d}-of-00011.parquet" for i in range(11)))
     assert source.info.id == acecode_89k.SOURCE_ID
-    assert source.info.count == 87149
     assert source.info.origin.value == "Tiger-lab"
     assert source.config.source.revision == acecode_89k.REVISION
     assert "assert cases" in source.info.notes and "private provenance" in source.info.notes

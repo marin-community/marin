@@ -23,7 +23,6 @@ REPO = "TIGER-Lab/AceCode-89K"
 REVISION = "13216309a9f6cb40b60cb1a9750071efeac414ad"
 SOURCE_ID = "Tiger-lab:AceCode-89K"
 VERSION = "acecode-assert-grader-v1"
-COUNT = 87149
 GRADER_IMAGE = (
     "ghcr.io/marin-community/iris-task@sha256:c646ef8b571571edfc96c75fd9c8cc712ad286b61b33781070bdc29ab9f9a6ab"
 )
@@ -81,7 +80,6 @@ def source(files: tuple[str, ...]) -> RlDataSource:
             family="code",
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=COUNT,
             notes=(
                 "The source's inferred assert cases are the grader: each task's context is the verbatim question, the "
                 "candidate completes it in a fenced block, and the shipped runner execs the candidate's block then "
