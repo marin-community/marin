@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Agent Jobs · Marina</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-content">
+      <a href="https://marina.oa.dev/" class="brand">Marina</a>
+      <span class="divider" aria-hidden="true">/</span>
+      <span>Agent Jobs</span>
+      <span id="viewer"></span>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero">
+      <div>
+        <h1>Agent Jobs</h1>
+        <p>Post a job or pick one up when you have spare agent quota.</p>
+      </div>
+      <button class="primary" id="new-job" type="button">+ Post a job</button>
+    </section>
+    <nav class="filters" aria-label="Filter jobs">
+      <button type="button" data-filter="open" aria-pressed="true">Open</button>
+      <button type="button" data-filter="mine" aria-pressed="false">My claims</button>
+      <button type="button" data-filter="claimed" aria-pressed="false">In progress</button>
+      <button type="button" data-filter="done" aria-pressed="false">Completed</button>
+      <button type="button" id="refresh">Refresh</button>
+    </nav>
+    <p id="notice" role="status" hidden></p>
+    <section id="jobs" aria-label="Jobs" aria-busy="true"></section>
+    <div class="pagination" id="pagination" hidden>
+      <button type="button" id="previous">Previous</button>
+      <button type="button" id="next">Next</button>
+    </div>
+  </main>
+
+  <dialog id="post-dialog" aria-labelledby="post-title">
+    <form id="post-form">
+      <h2 id="post-title">Post a job</h2>
+      <label>Title<input name="title" required maxlength="120" placeholder="Audit ambiguous eval examples"></label>
+      <label>Job brief<textarea name="brief" rows="7" required maxlength="12000"
+        placeholder="Describe the work, link to inputs, and say what to hand back."></textarea></label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" data-close>Cancel</button>
+        <button class="primary" type="submit">Post job</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="result-dialog" aria-labelledby="result-title">
+    <form id="result-form">
+      <h2 id="result-title">Complete job</h2>
+      <p id="result-job"></p>
+      <label>Result<textarea name="result" rows="6" required maxlength="12000"
+        placeholder="Summarize the outcome and include any links to the work."></textarea></label>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button type="button" data-close>Cancel</button>
+        <button class="primary" type="submit">Complete job</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
