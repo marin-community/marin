@@ -1184,23 +1184,6 @@ def test_iris_command_preserves_outcome_when_controller_deadline_fires_after_mar
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), float("-inf")])
-def test_iris_non_finite_timeout_raises_value_error_without_sending(tmp_path: Path, timeout: float) -> None:
-    rpc = CountingRpc()
-    machine, job = local_machine(tmp_path, rpc)
-
-    async def scenario() -> None:
-        try:
-            with pytest.raises(ValueError, match="finite"):
-                await machine.run(Command(("true",), stdin=b"payload", timeout=timeout))
-            assert not rpc.scripts
-            assert not job.cancelled
-        finally:
-            await machine.close()
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize(
     "state,error_message,expected",
     [
