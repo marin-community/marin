@@ -4,6 +4,8 @@
 """Tests for the SFT checkpoint-preparation step and its wiring into ``sft_step``."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 from fray.types import ResourceConfig
@@ -19,9 +21,11 @@ from experiments.marin_tokenizer import inject_special_tokens
 from experiments.sft.delphi_chat_template import DELPHI_RESERVED_TOKEN_RENAMES
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedModel, SFTSpec, sft_step
 from experiments.sft.prepare_checkpoint import (
+    PrepareCheckpointConfig,
     _reinit_rows,
     _reinit_shard_bytes,
     prepare_checkpoint_step,
+    run_prepare_checkpoint,
 )
 
 # First fourteen added tokens from the pinned Delphi base tokenizer. Their order
@@ -268,3 +272,59 @@ def test_delphi_renames_produce_single_ids_on_local_llama_layout(delphi_base_tok
     for token_id, token_str in _EXPECTED_NATIVE_TOKENS.items():
         assert prepared.encode(token_str, add_special_tokens=False) == [token_id]
         assert prepared.decode([token_id]) == token_str
+
+
+def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_path):
+    """A local HF dir is prepared like a Hub repo: renamed tokenizer, reseeded rows, other files byte-equal."""
+    rng = np.random.default_rng(0)
+    vocab, hidden = 16, 8
+    source = tmp_path / "base"
+    backend = Tokenizer(WordLevel(vocab={f"token_{i}": i for i in range(vocab - 1)}, unk_token="token_0"))
+    backend.pre_tokenizer = Whitespace()
+    base_tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="token_0")
+    base_tokenizer.add_special_tokens({"additional_special_tokens": ["<|reserved_0|>"]})
+    base_tokenizer.save_pretrained(source)
+    embed = {"model.embed_tokens.weight": rng.standard_normal((vocab, hidden), dtype=np.float32)}
+    head = {
+        "lm_head.weight": rng.standard_normal((vocab, hidden), dtype=np.float32),
+        "model.norm.weight": rng.standard_normal((hidden,), dtype=np.float32),
+    }
+    (source / "model-00001-of-00003.safetensors").write_bytes(save(embed))
+    (source / "model-00002-of-00003.safetensors").write_bytes(save(head))
+    (source / "model-00003-of-00003.safetensors").write_bytes(
+        save({"model.layers.0.mlp.weight": rng.standard_normal((hidden, hidden), dtype=np.float32)})
+    )
+    weight_map = {
+        "model.embed_tokens.weight": "model-00001-of-00003.safetensors",
+        "lm_head.weight": "model-00002-of-00003.safetensors",
+        "model.norm.weight": "model-00002-of-00003.safetensors",
+        "model.layers.0.mlp.weight": "model-00003-of-00003.safetensors",
+    }
+    (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+
+    output = tmp_path / "prepared"
+    output.mkdir()  # StoragePath.upload_from does not create local parent dirs
+    run_prepare_checkpoint(
+        PrepareCheckpointConfig(
+            source_model=str(source),
+            source_revision=None,
+            token_renames={15: "<|start_think|>"},
+            seed=0,
+            output_path=str(output),
+            resources=ResourceConfig.with_cpu(),
+        )
+    )
+
+    prepared = AutoTokenizer.from_pretrained(output, local_files_only=True)
+    assert prepared.encode("<|start_think|>", add_special_tokens=False) == [15]
+    reseeded = {
+        **load((output / "model-00001-of-00003.safetensors").read_bytes()),
+        **load((output / "model-00002-of-00003.safetensors").read_bytes()),
+    }
+    for name in ("model.embed_tokens.weight", "lm_head.weight"):
+        before = {**embed, **head}[name]
+        changed = {i for i in range(vocab) if not np.array_equal(reseeded[name][i], before[i])}
+        assert changed == {15}, name
+    np.testing.assert_array_equal(reseeded["model.norm.weight"], head["model.norm.weight"])
+    for name in ("model-00003-of-00003.safetensors", "model.safetensors.index.json"):
+        assert (output / name).read_bytes() == (source / name).read_bytes(), name
