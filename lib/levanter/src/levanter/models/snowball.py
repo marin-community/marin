@@ -1167,6 +1167,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray,
         *,
         return_routes: Literal[False] = False,
+        sample_indices: NamedArray | None = None,
     ) -> tuple[NamedArray, ListCache[KvPageCache]]: ...
 
     @overload
@@ -1178,6 +1179,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray,
         *,
         return_routes: Literal[True],
+        sample_indices: NamedArray | None = None,
     ) -> tuple[NamedArray, SnowballCacheWithRoutes]: ...
 
     @named_call
@@ -1189,11 +1191,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         pos_ids: NamedArray,
         *,
         return_routes: bool = False,
+        sample_indices: NamedArray | None = None,
     ) -> tuple[NamedArray, ListCache[KvPageCache] | SnowballCacheWithRoutes]:
         """Prefill or decode packed sequences using absolute positions and paged KV state.
 
         Tokens occupy a flat position axis, with a valid prefix described by batch_info.
         With return_routes, the second return value pairs the cache with this call's routes.
+        When sample_indices is set, logits follow those indices. Capture keeps routes for every valid query row.
         """
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
@@ -1219,11 +1223,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
         hidden, (cache_pages, expert_ids) = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
-        logits = jnp.einsum(
-            "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
-        )
+        if sample_indices is None:
+            logits = jnp.einsum(
+                "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
+            )
+            output = hax.named(logits[:, 0], (*input_ids.axes, self.Vocab))
+        else:
+            sampled = hidden[:, 0].at[sample_indices.array].get(out_sharding=P())
+            logits = jnp.einsum("pd,dv->pv", sampled, self.transformer.output_proj, out_sharding=P())
+            output = hax.named(logits, (*sample_indices.axes, self.Vocab))
         caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
-        output = hax.named(logits[:, 0], (*input_ids.axes, self.Vocab))
         if return_routes:
             return output, SnowballCacheWithRoutes(caches, SnowballDecodeRoutes(expert_ids, token_valid))
         return output, caches

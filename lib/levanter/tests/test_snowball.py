@@ -1369,3 +1369,44 @@ def test_snowball_paged_routes_match_full_forward():
     np.testing.assert_allclose(
         np.asarray(logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
     )
+
+
+def test_snowball_engine_capture_preserves_samples_and_predictor_routes():
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(21))
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            config=InferenceEngineConfig(
+                max_seq_len=16,
+                max_pages=6,
+                max_rounds=2,
+                page_size=2,
+                compute_dtype=jnp.float32,
+                max_seqs=4,
+                max_queued_tokens=8,
+                max_seqs_in_prefill=4,
+                max_prefill_size=12,
+            ),
+        )
+        prompt = [2, 7, 4, 9, 6]
+        params = replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4))
+        # The first request reserves all six KV pages while leaving two slots free.
+        requests = [
+            Request(prompt, request_id=10, decode_params=params, n_generations=2),
+            Request(prompt, request_id=11, decode_params=params, n_generations=1),
+        ]
+        plain = engine.generate(requests)
+        captured = engine.generate(requests, capture_routes=True)
+        assert captured.expert_routes is not None
+        assert captured.tokens == plain.tokens
+        np.testing.assert_allclose(captured.logprobs, plain.logprobs, atol=1e-5, rtol=0)
+        for generated, routes in zip(captured.tokens, captured.expert_routes, strict=True):
+            tokens = hax.named(jnp.asarray([prompt + generated]), ("batch", "position"))
+            num_predictors = tokens.size - 1
+            _, expected_routes = model.activations_with_routes(tokens)
+            np.testing.assert_array_equal(routes.valid, [True] * num_predictors + [False])
+            np.testing.assert_array_equal(
+                routes.expert_ids[:, :num_predictors], np.asarray(expected_routes)[:, 0, :num_predictors]
+            )
