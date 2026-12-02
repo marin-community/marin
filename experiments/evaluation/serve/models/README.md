@@ -78,11 +78,11 @@ an exact `vllm_version`, and a plugin requirement pinned to a release or commit.
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
 
-Marin-owned vLLM parsers live in `experiments/evaluation/serve/vllm_plugins/`. Load a reasoning parser
-with `--reasoning-parser-plugin` in `vllm_extra_args`, giving the file's path from the repository root,
-and select it with `reasoning_parser`; vLLM also imports that file in each engine process, whose
-structured-output gate looks the reasoning parser up by name. Iris runs the server from the root of the
-job's workspace bundle, and vLLM fails at startup when the file is missing or the parser name is
+To load `grug_multi_think`, pass
+`--reasoning-parser-plugin experiments/evaluation/serve/vllm_plugins/grug_multi_think.py` in
+`vllm_extra_args` and set `reasoning_parser: grug_multi_think`. vLLM also imports the file in each
+engine process, whose structured-output gate looks the parser up by name. Iris runs the server from
+the root of the job's workspace bundle, and vLLM fails at startup when the file is missing or the parser name is
 unregistered. `grug_multi_think` routes every `<|start_think|>...<|end_think|>` span of a Grug model's
 reply to reasoning; vLLM's `grug` parser routes only the first.
 
