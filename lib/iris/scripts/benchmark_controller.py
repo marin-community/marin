@@ -2425,7 +2425,9 @@ def _build_synthetic_reconcile_state(
             job_id=job_id,
             request=request,
             ts=now,
-            priority_band=ops.job.resolve_priority_band(int(request.priority_band), None),
+            priority_band=ops.job.resolve_priority_band(
+                int(request.priority_band), None, job_pb2.PRIORITY_BAND_INTERACTIVE
+            ),
         )
 
     with db.read_snapshot() as tx:

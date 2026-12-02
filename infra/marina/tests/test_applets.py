@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import gzip
+import html
 import io
 import json
 import shutil
@@ -10,10 +11,12 @@ import tarfile
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from threading import Barrier
 from typing import cast
+from xml.etree import ElementTree as ET
 
 import pytest
 from click.testing import CliRunner
@@ -63,6 +66,7 @@ def test_directory_lists_all_apps_and_paginates_sorted_releases(tmp_path: Path, 
         first = client.get("/")
         assert first.headers["cache-control"] == "private, no-store"
         links = PageLinks(first.text).links
+        assert any(link["href"] == "/rss.xml" for link in links)
         assert [link["href"] for link in links if link["href"] in paths] == paths[::-1][:50]
         next_url = next(link["href"] for link in links if link.get("rel") == "next")
         last = client.get(next_url)
@@ -753,6 +757,7 @@ def test_public_applet_surface_serves_only_public_reads(tmp_path: Path, database
     assert public_client.post(f"/a/{applet_id}/query", json={"sql": "SELECT 1"}).status_code == 404
     assert public_client.post(f"{revision_path}api/problems").status_code == 404
     assert public_client.get("/api/marina/applets").status_code == 404
+    assert public_client.get("/rss.xml").status_code == 404
 
     updated = publisher.post(
         f"/api/marina/applets/{applet_id}",
@@ -1061,6 +1066,52 @@ def test_authenticated_users_share_applet_lifecycle(
         assert client.delete(endpoint, headers=second).status_code == 204
         assert store.active_applets() == []
         store.engine.dispose()
+
+
+def test_app_release_feed_tracks_revisions_across_rollback_and_archive(tmp_path: Path, database_url: str) -> None:
+    with isolated_database(database_url) as local_url:
+        _, store = applet_client_and_store(tmp_path, local_url)
+        config = MarinaConfig(
+            data_root=str(tmp_path / "data"),
+            iap_audience=None,
+            database=store.database,
+            canonical_origin="https://marina.example",
+            applet_origin="https://applets.example",
+        )
+        package = read_applet_package(package_applet(DEMO_APPLET))
+        first = store.publish(package, "publisher")
+        updated = replace(package.manifest, title="Apps & Tools", description="Compare <draft> & final")
+        second = store.publish(replace(package, manifest=updated), "publisher", first.applet_id, 1)
+        store.rollback(first.applet_id, 1, 2)
+
+        with TestClient(create_app(config), client=("127.0.0.1", 40000)) as client:
+            feed = client.get("/rss.xml")
+            assert feed.headers["content-type"].split(";")[0] == "application/rss+xml"
+            assert feed.headers["cache-control"] == "private, no-store"
+            rss = ET.fromstring(feed.content)
+            assert rss.attrib["version"] == "2.0"
+            assert rss.findtext("channel/link") == "https://marina.example/"
+            newer, older = rss.findall("channel/item")
+            assert [item.findtext("link") for item in (newer, older)] == [
+                "https://applets.example" + second.path,
+                "https://applets.example" + first.path,
+            ]
+            assert newer.findtext("title") == "Apps & Tools (v2)"
+            assert html.unescape(newer.findtext("description", "")) == updated.description
+            assert older.findtext("title") == f"{package.manifest.title} (v1)"
+            assert newer.findtext("guid") != older.findtext("guid")
+            published_at = store.versions(first.applet_id)[0].published_at
+            assert parsedate_to_datetime(newer.findtext("pubDate", "")) == published_at.replace(microsecond=0)
+            store.archive(first.applet_id)
+            assert ET.fromstring(client.get("/rss.xml").content).findall("channel/item") == []
+
+        store.close()
+
+
+def test_app_release_feed_requires_authentication(tmp_path: Path) -> None:
+    config = MarinaConfig(data_root=str(tmp_path / "data"), iap_audience=None)
+    with TestClient(create_app(config), client=("10.0.0.7", 40000)) as remote:
+        assert remote.get("/rss.xml").status_code == 401
 
 
 def test_publish_rejects_archive_escape(tmp_path: Path, database_url: str) -> None:

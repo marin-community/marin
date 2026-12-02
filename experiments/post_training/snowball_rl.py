@@ -532,6 +532,14 @@ _PRESETS = (
         data_settings=frozenset(),
     ),
     replace(_TRAIN_LONG, recipe=_PACKED_TRAIN_LONG_RECIPE),
+    replace(
+        _TRAIN_LONG,
+        name="train-long-rno2a",
+        recipe=replace(
+            _PACKED_TRAIN_LONG_RECIPE,
+            layout=replace(_PACKED_TRAIN_LONG_RECIPE.layout, name="p40-rno2a", cluster=_RENO_CLUSTER),
+        ),
+    ),
     _TRAIN_MEDIUM_AGENTIC,
     _TRAIN_LONG_AGENTIC,
     _TRAIN_MEDIUM_TOOLS,

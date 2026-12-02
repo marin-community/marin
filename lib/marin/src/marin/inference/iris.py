@@ -476,9 +476,6 @@ def _register_dashboard(
     if job_info is None:
         raise RuntimeError("Iris service must run inside an Iris job")
     ctx = iris_ctx()
-    port = ctx.get_port(service.port_name) if service.port_name is not None else 0
-    serving_socket = bind_serving_socket(job_info.advertise_host, port)
-    serving_port = serving_socket.getsockname()[1]
     has_chat_template = service.model.chat_template_content is not None or _detect_chat_support(model)
     info = ServingInfo(
         model=model.endpoint.model,
@@ -500,8 +497,9 @@ def _register_dashboard(
         web_search=parallel_web_search_from_secret(),
         feedback_prefix=model_feedback_prefix(),
     )
-    with serve_app_background(app, serving_socket):
-        address = f"http://{job_info.advertise_host}:{serving_port}"
+    port = job_info.ports[service.port_name.lower()] if service.port_name is not None else 0
+    with bind_serving_socket(job_info.advertise_host, port) as serving_socket, serve_app_background(app, serving_socket):
+        address = f"http://{job_info.advertise_host}:{serving_socket.getsockname()[1]}"
         metadata = _endpoint_metadata(
             model=model.endpoint.model,
             backend=backend_name,
@@ -691,9 +689,11 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     assert geometry is not None
     assert isinstance(service.engine, VllmEngineConfig)
     model, num_chips = _resolved_model(service.model, service.iris)
-    spec = _vllm_model_spec(model, num_chips, None)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
-    with iris_vllm_launch(geometry) as launch:
+    # Followers that finish staging before the leader wait for its coordinator. The leader's
+    # vLLM startup waits for any followers still staging.
+    with _staged_model(model) as model, iris_vllm_launch(geometry) as launch:
+        spec = _vllm_model_spec(model, num_chips, None)
         with backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment:
             if launch.is_leader:
                 with iris_vllm_followers(launch):
@@ -707,6 +707,7 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
                 wait_for_iris_vllm_shutdown(launch, environment.check_alive)
+                environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
 

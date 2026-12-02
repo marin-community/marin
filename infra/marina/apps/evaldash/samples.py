@@ -59,8 +59,13 @@ MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 # The finestore reference scheme a migrated sample uses for its trajectory.
 _ARCHIVE_URI_PREFIX = "finestore://"
 _SOTOPIA_SUMMARY_URI_PREFIX = "sotopia-summary://"
+_SOTOPIA_SUMMARY_RELPATH = "agent/sotopia-summary.json"
 _SOTOPIA_TASK = "sotopia-hard-harbor"
-_SOTOPIA_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
+_VERIFIER_URI_PREFIX = "harbor-verifier://"
+# The streams a Harbor verifier writes under a trial attempt, by the name the browser shows.
+_VERIFIER_RELPATHS = {"stdout": "verifier/test-stdout.txt", "stderr": "verifier/test-stderr.txt"}
+_STREAM_NOT_WRITTEN = "not written by this trial"
+_HARBOR_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
 
 
 class SampleTask(BaseModel):
@@ -95,10 +100,21 @@ class SampleCounts(BaseModel):
     ungraded: int
 
 
+class VerifierOutputUris(BaseModel):
+    """References to the output streams a Harbor trial's verifier wrote."""
+
+    model_config = ConfigDict(frozen=True)
+
+    stdout: str
+    stderr: str
+
+
 class SampleRow(EvalSample):
-    """A sample page row with an optional reference to a retained SOTOPIA episode."""
+    """A sample page row with its Harbor trial and references to that trial's retained artifacts."""
 
     summary_uri: str | None = None
+    trial_id: str | None = None
+    verifier_uris: VerifierOutputUris | None = None
 
 
 class SamplesResponse(BaseModel):
@@ -170,6 +186,8 @@ class _TtlCache(Generic[T]):
 _table_cache: _TtlCache[pa.Table] = _TtlCache(CACHE_TTL)
 _artifact_cache: _TtlCache[ArtifactResponse] = _TtlCache(CACHE_TTL)
 _discovery_cache: _TtlCache[tuple[int, tuple[str, ...]]] = _TtlCache(CACHE_TTL)
+# Wrapped in a tuple so a trial with no selected attempt is remembered as well as one with.
+_attempt_dir_cache: _TtlCache[tuple[StoragePath | None]] = _TtlCache(CACHE_TTL)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -448,13 +466,16 @@ def fetch_samples(
     for row, index in zip(page_rows, page_indices, strict=True):
         sample = SampleRow.model_validate(sample_from_archive_row(row).model_dump())
         trial_id = row.get("trial_id") or ""
-        if (
-            task.rsplit("/", 1)[-1] == _SOTOPIA_TASK
-            and sample.kind is SampleKind.AGENTIC
-            and sample.trajectory_uri is None
-            and _SOTOPIA_TRIAL_ID.fullmatch(trial_id)
-        ):
-            sample = sample.model_copy(update={"summary_uri": f"{_SOTOPIA_SUMMARY_URI_PREFIX}{trial_id}"})
+        if sample.kind is SampleKind.AGENTIC and _HARBOR_TRIAL_ID.fullmatch(trial_id):
+            artifacts: dict[str, object] = {
+                "trial_id": trial_id,
+                "verifier_uris": VerifierOutputUris(
+                    stdout=f"{_VERIFIER_URI_PREFIX}{trial_id}/stdout", stderr=f"{_VERIFIER_URI_PREFIX}{trial_id}/stderr"
+                ),
+            }
+            if task.rsplit("/", 1)[-1] == _SOTOPIA_TASK and sample.trajectory_uri is None:
+                artifacts["summary_uri"] = f"{_SOTOPIA_SUMMARY_URI_PREFIX}{trial_id}"
+            sample = sample.model_copy(update=artifacts)
         if primary is not None and (primary_metric_name is not None or sample.correct is None):
             score = sample.metrics.get(primary)
             passed = correct_values[index]
@@ -542,9 +563,30 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
     )
 
 
-def _sotopia_summary_path(results_path: str, trial_id: str) -> StoragePath | None:
-    """Find Harbor's selected summary, or None without one unambiguous trial result."""
-    results = (StoragePath(results_path) / "harbor_jobs" / "harbor_*" / trial_id / "result.json").glob()
+def _selected_attempt_dir(results_path: str, trial_id: str) -> StoragePath | None:
+    """The attempt directory Harbor selected for a trial, or None without one unambiguous trial result.
+
+    Jobs are listed one level deep and each is probed for the trial, so the cost follows the number of
+    jobs rather than the size of the run's Harbor tree.
+    """
+    cache_key = f"{results_path}|{trial_id}"
+    cached = _attempt_dir_cache.get(cache_key)
+    if cached is not None:
+        return cached[0]
+    attempt_dir = _find_selected_attempt_dir(results_path, trial_id)
+    _attempt_dir_cache.put(cache_key, (attempt_dir,))
+    return attempt_dir
+
+
+def _find_selected_attempt_dir(results_path: str, trial_id: str) -> StoragePath | None:
+    jobs_dir = StoragePath(results_path) / "harbor_jobs"
+    if not jobs_dir.isdir():
+        return None
+    results = [
+        job / trial_id / "result.json"
+        for job in jobs_dir.ls()
+        if job.name.startswith("harbor_") and (job / trial_id / "result.json").exists()
+    ]
     if len(results) != 1:
         return None
     selected = json.loads(results[0].read_text()).get("trial_relpath")
@@ -553,16 +595,46 @@ def _sotopia_summary_path(results_path: str, trial_id: str) -> StoragePath | Non
     parts = selected.split("/")
     if len(parts) != 3 or parts[:2] != [trial_id, "attempts"] or not re.fullmatch(r"[0-9]{3,}", parts[2]):
         return None
-    return results[0].parent.parent / selected / "agent/sotopia-summary.json"
+    return results[0].parent.parent / selected
+
+
+def _trial_artifact_reference(uri: str) -> tuple[str, str | None] | None:
+    """The trial ID and attempt-relative path a trial-scoped reference names; None for other URIs."""
+    if uri.startswith(_SOTOPIA_SUMMARY_URI_PREFIX):
+        return uri.removeprefix(_SOTOPIA_SUMMARY_URI_PREFIX), _SOTOPIA_SUMMARY_RELPATH
+    if uri.startswith(_VERIFIER_URI_PREFIX):
+        trial_id, _, stream = uri.removeprefix(_VERIFIER_URI_PREFIX).partition("/")
+        return trial_id, _VERIFIER_RELPATHS.get(stream)
+    return None
+
+
+def _fetch_trial_artifact(
+    results_path: str, uri: str, trial_id: str, relpath: str | None, max_bytes: int
+) -> ArtifactResponse:
+    """Resolve a file under a Harbor trial's selected attempt, reported under the reference ``uri``."""
+    if relpath is None or not _HARBOR_TRIAL_ID.fullmatch(trial_id):
+        return _unavailable_artifact(uri, "invalid Harbor trial artifact reference")
+    try:
+        attempt_dir = _selected_attempt_dir(results_path, trial_id)
+    except Exception as exc:
+        logger.info("Harbor trial lookup failed for %s: %s", uri, exc)
+        return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
+    if attempt_dir is None:
+        return _unavailable_artifact(uri, "Harbor trial has no selected attempt")
+    path = attempt_dir / relpath
+    if not path.exists():
+        return _unavailable_artifact(uri, _STREAM_NOT_WRITTEN)
+    return fetch_artifact(results_path, str(path), max_bytes=max_bytes).model_copy(update={"uri": uri})
 
 
 def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> ArtifactResponse:
     """Resolve one sample-referenced artifact URI to decoded text, size-capped.
 
-    A ``finestore://`` reference resolves from the run's archive. A ``sotopia-summary://`` reference
-    resolves by trial ID under the run's Harbor job tree. Legacy ``gs://``/``s3://`` URIs are resolved
-    in place, path-restricted to under ``results_path``. Anything missing, out of tree, or oversized
-    returns ``available=False`` with a reason instead of raising.
+    A ``finestore://`` reference resolves from the run's archive. ``sotopia-summary://`` and
+    ``harbor-verifier://`` references resolve by trial ID under the run's Harbor job tree. Legacy
+    ``gs://``/``s3://`` URIs are resolved in place, path-restricted to under ``results_path``.
+    Anything missing, out of tree, or oversized returns ``available=False`` with a reason instead of
+    raising.
     """
     if not results_path:
         return _unavailable_artifact(uri, "run has no results_path")
@@ -579,19 +651,13 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
             _artifact_cache.put(cache_key, response)
         return response
 
-    if uri.startswith(_SOTOPIA_SUMMARY_URI_PREFIX):
-        trial_id = uri.removeprefix(_SOTOPIA_SUMMARY_URI_PREFIX)
-        if not _SOTOPIA_TRIAL_ID.fullmatch(trial_id):
-            return _unavailable_artifact(uri, "invalid SOTOPIA trial ID")
-        try:
-            path = _sotopia_summary_path(results_path, trial_id)
-        except Exception as exc:
-            logger.info("SOTOPIA summary lookup failed for %s: %s", uri, exc)
-            return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
-        if path is None:
-            return _unavailable_artifact(uri, "SOTOPIA trial has no selected summary path")
-        response = fetch_artifact(results_path, str(path), max_bytes=max_bytes).model_copy(update={"uri": uri})
-        if response.available:
+    trial_artifact = _trial_artifact_reference(uri)
+    if trial_artifact is not None:
+        trial_id, relpath = trial_artifact
+        # An unwritten stream is cached too: a verifier that prints nothing to stderr is common, and
+        # every view of the sample asks for it.
+        response = _fetch_trial_artifact(results_path, uri, trial_id, relpath, max_bytes)
+        if response.available or response.reason == _STREAM_NOT_WRITTEN:
             _artifact_cache.put(cache_key, response)
         return response
 
