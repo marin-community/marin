@@ -45,7 +45,7 @@ use crate::store::table_spec::TablePolicy;
 use crate::store::table_state::TableSnapshot;
 use crate::store::types::{count_by_level, segment_to_row, NamespaceStats, SegmentRow};
 
-use super::{AckDurability, MaintenanceClass, RelayIngest};
+use super::{AckDurability, MaintenanceClass, RelayDelivery, RelayIngest};
 
 /// A single table's live runtime, disk-backed or in-memory.
 ///
@@ -603,7 +603,7 @@ impl TableRuntime {
         (buffered.bytes, buffered.chunks)
     }
 
-    /// Drain the in-RAM buffer to one new segment.
+    /// Drain the in-RAM buffer to the hub or to immutable local segments.
     ///
     /// Returns `Ok(())` when there was nothing to flush. On failure the in-flight
     /// buffer is restored and the durability mark is not advanced.
@@ -678,6 +678,9 @@ impl TableRuntime {
         Ok(())
     }
 
+    /// Returns true once the hub has acknowledged the whole batch and its
+    /// receipt is in the local catalog. False leaves the batch for the spool.
+    /// A catalog error after delivery keeps the batch eligible for retry.
     async fn deliver_to_hub(&self, sealed: &SealedBuffer) -> Result<bool, StatsError> {
         let relay = self
             .relay_ingest
@@ -691,6 +694,7 @@ impl TableRuntime {
         // A batch may advance the durability watermark only if it immediately
         // follows the prefix already settled at this hub.
         if !self.requires_object_ack()
+            || !self.controller.writes_ready()
             || self.catalog.spec_lifecycle(&self.name)?.desired_version() != 0
             || self
                 .catalog
@@ -700,9 +704,10 @@ impl TableRuntime {
         {
             return Ok(false);
         }
-        if !relay
+        if relay
             .deliver(&self.name, self.schema(), sealed.batch.clone())
             .await
+            != RelayDelivery::Acknowledged
         {
             return Ok(false);
         }

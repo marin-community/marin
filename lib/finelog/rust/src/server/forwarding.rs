@@ -46,8 +46,8 @@
 //!   queue. The forwarder drains it without an age or row-count cap. It also skips a
 //!   batch the hub identifies as permanently invalid, so one poison row cannot wedge
 //!   every later row in that namespace.
-//! - Node-local deployments acknowledge writes after object-state publication. A
-//!   replacement resumes the periodic loop from that state and the durable cursor;
+//! - A node-local relay acknowledges fresh writes at the hub or after object-state
+//!   publication. A replacement resumes from the published state and durable cursor;
 //!   shutdown does not run a separate forwarding drain.
 //!
 //! A retryable push failure leaves the cursor in place and yields to the next namespace;
@@ -91,7 +91,7 @@ use crate::store::schema::{
     MAX_WRITE_ROWS_BYTES,
 };
 use crate::store::store::LOG_NAMESPACE_NAME;
-use crate::store::table::RelayIngest;
+use crate::store::table::{RelayDelivery, RelayIngest};
 use crate::store::Store;
 use crate::telemetry_policy::{FINELOG_NAMESPACE, TELEMETRY_NAMESPACE};
 
@@ -1139,6 +1139,39 @@ where
         }
     }
 
+    async fn deliver_fresh_batch(
+        &self,
+        namespace: &str,
+        schema: &Schema,
+        batch: RecordBatch,
+    ) -> Result<RelayDelivery, String> {
+        if !self.ensure_registered(namespace, schema).await {
+            return Ok(RelayDelivery::Unacknowledged);
+        }
+        let cluster = self.config.cluster.clone();
+        let ipc = tokio::task::spawn_blocking(move || encode_fresh_batch(batch, &cluster))
+            .await
+            .map_err(|error| format!("fresh relay batch encoding task failed: {error}"))?
+            .map_err(|error| error.to_string())?;
+        if ipc.len() > FORWARD_BATCH_BYTES {
+            return Ok(RelayDelivery::Ineligible);
+        }
+
+        let (_stop, stop) = watch::channel(false);
+        match self.push(namespace, ipc, stop).await {
+            Ok(()) => Ok(RelayDelivery::Acknowledged),
+            Err(PushError::SchemaConflict(error)) => {
+                self.registered.lock().unwrap().remove(namespace);
+                Err(error)
+            }
+            Err(
+                PushError::Permanent(error)
+                | PushError::Retryable(error)
+                | PushError::Stopping(error),
+            ) => Err(error),
+        }
+    }
+
     /// Ship one encoded chunk to `name` on the hub and wait for it to durably ack.
     /// Retry transient failures at most [`PUSH_ATTEMPTS_PER_TURN`] times, then return the
     /// chunk still owed so the caller can give the next namespace its turn.
@@ -1243,63 +1276,55 @@ where
         namespace: &'a str,
         schema: &'a Schema,
         batch: RecordBatch,
-    ) -> BoxFuture<'a, bool> {
+    ) -> BoxFuture<'a, RelayDelivery> {
         Box::pin(async move {
-            // A sealed batch may contain rows that should stay on the regional
-            // store. Send it only when the entire batch belongs to this relay.
-            if batch.get_array_memory_size() > FORWARD_BATCH_BYTES
-                || batch
-                    .column_by_name(IMPLICIT_CLUSTER_COLUMN)
-                    .is_some_and(|column| {
-                        column.as_string::<i32>().iter().any(|origin| {
-                            origin.is_some_and(|origin| {
-                                !origin.is_empty() && origin != self.config.cluster
-                            })
-                        })
-                    })
-            {
-                return false;
+            if !fresh_batch_eligible(&batch, &self.config.cluster) {
+                return RelayDelivery::Ineligible;
             }
-
-            let attempt = async {
-                if !self.ensure_registered(namespace, schema).await {
-                    return false;
+            match tokio::time::timeout(
+                RELAY_INGEST_TIMEOUT,
+                self.deliver_fresh_batch(namespace, schema, batch),
+            )
+            .await
+            {
+                Ok(Ok(delivery)) => delivery,
+                Ok(Err(error)) => {
+                    tracing::debug!(namespace, %error, "hub-first delivery failed; using the spool");
+                    RelayDelivery::Unacknowledged
                 }
-                let cluster = self.config.cluster.clone();
-                let encode = tokio::task::spawn_blocking(move || {
-                    let result = QueryResult {
-                        schema: batch.schema(),
-                        batches: vec![batch],
-                        timings: Default::default(),
-                    };
-                    let rows = prepare_forward_batches(result, &cluster)?;
-                    let (ship, _) = &rows[0];
-                    encode_ipc(&ship.schema(), std::slice::from_ref(ship)).map_err(|error| {
-                        StatsError::Internal(format!("encoding fresh relay batch: {error}"))
-                    })
-                })
-                .await;
-                let Ok(Ok(ipc)) = encode else {
-                    return false;
-                };
-                if ipc.len() > FORWARD_BATCH_BYTES {
-                    return false;
+                Err(error) => {
+                    tracing::debug!(namespace, %error, "hub-first deadline elapsed; using the spool");
+                    RelayDelivery::Unacknowledged
                 }
-                let (_stop, stop) = watch::channel(false);
-                match self.push(namespace, ipc, stop).await {
-                    Ok(()) => true,
-                    Err(PushError::SchemaConflict(_)) => {
-                        self.registered.lock().unwrap().remove(namespace);
-                        false
-                    }
-                    Err(_) => false,
-                }
-            };
-            tokio::time::timeout(RELAY_INGEST_TIMEOUT, attempt)
-                .await
-                .unwrap_or(false)
+            }
         })
     }
+}
+
+fn fresh_batch_eligible(batch: &RecordBatch, cluster: &str) -> bool {
+    batch.num_rows() > 0
+        && batch.get_array_memory_size() <= FORWARD_BATCH_BYTES
+        && batch
+            .column_by_name(IMPLICIT_CLUSTER_COLUMN)
+            .is_none_or(|column| {
+                column.as_string::<i32>().iter().all(|origin| {
+                    origin.is_none_or(|origin| origin.is_empty() || origin == cluster)
+                })
+            })
+}
+
+fn encode_fresh_batch(batch: RecordBatch, cluster: &str) -> Result<Vec<u8>, StatsError> {
+    let result = QueryResult {
+        schema: batch.schema(),
+        batches: vec![batch],
+        timings: Default::default(),
+    };
+    let rows = prepare_forward_batches(result, cluster)?;
+    let (ship, _) = rows
+        .first()
+        .ok_or_else(|| StatsError::Internal("empty sealed relay batch".into()))?;
+    encode_ipc(&ship.schema(), std::slice::from_ref(ship))
+        .map_err(|error| StatsError::Internal(format!("encoding fresh relay batch: {error}")))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

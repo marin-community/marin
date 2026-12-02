@@ -108,7 +108,7 @@ pub fn flush_local(target: FlushTarget<'_>, table_dir: &Path) -> Result<(), Stat
     Ok(())
 }
 
-/// Drain the buffer to locally staged immutable objects and commit their
+/// Write a sealed batch to locally staged immutable objects and commit their
 /// descriptors. Returns the sealed high-water mark for the runtime to
 /// acknowledge under its configured durability policy.
 pub async fn flush_sealed_to_objects(

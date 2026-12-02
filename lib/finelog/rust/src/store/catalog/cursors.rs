@@ -63,7 +63,7 @@ impl Catalog {
             .map_err(sqlite_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sqlite_err)
     }
-    /// Highest sequence the hub made durable before it was staged in the object store.
+    /// Highest sequence made durable through hub-first delivery.
     pub(crate) fn hub_delivered_seq(&self, namespace: &str) -> Result<i64, StatsError> {
         let inner = self.inner.lock().unwrap();
         let seq = inner

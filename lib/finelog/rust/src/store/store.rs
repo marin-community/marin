@@ -1249,13 +1249,25 @@ impl Store {
         self.append_routed_batches(batch.num_rows() as i64, routed, origin_cluster, alignment)
     }
 
-    pub(crate) fn write_prepared_ingestion_batches(
+    /// Append prepared HTTP telemetry and return any durability targets the
+    /// caller must wait for. Relay producers acknowledge at either durable store.
+    pub(crate) fn write_prepared_telemetry(
         &self,
         rows_written: i64,
         routed: Vec<crate::ingestion_policy::RoutedIngestionBatch>,
         origin_cluster: Option<&str>,
-    ) -> Result<ForwardedWrite, StatsError> {
-        self.append_routed_batches(rows_written, routed, origin_cluster, BatchAlignment::Strict)
+    ) -> Result<Vec<(String, i64)>, StatsError> {
+        let write = self.append_routed_batches(
+            rows_written,
+            routed,
+            origin_cluster,
+            BatchAlignment::Strict,
+        )?;
+        Ok(if self.tables.relay_ingest_enabled() {
+            write.persisted_targets
+        } else {
+            Vec::new()
+        })
     }
 
     fn append_routed_batches(
@@ -1450,8 +1462,8 @@ impl Store {
         self.tables.indices()
     }
 
-    /// `name`'s durability high-water mark: every row with `seq <= value` has been sealed
-    /// into a segment, so it is visible to a scan unless it has since been evicted.
+    /// `name`'s durability high-water mark, including relay rows that the hub
+    /// accepted directly and that have no regional segment.
     pub fn namespace_persisted_seq(&self, name: &str) -> Result<i64, StatsError> {
         Ok(self.tables.require(name)?.persisted_seq())
     }
@@ -1502,11 +1514,6 @@ impl Store {
         relay: std::sync::Weak<dyn crate::store::table::RelayIngest>,
     ) {
         self.tables.set_relay_ingest(relay);
-    }
-
-    /// Whether this source acknowledges fresh ingest through either durable destination.
-    pub(crate) fn relay_ingest_enabled(&self) -> bool {
-        self.tables.relay_ingest_enabled()
     }
 
     /// Select the recovery authority an ingest acknowledgement must reach.

@@ -75,11 +75,10 @@ Settled segments leave the live relay snapshot immediately; pinned queries and
 rollback-visible table states retain their immutable objects until the exact
 release deadline expires. Unknown orphan uploads use a separate grace period.
 
-The cache storage selects write acknowledgement durability. A node-local cache
-acknowledges object-backed rows only after their objects and table-state HEAD are
-published remotely, so deleting the pod cannot lose an acknowledged tail. A
-persistent-volume cache acknowledges after the local commit and publishes the
-same state asynchronously. Object uploads use a separate bounded async pool and
+A node-local relay can acknowledge an object-backed batch when the hub durably
+accepts it. When the relay falls back to the spool, it waits for the row objects
+and table-state HEAD to publish remotely before acknowledging. A persistent-volume
+cache acknowledges after the local commit and publishes the state asynchronously. Object uploads use a separate bounded async pool and
 do not occupy Parquet flush capacity. SIGTERM does no special forwarding drain;
 the replacement resumes from the published state and downstream cursor.
 

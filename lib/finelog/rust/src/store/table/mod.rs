@@ -65,6 +65,13 @@ pub enum AckDurability {
     ObjectStore,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RelayDelivery {
+    Acknowledged,
+    Ineligible,
+    Unacknowledged,
+}
+
 /// Best-effort delivery of a sealed ingest batch to the relay's durable hub.
 pub trait RelayIngest: Send + Sync {
     fn target(&self) -> &str;
@@ -73,7 +80,7 @@ pub trait RelayIngest: Send + Sync {
         namespace: &'a str,
         schema: &'a Schema,
         batch: arrow::array::RecordBatch,
-    ) -> futures::future::BoxFuture<'a, bool>;
+    ) -> futures::future::BoxFuture<'a, RelayDelivery>;
 }
 
 /// The current wall clock in milliseconds, as segment metadata records it.

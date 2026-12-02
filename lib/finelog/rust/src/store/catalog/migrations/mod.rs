@@ -173,6 +173,8 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), StatsError> {
 mod tests {
     use super::*;
 
+    const EXPECTED_REVISIONS: [i64; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
     fn applied(conn: &Connection) -> Vec<i64> {
         let mut statement = conn
             .prepare("SELECT version FROM schema_migrations ORDER BY version")
@@ -188,7 +190,7 @@ mod tests {
     fn fresh_database_runs_every_migration() {
         let mut conn = Connection::open_in_memory().unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(applied(&conn), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(applied(&conn), EXPECTED_REVISIONS);
         assert!(column_exists(&conn, "segments", "partition_json").unwrap());
         assert!(table_exists(&conn, "object_segments").unwrap());
         assert!(column_exists(&conn, "object_segments", "column_bounds").unwrap());
@@ -199,7 +201,7 @@ mod tests {
         let mut conn = Connection::open_in_memory().unwrap();
         init::apply(&conn).unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(applied(&conn), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(applied(&conn), EXPECTED_REVISIONS);
         assert!(column_exists(&conn, "segments", "partition_json").unwrap());
     }
 
@@ -209,7 +211,7 @@ mod tests {
         init::apply(&conn).unwrap();
         segment_partitions::apply(&conn).unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(applied(&conn), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(applied(&conn), EXPECTED_REVISIONS);
         assert!(table_exists(&conn, "object_segments").unwrap());
     }
 
@@ -220,7 +222,7 @@ mod tests {
         segment_partitions::apply(&conn).unwrap();
         object_tables::apply(&conn).unwrap();
         migrate(&mut conn).unwrap();
-        assert_eq!(applied(&conn), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(applied(&conn), EXPECTED_REVISIONS);
         assert!(column_exists(&conn, "table_migrations", "observation_deadline_ms").unwrap());
         assert!(column_exists(&conn, "object_segments", "artifacts_json").unwrap());
     }

@@ -250,22 +250,9 @@ async fn write_string_rows(store: &Store, namespace: &str, ids: Vec<String>) {
     store
         .register_table(namespace, schema, StoragePolicy::default())
         .unwrap();
-    let arrow_schema = Arc::new(ArrowSchema::new(vec![Field::new(
-        "id",
-        DataType::Utf8,
-        false,
-    )]));
     let mut last_seq = -1;
     for chunk in ids.chunks(20_000) {
-        let batch = RecordBatch::try_new(
-            Arc::clone(&arrow_schema),
-            vec![Arc::new(StringArray::from(
-                chunk.iter().map(String::as_str).collect::<Vec<_>>(),
-            ))],
-        )
-        .unwrap();
-        let ipc = encode_ipc(&batch.schema(), &[batch]).unwrap();
-        (_, last_seq) = store.write_rows(namespace, &ipc, None).unwrap();
+        last_seq = append_string_rows(store, namespace, chunk);
     }
     store
         .await_persisted(namespace, last_seq, Duration::from_secs(5))
@@ -1873,19 +1860,22 @@ async fn drive_object_activation(store: &Store, namespace: &str, rounds: usize) 
 }
 
 fn append_id_rows(store: &Store, namespace: &str, ids: std::ops::Range<usize>) -> i64 {
-    let arrow_schema = Arc::new(ArrowSchema::new(vec![Field::new(
+    let ids: Vec<_> = ids.map(|row| row.to_string()).collect();
+    append_string_rows(store, namespace, &ids)
+}
+
+fn append_string_rows(store: &Store, namespace: &str, ids: &[String]) -> i64 {
+    let schema = Arc::new(ArrowSchema::new(vec![Field::new(
         "id",
         DataType::Utf8,
         false,
     )]));
     let batch = RecordBatch::try_new(
-        arrow_schema,
-        vec![Arc::new(StringArray::from(
-            ids.map(|row| row.to_string()).collect::<Vec<_>>(),
-        ))],
+        schema.clone(),
+        vec![Arc::new(StringArray::from_iter_values(ids))],
     )
     .unwrap();
-    let ipc = encode_ipc(&batch.schema(), &[batch]).unwrap();
+    let ipc = encode_ipc(&schema, &[batch]).unwrap();
     store.write_rows(namespace, &ipc, None).unwrap().1
 }
 
@@ -1900,24 +1890,28 @@ async fn durable_id_rows(store: &Store, namespace: &str, ids: std::ops::Range<us
     last_seq
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fresh_relay_ingest_uses_the_hub_before_the_object_spool() {
-    const EVENTS: &str = "events";
-    let target = disk_store("fresh_relay_target");
-    let (target_addr, _, outage) =
-        serve_with_outage(Arc::clone(&target), hub_policy(SOURCE_CLUSTER)).await;
-    let target_url = format!("http://{target_addr}");
-    let source_data = crate::test_support::unique_dir("fresh_relay_data");
-    let source_remote = crate::test_support::unique_dir("fresh_relay_remote");
-    let recovered_data = crate::test_support::unique_dir("fresh_relay_recovery");
-    let backend = Arc::new(Mutex::new(None));
-    let captured = Arc::clone(&backend);
+struct FaultedRelaySource {
+    source: Arc<Store>,
+    source_data: std::path::PathBuf,
+    source_remote: std::path::PathBuf,
+    backend: Arc<FaultInjectingObjectStore>,
+}
+
+async fn faulted_relay_source(
+    tag: &str,
+    namespace: &str,
+    mode: crate::store::ServeMode,
+) -> FaultedRelaySource {
+    let source_data = crate::test_support::unique_dir(&format!("{tag}_data"));
+    let source_remote = crate::test_support::unique_dir(&format!("{tag}_remote"));
+    let captured = Arc::new(Mutex::new(None));
+    let backend = Arc::clone(&captured);
     let source = Arc::new(
         Store::open(
             Some(source_data.clone()),
             source_remote.to_string_lossy().into_owned(),
             crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
-            crate::store::ServeMode::Live,
+            mode,
             TelemetryRootWriteMode::SemanticOnly,
             None,
             Some(Arc::new(move |inner| {
@@ -1929,14 +1923,37 @@ async fn fresh_relay_ingest_uses_the_hub_before_the_object_spool() {
         .unwrap(),
     );
     source
-        .register_versioned_table(EVENTS, id_object_spec())
+        .register_versioned_table(namespace, id_object_spec())
         .unwrap();
-    source.publish_object_catalog(EVENTS).await.unwrap();
-    drive_object_activation(&source, EVENTS, 8).await;
+    source.publish_object_catalog(namespace).await.unwrap();
+    drive_object_activation(&source, namespace, 8).await;
     source.configure_relay();
     source
         .configure_ack_durability(AckDurability::ObjectStore)
         .unwrap();
+    let backend = backend.lock().unwrap().take().unwrap();
+    FaultedRelaySource {
+        source,
+        source_data,
+        source_remote,
+        backend,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fresh_relay_ingest_uses_the_hub_before_the_object_spool() {
+    const EVENTS: &str = "events";
+    let target = disk_store("fresh_relay_target");
+    let (target_addr, _, outage) =
+        serve_with_outage(Arc::clone(&target), hub_policy(SOURCE_CLUSTER)).await;
+    let target_url = format!("http://{target_addr}");
+    let FaultedRelaySource {
+        source,
+        source_data,
+        source_remote,
+        backend,
+    } = faulted_relay_source("fresh_relay", EVENTS, crate::store::ServeMode::Live).await;
+    let recovered_data = crate::test_support::unique_dir("fresh_relay_recovery");
     let forwarder = Arc::new(test_forwarder(
         source.clone(),
         target_url.clone(),
@@ -1946,7 +1963,6 @@ async fn fresh_relay_ingest_uses_the_hub_before_the_object_spool() {
     let relay: Arc<dyn RelayIngest> = forwarder.clone();
     source.configure_relay_ingest(Arc::downgrade(&relay));
 
-    let backend = backend.lock().unwrap().take().unwrap();
     backend.arm(
         ObjectFault::new(
             ObjectOp::Write,
@@ -2046,47 +2062,14 @@ async fn an_object_native_relay_forwards_while_its_checkpoint_is_blocked() {
     let (target_addr, _target_requests) =
         serve(Arc::clone(&target), hub_policy(SOURCE_CLUSTER)).await;
     let target_url = format!("http://{target_addr}");
-    let source_data = crate::test_support::unique_dir("relay_checkpoint_data");
-    let source_remote = crate::test_support::unique_dir("relay_checkpoint_remote");
+    let FaultedRelaySource {
+        source,
+        source_data,
+        source_remote,
+        backend,
+    } = faulted_relay_source("relay_checkpoint", EVENTS, crate::store::ServeMode::Shadow).await;
     let recovered_data = crate::test_support::unique_dir("relay_checkpoint_recovered");
     let checkpoint_gate = FaultGate::new();
-    let backend = Arc::new(Mutex::new(None));
-    let captured = Arc::clone(&backend);
-    let source = Arc::new(
-        Store::open(
-            Some(source_data.clone()),
-            source_remote.to_string_lossy().into_owned(),
-            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
-            crate::store::ServeMode::Shadow,
-            TelemetryRootWriteMode::SemanticOnly,
-            None,
-            Some(Arc::new(move |inner| {
-                let backend = FaultInjectingObjectStore::new(inner);
-                *captured.lock().unwrap() = Some(Arc::clone(&backend));
-                backend as Arc<dyn ObjectStore>
-            })),
-        )
-        .unwrap(),
-    );
-    source
-        .register_table(
-            EVENTS,
-            Schema::new(
-                vec![Column::new("id", ColumnType::COLUMN_TYPE_STRING, false)],
-                "id",
-            ),
-            StoragePolicy::default(),
-        )
-        .unwrap();
-    source
-        .register_versioned_table(EVENTS, id_object_spec())
-        .unwrap();
-    source.publish_object_catalog(EVENTS).await.unwrap();
-    drive_object_activation(&source, EVENTS, 8).await;
-    source.configure_relay();
-    source
-        .configure_ack_durability(AckDurability::ObjectStore)
-        .unwrap();
 
     let rows_per_turn = FORWARD_BATCH_ROWS as usize;
     let first_tip = durable_id_rows(&source, EVENTS, 0..rows_per_turn).await;
@@ -2096,16 +2079,11 @@ async fn an_object_native_relay_forwards_while_its_checkpoint_is_blocked() {
         .await
         .unwrap();
     assert_eq!(source.list_segments(EVENTS).unwrap().len(), 2);
-    backend
-        .lock()
-        .unwrap()
-        .take()
-        .unwrap()
-        .arm(ObjectFault::new(
-            ObjectOp::CompareAndSwap,
-            ObjectPattern::Contains(EVENTS.into()),
-            FaultAction::Park(Arc::clone(&checkpoint_gate)),
-        ));
+    backend.arm(ObjectFault::new(
+        ObjectOp::CompareAndSwap,
+        ObjectPattern::Contains(EVENTS.into()),
+        FaultAction::Park(Arc::clone(&checkpoint_gate)),
+    ));
 
     let forwarder = test_forwarder(source.clone(), target_url.clone(), target_addr, PRIV_A);
     let schema = source.get_table_schema(EVENTS).unwrap();

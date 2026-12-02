@@ -638,9 +638,10 @@ NoData and bridge/RPC errors alert rather than appearing healthy. On the
 regional Finelog UI, the table's Forwarding card shows the same visible,
 published, and settled boundaries for local diagnosis.
 
-The regional Finelog is the record; the `marin` hub is an asynchronous copy. If
-logs for a federated Iris task are absent from the hub, query the exact task key
-on both stores before diagnosing the pod-side shipper. Iris task keys include the
+Queries on the regional Finelog cover rows still in its spool. The `marin` hub
+serves hub-first rows and rows already forwarded from the spool. If logs for a
+federated Iris task are missing, query its exact task key on both stores before
+diagnosing the pod-side shipper. Iris task keys include the
 attempt suffix, such as `:0`:
 
 ```bash

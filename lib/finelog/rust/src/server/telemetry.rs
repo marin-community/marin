@@ -551,53 +551,7 @@ async fn complete_request(
             .await?;
     }
 
-    // Serialize appends for the same batch ID. A retry reuses the durability
-    // targets, and waits without holding the cache lock.
-    let mut dedupe = state.dedupe.lock().await;
-    let cached = if let Some(cached) = dedupe.get(&prepared.batch_id, &prepared.digest)? {
-        cached
-    } else {
-        let store = Arc::clone(&state.store);
-        let partitions = prepared.partitions;
-        let record_count = prepared.record_count;
-        let write = tokio::task::spawn_blocking(move || {
-            store.write_prepared_ingestion_batches(
-                record_count as i64,
-                partitions,
-                origin_cluster.as_deref(),
-            )
-        })
-        .await
-        .map_err(|join| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                ERROR_CODE_INTERNAL,
-                format!("telemetry storage task failed: {join}"),
-            )
-        })?
-        .map_err(store_error)?;
-
-        let persisted_targets = if state.store.relay_ingest_enabled() {
-            write.persisted_targets.into()
-        } else {
-            Arc::from([])
-        };
-        let cached = CachedBatch {
-            digest: prepared.digest,
-            ack: TelemetryAck {
-                version: TELEMETRY_VERSION,
-                batch_id: prepared.batch_id_text,
-                status: "accepted",
-                deduplicated: false,
-                record_count,
-            },
-            persisted_targets,
-        };
-        dedupe.insert(prepared.batch_id, cached.clone());
-        cached
-    };
-    drop(dedupe);
-
+    let cached = append_prepared(&state, prepared, origin_cluster).await?;
     let waits = cached.persisted_targets.iter().map(|(namespace, seq)| {
         state
             .store
@@ -607,6 +561,49 @@ async fn complete_request(
         .await
         .map_err(store_error)?;
     Ok(cached.ack)
+}
+
+async fn append_prepared(
+    state: &TelemetryState,
+    prepared: PreparedBatch,
+    origin_cluster: Option<String>,
+) -> Result<CachedBatch, ApiError> {
+    // Serialize appends for the same batch ID. Retrying that ID reuses its
+    // durability targets without holding the cache lock while it waits.
+    let mut dedupe = state.dedupe.lock().await;
+    if let Some(cached) = dedupe.get(&prepared.batch_id, &prepared.digest)? {
+        return Ok(cached);
+    }
+
+    let store = Arc::clone(&state.store);
+    let partitions = prepared.partitions;
+    let record_count = prepared.record_count;
+    let persisted_targets = tokio::task::spawn_blocking(move || {
+        store.write_prepared_telemetry(record_count as i64, partitions, origin_cluster.as_deref())
+    })
+    .await
+    .map_err(|join| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ERROR_CODE_INTERNAL,
+            format!("telemetry storage task failed: {join}"),
+        )
+    })?
+    .map_err(store_error)?;
+
+    let cached = CachedBatch {
+        digest: prepared.digest,
+        ack: TelemetryAck {
+            version: TELEMETRY_VERSION,
+            batch_id: prepared.batch_id_text,
+            status: "accepted",
+            deduplicated: false,
+            record_count,
+        },
+        persisted_targets: persisted_targets.into(),
+    };
+    dedupe.insert(prepared.batch_id, cached.clone());
+    Ok(cached)
 }
 
 /// Await work in its own task. Dropping the waiter detaches rather than cancels
