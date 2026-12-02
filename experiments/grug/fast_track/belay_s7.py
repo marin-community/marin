@@ -8,12 +8,15 @@ SConv) with KDA local layers, MLA global layers (512-dim KV latent, Q/K norms, n
 relative-position bias, Block AttnRes over 8 blocks, and ungated ReLU^2 routed and shared experts of width 0.75 d.
 Every rung trains 207 tokens per active parameter (5.456T tokens over the S7 hero's 26.333B active params).
 
-Two ladders share the model:
+Three ladders share the model:
 
 - ``s7l``: the document-shuffled v16384 cache (pinned) and the default (linear) LR schedule (``s7l-*`` runs,
   marin_belay_v1_fp8quality @ 6a3a5fe57a).
 - ``s7n``: the sequence-shuffled v16384 cache (the launcher default), a cosine LR schedule and MuonH decay power 0.7
   (``s7n-*`` runs, marin_belay_v1_fp8quality @ a5a8647840).
+- ``s7n-muonc``: ``s7n`` with Belay X0281's optimizer (``belay-X0281d*`` runs): MuonC matrices with the LR-annealed
+  decay at the per-rung ``lambda`` rule and a 5% decay floor, the control-matched AIR matrix LR path, and AdamC on the
+  head, router and token embedding.
 
 Rungs: ``d512``, ``d768``, ``d1024`` (one 8xH100 node each) and ``d1280`` (16 layers, batch 1024, four 8xH100
 nodes with experts sharded within each node and data parallel across nodes).
@@ -36,6 +39,7 @@ VERSION = "2026.10.20"
 class Ladder(StrEnum):
     S7L = "s7l"
     S7N = "s7n"
+    S7N_MUONC = "s7n-muonc"
 
 
 MODEL_SETTINGS = (
@@ -77,6 +81,24 @@ S7N_ARGS = (
     "--opt-set",
     "muonh_decay_power=0.7",
 )
+# Belay X0281 on top of s7n. muonc_anneal_decay_lr_steps is lr_max * N of the d512 rung, so lambda * lr_max * N is the
+# same at every rung (lambda 0.200 / 0.117 / 0.098 / 0.133 at d512 / d768 / d1024 / d1280).
+S7N_MUONC_ARGS = (
+    *S7N_ARGS,
+    "--opt-set",
+    "muonc_anneal_decay=0.2",
+    "--opt-set",
+    "muonc_anneal_decay_lr_steps=145.16257629560624",
+    "--opt-set",
+    "muonc_anneal_decay_floor_frac=0.05",
+    "--opt-set",
+    "muonc_anneal_air=true",
+    "--opt-set",
+    "muonc_anneal_adamc=12.5",
+    "--opt-set",
+    "adamc_adam_decay=0.3",
+)
+LADDER_OPTIMIZER_ARGS = {Ladder.S7L: S7L_ARGS, Ladder.S7N: S7N_ARGS, Ladder.S7N_MUONC: S7N_MUONC_ARGS}
 
 
 # Rung -> (launcher size, steps at 207 tokens per active param, extra launcher args).
@@ -120,13 +142,13 @@ def recipe_args(ladder: Ladder, rung: str) -> list[str]:
     )
     for setting in settings:
         args += ["--model-set", setting]
-    args += S7N_ARGS if ladder is Ladder.S7N else S7L_ARGS
+    args += LADDER_OPTIMIZER_ARGS[ladder]
     return args
 
 
 def _pop_option(argv: list[str], name: str) -> tuple[str, list[str]]:
     if name not in argv:
-        raise SystemExit(f"usage: belay_s7 --ladder <s7l|s7n> --size <{'|'.join(RUNGS)}> [launch args...]")
+        raise SystemExit(f"usage: belay_s7 --ladder <{'|'.join(Ladder)}> --size <{'|'.join(RUNGS)}> [launch args...]")
     i = argv.index(name)
     return argv[i + 1], argv[:i] + argv[i + 2 :]
 
