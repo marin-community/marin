@@ -5,6 +5,7 @@
 
 import gzip
 import io
+import json
 import subprocess
 import tarfile
 
@@ -12,10 +13,13 @@ import pytest
 
 pytest.importorskip("harbor_config", reason="Requires the isolated vendor/harbor runtime")
 
-from taskcompendium.models import CommandSemantics
+from taskcompendium.models import CommandSemantics, FileReward, RewardFileFormat
+from taskcompendium.runtime.staging import resource_files
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
+    SOURCE_TEST_SH,
+    VERIFIER_RECEIPT_PATH,
     DeferredRebuild,
     lowered_task_spec,
     parse_instructions,
@@ -117,4 +121,71 @@ def test_a_lowered_spec_stages_fixtures_through_setup_commands():
     assert requirements.command_semantics == CommandSemantics.LINUX_PROCESS
     staged = {resource.path for resource in spec.task.resources.all}
     assert staged == {"setup_files/calibforge-fixtures.tar.gz", "setup_files/calibforge-initialize.sh"}
-    assert {resource.path for resource in spec.task.resources.verifier} == {"tests/test.sh", "tests/test_outputs.py"}
+    assert {resource.path for resource in spec.task.resources.verifier} == {
+        "test.sh",
+        SOURCE_TEST_SH,
+        "test_outputs.py",
+    }
+
+
+def test_verifier_resources_stage_where_the_grader_reads_them():
+    """The graded script path must exist after staging; missing it is the exit-127 failure."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = {file.path for file in resource_files(spec.task.resources.verifier, "/tests")}
+    assert spec.task.grader.argv[1] in staged
+
+
+def test_the_verifier_wrapper_preserves_the_archive_verifier_and_adds_the_receipt():
+    """The archive's verifier runs unchanged behind a wrapper that reports a structured receipt."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    contents = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    # The archive's own script is staged unmodified beside the wrapper.
+    assert contents[f"/tests/{SOURCE_TEST_SH}"] == b"#!/bin/bash\necho 0 > /logs/verifier/reward.txt\n"
+    wrapper = contents["/tests/test.sh"].decode()
+    # The wrapper runs the archive script, preserves its exit status, and writes the
+    # receipt the qualification bar reads: reward from the numeric file, executed
+    # tests from the CTRF report when it exists.
+    assert f'bash "$(dirname "$0")/{SOURCE_TEST_SH}"' in wrapper
+    assert 'exit "$status"' in wrapper
+    assert VERIFIER_RECEIPT_PATH in wrapper
+    assert "/logs/verifier/reward.txt" in wrapper
+    assert "/logs/verifier/ctrf.json" in wrapper
+
+
+def test_the_wrapper_receipt_reports_the_ctrf_executed_test_count(tmp_path):
+    """The wrapper's receipt logic reads the CTRF summary: present reports its tests, absent reports zero."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    staged = resource_files(spec.task.resources.verifier, "/tests")
+    wrapper = next(file.data.decode() for file in staged if file.path == "/tests/test.sh")
+    # Extract the embedded receipt parser and run it against both CTRF shapes.
+    parser = wrapper.split("total=$(python3 - \"$total\" <<'PYEOF'\n", 1)[1].split("\nPYEOF", 1)[0]
+    write = tmp_path / "ctrf.json"
+    write.write_text(json.dumps({"results": {"summary": {"tests": 8, "passed": 0, "failed": 8}}}))
+    module = tmp_path / "reader.py"
+    module.write_text(
+        parser.replace('with open("/logs/verifier/ctrf.json") as handle', f'with open("{write}") as handle')
+    )
+    counted = subprocess.run(["python3", str(module), "0"], capture_output=True, text=True, timeout=60)
+    assert counted.stdout.strip() == "8"
+    write.write_text(json.dumps({"results": {"summary": {"tests": "not-a-number"}}}))
+    counted = subprocess.run(["python3", str(module), "5"], capture_output=True, text=True, timeout=60)
+    assert counted.stdout.strip() == "5"
+
+
+def test_the_receipt_contract_declares_the_structured_file_first():
+    """Qualification reads the executed-test count from the receipt; the numeric file stays the fallback."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    reward = spec.task.grader.reward
+    assert isinstance(reward, FileReward)
+    assert [file.format for file in reward.files] == [RewardFileFormat.JSON_METRICS, RewardFileFormat.NUMBER]
+
+
+def test_repaired_spec_marks_importer_revision_three():
+    """The repaired lowering is a distinct versioned repair of the source."""
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    assert spec.task.source.importer_revision == "3"

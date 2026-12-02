@@ -142,6 +142,11 @@ PINNED_BASES = {
     "python:3.11-slim-bookworm": (
         "python:3.11-slim-bookworm@sha256:e8c69d86735f6df3efa06b324694fe51f0422785f83a3bd463052636c2421944"
     ),
+    # The V1 rebuild mapped the alias onto the same bookworm digest; keep it so a
+    # faithful regeneration does not defer the eight tasks that name it.
+    "python:3.11-slim": (
+        "python:3.11-slim-bookworm@sha256:e8c69d86735f6df3efa06b324694fe51f0422785f83a3bd463052636c2421944"
+    ),
     "python:3.10-slim": "python:3.10-slim@sha256:7b6bd969dda3ecfca0655524e338b57a8b8cd692a9362e3d55b5a3ef49b07256",
     "python:3.10-slim-bookworm": (
         "python:3.10-slim-bookworm@sha256:db6ee5170ebce0f4d165af242e8e77addc08bd9ffc37e8b1815752cf027aa4f8"

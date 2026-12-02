@@ -1,6 +1,6 @@
 ---
 license: other
-pretty_name: CalibForge V1 rebuilt (TaskCompendium)
+pretty_name: CalibForge V2 rebuilt (TaskCompendium)
 tags:
 - agentic
 - reinforcement-learning
@@ -12,10 +12,14 @@ language:
 - en
 ---
 
-# CalibForge V1, rebuilt for a bounded snapshot budget
+# CalibForge V2, rebuilt with verifier execution receipts
 
-TaskCompendium-format rebuild of the CalibForge V1 cohort, published so the RL data
-Atlas points at a converted artifact rather than at the deprecated native release.
+TaskCompendium-format rebuild of the CalibForge V1 cohort at repair revision 3: the
+file-delivery defect is fixed and every verifier reports a structured executed-test
+count. This cohort supersedes `calibforge-v1-rebuilt`
+(`open-athena/calibforge-v1-rebuilt-taskcompendium-20261111`), whose grader argv
+pointed at `/tests/test.sh` while the runtime staged the verifier at
+`/tests/tests/test.sh` — every graded episode exited 127 before any test ran.
 
 > **Private pending release.** This repository is private. It is used for training and
 > auditability within Marin and is not a public dataset release; do not cite it as one.
@@ -25,20 +29,27 @@ Atlas points at a converted artifact rather than at the deprecated native releas
 > graders are the original tasks' own verifiers, not a reviewed specification. Scores
 > produced from them are not comparable across sources or over time.
 
+## What changed from V1
+
+| Change | Detail |
+| --- | --- |
+| Verifier staging | the archive's `tests/test.sh` is staged unmodified as `test.source.sh`; the generated `test.sh` wrapper runs it, preserves its exit status, and writes the reward receipt |
+| Executed-test receipts | the wrapper writes `reward.json` (`{"reward": <int>, "total": <CTRF summary.tests>}`) beside the numeric `reward.txt`; the reward contract is JSON_METRICS-first with the NUMBER fallback |
+| Repair revision | `importer_revision` 3; recipe `calibforge_rebuild.py` in this repository |
+
+Every task's own instruction, fixture bytes, file modes and verifier script are
+preserved unchanged inside the wrapper. The rebuild changes staging and receipts,
+not the task.
+
 ## Provenance
 
 | Field | Value |
 | --- | --- |
 | Upstream source | CalibForge V1, `smartie-continuation-20261016/calibforge` |
 | Upstream revision | `6a6429ccba098e11ea9f6297a70cb43a34670c0f` |
-| Decontamination | curated exclusion list from #10832 (115 tasks) |
+| Admission set | V1's published 1,357-task set (the decontamination exclusion list is unrecoverable; the complement of the published cohort is the admission set) |
 | Rebuild code | `experiments/post_training/task_curation/calibforge_rebuild.py` |
 | Format | TaskCompendium task specs (one row per task) |
-
-The upstream cohort names its own prebuilt registry image in every task's `task.toml`,
-so a run provisions 2,205 snapshots. This rebuild lowers each task onto a fixed,
-digest-pinned base set and stages its fixtures through the task resources and
-`environment_requirements.setup_commands` that the rollout runner executes.
 
 Every task's own instruction, fixture bytes, file modes and verifier are preserved. The
 rebuild changes the environment and the staging mechanism, not the task.
@@ -47,52 +58,27 @@ rebuild changes the environment and the staging mechanism, not the task.
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt and admitted | 1,357 |
-| Deferred | 732 |
-| Excluded by the decontamination list | 115 |
-| Excluded because its own setup fails | 1 |
+| Rebuilt | 1,357 |
+| Deferred | 0 |
+| Excluded (V1 complement) | 848 |
 
-**Seven** distinct snapshot identities, measured through the production path
-(`shellbox.snapshot_identity` with Harbor's `machine_spec`); zero snapshot-build
-failures and zero tasks refused by `check_execution_requirements`.
-
-### Deferred tasks, by reason
-
-| Reason | Count |
-| --- | --- |
-| Unsupported `RUN` step | 615 |
-| Multi-stage pipeline | 64 |
-| Environment too large for the normalized shape | 18 |
-| Machine shape larger than 2 CPU / 4 GiB / 10 GiB | 17 |
-| Dynamic `COPY` source | 8 |
-| Unsupported `COPY` flags | 6 |
-| Heredoc | 2 |
-| Unreadable instruction | 1 |
-| Missing source file | 1 |
-
-Within the unsupported `RUN` steps: python3 build scripts 220, verifier interpreters 51,
-`uv` 40, `gcc` 32, `useradd` 24, `cd` 23, and others. A step the lowering cannot
-express defers the task instead of approximating it, because running a task in an
-environment other than the one it specifies is not admissible.
-
-### Excluded task
-
-| Task | Reason |
-| --- | --- |
-| `contrastive_solver/software-engineering_20260507_093408_007` | `setup_failure: segfault during pip install, reproducible at 1 worker` |
+**Seven** distinct snapshot identities over digest-pinned bases; zero snapshot-build
+failures.
 
 ## Qualification
 
 The cohort ships no oracle solutions, so execution was qualified without one:
 
-- **Payload preservation** — every file the native recipe copies appears in the
-  rebuilt setup payload with identical bytes and mode.
-- **Setup execution** — each task's own setup command runs in its declared base image
-  and reproduces the native recipe's files at their native destinations:
-  1,357 of 1,357 pass.
-- **Verifier liveness** — each sampled task's verifier runs in a real sandbox against
-  the untouched workspace: 76 of 76 returned a well-formed negative verdict with
-  reward 0.0 and no infrastructure error.
+- **Delivery** — the verifier runs at the path the grader argv reads: 76 of 76 sampled
+  tasks graded with verifier exit 0 (V1 exited 127 on every graded row).
+- **Verifier liveness with receipts** — each sampled task's verifier runs in a real
+  sandbox against the untouched workspace: 68 of 76 returned a negative verdict with
+  structured executed-test counts of 1–41 tests (627 tests total), reward 0.0, no
+  infrastructure error. The remaining 8 are the tasks whose verifiers write no CTRF
+  receipt; their wrapper falls back to `total: 0`, so they classify
+  `unverified_execution` rather than claiming executed tests.
+- **Reward contract** — every sampled grader wrote the JSON receipt beside the numeric
+  reward file; the composition reads JSON_METRICS first.
 
 ## License
 
@@ -107,3 +93,4 @@ with the rest of this repository.
 `lowered_task_spec` (the TaskCompendium spec the rollout consumes). The spec carries
 the instruction as its context, the archived tests as verifier resources, the fixtures
 as `all` resources, the pinned base image, and the setup command that stages them.
+

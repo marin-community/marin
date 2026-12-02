@@ -454,6 +454,48 @@ def _rewrite_task_toml(original: bytes | None, base_ref: str, workdir: str) -> b
 LOWERED_RUNTIME = MachineShape(cpus=NORMALIZED_CPUS, memory_mb=NORMALIZED_MEMORY_MB, storage_mb=NORMALIZED_STORAGE_MB)
 """The machine shape every lowered task declares."""
 
+VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
+"""The structured execution receipt beside the archive's numeric reward file."""
+
+SOURCE_TEST_SH = "test.source.sh"
+"""The archive's own verifier, staged beside the wrapper that reports its execution."""
+
+RECEIPT_WRAPPER = f"""#!/usr/bin/env bash
+# Run the archive's own verifier unchanged, then report its execution as a structured
+# receipt: reward from the archive's reward file, executed-test count from its CTRF
+# report. The wrapper preserves the original script's exit status.
+set -u
+mkdir -p /logs/verifier
+bash "$(dirname "$0")/{SOURCE_TEST_SH}"
+status=$?
+reward=0
+if [ -f /logs/verifier/reward.txt ]; then
+  reward=$(head -n 1 /logs/verifier/reward.txt || true)
+fi
+case "$reward" in
+  ''|*[!0-9]*) reward=0 ;;
+esac
+total=0
+if [ -f /logs/verifier/ctrf.json ] && command -v python3 >/dev/null 2>&1; then
+  total=$(python3 - "$total" <<'PYEOF'
+import json, sys
+try:
+    with open("/logs/verifier/ctrf.json") as handle:
+        summary = json.load(handle)["results"]["summary"]
+    tests = summary.get("tests")
+    if isinstance(tests, int) and tests >= 0:
+        print(tests)
+    else:
+        print(sys.argv[1])
+except (OSError, ValueError, KeyError, TypeError):
+    print(sys.argv[1])
+PYEOF
+)
+fi
+printf '{{"reward": %s, "total": %s}}\\n' "$reward" "$total" > {VERIFIER_RECEIPT_PATH}
+exit "$status"
+"""
+
 
 def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier."""
@@ -477,7 +519,23 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         working_directory=workdir,
         setup_commands=(f"sh {SETUP_ROOT}/{setup_script}",),
     )
-    verifier = tuple(resource(path, files[path]) for path in sorted(files) if path.startswith("tests/"))
+    # Verifier resources stage under the /tests grader root (runtime grading stages
+    # resources.verifier at f"/tests/{path}"), so a native archive's tests/ prefix must
+    # not repeat: "tests/test.sh" would land at /tests/tests/test.sh and the grader's
+    # "bash /tests/test.sh" would exit 127 with the file missing. The archive's own
+    # verifier runs unchanged as test.source.sh behind a wrapper that also reports a
+    # structured execution receipt; the numeric reward file stays the fallback for a
+    # wrapper that cannot parse its own receipt.
+    verifier = []
+    for path in sorted(files):
+        if not path.startswith("tests/"):
+            continue
+        staged = path.removeprefix("tests/")
+        if staged == "test.sh":
+            verifier.append(resource(SOURCE_TEST_SH, files[path], "0755" if files[path].startswith(b"#!") else None))
+        else:
+            verifier.append(resource(staged, files[path]))
+    verifier.append(resource("test.sh", RECEIPT_WRAPPER.encode()))
     setup = tuple(
         resource(path, files[path], "0755" if files[path].startswith(b"#!") else None)
         for path in sorted(files)
@@ -494,9 +552,14 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
             argv=("bash", "/tests/test.sh"),
             cwd=workdir,
             placement=GraderMachine(environment=requirements),
-            reward=FileReward(files=(RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),)),
+            reward=FileReward(
+                files=(
+                    RewardFile(path=VERIFIER_RECEIPT_PATH, format=RewardFileFormat.JSON_METRICS),
+                    RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),
+                )
+            ),
         ),
-        source=Source(dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision="1"),
+        source=Source(dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision="3"),
         resources=ResourceGroups(verifier=verifier, all=setup),
     )
     return LoweredSpec(spec, LOWERED_RUNTIME, LOWERED_RUNTIME)
