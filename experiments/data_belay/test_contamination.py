@@ -1,15 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
+import json
+from pathlib import Path
 from typing import cast
 
-import dupekit
 import numpy as np
 import pytest
+from fray.current_client import set_current_client
+from fray.local_backend import LocalClient
 from levanter.store.cache import write_levanter_cache
 from levanter.tokenizers import MarinTokenizer
-from marin.datakit.decon import FEATURE_FILTER_VERSION
+from marin.datakit.decon import FEATURE_FILTER_VERSION, NGramConfig, build_eval_bloom
 
 from experiments.data_belay.contamination import GroupBloom, ScanManifest, scan_documents, scan_prepared_cache
 
@@ -17,17 +19,17 @@ PROMPT = "In which country was the ancient city of Ephesus located before the mo
 
 
 @pytest.fixture
-def group_bloom(tmp_path):
-    root = tmp_path / "knowledge"
-    leaf = root / "_bloom"
-    leaf.mkdir(parents=True)
-    bloom = dupekit.Bloom(100, 1e-9)
-    words = PROMPT.split()
-    for start in range(len(words) - 12):
-        gram = " ".join(words[start : start + 13])
-        bloom.add(int.from_bytes(hashlib.blake2b(gram.encode(), digest_size=8).digest(), "big"))
-    (leaf / "filter.bin").write_bytes(bloom.save_bytes())
-    return GroupBloom(bloom_dir=str(root), eval_sets=frozenset({"trivia_qa"}))
+def group_bloom(tmp_path: Path) -> GroupBloom:
+    records = tmp_path / "trivia_qa.jsonl"
+    records.write_text(json.dumps({"id": "trivia_qa", "text": PROMPT}) + "\n", encoding="utf-8")
+    with set_current_client(LocalClient()):
+        bloom = build_eval_bloom(
+            eval_data_sources=str(records),
+            output_path=str(tmp_path / "knowledge"),
+            ngram=NGramConfig(min_matched_features=2),
+            estimated_doc_count=100,
+        )
+    return GroupBloom(bloom_dir=bloom.bloom_dir, eval_sets=frozenset({"trivia_qa"}))
 
 
 def test_scan_reports_partial_group_coverage_and_prepared_document_fraction(group_bloom):
