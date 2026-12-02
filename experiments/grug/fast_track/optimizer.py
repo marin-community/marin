@@ -594,6 +594,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     radial_rho_lr_mult: float = 1.0
     """belay-wn node bnt: the log-radius rate as a multiple of its default (``RHO_LR_MULT`` x the matrix LR), as KMA
     ns's ``--rho-lr-mult``. Only with ``radial_muonh``. At 1.0 the radius rate is exactly the default."""
+    radial_pin: str = ""
+    """Operator node pin (2026-12-01, the d1536 radius sawtooth): learned radii with a pinned total. After each
+    log-radius step the pinned slices of the ``muonh_radial`` group share one common shift so that their summed squared
+    Frobenius norm stays at its initial value (``radial_muonh.RADIAL_PIN_MODES``): ``writers`` (every slice that writes
+    the residual stream: attention w_o, routed expert w_down, w_latent_up, shared-expert w_down), ``family`` (each
+    stacked leaf over its layers), ``global`` (every learned-radius slice). Pinned slices take no softcap barrier (the
+    pin bounds them); the others keep it. Empty: off (exactly the previous update)."""
+    radial_rho_path: str = "base"
+    """Operator node pin: which LR path the log-radius rate follows. ``base``: the recipe's MuonH LR (the previous
+    behaviour, unannealed under AIR / tl-d). ``angle``: the sphere step's own angular LR (the AIR path with its anneal),
+    as Belay's X0268 does, so the radii slow with the matrices and freeze in the anneal."""
     radial_r0_mult: float = 1.0
     """belay-wn node bnr: the initial radius r0 of every learned-radius sphere (the ``muonh_radial`` and
     ``kda_beta_radial`` leaves) as a multiple of the model's init: those leaves are multiplied by this at init
@@ -972,12 +983,16 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 _match_named_update_sharding(),
             )
 
-        def radial_at(lr, cap, sphere_lr=None):
-            # tl-d: ``sphere_lr`` (default ``lr``) is the angular step alone; the log-radius rate stays at ``lr``.
+        def radial_at(lr, cap, sphere_lr=None, pin=""):
+            # tl-d: ``sphere_lr`` (default ``lr``) is the angular step alone; the log-radius rate stays at ``lr``
+            # unless ``radial_rho_path`` is ``angle`` (node pin), which puts it on the angular path.
             from experiments.grug.fast_track.radial_muonh import RHO_LR_MULT, radial_muonh
 
             # node bnt: the radius-rate multiplier; at 1.0 the call is exactly as before.
             rho_kw = {} if self.radial_rho_lr_mult == 1.0 else {"rho_lr_mult": RHO_LR_MULT * self.radial_rho_lr_mult}
+            if pin:
+                rho_kw["pin"] = pin
+            rho_lr = sphere_lr if (self.radial_rho_path == "angle" and sphere_lr is not None) else lr
             base = scale_with_grug_muonh(
                 momentum=self.momentum,
                 nesterov=self.nesterov,
@@ -987,7 +1002,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                 coefficient_type=self.coefficient_type,
                 pre_norm=self.muon_pre_norm,
             )
-            return optax.chain(radial_muonh(base, learning_rate=lr, cap=cap, **rho_kw), _match_named_update_sharding())
+            return optax.chain(radial_muonh(base, learning_rate=rho_lr, cap=cap, **rho_kw), _match_named_update_sharding())
 
         def adam_moments(beta1, beta2):
             if not self.adam_ademamix_alpha:
@@ -1202,9 +1217,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             elif self.radial_muonh is not None:
                 cap = self.radial_muonh_cap if self.radial_muonh == "softcap" else 0.0
                 if same:
-                    transforms["muonh_radial"] = radial_at(learning_rate, cap)
+                    transforms["muonh_radial"] = radial_at(learning_rate, cap, pin=self.radial_pin)
                 else:
-                    transforms["muonh_radial"] = radial_at(learning_rate, cap, angle_lr)
+                    transforms["muonh_radial"] = radial_at(learning_rate, cap, angle_lr, pin=self.radial_pin)
                 if self.radial_muonh == "nonsi":
                     if same:
                         transforms["kda_beta_radial"] = radial_at(learning_rate * KDA_BETA_LR_MULT, 0.0)
@@ -1278,6 +1293,17 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             raise ValueError("radial_lr_mult and radial_rho_lr_mult must be positive")
         if self.radial_r0_mult != 1.0 and self.radial_muonh is None:
             raise ValueError("radial_r0_mult is radial MuonH's initial radius; it needs radial_muonh")
+        if self.radial_pin:
+            from experiments.grug.fast_track.radial_muonh import RADIAL_PIN_MODES
+
+            if self.radial_pin not in RADIAL_PIN_MODES:
+                raise ValueError(f"radial_pin must be '' or one of {RADIAL_PIN_MODES}, got {self.radial_pin!r}")
+            if self.radial_muonh is None or self.radial_radius_frozen:
+                raise ValueError("radial_pin pins learned radii; it needs radial_muonh with learned radii")
+        if self.radial_rho_path not in ("base", "angle"):
+            raise ValueError(f"radial_rho_path must be 'base' or 'angle', got {self.radial_rho_path!r}")
+        if self.radial_rho_path != "base" and self.radial_muonh is None:
+            raise ValueError("radial_rho_path is radial MuonH's log-radius rate; it needs radial_muonh")
         if not self.radial_r0_mult > 0:
             raise ValueError("radial_r0_mult must be positive")
         if (self.radial_r0_table or self.radial_radius_frozen) and self.radial_muonh is None:

@@ -22,13 +22,74 @@ so s stays inside (-c, c) and the radius in (r0 e^-c, r0 e^c).
 The parameter update is (p + u) exp(ds) - p, written as u exp(ds) + p expm1(ds) (exact at ds = 0).
 Matrices whose output feeds a normalization are scale invariant (Euler: <dL/dW, W> = 0), so they learn no
 radius; the optimizer config routes them to plain MuonH instead (``GrugMoeMuonHConfig.radial_muonh``).
+
+``pin`` (operator node pin, 2026-12-01): learned radii with a pinned total. The slices of a pin group take their own
+Adam steps (no softcap barrier) and then one common shift c, so their summed squared norm stays at its initial value:
+
+    sum_i r0_i^2 exp(2 s_i') = sum_i r0_i^2,   c = (log sum_i r0_i^2 exp(2 (s_i + a_i)) - log sum_i r0_i^2) / 2,
+    s_i' = s_i + a_i - c
+
+with r0_i^2 = |W_i|^2 exp(-2 s_i) read from the parameters. Each pinned radius is then at most the group's initial
+total, and the common mode (all slices growing together) is removed exactly; only the shares are learned.
+``writers``: one group of every slice writing the residual stream (``WRITER_LEAVES``); ``family``: one group per
+stacked leaf (its layers), single-slice leaves keep the softcap; ``global``: one group of every slice.
 """
 
+import re
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
 import optax
+
+RADIAL_PIN_MODES = ("writers", "family", "global")
+WRITER_LEAVES = re.compile(r"(?:^|\.)(?:attn\.w_o|mlp\.expert_mlp\.w_down|mlp\.w_latent_up|shared\.\d+\.w_down)$")
+"""Residual-stream writers of the recipe: MLA and KDA attention outputs, the latent MoE's routed experts' down
+projection and its up-projection back to the model width, and the shared experts' down projections."""
+WRITER_KINDS = ("attn.w_o", "expert_mlp.w_down", "w_latent_up", "shared")
+"""Writer kinds a ``writers`` pin must find (a guard against a renamed parameter silently leaving the pin)."""
+
+
+def leaf_name(path) -> str:
+    """A dotted lower-case name for a ``tree_flatten_with_path`` key path (attribute, dict and sequence keys)."""
+    parts = []
+    for key in path:
+        for attr in ("name", "key", "idx"):
+            if hasattr(key, attr):
+                parts.append(str(getattr(key, attr)))
+                break
+        else:
+            parts.append(str(key).strip(".[]'\""))
+    return ".".join(parts).lower()
+
+
+def pin_groups(names: list[str], shapes: list[tuple[int, ...]], pin: str) -> list[int | None]:
+    """The pin group of each leaf (None: unpinned, keeps the softcap)."""
+    if pin == "global":
+        return [0] * len(names)
+    if pin == "writers":
+        groups = [0 if WRITER_LEAVES.search(n) else None for n in names]
+        found = [n for n, g in zip(names, groups, strict=True) if g is not None]
+        missing = [k for k in WRITER_KINDS if not any(k in n for n in found)]
+        if missing:
+            raise ValueError(f"radial pin 'writers' found no {missing} leaves among {names}")
+        return groups
+    if pin == "family":
+        return [i if len(s) > 2 and s[0] > 1 else None for i, s in enumerate(shapes)]
+    raise ValueError(f"pin must be one of {RADIAL_PIN_MODES}, got {pin!r}")
+
+
+def pinned_steps(s_list, a_list, r0sq_list, groups):
+    """Each group's steps shifted by one common c so that sum r0^2 exp(2 s') = sum r0^2; unpinned steps unchanged."""
+    out = list(a_list)
+    for g in sorted({x for x in groups if x is not None}):
+        idx = [i for i, x in enumerate(groups) if x == g]
+        num = sum(jnp.sum(r0sq_list[i] * jnp.exp(2.0 * (s_list[i] + a_list[i]))) for i in idx)
+        den = sum(jnp.sum(r0sq_list[i]) for i in idx)
+        c = 0.5 * (jnp.log(num) - jnp.log(den))
+        for i in idx:
+            out[i] = a_list[i] - c
+    return out
 
 RHO_LR_MULT = 1.0
 """Radius LR as a multiple of the MuonH LR (d768 setting)."""
@@ -60,6 +121,7 @@ def radial_muonh(
     rho_beta1: float = RHO_BETA1,
     rho_beta2: float = RHO_BETA2,
     rho_eps: float = RHO_EPS,
+    pin: str = "",
 ) -> optax.GradientTransformation:
     """``base`` (the recipe's ``scale_with_grug_muonh`` at ``learning_rate``) plus a learned log-radius per sphere.
 
@@ -68,6 +130,8 @@ def radial_muonh(
 
     if cap < 0:
         raise ValueError(f"cap must be >= 0, got {cap}")
+    if pin and pin not in RADIAL_PIN_MODES:
+        raise ValueError(f"pin must be '' or one of {RADIAL_PIN_MODES}, got {pin!r}")
 
     def zeros(params):
         return jax.tree.map(
@@ -95,14 +159,28 @@ def radial_muonh(
         c2 = 1 - rho_beta2 ** count.astype(jnp.float32)
         rho_lr = rho_lr_mult * learning_rate
 
-        def step(s, m, v):
+        def step(s, m, v, barrier=True):
             a = -rho_lr * (m / c1) / (jnp.sqrt(v / c2) + rho_eps)
-            if not cap:
+            if not cap or not barrier:
                 return a
             outward = a * s > 0
             return jnp.where(outward, a * (1.0 - jnp.square(s / cap)), a)
 
-        delta = jax.tree.map(step, state.s, mu, nu)
+        if not pin:
+            delta = jax.tree.map(step, state.s, mu, nu)
+        else:
+            flat_p, _ = jax.tree_util.tree_flatten_with_path(params)
+            s_list, s_def = jax.tree.flatten(state.s)
+            m_list, v_list = jax.tree.leaves(mu), jax.tree.leaves(nu)
+            names = [leaf_name(path) for path, _ in flat_p]
+            arrays = [p for _, p in flat_p]
+            groups = pin_groups(names, [tuple(p.shape) for p in arrays], pin)
+            a_list = [step(s, m, v, barrier=g is None) for s, m, v, g in zip(s_list, m_list, v_list, groups, strict=True)]
+            r0sq = [
+                jnp.sum(jnp.square(p.astype(jnp.float32)), axis=sphere_axes(p), keepdims=True) * jnp.exp(-2.0 * s)
+                for p, s in zip(arrays, s_list, strict=True)
+            ]
+            delta = jax.tree.unflatten(s_def, pinned_steps(s_list, a_list, r0sq, groups))
         s_next = jax.tree.map(lambda s, d: s + d, state.s, delta)
 
         def apply(p, u, d):
@@ -116,4 +194,4 @@ def radial_muonh(
     return optax.GradientTransformation(init, update)
 
 
-__all__ = ["RadialMuonHState", "radial_muonh", "sphere_axes"]
+__all__ = ["RADIAL_PIN_MODES", "RadialMuonHState", "leaf_name", "pin_groups", "pinned_steps", "radial_muonh", "sphere_axes"]
