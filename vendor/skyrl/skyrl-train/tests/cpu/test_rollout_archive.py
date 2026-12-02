@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 from finestore.reader import ReadView
-from finestore.rl.rollouts import GradeVerdict, iter_rollouts, read_rollout
+from finestore.rl.rollouts import GradeVerdict, GraderSource, MessageRef, read_rollout, read_rollout_group
 from finestore.rl.run_records import iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
 from rigging.grading import GradeFailure, GradeStatus
@@ -120,12 +121,14 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
         await worker.shutdown()
 
     assert record is not None
-    group_id = "lease" if phase == "train" else "sample"
-    assert (record.group_id, record.policy_step, record.phase) == (group_id, 11, phase)
-    assert list(iter_rollouts(str(tmp_path), attempt_id="attempt", group_id=group_id)) == [record]
+    if phase == "train":
+        assert record.group_id == "lease"
+    assert (record.policy_step, record.phase) == (11, phase)
+    assert read_rollout_group(str(tmp_path), attempt_id="attempt", group_id=record.group_id) == [record]
     [conversation] = record.conversations
     assert record.metrics["rollout_retries"] == 0.0
-    grade = record.task_grade
+    [grade] = record.grades
+    assert grade.source is GraderSource.TASK_VERIFIER and grade.message_ref is None
     assert (grade.status, grade.failure, grade.verdict) == (
         GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
     )
@@ -134,9 +137,10 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     assert grade.process.stdout.text == "report\n"
     assert grade.process.stderr.text == "grader-diagnostic\n"
     assert not grade.process.stderr.truncated
-    assert conversation.turns[0].response.text == "sample response"
-    assert conversation.turn_prompt_token_ids(0) == [1]
-    assert conversation.turn_response_token_ids(0) == [2]
+    reply = conversation.messages[-1]
+    assert reply.text == "sample response"
+    assert conversation.tokens(reply.generation.prompt) == [1]
+    assert conversation.tokens(reply.generation.response) == [2]
     assert json.loads(record.task_config_json)["task"]["grader"]["argv"] == list(command)
 
 
@@ -147,7 +151,7 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     answer = {"role": "assistant", "content": "42"}
     options = {"tools": [{"name": "calculator"}]}
     first = RolloutStep(
-        ModelTurn(reply, (1,), (2,), (-0.1,), "tool_calls"),
+        ModelTurn(reply, (1,), (2,), (-0.1,), "tool_calls", text="<tool>calculator</tool>"),
         Transition(
             done=False, observations=(observation,), data=StepReward(grade=GradeResult(Outcome.GRADED, 0.25))
         ),
@@ -165,7 +169,13 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     conversation = ConversationRecord(
         (prompt, reply, observation, answer), (1,), (2, 3, 4), (1, 0, 1), None, (first, second), options
     )
-    task = text_task()
+    task = text_task().model_copy(
+        update={
+            "grader": ScriptGrader(
+                argv=("true",), placement=GraderMachine(environment=SHELL_ENVIRONMENT)
+            )
+        }
+    )
     verdict = GradeResult(Outcome.GRADED, 0.75, passed=True)
     rollout = TrainingRollout(
         task_id=task.id,
@@ -183,27 +193,40 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         rollout_id="rollout",
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
-    completed = CompletedRollout(
-        rollout, task_input(lowered_task(task)), TrajectoryID("group", 0), 0, 123,
+    completed = CompletedRollout(rollout, task_input(lowered_task(task)), TrajectoryID("group", 0), "group", 0, 123)
+    peer = replace(
+        completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
     )
     try:
-        archive.write_group((completed,), BatchMetadata(4, "train"), {}, None)
+        archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
     finally:
         archive.close()
     stored = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
-    assert (stored.task_grade.scores, stored.task_grade.verdict) == ([0.75], GradeVerdict.PASS)
-    assert stored.group_grade.scores == [0.5]
+    assert [row.rollout_id for row in read_rollout_group(str(tmp_path), attempt_id="attempt", group_id="group")] == [
+        "rollout",
+        "peer",
+    ]
+    verdict, group_grade, turn_grade = stored.grades
+    assert (verdict.source, verdict.scores, verdict.verdict) == (GraderSource.TASK_VERIFIER, [0.75], GradeVerdict.PASS)
+    assert (group_grade.source, group_grade.scores) == (GraderSource.GROUP_GRADER, [0.5])
+    assert (turn_grade.source, turn_grade.scores, turn_grade.message_ref) == (
+        GraderSource.HARNESS,
+        [0.25],
+        MessageRef(conversation_index=0, message_index=1),
+    )
     [chat] = stored.conversations
     assert chat.token_ids == [1, 2, 3, 4]
-    assert chat.turn_prompt_token_ids(0) == [1]
-    assert chat.turn_prompt_token_ids(1) == [1, 2, 3]
-    assert chat.turn_response_token_ids(1) == [4]
-    assert chat.initial_messages[0].text == "Follow the instructions"
-    assert json.loads(chat.turns[0].observations[0].payload_json)["content"] == {"result": 42}
-    assert chat.turns[0].grade.scores == [0.25]
-    assert json.loads(chat.turn_options(0)) == options
-    assert json.loads(chat.turn_options(1)) == options | {"temperature": 0}
+    system, call, tool, reply = chat.messages
+    assert [message.role for message in chat.messages] == ["system", "assistant", "tool", "assistant"]
+    assert chat.tokens(call.generation.prompt) == [1]
+    assert chat.tokens(reply.generation.prompt) == [1, 2, 3]
+    assert chat.tokens(reply.generation.response) == [4]
+    assert system.text == "Follow the instructions"
+    assert call.generated_text == "<tool>calculator</tool>"
+    assert json.loads(tool.payload_json)["content"] == {"result": 42}
+    assert json.loads(chat.request_options(call.generation)) == options
+    assert json.loads(chat.request_options(reply.generation)) == options | {"temperature": 0}
     [artifact] = stored.artifacts
     assert artifact.path == "/workspace/result.txt"
     assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"

@@ -42,9 +42,24 @@ class GraderProcess(BaseModel):
     stderr: CapturedStream | None = None
 
 
-class RolloutGrade(BaseModel):
-    """A grader's raw outputs. An empty scores list means no score was reported."""
+class GraderSource(StrEnum):
+    TASK_VERIFIER = "task_verifier"
+    HARNESS = "harness"
+    GROUP_GRADER = "group_grader"
 
+
+class MessageRef(BaseModel):
+    """Zero-based positions in the rollout's conversations and the selected conversation's messages."""
+
+    conversation_index: int
+    message_index: int
+
+
+class RolloutGrade(BaseModel):
+    """One grader's outputs for a rollout or a specific model response."""
+
+    source: GraderSource
+    message_ref: MessageRef | None = None
     status: GradeStatus
     scores: list[float]
     verdict: GradeVerdict
@@ -56,50 +71,47 @@ class RolloutGrade(BaseModel):
     process: GraderProcess | None = None
 
 
+class TokenSpan(BaseModel):
+    """Zero-based half-open offsets into the enclosing conversation's token IDs."""
+
+    start: int
+    end: int
+
+
+class ModelGeneration(BaseModel):
+    """The model call that produced an assistant message."""
+
+    prompt: TokenSpan
+    response: TokenSpan
+    request_options_json: str | None = None
+    logprobs: list[float] | None = None
+    stop_reason: str
+
+
 class RolloutMessage(BaseModel):
-    """One chat message. Structured content and tool fields are in payload_json."""
+    """A chat message. Generated text is present when it differs from the parsed message text."""
 
     role: str
     text: str | None = None
+    generated_text: str | None = None
     payload_json: str | None = None
-
-
-class RolloutTurn(BaseModel):
-    """A model call and its result, with half-open ranges in the conversation token stream."""
-
-    prompt_start: int
-    response_start: int
-    response_end: int
-    request_options_json: str | None = None
-    response: RolloutMessage
-    raw_text: str | None = None
-    logprobs: list[float] | None = None
-    stop_reason: str
-    observations: list[RolloutMessage]
-    grade: RolloutGrade | None = None
-    task_grade: RolloutGrade | None = None
+    generation: ModelGeneration | None = None
 
 
 class RolloutConversation(BaseModel):
-    """A conversation holds each served token once when consecutive prompts extend a prefix."""
+    """An ordered transcript and the tokens referenced by its model generations."""
 
-    initial_messages: list[RolloutMessage]
-    initial_request_options_json: str
+    messages: list[RolloutMessage]
+    default_request_options_json: str
     token_ids: list[int]
-    turns: list[RolloutTurn]
     unanswered_prompt_token_ids: list[int] | None = None
 
-    def turn_prompt_token_ids(self, index: int) -> list[int]:
-        turn = self.turns[index]
-        return self.token_ids[turn.prompt_start : turn.response_start]
+    def tokens(self, span: TokenSpan) -> list[int]:
+        return self.token_ids[span.start : span.end]
 
-    def turn_response_token_ids(self, index: int) -> list[int]:
-        turn = self.turns[index]
-        return self.token_ids[turn.response_start : turn.response_end]
-
-    def turn_options(self, index: int) -> str:
-        options = self.turns[index].request_options_json
-        return self.initial_request_options_json if options is None else options
+    def request_options(self, generation: ModelGeneration) -> str:
+        options = generation.request_options_json
+        return self.default_request_options_json if options is None else options
 
 
 class RolloutFailure(BaseModel):
@@ -156,10 +168,8 @@ class RolloutRecord(BaseModel):
     sampling_json: str
     stop_reason: str
     conversations: list[RolloutConversation]
-    task_grade: RolloutGrade | None = None
-    harness_grade: RolloutGrade | None = None
+    grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: RolloutGroupGrader | None = None
-    group_grade: RolloutGrade | None = None
     failure: RolloutFailure | None = None
     artifacts: list[RolloutArtifact] = Field(default_factory=list)
     metrics: dict[str, float] = Field(default_factory=dict)
@@ -225,3 +235,11 @@ def read_rollout(export_root: str, *, attempt_id: str, rollout_id: str) -> Rollo
     """Read one physical rollout within a run attempt, or return None if absent."""
     row = ReadView(run_records_root(export_root)).point(ROLLOUTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     return None if row is None else RolloutRecord.model_validate(row)
+
+
+def read_rollout_group(export_root: str, *, attempt_id: str, group_id: str) -> list[RolloutRecord]:
+    """Read a group's physical attempts in sample and retry order."""
+    return sorted(
+        iter_rollouts(export_root, attempt_id=attempt_id, group_id=group_id),
+        key=lambda row: (row.repetition_index, row.retry_index),
+    )

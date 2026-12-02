@@ -536,6 +536,9 @@ class TaskRolloutWorker:
         sampling = group.sampling
         completed = group.rollouts
         trajectory_ids = request.trajectory_ids or tuple(TrajectoryID(uuid4().hex, 0) for _ in lowered_tasks)
+        group_ids = {
+            instance: group.group_id or uuid4().hex for instance in dict.fromkeys(row.instance_id for row in trajectory_ids)
+        }
         require_logprobs = logprobs_requested(request, self.trajectory_runner_cfg)
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
@@ -596,6 +599,7 @@ class TaskRolloutWorker:
                             result,
                             request.rows[index],
                             trajectory,
+                            group_ids[trajectory.instance_id],
                             retries,
                             time.time_ns() // 1_000_000,
                         )
@@ -616,7 +620,7 @@ class TaskRolloutWorker:
                     return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
                 if self.archive is not None:
                     await asyncio.to_thread(
-                        self.archive.write_group, (completed[index],), group.metadata, sampling, group.group_id
+                        self.archive.write_group, (completed[index],), group.metadata, sampling
                     )
                     del completed[index]
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
@@ -687,7 +691,6 @@ class TaskRolloutWorker:
                 group.finished(),
                 group.metadata,
                 group.sampling,
-                group.group_id,
             )
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:

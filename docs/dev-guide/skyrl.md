@@ -138,14 +138,13 @@ group and repetition with a higher retry index. Publication happens before the
 buffer admits the group. Evaluation score rows link to their rollout by ID.
 
 The versioned record includes the executed task and sampling configuration,
-ordered model turns and their request options, token ranges, grader results
-and bounded process streams, and references to captured files. Task, harness,
-group, and per-turn grades keep the scores and verdicts reported by the grader.
-SkyRL keeps optimizer rows in its runtime buffer. The same archive holds
-masked and rejected rollouts. The sampled
-trajectory sink serves the legacy preference-pair runner. Use
-`finestore.rl.rollouts.iter_rollouts` to inspect a native attempt or filter
-by rollout group. Native evaluation answer rows use the same rollout IDs.
+an ordered transcript, model request options, token ranges, grader results
+with bounded process streams, and references to captured files. Grader results
+identify their source and the message they evaluate, if applicable. SkyRL
+keeps optimizer rows in its runtime buffer. The archive includes masked and
+rejected rollouts. The sampled trajectory sink serves the legacy preference-pair
+runner. Use `finestore.rl.rollouts.read_rollout_group` to assemble a group
+from its rollout records. Native evaluation answer rows use the same rollout IDs.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.

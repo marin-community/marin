@@ -440,9 +440,12 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `finestore.rl.rollouts` stores completed native train and eval task attempts
 in `rollouts`, keyed by `(attempt_id, rollout_id)`. Evaluation answers link to
 these records by rollout ID. Read an attempt with `iter_rollouts` or fetch one
-record with `read_rollout`. Each turn points into its conversation's token
-stream. Resolve captured file URIs with `ReadView.resolve` on the run-record
-store. The record and its captured files become visible in one commit.
+record with `read_rollout`. Use `read_rollout_group` to assemble a group from
+its rollout rows in repetition and retry order. Each conversation holds an
+ordered message list. A generated message identifies its prompt and response
+token spans. Grader results identify their source and, when applicable, the
+message they evaluate. Resolve captured file URIs with `ReadView.resolve` on
+the run-record store. The record and its captured files commit together.
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

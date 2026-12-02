@@ -271,7 +271,7 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     sampled_rows = [row for row in eval_rows if row.evaluation == "eval/sampled/"]
     assert len(sampled_rows) == 8 * len(greedy_rows)
     for prefix, rows in (("eval/train", greedy_rows), ("eval/sampled/train", sampled_rows)):
-        exact = sum((row.harness_grade or row.task_grade).scores == [1.0] for row in rows)
+        exact = sum(next(grade for grade in reversed(row.grades) if grade.message_ref is None).scores == [1.0] for row in rows)
         assert evaluations[0][f"{prefix}/environment/cat_count/exact"] == pytest.approx(exact / len(rows))
     assert any(
         row["name"] == "training_metric_value"
@@ -429,7 +429,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         [final] = [row for row in full_rows if row.rollout_id == answer.rollout_id]
         assert final.task_id == "full-task_set-only"
         if step_wise:
-            assert sum(len(chat.turns) for chat in final.conversations) > 1
+            assert sum(message.generation is not None for chat in final.conversations for message in chat.messages) > 1
         assert answer.native_uid == final.native_uid
         boundary_rollouts = list(
             iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, policy_step=2, evaluation="eval/")
@@ -664,7 +664,13 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
         assert task_config["context"]["events"][0]["content"] == expected[row.task_id]
         assert row.native_uid != row.task_id
     assert all(
-        sum(turn.response_end - turn.response_start for chat in row.conversations for turn in chat.turns) == 8
+        sum(
+            len(chat.tokens(message.generation.response))
+            for chat in row.conversations
+            for message in chat.messages
+            if message.generation is not None
+        )
+        == 8
         for row in rows
         if row.task_id != "rollout-error"
     )
