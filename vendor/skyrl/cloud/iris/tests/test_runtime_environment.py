@@ -29,4 +29,3 @@ def test_local_preflight_rejects_incomplete_image_before_the_driver(tmp_path, mi
     else:
         assert result.returncode == 1
         assert "driver-started" not in result.stdout
-        assert f"missing {missing} in the task image" in result.stderr

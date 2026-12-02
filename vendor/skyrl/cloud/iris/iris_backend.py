@@ -811,11 +811,7 @@ def launch(args: SimpleNamespace, workspace: Path, *, forward_env: tuple[str, ..
                 extras=["gpu"],
                 setup_scripts=[
                     task_setup_command(args.runtime_profile),
-                    # Require the pinned image's LOCAL sandbox toolchain (bwrap,
-                    # skopeo, umoci) before any Ray worker starts. The .715
-                    # campaign masked every math_tir rollout on
-                    # TaskMachineError(FileNotFoundError: skopeo): the September
-                    # image predates the LOCAL toolchain. Marin#12489.
+                    # Fail setup before missing LOCAL tools can cause masked rollouts (#12489).
                     *(
                         (local_sandbox_preflight_script(),)
                         if OmegaConf.select(args.config, "skyrl.environment.task_sessions.local") is not None
