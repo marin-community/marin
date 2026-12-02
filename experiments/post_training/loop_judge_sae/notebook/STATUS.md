@@ -31,6 +31,51 @@ links to branch/tag, HF repos, artifact; (5) auditor cold-read (rhizome session
 artifact — iterate on findings until it says everything is OK. Report final
 links to the coordinator.
 
+**§14 EXECUTED (2026-12-02, complete):**
+
+- (1) Writeup verified (public site v2,
+  https://public.applets.marina.oa.dev/a/e73a564d-39cb-4e9c-8c61-5c6edc49a949/,
+  replacing the claude.ai artifact per org policy). All numbers checked
+  against lane records; retest κ 0.777, RUBRIC-G1 sha and gemma recalls
+  independently recomputed — exact matches. Three corrections sent to the
+  coordinator and applied in v2 (two-extraction sample counts 260,850 DEV +
+  218,056 Micro210; defaults-vs-temp0 scoped to the R2 line; LoRA
+  "succeeded before it was tried" wording), then re-verified from the
+  released URL. Final #103 comment posted as 7343979938 with the public
+  site link and an original lane-records closing summary.
+- (2) Notebook enshrined: the full lane directory (minus opencode.log,
+  __pycache__, raw trace parquets, s86 trace zips) committed to Marin
+  branch benfeuer/mochi-loop-judge-sae at
+  experiments/post_training/loop_judge_sae/notebook/ (commit 81c5176542,
+  256 files) with the writeup site under logbook/site/ (applet.toml +
+  dist/, matching the released v2 byte-for-byte), plus the mochi_744_followup
+  tooling. The git tree carries the compact archival records (rubrics,
+  splits, labels, judge outputs, metrics); the raw trace corpora and the
+  serialized SAE trace inputs stay in HF/S3. Annotated tag
+  `loop-judge-final-20261202` pushed, covering benfeuer/mochi-loop-judge-sae,
+  benfeuer/mochi-e4b-periodic (pushed local-only branch; its tip
+  3091168a53 is also on benfeuer/long-loop-prototype) and
+  benfeuer/long-loop-prototype.
+- (3) Data artifacts published to private HF dataset
+  open-athena/mochi-loop-judge-artifacts-20261202 (256 files): all splits
+  + sha256 references, all labeler outputs + adjudications, every
+  judge-run output across all rounds, rubric files R0–R9+G1, probe/SAE
+  post-filter results, gepa state, the spend ledger, the serialized SAE
+  trace corpora and s86 audit labels. ACTIVATIONS.md records the S3
+  location of the activation tensors + trained SAEs
+  (s3://marin-rno2a/marin/loop-judge-sae/glm53flash/{layers,layers_micro210}/
+  — trained SAEs sit in layers/ as sae_layer_*.npz, spans_layer_*.json,
+  train_summary.json). Blocker recorded: open-athena private HF storage
+  quota keeps the tensors in-region.
+- (4) Task record index/103-mochi-loop-judge.md added via logbooks PR
+  #106 (agent-generated, MERGED — authorized by the close-out directive;
+  INDEX.md regenerates by workflow). #103 closed with the final comment
+  linking branch, tag, HF dataset, S3 paths and the public writeup.
+- (5) Auditor cold-read requested (rhizome agy-27d3d9571a57,
+  message 361c6dfbcf3ca488e1b2caa06e84febc): writeup vs artifacts,
+  completeness of the enshrined record, close-out process gaps. Iterating
+  on findings; final links reported to the coordinator.
+
 ## §13 — CLOSED (2026-12-02): ALL FOUR BARS PASS (new round approved 2026-12-02; plan posted BEFORE any judging, issuecomment-7340836500)
 
 Goal: fix the TEST precision miss (0.850 vs 0.90) via a rubric boundary change,
