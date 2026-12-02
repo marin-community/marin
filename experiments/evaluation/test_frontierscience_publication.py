@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""FrontierScience admits each problem with the reply budget its prompt leaves in the window."""
-
 import json
 
 import pytest

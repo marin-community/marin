@@ -17,7 +17,7 @@ from experiments.post_training.task_curation.campaign import CampaignRuntime
 from experiments.post_training.task_curation.config import InputOverrides, PipelineOptions
 
 
-def published_cases(source, write_rows, tmp_path, monkeypatch, population):
+def published_cases(source, write_rows, tmp_path, monkeypatch):
     return list(evaluation_cases(published_corpus(source, write_rows, tmp_path, monkeypatch)))
 
 
