@@ -61,7 +61,10 @@ class MultiThinkGrugReasoningParser(GrugReasoningParser):
 
     def _scanner(self, *, tool_handoff: bool) -> ThinkSpanScanner:
         return ThinkSpanScanner(
-            unmarked_is_reasoning=self._thinking_enabled, tool_call_start=TOOL_CALL_START if tool_handoff else None
+            start=self.start_token,
+            end=self.end_token,
+            unmarked_is_reasoning=self._thinking_enabled,
+            tool_call_start=TOOL_CALL_START if tool_handoff else None,
         )
 
     def is_reasoning_end_streaming(self, input_ids: Sequence[int], delta_ids: Iterable[int]) -> bool:
@@ -142,12 +145,7 @@ def _get_parser(
     *args,
     **kwargs,
 ) -> type[Parser] | None:
-    """Select ``GrugMultiThinkParser`` for ``REASONING_PARSER_NAME`` and pass other names through.
-
-    vLLM composes a generic delegating parser for an unrecognized reasoning-parser name, which would
-    leave the stream after the first span. vLLM can import this file more than once; each import wraps
-    the previous selector, which passes every other name through unchanged.
-    """
+    """Select ``GrugMultiThinkParser`` for ``REASONING_PARSER_NAME`` and pass other names through."""
     parser = _previous_get_parser(tool_parser_name, reasoning_parser_name, *args, **kwargs)
     if reasoning_parser_name != REASONING_PARSER_NAME:
         return parser
@@ -159,5 +157,8 @@ def _get_parser(
     )
 
 
+# vLLM composes a generic delegating parser for an unrecognized reasoning-parser name, which would leave the
+# stream after the first span. vLLM can import this file more than once; each import wraps the previous
+# selector, which passes every other name through unchanged.
 ParserManager.get_parser = classmethod(_get_parser)
 ReasoningParserManager.register_module(REASONING_PARSER_NAME, module=MultiThinkGrugReasoningParser)

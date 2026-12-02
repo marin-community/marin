@@ -8,9 +8,6 @@
 
 from enum import Enum, auto
 
-START_THINK = "<|start_think|>"
-END_THINK = "<|end_think|>"
-
 
 class _Mode(Enum):
     # No marker seen yet: reasoning if an end marker closes it, else content.
@@ -32,14 +29,17 @@ def partial_marker_length(text: str, marker: str) -> int:
 class ThinkSpanScanner:
     """Route Grug output between reasoning and content as text arrives.
 
-    Every ``<|start_think|>...<|end_think|>`` span is reasoning and a stray end marker is dropped. Text before
-    any marker is reasoning when ``unmarked_is_reasoning`` and an end marker closes it. With ``tool_call_start``,
-    routing stops at the first tool call, whose text is kept in ``tool_call_text``. Each ``feed`` takes the
-    whole text so far and returns only the newly routed reasoning and content, so total work is linear.
+    Every ``start...end`` think span is reasoning and a stray end marker is dropped. Text before any marker is
+    reasoning when ``unmarked_is_reasoning`` and an end marker closes it. With ``tool_call_start``, routing stops
+    at the first tool call: ``tool_call_text`` holds the text from that marker to the end of the text that
+    revealed it. Each ``feed`` takes the whole text so far and returns only the newly routed reasoning and
+    content, so total work is linear.
     """
 
-    def __init__(self, *, unmarked_is_reasoning: bool, tool_call_start: str | None):
-        self._markers = (START_THINK, END_THINK) + ((tool_call_start,) if tool_call_start else ())
+    def __init__(self, *, start: str, end: str, unmarked_is_reasoning: bool, tool_call_start: str | None):
+        self._start = start
+        self._end = end
+        self._markers = (start, end) + ((tool_call_start,) if tool_call_start else ())
         self._tool_call_start = tool_call_start
         self._mode = _Mode.UNMARKED if unmarked_is_reasoning else _Mode.CONTENT
         # Text before ``_pos`` is routed; no marker starts before ``_scan``.
@@ -60,13 +60,13 @@ class ThinkSpanScanner:
             if found is None:
                 break
             index, marker = found
-            to_reasoning = self._mode is _Mode.REASONING or (self._mode is _Mode.UNMARKED and marker == END_THINK)
+            to_reasoning = self._mode is _Mode.REASONING or (self._mode is _Mode.UNMARKED and marker == self._end)
             (reasoning if to_reasoning else content).append(text[self._pos : index])
             self._pos = self._scan = index + len(marker)
             if marker == self._tool_call_start:
                 self.tool_call_text = text[index:]
                 self._pos = len(text)
-            elif marker == START_THINK:
+            elif marker == self._start:
                 self._mode = _Mode.REASONING
             else:
                 self._mode = _Mode.RAW if raw_after_end else _Mode.CONTENT
