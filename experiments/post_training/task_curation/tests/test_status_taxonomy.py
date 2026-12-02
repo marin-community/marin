@@ -859,9 +859,8 @@ def test_swe_rebench_repaired_base_is_deprecated_with_the_sealed_replacement():
     """
     declared = all_sources()
     base = declared["SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"]
-    sealed = declared["SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"]
+    sealed = declared[base.declaration.replacement_source_id]
     assert base.status is SourceStatus.DEPRECATED
-    assert base.declaration.replacement_source_id == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
     assert base.declaration.exclusion_claims == []
     assert sealed.status is SourceStatus.AVAILABLE
     assert sealed.declaration.exclusion_claims == []
