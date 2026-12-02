@@ -2,7 +2,7 @@
   "source_id": "Nemotron:Nemotron-Cascade-2-RL-data/MOPD",
   "upstream": {
     "repository": "open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1",
-    "revision": "9ea8c354fa278566a3167b16fc260561bf91b77b",
+    "revision": "71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d",
     "path": "tasks.parquet"
   },
   "intended_use": ["train"],
@@ -11,6 +11,22 @@
   "mode": "improve",
   "improvement": {
     "changes": ["ruled-row-exclusion"],
-    "evidence": "hf://datasets/open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1@9ea8c354fa278566a3167b16fc260561bf91b77b/improvement-lineage.json"
+    "evidence": "hf://datasets/open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1@71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d/improvement-lineage.json"
+  },
+  "carry_forward": {
+    "receipts": {
+      "stage-upstream": [
+        {
+          "uri": "hf://datasets/open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-retained-20261116-b-v1@7ac886010b3706345337eed86330b484111cfbf8/tasks.parquet",
+          "sha256": "03ba298ce90a43f0f0315b9c72ad367f9de55f4e5b5a17e545c409f5958b9fed"
+        }
+      ],
+      "dedup": [
+        {
+          "uri": "hf://datasets/open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-retained-20261116-b-v1@7ac886010b3706345337eed86330b484111cfbf8/manifest.json",
+          "sha256": "dec5b5426aac80527800aa9e9cf9777b769b95a08836175e891d854cadc2a770"
+        }
+      ]
+    }
   }
 }

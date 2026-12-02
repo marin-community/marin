@@ -2012,7 +2012,7 @@
    {
     "task_id": "tasks.parquet:398",
     "reason": "task/unbounded_reference",
-    "ruling": "Coordinator ruling 2026-12-02 (#12714, lane dq-repair-data): the dq-audit-4 flagged reference rows drop from the Cascade-2 MOPD qualification. The row asks for the $n$ minimizing $S_n$ of $a_n=11-2n$, which is unbounded below, so no correct short answer exists. The census receipt records the public-upstream flags (nvidia/Nemotron-Cascade-2-RL-data @05bbaf03bac608e804efc86c5f8bf99844f2d197 MOPD/train.jsonl rows 874, 1809, 2454), the served-row hash verification and the candidate release (open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1 @9ea8c354fa278566a3167b16fc260561bf91b77b, 3695 of 3698 rows).",
+    "ruling": "Coordinator ruling 2026-12-02 (#12714, lane dq-repair-data): the dq-audit-4 flagged reference rows drop from the Cascade-2 MOPD qualification. The row asks for the $n$ minimizing $S_n$ of $a_n=11-2n$, which is unbounded below, so no correct short answer exists. The census receipt records the public-upstream flags (nvidia/Nemotron-Cascade-2-RL-data @05bbaf03bac608e804efc86c5f8bf99844f2d197 MOPD/train.jsonl rows 874, 1809, 2454), the served-row hash verification and the candidate release (open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1 @71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d, 3695 of 3698 rows).",
     "evidence": [
      {
       "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd/exclusion-census-v1/exclusions.json",
@@ -2023,7 +2023,7 @@
    {
     "task_id": "tasks.parquet:3207",
     "reason": "task/artifact_contamination",
-    "ruling": "Coordinator ruling 2026-12-02 (#12714, lane dq-repair-data): the dq-audit-4 flagged reference rows drop from the Cascade-2 MOPD qualification. The row's problem text opens with the source dataset's problem-numbering leak ('10,11 |'). The census receipt records the public-upstream flags (nvidia/Nemotron-Cascade-2-RL-data @05bbaf03bac608e804efc86c5f8bf99844f2d197 MOPD/train.jsonl rows 874, 1809, 2454), the served-row hash verification and the candidate release (open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1 @9ea8c354fa278566a3167b16fc260561bf91b77b, 3695 of 3698 rows).",
+    "ruling": "Coordinator ruling 2026-12-02 (#12714, lane dq-repair-data): the dq-audit-4 flagged reference rows drop from the Cascade-2 MOPD qualification. The row's problem text opens with the source dataset's problem-numbering leak ('10,11 |'). The census receipt records the public-upstream flags (nvidia/Nemotron-Cascade-2-RL-data @05bbaf03bac608e804efc86c5f8bf99844f2d197 MOPD/train.jsonl rows 874, 1809, 2454), the served-row hash verification and the candidate release (open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1 @71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d, 3695 of 3698 rows).",
     "evidence": [
      {
       "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd/exclusion-census-v1/exclusions.json",
@@ -2034,7 +2034,7 @@
    {
     "task_id": "tasks.parquet:944",
     "reason": "task/artifact_contamination",
-    "ruling": "Coordinator ruling 2026-12-02 (#12714, lane dq-repair-data): the dq-audit-4 flagged reference rows drop from the Cascade-2 MOPD qualification. The row's problem text carries the mangled exponent 'Find $x_{99} 999999$' (x_999999 intended). The census receipt records the public-upstream flags (nvidia/Nemotron-Cascade-2-RL-data @05bbaf03bac608e804efc86c5f8bf99844f2d197 MOPD/train.jsonl rows 874, 1809, 2454), the served-row hash verification and the candidate release (open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1 @9ea8c354fa278566a3167b16fc260561bf91b77b, 3695 of 3698 rows).",
+    "ruling": "Coordinator ruling 2026-12-02 (#12714, lane dq-repair-data): the dq-audit-4 flagged reference rows drop from the Cascade-2 MOPD qualification. The row's problem text carries the mangled exponent 'Find $x_{99} 999999$' (x_999999 intended). The census receipt records the public-upstream flags (nvidia/Nemotron-Cascade-2-RL-data @05bbaf03bac608e804efc86c5f8bf99844f2d197 MOPD/train.jsonl rows 874, 1809, 2454), the served-row hash verification and the candidate release (open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1 @71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d, 3695 of 3698 rows).",
     "evidence": [
      {
       "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/cascade2-mopd/exclusion-census-v1/exclusions.json",

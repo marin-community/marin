@@ -28,7 +28,7 @@ from experiments.post_training.task_curation.ingest_stages.converter_binding imp
 )
 
 REPOSITORY = "open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-improved-20261202-v1"
-REVISION = "9ea8c354fa278566a3167b16fc260561bf91b77b"
+REVISION = "71e42c15cca5b9fc91c7c9dfe8fb816c85e0736d"
 
 
 def _select(row: RawRow, context: ConversionContext) -> bool:
