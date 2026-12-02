@@ -1401,6 +1401,19 @@ def test_launch_serves_a_checkpoint_with_a_catalog_models_settings_on_the_mini_d
     assert catalog_name.exit_code == 2
 
 
+# qwen3-8b takes its tokenizer from its Hugging Face location; snowball names an explicit tokenizer.
+@pytest.mark.parametrize(
+    ("model_key", "tokenizer"),
+    [("qwen3-8b", "Qwen/Qwen3-8B"), ("snowball", "marin-community/marin-tokenizer")],
+)
+def test_a_checkpoint_is_tokenized_with_its_catalog_models_tokenizer(model_key, tokenizer):
+    checkpoint = "s3://marin-us-east-02a/marin/checkpoints/sft/step-100/hf"
+
+    served = resolve_model_config(model_key, None, checkpoint, "sft-step100")
+
+    assert (served.location, served.tokenizer) == (checkpoint, tokenizer)
+
+
 def test_resolve_model_config_rejects_registry_and_file_selectors_together(tmp_path):
     config_path = _write_model_config(tmp_path / "fresh-checkpoint.yaml")
 

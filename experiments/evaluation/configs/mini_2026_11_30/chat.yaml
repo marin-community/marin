@@ -15,6 +15,8 @@ glm_judge: &glm_judge
   models:
     zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
   default_model: zai-org/GLM-5.3-Flash
+# The policy's reply cap, below the 131,072-token window.
+reply_cap: &reply_cap 65536
 together_endpoint: &together_endpoint https://api.together.xyz/v1
 together_key: &together_key
   - env:TOGETHER_API_KEY
@@ -24,7 +26,7 @@ evaluations:
   gpqa-diamond:
     benchmark: gpqa-diamond
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       trials: 1
       source_rows:
         - "gpqa_diamond.csv:1"
@@ -60,7 +62,7 @@ evaluations:
   arc-agi-2:
     benchmark: arc-agi-2
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       source_rows:
         - "arc-agi-2.tar.gz:1"
         - "arc-agi-2.tar.gz:105"
@@ -169,7 +171,7 @@ evaluations:
   imo-answerbench:
     benchmark: imo-answerbench
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       trials: 1
       judge: *gpt_oss_judge
       judge_endpoint: *together_endpoint
@@ -208,7 +210,7 @@ evaluations:
   imo-proofbench:
     benchmark: imo-proofbench
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       trials: 1
       judge: *glm_judge
       judge_endpoint: *together_endpoint
@@ -247,7 +249,7 @@ evaluations:
   genomeqa:
     benchmark: genomeqa
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       source_rows:
         - "binary/train-00000-of-00001.parquet:1035"
         - "binary/train-00000-of-00001.parquet:1057"
@@ -352,7 +354,7 @@ evaluations:
   physics-verified:
     benchmark: physics-verified
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       judge: *glm_judge
       judge_endpoint: *together_endpoint
       judge_api_key: *together_key
@@ -390,7 +392,7 @@ evaluations:
   pdbthink:
     benchmark: pdbthink
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       trials: 1
       source_rows:
         - "evaluation.json.gz:10"
@@ -426,7 +428,7 @@ evaluations:
   frontierscience-olympiad:
     benchmark: frontierscience-olympiad
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       judge: *gpt_oss_judge
       judge_endpoint: *together_endpoint
       judge_api_key: *together_key
@@ -464,7 +466,7 @@ evaluations:
   frontierscience-research:
     benchmark: frontierscience-research
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       judge: *gpt_oss_judge
       judge_endpoint: *together_endpoint
       judge_api_key: *together_key
@@ -492,7 +494,7 @@ evaluations:
   ifbench:
     benchmark: ifbench
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       source_rows:
         - "data/train-00000-of-00001.parquet:0"
         - "data/train-00000-of-00001.parquet:1"
@@ -597,7 +599,7 @@ evaluations:
   livecodebench-sample:
     benchmark: livecodebench-sample
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       source_rows:
         - "test.jsonl:248"
         - "test.jsonl:267"
@@ -771,7 +773,7 @@ evaluations:
   multichallenge:
     benchmark: multichallenge
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       judge: *gpt_oss_judge
       judge_endpoint: *together_endpoint
       judge_api_key: *together_key
@@ -809,7 +811,7 @@ evaluations:
   supergpqa-2500:
     benchmark: supergpqa-2500
     run:
-      max_tokens: 65536
+      max_tokens: *reply_cap
       source_rows:
         - "SuperGPQA-all.jsonl:10165"
         - "SuperGPQA-all.jsonl:10192"

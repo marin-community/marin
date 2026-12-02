@@ -105,8 +105,17 @@ def resolve_model_config(
         raise click.BadParameter(
             f"{checkpoint_name} names a catalog model; give the checkpoint its own name", param_hint="--name"
         )
-    # The catalog entry's revision and identity pin its own weights, not the checkpoint's.
-    return replace(model, name=checkpoint_name, location=checkpoint, revision=None, identity=None)
+    # The checkpoint is tokenized with the catalog entry's pinned tokenizer; the entry's revision and identity pin its
+    # own weights, not the checkpoint's.
+    return replace(
+        model,
+        name=checkpoint_name,
+        location=checkpoint,
+        revision=None,
+        identity=None,
+        tokenizer=model.tokenizer or model.location,
+        tokenizer_revision=model.effective_tokenizer_revision,
+    )
 
 
 def resolve_judge_model_config(model_key: str | None, config_path: Path | None) -> ModelConfig | None:
@@ -196,7 +205,7 @@ def cli() -> None:
 @click.option(
     "--checkpoint",
     default=None,
-    help="Object-store path of a checkpoint to serve with --model's settings under --name.",
+    help="Object-store path of a checkpoint to serve with --model's settings and tokenizer under --name.",
 )
 @click.option("--name", "checkpoint_name", default=None, help="Model name of --checkpoint's runs; not a catalog key.")
 @click.option(
