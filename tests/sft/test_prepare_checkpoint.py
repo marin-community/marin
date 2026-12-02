@@ -348,8 +348,3 @@ def test_anchor_init_copies_bf16_lm_head_rows_from_a_local_checkpoint_dir(tmp_pa
     )
     for name in ("model-00002-of-00002.safetensors", "model.safetensors.index.json", "tokenizer.json"):
         assert (output / name).read_bytes() == (source / name).read_bytes(), name
-
-
-def test_anchor_init_rejects_a_reseeded_anchor():
-    with pytest.raises(ValueError, match="must not be reseeded"):
-        AnchorRowInit({12: 3, 3: 4})

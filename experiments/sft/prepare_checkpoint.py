@@ -17,8 +17,7 @@ training, in the checkpoint itself, so the training loop needs no special-token 
        :func:`levanter.utils.token_init.reinitialize_some_tokens`.
      - :class:`AnchorRowInit` copies each listed LM-head row from an ordinary anchor token (for
        example ``<|end_think|>`` from ``" answer"``) and keeps the input embeddings. The copy is
-       byte-exact in any dtype. In the 10.05 SFT replay (marin-logbooks#27) a mean-seeded close row
-       learned the token about 35 steps later than the anchor-seeded one and then matched it.
+       byte-exact in any dtype.
 
 The step streams the base checkpoint (a Hub repo or an object-store / local HF directory) straight
 to the output prefix: it rewrites only the safetensors shard holding the edited tensors (in memory)
@@ -44,12 +43,12 @@ from dataclasses import dataclass
 import numpy as np
 from fray.types import ResourceConfig
 from fsspec import AbstractFileSystem
-from fsspec.core import url_to_fs
 from huggingface_hub import HfFileSystem, list_repo_files
 from levanter.compat.hf_checkpoints import is_hf_model_id
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.execution.remote import remote
+from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from safetensors.numpy import load, save
 from scipy.stats import truncnorm
@@ -205,7 +204,7 @@ class _Source:
     files: tuple[str, ...]
 
     def path(self, name: str) -> str:
-        return f"{self.root}/{name}"
+        return prefix_join(self.root, name)
 
 
 def _resolve_source(source_model: str, revision: str | None) -> _Source:
@@ -215,13 +214,15 @@ def _resolve_source(source_model: str, revision: str | None) -> _Source:
     if revision is not None:
         raise ValueError(f"source_revision applies only to Hub repos, not {source_model}")
     fs, root = url_to_fs(source_model)
-    root = root.rstrip("/")
-    files = tuple(os.path.relpath(path, root) for path in fs.find(root))
-    return _Source(fs, root, files)
+    prefix = root.rstrip("/") + "/"
+    paths = fs.find(root)
+    if not paths or any(not path.startswith(prefix) for path in paths):
+        raise ValueError(f"{source_model} is not a nonempty checkpoint directory")
+    return _Source(fs, root, tuple(path.removeprefix(prefix) for path in paths))
 
 
 def _stream_copy(src_fs: AbstractFileSystem, src: str, dst: str) -> None:
-    """Stream a Hub file to the output prefix in chunks, without staging it whole on local disk."""
+    """Stream a source file to the output prefix in chunks, without staging it whole on local disk."""
     with src_fs.open(src, "rb") as fin, StoragePath(dst).open("wb") as fout:
         shutil.copyfileobj(fin, fout, _COPY_CHUNK)
 
