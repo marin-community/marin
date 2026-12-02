@@ -98,7 +98,7 @@ class TokenSpan(BaseModel):
 
 
 class ModelGeneration(BaseModel):
-    """The model call that produced an assistant message."""
+    """Token and request evidence for a model response."""
 
     prompt: TokenSpan
     response: TokenSpan

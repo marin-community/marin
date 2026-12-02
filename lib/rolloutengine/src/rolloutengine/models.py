@@ -224,6 +224,16 @@ class Rollout:
     """For an interrupted attempt: the failure identity with its exception name, category, cause,
     operation, provider status, and retry disposition."""
 
+    @property
+    def sample_conversation(self) -> ConversationRecord | None:
+        """Select the conversation used for a sample after accounting for a rejected reset."""
+        if not self.conversations:
+            return None
+        last = self.conversations[-1]
+        if last.context_rejected and not last.steps:
+            return self.conversations[-2] if len(self.conversations) > 1 else None
+        return last
+
 
 class TaskGradeSource(StrEnum):
     SUBMISSION_VALIDATION = "submission_validation"
@@ -236,10 +246,7 @@ class GradedRollout:
 
     rollout: Rollout
     grade: GradeResult
-    """The result of task grading on the last conversation that has a model turn.
-
-    Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
-    """
+    """The result of task grading or the reason the submission could not be graded."""
     grade_source: TaskGradeSource | None = None
     """Which part of task grading produced evidence for this attempt."""
 

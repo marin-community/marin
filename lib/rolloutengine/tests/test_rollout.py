@@ -3214,6 +3214,29 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
     assert conversation.unanswered_request.prompt_token_ids == (70, 71)
 
 
+async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_sample():
+    replay = ReplayModel([{"role": "assistant", "content": "12"}])
+
+    async def model(request):
+        if request.messages[0]["content"] == "Rejected reset":
+            return await context_rejection(request)
+        return await replay.complete(request)
+
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        with pytest.raises(ContextWindowExceeded):
+            await complete(Prompt(({"role": "user", "content": "Rejected reset"},), {}))
+
+    result = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+        rollout_spec(arithmetic_task(), harness="agent"), model
+    )
+    served, rejected = result.rollout.conversations
+    assert rejected.context_rejected and not rejected.steps
+    assert rejected.unanswered_request.prompt_token_ids == (70, 71)
+    assert result.rollout.sample_conversation == served
+    assert result.grade.reward == 1.0
+
+
 async def test_closing_answers_a_server_request_before_the_agent_drains_its_handlers():
     handlers = []
 

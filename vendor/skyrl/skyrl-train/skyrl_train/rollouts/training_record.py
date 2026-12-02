@@ -30,7 +30,7 @@ class TrainingTransition:
     token_credit: tuple[float, ...] | None = None
     reward_components: dict[str, float] = field(default_factory=dict)
     grade: GradeResult | None = None
-    task_grade: tuple[TaskGradeSource, GradeResult] | None = None
+    task_grade: GradeResult | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
 
 
@@ -60,18 +60,14 @@ class TrainingRollout:
     failure: ErrorIdentity | None = None
     conversations: tuple[ConversationRecord, ...] = ()
     rollout_id: str | None = None
-    task_grade: GradeResult | None = None
+    task_grade: tuple[TaskGradeSource, GradeResult] | None = None
     group_grade: GradeResult | None = None
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
     """Select the last conversation for optimization and keep the full attempt for audit."""
     rollout = result.rollout
-    conversations = rollout.conversations
-    if conversations and conversations[-1].context_rejected and not conversations[-1].steps:
-        # An unanswered conversation reset leaves the preceding training sample intact.
-        conversations = conversations[:-1]
-    conversation = conversations[-1] if conversations else None
+    conversation = rollout.sample_conversation
     steps: tuple[TrainingStep, ...] = ()
     if conversation is not None:
         steps = tuple(
