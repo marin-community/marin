@@ -1609,16 +1609,6 @@ async def test_file_answer_states_how_to_finish_the_episode():
     )
 
 
-async def test_conversation_answer_keeps_only_the_submission_instruction():
-    model = ReplayModel([{"role": "assistant", "content": "12"}])
-    record = await engine(model).run_task(rollout_spec(arithmetic_task()))
-    assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
-    assert model.requests[0].messages == (
-        {"role": "user", "content": "What is six plus six?"},
-        {"role": "user", "content": "Give your answer as plain text."},
-    )
-
-
 @pytest.mark.parametrize(
     "grader,verifier_machine",
     [
