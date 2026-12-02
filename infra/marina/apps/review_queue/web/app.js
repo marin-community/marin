@@ -6,7 +6,6 @@ const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
 const PENDING = "pending";
 const REVIEWED = "reviewed";
-const APPROVED = "approved";
 const PR_META_SEPARATOR = " · ";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const $ = (id) => document.getElementById(id);
@@ -41,14 +40,16 @@ function prTime(label, timestamp) {
 }
 
 function queueStatus(pr) {
-  const activity = Object.values(pr.activity ?? {});
-  if (activity.includes(APPROVED)) return [APPROVED, "Approved"];
-  if (pr.changesSinceReview === true) return ["review-changed", "Changed since review"];
-  if (pr.changesSinceReview === false) return ["review-unchanged", "Unchanged since review"];
-  if (activity.length) return ["feedback", "Feedback"];
-  if (pr.activity == null) return ["checking", "Checking activity"];
-  if (pr.reviewStatus === PENDING) return ["first-review", "Needs first review"];
-  return [REVIEWED, "Reviewed"];
+  if (pr.changesSinceReview === true) return ["review-changed", "Updated"];
+  if (pr.reviewStatus === REVIEWED) return [REVIEWED, "Reviewed"];
+  return ["review-request", pr.reviewedAt ? "Re-requested" : "Needs review"];
+}
+
+function compareOpenPulls(a, b) {
+  if (a.reviewStatus !== b.reviewStatus) return a.reviewStatus === PENDING ? -1 : 1;
+  const aDate = Date.parse(a.reviewedAt ?? a.created_at);
+  const bDate = Date.parse(b.reviewedAt ?? b.created_at);
+  return (a.reviewStatus === PENDING ? aDate - bDate : bDate - aDate) || a.number - b.number;
 }
 
 function statusPill(kind, label) {
@@ -69,6 +70,7 @@ function prRow(pr, status = null, tag = "div") {
   const meta = document.createElement("span");
   meta.className = "pr-meta";
   meta.append(prTime("opened", pr.created_at), PR_META_SEPARATOR, prTime("updated", pr.updated_at));
+  if (pr.reviewedAt) meta.append(PR_META_SEPARATOR, prTime("reviewed", pr.reviewedAt));
   if (pr.lines != null) meta.append(PR_META_SEPARATOR, `${numberFormat.format(pr.lines)} lines`);
   row.append(meta);
   return row;
@@ -118,30 +120,32 @@ function updateReviewerBookmark(reviewer) {
   window.history.replaceState(null, "", url);
 }
 
-function renderPendingReviews(reviewer, pending, queueState) {
+function renderPersonalQueue(reviewer, group, queueState) {
   const panel = $("pending-requests");
   if (!reviewer) {
     panel.replaceChildren();
-    emptyMessage(panel, "Enter a GitHub handle to see open PRs awaiting their review.");
+    emptyMessage(panel, "Enter a GitHub handle to see their open PRs.");
     return;
   }
   if (queueState !== QueueState.READY) {
     panel.replaceChildren();
-    emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading pending reviews for @${reviewer}…`);
+    emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading open PRs for @${reviewer}…`);
     return;
   }
 
   const focusedLink = panel.contains(document.activeElement) ? document.activeElement.href : null;
   panel.replaceChildren();
-  if (!pending.length) {
-    emptyMessage(panel, `No open PRs awaiting review from @${reviewer}.`);
+  const openPulls = group?.openPulls ?? [];
+  if (!openPulls.length) {
+    emptyMessage(panel, `No open PRs for @${reviewer}.`);
   } else {
     const heading = document.createElement("h3");
     heading.className = "pending-heading";
-    heading.textContent = `@${reviewer} · ${pending.length} pending ${pending.length === 1 ? "PR" : "PRs"}`;
+    const count = openPulls.length;
+    heading.textContent = `@${reviewer} · ${count} open ${count === 1 ? "PR" : "PRs"} · ${group.pending.length} pending`;
     const list = document.createElement("ul");
     list.className = "pending-list";
-    for (const pr of pending) list.append(prRow(pr, queueStatus(pr), "li"));
+    for (const pr of openPulls) list.append(prRow(pr, queueStatus(pr), "li"));
     panel.append(heading, list);
   }
   if (focusedLink) {
@@ -183,14 +187,14 @@ function watchReviewerSelection(onChange) {
   });
 }
 
-function configurePendingReviews() {
+function configurePersonalQueue() {
   let reviewer = null;
   let groups = [];
   let queueState = QueueState.LOADING;
 
   function render() {
     const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
-    renderPendingReviews(reviewer, group?.pending ?? [], queueState);
+    renderPersonalQueue(reviewer, group, queueState);
   }
 
   watchReviewerSelection((handle) => {
@@ -198,7 +202,7 @@ function configurePendingReviews() {
     render();
   });
 
-  return function updatePendingReviews(nextGroups, nextState) {
+  return function updatePersonalQueue(nextGroups, nextState) {
     groups = nextGroups;
     queueState = nextState;
     render();
@@ -283,9 +287,7 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
     heading.textContent = "Open PRs";
     requestsList.append(heading);
   }
-  for (const pr of openPulls.toSorted((a, b) => (
-    Number(b.reviewStatus === PENDING) - Number(a.reviewStatus === PENDING) || a.created_at.localeCompare(b.created_at)
-  ))) {
+  for (const pr of openPulls) {
     requestsList.append(prRow(pr, queueStatus(pr)));
   }
   if (history.length) {
@@ -332,27 +334,29 @@ function reviewerGroups(prs, stats, favorites) {
   for (const name of [...favorites, ...Object.keys(stats)]) groups.set(name, { name, openPulls: [] });
   for (const pr of prs) {
     const reviewers = new Map();
-    for (const { login, changes_since_review } of pr.reviewed_reviewers ?? []) {
+    for (const { login, changes_since_review, submitted_at } of pr.reviewed_reviewers ?? []) {
       reviewers.set(login.toLowerCase(), {
         login,
         status: changes_since_review === true ? PENDING : REVIEWED,
         changesSinceReview: changes_since_review,
+        reviewedAt: submitted_at,
       });
     }
     for (const { login } of pr.requested_reviewers) {
       const handle = login.toLowerCase();
       reviewers.set(handle, { ...reviewers.get(handle), login, status: PENDING });
     }
-    for (const [handle, { login, status, changesSinceReview }] of reviewers) {
+    for (const [handle, { login, status, changesSinceReview, reviewedAt }] of reviewers) {
       if (!groups.has(handle)) groups.set(handle, { name: login, openPulls: [] });
-      groups.get(handle).openPulls.push({ ...pr, reviewStatus: status, changesSinceReview });
+      groups.get(handle).openPulls.push({ ...pr, reviewStatus: status, changesSinceReview, reviewedAt });
     }
   }
   return [...groups].map(([handle, group]) => {
-    const pending = group.openPulls.filter((pr) => pr.reviewStatus === PENDING)
-      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const openPulls = group.openPulls.toSorted(compareOpenPulls);
+    const pending = openPulls.filter((pr) => pr.reviewStatus === PENDING);
     return {
       ...group,
+      openPulls,
       pending,
       volume: pendingVolume(pending),
       stats: Object.hasOwn(stats, handle) ? stats[handle] : undefined,
@@ -461,7 +465,7 @@ function startReviewQueue() {
   const expanded = new Set();
   // Keep API calls on the serving revision when the reviewer view rewrites the address bar.
   const apiBase = new URL("./api/", window.location.href);
-  const updatePendingReviews = configurePendingReviews();
+  const updatePersonalQueue = configurePersonalQueue();
 
   function renderWorkload() {
     if (current.refreshed_at) renderReviewers(groups, favorites, expanded, toggleFavorite, order);
@@ -472,7 +476,7 @@ function startReviewQueue() {
     const handles = groups.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
     $("reviewer-handles").replaceChildren(...handles.map((handle) => new Option(handle, handle)));
     renderWorkload();
-    updatePendingReviews(groups, QueueState.READY);
+    updatePersonalQueue(groups, QueueState.READY);
   }
 
   function changeSort(column, direction) {
@@ -511,7 +515,7 @@ function startReviewQueue() {
 
   async function refresh() {
     clearTimeout(timer);
-    if (!current.refreshed_at) updatePendingReviews(groups, QueueState.LOADING);
+    if (!current.refreshed_at) updatePersonalQueue(groups, QueueState.LOADING);
     $("refresh").disabled = true;
     try {
       await loadQueue();
@@ -524,7 +528,7 @@ function startReviewQueue() {
     } catch (error) {
       $("updated").textContent = `${error.message}${current.refreshed_at ? " Showing the last loaded queue." : ""}`;
       if (!current.refreshed_at) {
-        updatePendingReviews(groups, QueueState.UNAVAILABLE);
+        updatePersonalQueue(groups, QueueState.UNAVAILABLE);
         $("reviewers").replaceChildren();
         emptyMessage($("reviewers"), QUEUE_UNAVAILABLE_MESSAGE);
       }

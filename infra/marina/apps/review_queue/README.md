@@ -1,17 +1,16 @@
 # Review queue
 
-Enter a GitHub handle under **Pending reviews** to see open, non-draft Marin
-PRs with a review request for that person or a head commit that differs from
-the commit they last reviewed. The oldest PRs appear first. Each row shows when
-the PR opened and when GitHub last updated it. The app remembers the last
-handle you submit in this browser.
-Bookmark or share the resulting `#reviewer=<handle>` link to open that queue
-directly.
+Enter a GitHub handle under **Personal queue** to see the same open, non-draft
+PRs as that reviewer's expanded workload. Pending PRs come first, sorted by the
+oldest last review or, for a first review, the oldest opening date. Reviewed
+PRs follow, most recently reviewed first. The app remembers the last handle
+you submit in this browser. Bookmark or share the resulting
+`#reviewer=<handle>` link to open that queue directly.
 
-Each review row has one status pill. **Approved** takes precedence when a human
-reviewer has approved the PR. Once both commits are synced, other reviewed PRs
-show **Changed since review** or **Unchanged since review** based on whether
-the current head matches the selected reviewer's last reviewed commit.
+The pill shows the selected reviewer's status. **Needs review** marks a first
+review request, **Updated** means the head commit changed since their last
+review, **Re-requested** marks a repeat request, and **Reviewed** means their
+review is complete with no pending action.
 
 **Reviewer workload** shows pending reviews and other open PRs where the person
 has already submitted a review.
