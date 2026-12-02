@@ -12,7 +12,6 @@ from rigging.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
 from finestore.reader import ReadView
-from finestore.rl.run_records import run_records_root
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 
@@ -60,8 +59,10 @@ class GraderProcess(BaseModel):
 
 
 class GraderSource(StrEnum):
+    """The producer of the result. Task grading includes answer extraction."""
+
     SUBMISSION_VALIDATION = "submission_validation"
-    TASK_VERIFIER = "task_verifier"
+    TASK_GRADING = "task_grading"
     HARNESS = "harness"
     EPISODE = "episode"
     GROUP_GRADER = "group_grader"
@@ -105,15 +106,29 @@ class ModelGeneration(BaseModel):
     request_options_json: str | None = None
     logprobs: list[float] | None = None
     stop_reason: str
+    response_text: str | None = None
+    """Transport text when it differs from the message's string content."""
+
+
+class RolloutToolCall(BaseModel):
+    id: str
+    name: str
+    arguments_json: str
+
+
+class ChatMessage(BaseModel):
+    role: str
+    content_json: str | None = None
+    tool_calls: list[RolloutToolCall] = Field(default_factory=list)
+    tool_call_id: str | None = None
+    attributes_json: str | None = None
 
 
 class RolloutMessage(BaseModel):
-    """A chat message. Generated text is present when it differs from the parsed message text."""
+    """One transcript entry, including the original payload if the message is malformed."""
 
-    role: str | None
-    text: str | None = None
-    generated_text: str | None = None
-    payload_json: str | None = None
+    message: ChatMessage | None = None
+    invalid_message_json: str | None = None
     generation: ModelGeneration | None = None
 
 
@@ -161,24 +176,20 @@ class RolloutArtifact(BaseModel):
     size_bytes: int
 
 
-class DatasetRow(BaseModel):
-    """A zero-based row in the configured input, before filtering."""
+class TaskInputRow(BaseModel):
+    """The input artifact and its zero-based row position before filtering."""
 
-    dataset: str
+    uri: str
     index: int
+    identity: str | None = None
 
 
-class RolloutTaskSource(BaseModel):
-    dataset: str
-    revision: str
-    row: str
-    importer_revision: str
-    input_row: DatasetRow | None = None
+class RolloutOutcome(BaseModel):
+    """The worker's assessment after applying rollout validity rules and group grading."""
 
-
-class RolloutGroupGrader(BaseModel):
-    name: str
-    parameters_json: str
+    status: GradeStatus
+    reward: float | None
+    reason: str | None = None
 
 
 class RolloutMetric(BaseModel):
@@ -203,14 +214,13 @@ class RolloutRecord(BaseModel):
     task_id: str
     native_uid: str
     harness: str
-    data_source: str | None = None
-    task_digest: str | None = None
-    task_source: RolloutTaskSource
+    input_row: TaskInputRow | None = None
     sampling_json: str
     stop_reason: str
     conversations: list[RolloutConversation]
     grades: list[RolloutGrade] = Field(default_factory=list)
-    group_grader: RolloutGroupGrader | None = None
+    group_grader: str | None = None
+    outcome: RolloutOutcome
     failure: RolloutFailure | None = None
     artifacts: list[RolloutArtifact] = Field(default_factory=list)
     metrics: list[RolloutMetric] = Field(default_factory=list)
@@ -222,8 +232,8 @@ _ROLLOUT_SCHEMA = arrow_schema(RolloutRecord)
 class RolloutLog:
     """Publish rollout records and their named artifacts in one FineStore commit."""
 
-    def __init__(self, export_root: str):
-        self._store = DataStore.open(run_records_root(export_root))
+    def __init__(self, records_uri: str):
+        self._store = DataStore.open(records_uri)
         self._store.table(
             ROLLOUTS_TABLE,
             primary_key=ROLLOUTS_KEY,
@@ -244,7 +254,7 @@ class RolloutLog:
 
 
 def iter_rollouts(
-    export_root: str,
+    records_uri: str,
     *,
     attempt_id: str,
     group_id: str | None = None,
@@ -262,20 +272,20 @@ def iter_rollouts(
     ):
         if value is not None:
             where.append((column, "==", value))
-    view = ReadView(run_records_root(export_root))
+    view = ReadView(records_uri)
     for row in view.iter_rows(ROLLOUTS_TABLE, where=where):
         yield RolloutRecord.model_validate(row)
 
 
-def read_rollout(export_root: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
+def read_rollout(records_uri: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
     """Read one physical rollout within a run attempt, or return None if absent."""
-    row = ReadView(run_records_root(export_root)).point(ROLLOUTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
+    row = ReadView(records_uri).point(ROLLOUTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     return None if row is None else RolloutRecord.model_validate(row)
 
 
-def read_rollout_group(export_root: str, *, attempt_id: str, group_id: str) -> list[RolloutRecord]:
+def read_rollout_group(records_uri: str, *, attempt_id: str, group_id: str) -> list[RolloutRecord]:
     """Read a group's physical attempts in sample and retry order."""
     return sorted(
-        iter_rollouts(export_root, attempt_id=attempt_id, group_id=group_id),
+        iter_rollouts(records_uri, attempt_id=attempt_id, group_id=group_id),
         key=lambda row: (row.repetition_index, row.retry_index),
     )

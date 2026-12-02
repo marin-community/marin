@@ -20,10 +20,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List
 
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig, OmegaConf, open_dict
 
 from cloud.iris.artifacts import fs_and_path
 from cloud.iris.rl_data import (
+    ResolvedRLData,
     check_rl_environment,
     compute_num_inference_engines,
     resolve_rl_train_data_with_sources,
@@ -31,6 +32,8 @@ from cloud.iris.rl_data import (
 from marinskyrl.environment_contract import skyrl_source_paths
 from marinskyrl.process_diagnostics import ProcessOutcomeKind, write_process_outcome
 from marinskyrl.resource_locator import is_cloud_uri, model_source_for_path
+from marinskyrl.task_sources import DirectoryDataSource, data_source
+from rigging.filesystem.storage_path import prefix_join
 from cloud.iris.launch_config import RunMode, load_launch_config
 from cloud.iris.rl_config_translation import TaskLocalSkyRLValues, apply_task_local_values
 
@@ -68,6 +71,7 @@ class LocalRLRunner:
         self._train_data_sources = list(config.train_data)
         self._val_data_sources = list(config.val_data)
         self._evaluation_data = {}
+        self._input_artifacts: dict[str, tuple[str, str | None]] = {}
         self._processes: List[subprocess.Popen] = []
         self.rl_env_path: Path | None = None
 
@@ -151,6 +155,7 @@ class LocalRLRunner:
                 continue
             print(f"\nResolving {role} data (kind={data_kind}): {values}")
             resolved = resolve_rl_train_data_with_sources(values, kind=data_kind)
+            self._record_input_artifacts(resolved)
             paths = list(resolved.paths)
             sources = list(resolved.sources)
             setattr(self.config, attribute, paths)
@@ -160,6 +165,19 @@ class LocalRLRunner:
         for name, values in (evaluation_data or {}).items():
             resolved = resolve_rl_train_data_with_sources(list(values), kind=data_kind)
             self._evaluation_data[name] = tuple(resolved.paths)
+            self._record_input_artifacts(resolved)
+
+    def _record_input_artifacts(self, resolved: ResolvedRLData) -> None:
+        for path, source in zip(resolved.paths, resolved.sources, strict=True):
+            if not isinstance(path, str):
+                continue
+            if isinstance(source, str):
+                if source != path:
+                    self._input_artifacts[path] = (source, None)
+                continue
+            directory = data_source(source)
+            if isinstance(directory, DirectoryDataSource):
+                self._input_artifacts[path] = (prefix_join(directory.uri, directory.relative_path), directory.identity)
 
     def run(self) -> int:
         """Execute the RL training job. Returns an exit code (0 for success)."""
@@ -182,6 +200,8 @@ class LocalRLRunner:
                 evaluation_data=tuple(self._evaluation_data.items()),
             ),
         )
+        with open_dict(skyrl_config):
+            skyrl_config.runtime = {**skyrl_config.get("runtime", {}), "input_artifacts": self._input_artifacts}
         launch_config.skyrl = skyrl_config
         self._write_resolved_config(launch_config)
         return self._run_skyrl(launch_config)

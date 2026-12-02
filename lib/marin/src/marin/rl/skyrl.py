@@ -1073,7 +1073,11 @@ def run_skyrl(
 def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResult | None) -> None:
     output = config.output
     launch = _parsed_config(config.launch_config_yaml)
-    preferences = static_preference_pairs_requested(cast(Mapping[str, object], launch["skyrl"]))
+    skyrl = cast(dict[str, object], launch["skyrl"])
+    sampled = static_preference_pairs_requested(skyrl) and not (
+        skyrl.get("entrypoint") == RLEntrypoint.GENERATE
+        and _declared_config_value(skyrl, "trainer.evaluation_runner") == "task"
+    )
     records_uri = run_records_root(output.export_root)
     record_rollout_run(
         rollout_run_record(
@@ -1082,15 +1086,15 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
             run_kind=RolloutRunKind.REINFORCEMENT_LEARNING,
             producer="skyrl",
             status=status,
-            rollout_uri=prefix_join(output.attempts_root, _TRAJECTORIES_SUBDIR) if preferences else records_uri,
-            storage_format="skyrl_trajectory" if preferences else "finestore",
+            rollout_uri=prefix_join(output.attempts_root, _TRAJECTORIES_SUBDIR) if sampled else records_uri,
+            storage_format="skyrl_trajectory" if sampled else "finestore",
             artifact_uri=output.terminal_manifest_uri,
             model=config.model.identity,
             job_id=response.iris_job_id if response is not None else None,
             attributes={
                 "checkpoint_root": output.checkpoint_root,
                 "trace_jobs_uri": prefix_join(output.attempts_root, _TRACE_JOBS_SUBDIR),
-                **({"run_records_uri": records_uri} if preferences else {}),
+                **({"run_records_uri": records_uri} if sampled else {}),
             },
         )
     )

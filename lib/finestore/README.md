@@ -439,17 +439,17 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `evaluation_traces` for turn dumps, keyed by `(attempt_id, step, evaluation, trace_index)`.
 `finestore.rl.rollouts` stores completed native train and eval task attempts
 in `rollouts`, keyed by `(attempt_id, rollout_id)`. Evaluation answers link to
-these records by rollout ID. The record's `step` identifies when SkyRL
-scheduled the rollout. Read an attempt with `iter_rollouts` or fetch one
-record with `read_rollout`. Use `read_rollout_group` to assemble a group from
-its rollout rows in repetition and retry order. Each conversation holds an
-ordered message list. A generated message identifies its prompt and response
-token spans. An unanswered request records the submitted message prefix,
-request options and any known prompt tokens. Grader results identify their
-source and, when applicable, the message they evaluate. The task source records
-the source revision and, for dataset-backed rollouts, the input dataset and
-zero-based row index. Resolve captured file URIs with `ReadView.resolve` on
-the run-record store. The record and its blobs commit together.
+these records by rollout ID. Standalone evaluations use step `-1` in both
+tables. Pass the run-record store URI to `iter_rollouts`, `read_rollout` or
+`read_rollout_group`. The group reader orders attempts by repetition and retry.
+Transcript entries hold a chat message or the original malformed payload.
+Model generations identify the prompt and response token spans. An unanswered
+request records the submitted message prefix, request options and known prompt
+tokens. The worker's outcome is stored alongside source-tagged grader results.
+For dataset-backed attempts, `input_row` points to the input artifact and its
+pre-filter row. It includes the artifact identity when supplied at launch.
+Resolve captured file URIs with `ReadView.resolve` on the
+run-record store. The record and its blobs commit together.
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

@@ -677,7 +677,7 @@ class TaskRolloutWorker:
                 original = completed[index]
                 completed[index] = replace(
                     original,
-                    rollout=replace(original.rollout, metrics=result.metrics, group_grade=result.group_grade),
+                    rollout=result,
                 )
         return rollouts
 

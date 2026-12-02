@@ -34,6 +34,7 @@ METRICS_TABLE = "metrics"
 ATTEMPTS_TABLE = "attempts"
 EVALUATIONS_TABLE = "evaluations"
 EVALUATION_TRACES_TABLE = "evaluation_traces"
+EVAL_ONLY_STEP = -1
 METRIC_ATTEMPT_IDS = "metric_attempt_ids"
 METRIC_METADATA_KEYS = frozenset(("step", "attempt_id", METRIC_ATTEMPT_IDS))
 

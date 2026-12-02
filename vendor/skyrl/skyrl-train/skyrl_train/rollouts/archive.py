@@ -9,6 +9,7 @@ from pydantic_core import to_json
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
     CapturedStream,
+    ChatMessage,
     GradeFailure,
     GradeStatus,
     GraderSource,
@@ -20,15 +21,16 @@ from finestore.rl.rollouts import (
     RolloutConversation,
     RolloutFailure,
     RolloutGrade,
-    RolloutGroupGrader,
     RolloutLog,
     RolloutMessage,
     RolloutMetric,
+    RolloutOutcome,
     RolloutRecord,
-    RolloutTaskSource,
+    RolloutToolCall,
     TokenSpan,
     UnansweredRequest,
 )
+from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord
 from skyrl_gym.task_records import StepReward
@@ -58,7 +60,7 @@ class RolloutArchive:
     def __init__(self, export_path: str, attempt_id: str, run_id: str | None):
         self.attempt_id = attempt_id
         self.run_id = run_id
-        self._log = RolloutLog(export_path)
+        self._log = RolloutLog(run_records_root(export_path))
 
     def close(self) -> None:
         self._log.close()
@@ -95,9 +97,10 @@ class RolloutArchive:
         rollout = finished.rollout
         assert rollout.rollout_id is not None
         task = finished.task
-        source = task.spec.task.source
-        evaluation = task.metadata.evaluation_identity
         group_grader = task.group_grader
+        step = metadata.global_step
+        if step is None and metadata.training_phase == "eval":
+            step = EVAL_ONLY_STEP
         grades = []
         if rollout.task_grade is not None:
             grade_source, result = rollout.task_grade
@@ -115,7 +118,7 @@ class RolloutArchive:
             run_id=self.run_id,
             phase=metadata.training_phase,
             evaluation=metadata.evaluation,
-            step=metadata.global_step,
+            step=step,
             group_id=finished.group_id,
             repetition_index=finished.trajectory_id.repetition_id,
             retry_index=finished.retry_index,
@@ -123,23 +126,16 @@ class RolloutArchive:
             task_id=rollout.task_id,
             native_uid=task.metadata.uid,
             harness=task.spec.harness,
-            data_source=task.metadata.data_source,
-            task_digest=None if evaluation is None else evaluation.task_digest,
-            task_source=RolloutTaskSource(
-                dataset=source.dataset,
-                revision=source.revision,
-                row=source.row,
-                importer_revision=source.importer_revision,
-                input_row=task.dataset_row,
-            ),
+            input_row=task.input_row,
             sampling_json=sampling_json,
             stop_reason=rollout.stop_reason,
             conversations=conversations,
             grades=grades,
-            group_grader=None
-            if group_grader is None
-            else RolloutGroupGrader(
-                name=group_grader.name, parameters_json=group_grader.parameters_json
+            group_grader=None if group_grader is None else group_grader.name,
+            outcome=RolloutOutcome(
+                status=GradeStatus(rollout.grade.status.value),
+                reward=rollout.grade.reward,
+                reason=rollout.grade.error,
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,
@@ -177,6 +173,12 @@ def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
     )
 
 
+def _verdict(grade: GradeResult) -> GradeVerdict:
+    if grade.passed is None:
+        return GradeVerdict.NOT_REPORTED
+    return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
+
+
 def _grade(grade: GradeResult, source: GraderSource, message_ref: MessageRef | None = None) -> RolloutGrade:
     diagnostics = grade.diagnostics
     failure = None if grade.failure is None else GradeFailure(grade.failure.value)
@@ -184,16 +186,13 @@ def _grade(grade: GradeResult, source: GraderSource, message_ref: MessageRef | N
         code = diagnostics.get(GRADING_FAILURE)
         if isinstance(code, str) and code in GradeFailure:
             failure = GradeFailure(code)
-    verdict = GradeVerdict.NOT_REPORTED
-    if grade.passed is not None:
-        verdict = GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
     extra = {key: value for key, value in diagnostics.items() if key not in _GRADE_FIELDS}
     return RolloutGrade(
         source=source,
         message_ref=message_ref,
         status=GradeStatus(grade.status.value),
         scores=[] if grade.reward is None else [grade.reward],
-        verdict=verdict,
+        verdict=_verdict(grade),
         failure=failure,
         message=grade.error,
         detail_json=None if grade.detail is None else _json(grade.detail),
@@ -217,24 +216,40 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
     )
 
 
-def _message(
-    message: Mapping[str, object], *, generation: ModelGeneration | None = None, generated_text: str | None = None
-) -> RolloutMessage:
-    payload = dict(message)
-    role = None
-    if isinstance(payload.get("role"), str):
-        role = payload.pop("role")
-    content = payload.get("content")
-    text = None
-    if isinstance(content, str):
-        text = content
-        del payload["content"]
-    return RolloutMessage(
+def _chat_message(message: Mapping[str, object]) -> ChatMessage | None:
+    attributes = dict(message)
+    role = attributes.pop("role", None)
+    if not isinstance(role, str) or not role:
+        return None
+    content_json = _json(attributes.pop("content")) if "content" in attributes else None
+    tool_call_id = attributes.pop("tool_call_id", None)
+    if tool_call_id is not None and not isinstance(tool_call_id, str):
+        return None
+    calls = attributes.pop("tool_calls", None)
+    if calls is not None and not isinstance(calls, list):
+        return None
+    tool_calls = []
+    for call in calls or []:
+        match call:
+            case {"id": str(call_id), "function": {"name": str(name), "arguments": arguments}}:
+                tool_calls.append(RolloutToolCall(id=call_id, name=name, arguments_json=_json(arguments)))
+            case _:
+                return None
+    return ChatMessage(
         role=role,
-        text=text,
-        generated_text=generated_text,
+        content_json=content_json,
+        tool_calls=tool_calls,
+        tool_call_id=tool_call_id,
+        attributes_json=_json(attributes) if attributes else None,
+    )
+
+
+def _message(message: Mapping[str, object], generation: ModelGeneration | None = None) -> RolloutMessage:
+    chat = _chat_message(message)
+    return RolloutMessage(
+        message=chat,
+        invalid_message_json=_json(message) if chat is None else None,
         generation=generation,
-        payload_json=_json(payload) if payload else None,
     )
 
 
@@ -280,14 +295,9 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             else _json(step.request_options),
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
             stop_reason=turn.stop_reason,
+            response_text=None if turn.text == turn.message.get("content") else turn.text,
         )
-        messages.append(
-            _message(
-                turn.message,
-                generation=generation,
-                generated_text=None if turn.text == turn.message.get("content") else turn.text,
-            )
-        )
+        messages.append(_message(turn.message, generation))
         messages.extend(_message(message) for message in step.transition.observations)
     unanswered = None
     if request := item.unanswered_request:

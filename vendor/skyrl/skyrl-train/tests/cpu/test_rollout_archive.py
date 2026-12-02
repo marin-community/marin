@@ -8,17 +8,17 @@ from types import SimpleNamespace
 import pytest
 from finestore.reader import ReadView
 from finestore.rl.rollouts import (
-    DatasetRow,
     GradeFailure,
     GradeStatus,
     GradeVerdict,
     GraderSource,
     MessageRef,
+    TaskInputRow,
     iter_rollouts,
     read_rollout,
     read_rollout_group,
 )
-from finestore.rl.run_records import iter_evaluation_traces, read_evaluations, run_records_root
+from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
 from rolloutengine.models import (
@@ -42,12 +42,13 @@ from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
-from skyrl_train.trajectory_runners.model_clients import DirectModelClient
+from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch, TokenProvenance, TrajectoryID
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import GraderMachine, ScriptGrader
+from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
+from verifyit.reasoning_markup import ReasoningViolation
 from verifyit.spec import ExactSpec
 
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
@@ -80,8 +81,8 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
             ),
         }
     )
-    dataset_row = DatasetRow(dataset=str(tmp_path / "input.parquet"), index=3)
-    task_row = replace(task_input(lowered_task(task, verifier_backend="shellsim")), dataset_row=dataset_row)
+    input_row = TaskInputRow(uri=str(tmp_path / "input.parquet"), index=3)
+    task_row = replace(task_input(lowered_task(task, verifier_backend="shellsim")), input_row=input_row)
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
@@ -89,6 +90,7 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     )
     task_job = RolloutTask(RolloutLease("lease", 11, 12), {"uid": task.id, "input": task_row}, request)
     cfg = get_default_config().generator
+    records_uri = run_records_root(str(tmp_path))
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     worker = TaskRolloutWorker(
         cfg,
@@ -103,7 +105,7 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     class InspectingBuffer:
         async def write_rollout(self, _lease, group):
             (rollout_id,) = group.trajectory_batch["rollout_ids"]
-            record = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id=rollout_id)
+            record = read_rollout(records_uri, attempt_id="attempt", rollout_id=rollout_id)
             assert record is not None
             # A masked rollout is already visible even if the buffer discards its payload.
             assert not any(group.trajectory_batch["loss_masks"][0])
@@ -123,27 +125,30 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
             loader = StatefulDataLoader([{"input": task_row}], collate_fn=list)
             async with EvaluationPool(2) as pool:
                 rollouts = await _collect_evaluation_rollouts(
-                    loader, worker, eval_config, 11, None, _WholeTrajectoryAccumulator([], []), pool
+                    loader, worker, eval_config, None, None, _WholeTrajectoryAccumulator([], []), pool
                 )
-            _persist_evaluation(eval_config, 11, None, rollouts, val_set_name=None)
-            [task_result] = read_evaluations(str(tmp_path), attempt_id="attempt", step=11)
+            _persist_evaluation(eval_config, None, None, rollouts, val_set_name=None)
+            [task_result] = read_evaluations(str(tmp_path), attempt_id="attempt", step=EVAL_ONLY_STEP)
             assert len(task_result.answers) == 2
-            record = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id=task_result.answers[0].rollout_id)
+            record = read_rollout(records_uri, attempt_id="attempt", rollout_id=task_result.answers[0].rollout_id)
             assert record is not None
-            group = read_rollout_group(str(tmp_path), attempt_id="attempt", group_id=record.group_id)
+            group = read_rollout_group(records_uri, attempt_id="attempt", group_id=record.group_id)
             assert [member.repetition_index for member in group] == [0, 1]
             assert {member.rollout_id for member in group} == {answer.rollout_id for answer in task_result.answers}
+            assert {row.rollout_id for row in iter_rollouts(records_uri, attempt_id="attempt", step=task_result.step)} == {
+                answer.rollout_id for answer in task_result.answers
+            }
             assert not list(iter_evaluation_traces(str(tmp_path), attempt_id="attempt"))
     finally:
         await worker.shutdown()
 
     if phase == "train":
         assert record.group_id == "lease"
-        assert read_rollout_group(str(tmp_path), attempt_id="attempt", group_id=record.group_id) == [record]
-    assert (record.step, record.phase) == (11, phase)
+        assert read_rollout_group(records_uri, attempt_id="attempt", group_id=record.group_id) == [record]
+    assert (record.step, record.phase) == (11 if phase == "train" else EVAL_ONLY_STEP, phase)
     [conversation] = record.conversations
     [grade] = record.grades
-    assert grade.source is GraderSource.TASK_VERIFIER and grade.message_ref is None
+    assert grade.source is GraderSource.TASK_GRADING and grade.message_ref is None
     assert (grade.status, grade.failure, grade.verdict) == (
         GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
     )
@@ -153,10 +158,10 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     assert grade.process.stderr.text == "grader-diagnostic\n"
     assert not grade.process.stderr.truncated
     reply = conversation.messages[-1]
-    assert reply.text == "sample response"
+    assert json.loads(reply.message.content_json) == "sample response"
     assert conversation.tokens(reply.generation.prompt) == [1]
     assert conversation.tokens(reply.generation.response) == [2]
-    assert record.task_source.input_row == dataset_row
+    assert record.input_row == input_row
 
 
 @pytest.mark.asyncio
@@ -203,11 +208,13 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     finally:
         await worker.shutdown()
     [error] = caught.value.exceptions
-    [record] = iter_rollouts(str(tmp_path), attempt_id="attempt")
+    [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert record.stop_reason == "error"
     assert record.failure.operation == "model"
     [chat] = record.conversations
-    assert [message.text for message in chat.messages] == ["Question", "sample response", "Follow-up"]
+    assert [json.loads(entry.message.content_json) for entry in chat.messages] == [
+        "Question", "sample response", "Follow-up"
+    ]
     if pinned_prompt == (1, 2, 3):
         assert error is model_error
         assert chat.unanswered_request.message_count == 3
@@ -242,7 +249,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path):
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
     finally:
         await worker.shutdown()
-    [record] = iter_rollouts(str(tmp_path), attempt_id="attempt")
+    [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     assert record.failure.provider_status_code == 503
     [chat] = record.conversations
     assert chat.tokens(chat.unanswered_request.prompt) == [11, 12, 13]
@@ -272,20 +279,57 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
     finally:
         await worker.shutdown()
-    [record] = iter_rollouts(str(tmp_path), attempt_id="attempt")
+    [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [chat] = record.conversations
     message = chat.messages[-1]
-    assert message.role is None and message.text == "sample response"
+    assert message.message is None
+    assert json.loads(message.invalid_message_json) == {"content": "sample response"}
     [grade] = record.grades
     assert (grade.source, grade.status, grade.scores) == (
         GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, [0.0]
     )
 
 
+@pytest.mark.asyncio
+async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
+    class InvalidReasoningModel(Model):
+        async def generate(self, request):
+            output = await super().generate(request)
+            output[REASONING_VIOLATIONS_KEY] = [ReasoningViolation.STRAY_END]
+            return output
+
+    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+    task = text_task().model_copy(update={"grader": verifier.grader, "reasoning_markup": ReasoningMarkupPolicy.REJECT})
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        InvalidReasoningModel(),
+        {},
+        RetrySettings(),
+        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        shutdown_timeout=5,
+    )
+    try:
+        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
+    finally:
+        await worker.shutdown()
+    [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
+    [grade] = record.grades
+    assert (grade.source, grade.scores) == (GraderSource.TASK_GRADING, [1.0])
+    assert (record.outcome.status, record.outcome.reward, record.outcome.reason) == (
+        GradeStatus.SUBMISSION_FAILURE, 0.0, "Malformed reasoning span"
+    )
+
+
 def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     prompt = {"role": "system", "content": "Follow the instructions"}
-    reply = {"role": "assistant", "content": "calling a tool"}
-    observation = {"role": "tool", "content": {"result": 42}}
+    reply = {
+        "role": "assistant",
+        "content": "calling a tool",
+        "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "calculator", "arguments": "{}"}}],
+    }
+    observation = {"role": "tool", "content": {"result": 42}, "tool_call_id": "call-1"}
     answer = {"role": "assistant", "content": "42"}
     followup = {"role": "user", "content": "Explain the result"}
     options = {"tools": [{"name": "calculator"}]}
@@ -335,7 +379,7 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         loss_mask=(1, 0, 1),
         logprobs=None,
         grade=verdict,
-        task_grade=(TaskGradeSource.TASK_VERIFIER, verdict),
+        task_grade=(TaskGradeSource.TASK_GRADING, verdict),
         group_grade=GradeResult(Outcome.GRADED, 0.5),
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
@@ -352,14 +396,14 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
     finally:
         archive.close()
-    stored = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id="rollout")
+    stored = read_rollout(run_records_root(str(tmp_path)), attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
-    assert [row.rollout_id for row in read_rollout_group(str(tmp_path), attempt_id="attempt", group_id="group")] == [
+    assert [row.rollout_id for row in read_rollout_group(run_records_root(str(tmp_path)), attempt_id="attempt", group_id="group")] == [
         "rollout",
         "peer",
     ]
     verdict, group_grade, turn_grade = stored.grades
-    assert (verdict.source, verdict.scores, verdict.verdict) == (GraderSource.TASK_VERIFIER, [0.75], GradeVerdict.PASS)
+    assert (verdict.source, verdict.scores, verdict.verdict) == (GraderSource.TASK_GRADING, [0.75], GradeVerdict.PASS)
     assert (group_grade.source, group_grade.scores) == (GraderSource.GROUP_GRADER, [0.5])
     assert (turn_grade.source, turn_grade.scores, turn_grade.message_ref) == (
         GraderSource.EPISODE,
@@ -369,13 +413,16 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     [chat] = stored.conversations
     assert chat.token_ids == [1, 2, 3, 4, 5]
     system, call, tool, reply, _ = chat.messages
-    assert [message.role for message in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
+    assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
     assert chat.tokens(call.generation.prompt) == [1]
     assert chat.tokens(reply.generation.prompt) == [1, 2, 3]
     assert chat.tokens(reply.generation.response) == [4]
-    assert system.text == "Follow the instructions"
-    assert call.generated_text == "<tool>calculator</tool>"
-    assert json.loads(tool.payload_json)["content"] == {"result": 42}
+    assert json.loads(system.message.content_json) == "Follow the instructions"
+    assert call.generation.response_text == "<tool>calculator</tool>"
+    [tool_call] = call.message.tool_calls
+    assert tool_call.id == tool.message.tool_call_id
+    assert (tool_call.name, json.loads(tool_call.arguments_json)) == ("calculator", "{}")
+    assert json.loads(tool.message.content_json) == {"result": 42}
     assert json.loads(chat.request_options_json(call.generation)) == options
     assert json.loads(chat.request_options_json(reply.generation)) == options | {"temperature": 0}
     assert chat.unanswered_request.message_count == 5

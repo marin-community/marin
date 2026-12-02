@@ -11,7 +11,7 @@ from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
 from finestore.rl.rollouts import iter_rollouts
-from finestore.rl.run_records import read_attempts, read_evaluations
+from finestore.rl.run_records import read_attempts, read_evaluations, run_records_root
 from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
@@ -263,10 +263,16 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     assert evaluations[0]["eval/reporting/avg_score_improvement"] == 0
     assert evaluations[-1]["eval/reporting/avg_score_improvement"] >= 0.1
     attempt_id = next(reversed(read_attempts(str(root / "exports"))))
+    train_rollout_ids = {
+        answer.rollout_id
+        for task in read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=0)
+        if task.data_source == "train"
+        for answer in task.answers
+    }
     eval_rows = [
         row
-        for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, phase="eval", step=0)
-        if row.data_source == "train" and row.conversations
+        for row in iter_rollouts(run_records_root(str(root / "exports")), attempt_id=attempt_id, phase="eval", step=0)
+        if row.rollout_id in train_rollout_ids and row.conversations
     ]
     greedy_rows = [row for row in eval_rows if row.evaluation == "eval/"]
     sampled_rows = [row for row in eval_rows if row.evaluation == "eval/sampled/"]
@@ -423,7 +429,10 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         assert all(row["eval/full_task_set/all/num_attempted"] == 1 for row in final_metrics)
         full_rows = list(
             iter_rollouts(
-                str(root / "exports"), attempt_id=current_attempt, step=steps, evaluation="eval/full_task_set/"
+                run_records_root(str(root / "exports")),
+                attempt_id=current_attempt,
+                step=steps,
+                evaluation="eval/full_task_set/",
             )
         )
         [answer] = task_rows[0].answers
@@ -433,7 +442,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             assert sum(message.generation is not None for chat in final.conversations for message in chat.messages) > 1
         assert answer.native_uid == final.native_uid
         boundary_rollouts = list(
-            iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, step=2, evaluation="eval/")
+            iter_rollouts(run_records_root(str(root / "exports")), attempt_id=generated_attempt_id, step=2, evaluation="eval/")
         )
         if not resume:
             original_rollouts = boundary_rollouts
@@ -453,7 +462,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         for unscheduled_step in (0, 3):
             assert not list(
                 iter_rollouts(
-                    str(root / "exports"),
+                    run_records_root(str(root / "exports")),
                     attempt_id=current_attempt,
                     step=unscheduled_step,
                     evaluation="eval/full_task_set/",
@@ -611,7 +620,9 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert attempts[attempt_id].evaluation_storage_version == 1
     archived = {
         row.rollout_id: row
-        for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, evaluation="eval/")
+        for row in iter_rollouts(
+            run_records_root(str(root / "exports")), attempt_id=attempt_id, step=-1, evaluation="eval/"
+        )
     }
     task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/")
     assert {row.task_id for row in task_rows} == expected.keys()
@@ -662,8 +673,8 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert {row.task_id for row in rows} == expected.keys()
     input_rows = pq.read_table(path, columns=[TASK_ROLLOUT_COLUMN])[TASK_ROLLOUT_COLUMN].to_pylist()
     for row in rows:
-        locator = row.task_source.input_row
-        assert locator.dataset == str(path)
+        locator = row.input_row
+        assert locator.uri == str(path)
         assert json.loads(input_rows[locator.index])["task"]["id"] == row.task_id
         assert row.native_uid != row.task_id
     assert all(

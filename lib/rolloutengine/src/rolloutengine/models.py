@@ -4,7 +4,7 @@
 """The core types: model requests and turns, rollout records and events, exceptions, and the task rollout spec."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -227,17 +227,21 @@ class Rollout:
     @property
     def sample_conversation(self) -> ConversationRecord | None:
         """Select the conversation used for a sample after accounting for a rejected reset."""
-        if not self.conversations:
-            return None
-        last = self.conversations[-1]
-        if last.context_rejected and not last.steps:
-            return self.conversations[-2] if len(self.conversations) > 1 else None
-        return last
+        return rollout_sample_conversation(self.conversations)
+
+
+def rollout_sample_conversation(conversations: Sequence[ConversationRecord]) -> ConversationRecord | None:
+    if not conversations:
+        return None
+    last = conversations[-1]
+    if last.context_rejected and not last.steps:
+        return next((item for item in reversed(conversations) if item.steps), None)
+    return last
 
 
 class TaskGradeSource(StrEnum):
     SUBMISSION_VALIDATION = "submission_validation"
-    TASK_VERIFIER = "task_verifier"
+    TASK_GRADING = "task_grading"
 
 
 @dataclass(frozen=True)

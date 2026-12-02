@@ -401,7 +401,8 @@ class BasePPOExp:
     def task_dataset(self, data_files):
         from skyrl_train.dataset.tasks import SourceTaskDataset  # noqa: PLC0415
 
-        prepared_cache = self.cfg.get("runtime", {}).get("prepared_task_cache")
+        runtime = self.cfg.get("runtime", {})
+        prepared_cache = runtime.get("prepared_task_cache")
         return SourceTaskDataset(
             datasets=data_files,
             environment_configs=OmegaConf.to_container(self.cfg.environment.task_sessions, resolve=True),
@@ -410,6 +411,9 @@ class BasePPOExp:
             num_workers=8,
             chat_template_kwargs=dict(self.cfg.generator.chat_template_kwargs),
             prepared_cache=None if prepared_cache is None else PreparedTaskCacheSource(**prepared_cache),
+            input_artifacts={
+                path: (uri, identity) for path, (uri, identity) in runtime.get("input_artifacts", {}).items()
+            },
         )
 
     def get_eval_dataset(self, data_files: list[str] | None = None):

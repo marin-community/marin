@@ -13,6 +13,7 @@ from uuid import uuid4
 import numpy as np
 
 from finestore.rl.run_records import (
+    EVAL_ONLY_STEP,
     EvaluationAnswerRow,
     EvaluationTaskRow,
     EvaluationTraceFailure,
@@ -392,7 +393,7 @@ def _persist_evaluation(
     final_rollouts: _EvaluationRollouts | None = None,
 ) -> None:
     attempt_id = str(cfg.runtime.attempt_id)
-    step = global_step if global_step is not None else -1
+    step = global_step if global_step is not None else EVAL_ONLY_STEP
     evaluation = evaluation_metric_prefix(val_set_name)
     rows = _evaluation_task_rows(
         final_rollouts if final_rollouts is not None else rollouts,

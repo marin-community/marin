@@ -17,7 +17,7 @@ from skyrl_gym.verification import (
 )
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
-from rolloutengine.models import RolloutContractError
+from rolloutengine.models import RolloutContractError, rollout_sample_conversation
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
@@ -532,9 +532,12 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
     count = sum(step.turn.reasoning_violation is not None for step in rollout.steps)
     if not ends_attempt:
         return count
-    earlier = rollout.conversations[:-1]
+    sampled = rollout_sample_conversation(rollout.conversations)
     return count + sum(
-        step.turn.reasoning_violation is not None for conversation in earlier for step in conversation.steps
+        step.turn.reasoning_violation is not None
+        for conversation in rollout.conversations
+        if conversation is not sampled
+        for step in conversation.steps
     )
 
 

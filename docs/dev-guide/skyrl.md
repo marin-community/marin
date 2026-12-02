@@ -137,15 +137,16 @@ Native task workers publish each completed train and evaluation rollout to the
 group and repetition with a higher retry index. Publication happens before the
 buffer admits the group. Evaluation answers link to their rollouts by ID.
 
-Each record includes ordered messages, model request options, token spans,
-and grader results with their source, optional message reference, and bounded
-process streams. The task source includes the input dataset and pre-filter row
-index for dataset-backed rollouts. The run's resolved launch config holds the
-execution settings. Captured files are FineStore blobs.
+Each record includes ordered messages, request options, token spans, the
+worker's outcome, and grader results with bounded process streams. A record
+with an input row points to the source artifact and its pre-filter row index.
+The run's resolved launch config holds the execution settings. Captured files
+are FineStore blobs.
 
-Use `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
-including masked and rejected rollouts. SkyRL keeps optimizer rows in its runtime
-buffer. The legacy preference-pair runner uses the sampled trajectory sink.
+Pass the catalog's FineStore URI, attempt ID, and group ID to
+`finestore.rl.rollouts.read_rollout_group` to assemble the group's records,
+including masked and rejected rollouts. SkyRL keeps optimizer rows in its
+runtime buffer. Static preference pairs use the sampled trajectory sink.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.

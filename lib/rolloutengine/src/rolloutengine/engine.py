@@ -274,7 +274,7 @@ class RolloutEngine:
                         attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
                         attempt.grade = submission
                     else:
-                        attempt.grade_source = TaskGradeSource.TASK_VERIFIER
+                        attempt.grade_source = TaskGradeSource.TASK_GRADING
                         attempt.grade = await _grade_rollout(
                             spec,
                             submission,

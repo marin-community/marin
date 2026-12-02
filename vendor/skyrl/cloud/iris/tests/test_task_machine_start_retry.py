@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from daytona import DaytonaConnectionError
 from finestore.rl.rollouts import read_rollout, read_rollout_group
+from finestore.rl.run_records import run_records_root
 from rolloutengine.test_support import shell_call
 from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -266,9 +267,9 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
     assert result.failure is None
     assert factory.creations == 3
     assert waits == [1, 2]
-    final = read_rollout(str(tmp_path), attempt_id=attempt_id, rollout_id=result.rollout_id)
+    final = read_rollout(run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.rollout_id)
     assert final is not None
-    records = read_rollout_group(str(tmp_path), attempt_id=attempt_id, group_id=final.group_id)
+    records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.group_id)
     assert [record.retry_index for record in records] == [0, 1, 2]
     assert len({record.rollout_id for record in records}) == 3
     assert [record.failure.operation if record.failure else None for record in records] == ["start", "start", None]
