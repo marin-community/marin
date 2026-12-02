@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -11,6 +12,7 @@ from typing import ClassVar
 import pytest
 from fastapi.testclient import TestClient
 from finelog.client import LogClient
+from finelog.client.log_client import Table
 from finelog.embedded import require_embedded_server
 from marina.testing import SourceServices
 
@@ -42,12 +44,12 @@ class Telemetry:
 
 
 @pytest.fixture
-def api(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+def telemetry(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
     server = require_embedded_server()(log_dir=str(tmp_path))
     url = f"http://127.0.0.1:{server.port}"
     client = LogClient.connect(url)
     try:
-        table = client.get_table(queries.NAMESPACE, Telemetry)
+        table = client.get_table(queries.NAMESPACE, Telemetry, max_buffer_rows=110_000, max_buffer_bytes=64 * 2**20)
         updates = [
             Telemetry(
                 START + offset,
@@ -65,10 +67,18 @@ def api(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
             }
         )
         timing = [
-            Telemetry(START + offset, f"request_prefill_time_seconds_{sample}", labels, value=value)
+            Telemetry(
+                START + offset + (sample == "count"), f"request_prefill_time_seconds_{sample}", labels, value=value
+            )
             for offset, total, count in ((-5_000, 1.0, 10.0), (5_000, 2.0, 12.0))
             for sample, value in (("sum", total), ("count", count))
         ]
+        timing.extend(
+            Telemetry(START + offset + (sample == "sum"), f"request_decode_time_seconds_{sample}", labels, value=value)
+            for offset, total, count in ((2_000, 0.0, 0.0), (7_000, 5.0, None), (12_000, 9.0, 3.0), (22_000, 17.0, 7.0))
+            for sample, value in (("sum", total), ("count", count))
+            if value is not None
+        )
         generation = [
             Telemetry(START + offset, "generation_tokens_total", labels, value=value)
             for offset, value in (
@@ -129,12 +139,17 @@ def api(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         )
         assert table.flush(timeout=10) is not None
         monkeypatch.setenv("HUBLOT_FINELOG_URL", url)
-        monkeypatch.setattr(queries, "PAGE_ROWS", 2)
-        with TestClient(app.create_api(SourceServices(name="hublot", data_url="", database=None))) as test_client:
-            yield test_client
+        yield table
     finally:
         client.close()
         server.stop()
+
+
+@pytest.fixture
+def api(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
+    monkeypatch.setattr(queries, "PAGE_ROWS", 2)
+    with TestClient(app.create_api(SourceServices(name="hublot", data_url="", database=None))) as test_client:
+        yield test_client
 
 
 def test_full_window_reads_every_update_for_the_selected_execution(api: TestClient) -> None:
@@ -164,13 +179,13 @@ def test_full_window_reads_every_update_for_the_selected_execution(api: TestClie
 
     detail = api.get("/window", params={**params, "card": "inferenceTiming"})
     assert detail.status_code == 200, detail.json()
-    timing = detail.json()["rows"]
+    timing = [row for row in detail.json()["rows"] if row["name"].startswith("request_prefill")]
     assert all(row["name"].startswith("request_prefill_time_seconds_") for row in timing)
     assert [(row["timestamp_ms"], row["value"]) for row in timing] == [
         (START - 5_000, 1.0),
-        (START - 5_000, 10.0),
+        (START - 4_999, 10.0),
         (START + 5_000, 2.0),
-        (START + 5_000, 12.0),
+        (START + 5_001, 12.0),
     ]
     assert len({row["engineSeries"] for row in timing}) == 1
     assert "internal_node_label" not in detail.text
@@ -201,6 +216,81 @@ def test_long_run_overview_uses_recorded_window(api: TestClient) -> None:
     }
 
 
+def test_dense_run_opens_with_phases_and_rollout_buckets(api: TestClient, telemetry: Table) -> None:
+    attempt = Telemetry(
+        START + 25_000,
+        "rollout_call",
+        '{"outcome":"success"}',
+        json.dumps({"started_unix_ms": START + 5_000, "finished_unix_ms": START + 25_000, "response_tokens": 12}),
+    )
+    attempt_count = 108_001
+    telemetry.write([attempt] * attempt_count + [replace(attempt, execution_uid="iris:other")])
+    assert telemetry.flush(timeout=15) is not None
+    telemetry.write([Telemetry(START + 20_000, "rollout_capacity", "{}", value=256)] * attempt_count)
+    assert telemetry.flush(timeout=15) is not None
+
+    resolved = api.get("/run", params={"run": "iris:fixture"})
+    assert resolved.status_code == 200, resolved.json()
+    run = resolved.json()
+    params = {"run": run["run"]["id"], **run["window"]}
+    overview = api.get("/window", params=params)
+    assert overview.status_code == 200, overview.json()
+    rows = overview.json()["rows"]
+    assert not any(row["name"] == "rollout_call" for row in rows)
+    assert overview.json()["runSettings"]["bufferCapacity"] == 256
+    assert any(
+        row["name"] == "async_phase_window" and row["body_json"]["started_unix_ms"] == END - 2_000 for row in rows
+    )
+    assert run["window"] == {"from": START, "to": RUN_END + 1}
+
+    response = api.get("/window", params={**params, "card": "rolloutMetrics"})
+    assert response.status_code == 200, response.json()
+    summary = response.json()
+    assert 0 < len(summary["buckets"]) < 20
+    values = {row["name"]: row["value"] for row in summary["buckets"]}
+    assert values["promptItems"] == values["completed"] == values["activeAttempts"] == attempt_count
+    assert values["attemptTime"] == 20
+    assert values["handoffTokens"] == 12 * attempt_count
+
+
+def test_dense_timeline_keeps_all_phases_across_cursors(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(queries, "PAGE_ROWS", 24_000)
+    phase_count = 108_001
+    end = START + 125_000
+    phase = Telemetry(
+        end,
+        "async_phase_window",
+        '{"phase":"training","step":"2"}',
+        json.dumps({"started_unix_ms": end - 500, "finished_unix_ms": end}),
+    )
+    telemetry.write([phase] * phase_count)
+    assert telemetry.flush(timeout=15) is not None
+
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
+    assert api.get("/window", params=params).status_code == 422
+    page_params = {**params, "view": "phases"}
+    seen_cursors: set[str] = set()
+    seen_phases: set[int] = set()
+    while True:
+        reply = api.get("/window", params=page_params)
+        assert reply.status_code == 200, reply.json()
+        page = reply.json()
+        seen_phases.update(
+            row["seq"]
+            for row in page["rows"]
+            if row["name"] == "async_phase_window" and row["body_json"]["finished_unix_ms"] == end
+        )
+        cursor = page["nextPhase"]
+        if cursor is None:
+            break
+        assert cursor not in seen_cursors
+        seen_cursors.add(cursor)
+        page_params["phase_cursor"] = cursor
+    assert len(seen_phases) == phase_count
+
+
 def test_long_range_inference_summaries_match_their_tab_metrics(api: TestClient) -> None:
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     summary = api.get("/window", params={**params, "card": "generation"})
@@ -209,9 +299,9 @@ def test_long_range_inference_summaries_match_their_tab_metrics(api: TestClient)
     assert [row["value"] for row in summary.json()["buckets"]] == pytest.approx([300, 150])
     inference = api.get("/window", params={**params, "card": "inferenceTiming"})
     assert inference.status_code == 200, inference.json()
-    [prefill] = inference.json()["buckets"]
-    assert prefill["name"] == "request_prefill_time_seconds_sum"
-    assert (prefill["value"], prefill["requests"]) == pytest.approx((0.5, 1))
+    timing = {row["name"]: (row["value"], row["requests"]) for row in inference.json()["buckets"]}
+    assert timing["request_prefill_time_seconds_sum"] == pytest.approx((0.5, 1))
+    assert timing["request_decode_time_seconds_sum"] == pytest.approx((8, 4))
     cache = api.get("/window", params={**params, "card": "inferenceCache"})
     assert cache.status_code == 200, cache.json()
     [bucket] = cache.json()["buckets"]
@@ -239,6 +329,121 @@ def test_long_range_inference_summaries_match_their_tab_metrics(api: TestClient)
     assert [row["value"] for row in buckets] == pytest.approx([300, 150])
 
 
+def test_rollout_finishes_credit_earlier_buckets_once(api: TestClient, telemetry: Table) -> None:
+    minute = 60_000
+    spans = [
+        (START + 10 * minute, START + 99 * minute),
+        (START + 10 * minute + 1_000, START + 40 * minute),
+        (START + 126 * minute, START + 128 * minute),
+    ]
+    telemetry.write(
+        [
+            Telemetry(
+                finish,
+                "rollout_call",
+                '{"outcome":"success"}',
+                json.dumps({"started_unix_ms": start, "finished_unix_ms": finish}),
+            )
+            for start, finish in spans
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+
+    end = START + 180 * minute
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": end, "card": "rolloutMetrics"}
+    counts: Counter[tuple[str, int]] = Counter()
+    coverage = []
+    for _ in range(3):
+        response = api.get("/window", params=params)
+        assert response.status_code == 200, response.json()
+        payload = response.json()
+        bucket_ms = payload["bucketMs"]
+        for row in payload["buckets"]:
+            if row["name"] == "attemptCoverage":
+                coverage.append((row["point_ms"], row["value"]))
+            counts[row["name"], row["point_ms"]] += row["value"]
+        if payload["next"] is None:
+            break
+        params["after"] = payload["next"]
+    assert payload["next"] is None
+
+    assert {point: count for (name, point), count in counts.items() if name == "dispatched"} == Counter(
+        start - (start - START) % bucket_ms for start, _ in spans
+    )
+    assert {point: count for (name, point), count in counts.items() if name == "attemptEnds"} == Counter(
+        finish - (finish - START) % bucket_ms for _, finish in spans
+    )
+    for point in range(START, end, bucket_ms):
+        midpoint = (point + min(point + bucket_ms, end)) // 2
+        assert counts["activeAttempts", point] == sum(start <= midpoint < finish for start, finish in spans)
+    assert min(start for start, _ in coverage) == spans[0][0]
+    assert max(finish for _, finish in coverage) == spans[-1][1]
+
+
+def test_rollout_pages_keep_admitted_groups_and_tokens_at_the_batch_end(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "BACKGROUND_SUMMARY_SCAN_MS", 30_000)
+    finish = START + 52_000
+    phase = Telemetry(
+        finish,
+        "async_phase_window",
+        '{"phase":"rollout_wait","step":"6","outcome":"success"}',
+        json.dumps({"started_unix_ms": START + 5_000, "finished_unix_ms": finish}),
+    )
+    attributes = '{"step":"6","disposition":"consumed"}'
+    groups = Telemetry(START + 15_000, "rollout_groups", attributes, value=4)
+    tokens = Telemetry(START + 15_000, "rollout_group_tokens", attributes, value=80)
+    telemetry.write(
+        [
+            groups,
+            tokens,
+            replace(groups, timestamp_ms=START + 40_000, value=2),
+            replace(tokens, timestamp_ms=START + 40_000, value=60),
+            replace(groups, timestamp_ms=START + 2_000, value=99),
+            replace(groups, node_name="other", value=100),
+            phase,
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+
+    params = {
+        "run": f"fixture@iris:fixture@{JOB}",
+        "from": START,
+        "to": RUN_END + 1,
+        "card": "rolloutMetrics",
+    }
+    first = api.get("/window", params=params)
+    assert first.status_code == 200, first.json()
+    cursor = first.json()["next"]
+    assert cursor == START + 30_000
+    second = api.get("/window", params={**params, "after": cursor})
+    assert second.status_code == 200, second.json()
+    for response, expected in ((first, [4, 80]), (second, [2, 60])):
+        volumes = [row for row in response.json()["buckets"] if row["name"] in {"batchGroups", "batchTokens"}]
+        assert [(row["point_ms"], row["reason"], row["value"]) for row in volumes] == [
+            (finish, "6", value) for value in expected
+        ]
+
+
+@pytest.mark.parametrize("card,end", [("rolloutMetrics", END), ("dispatchDetail", RUN_END + 1)])
+def test_raw_rollout_metrics_keep_rejected_groups_for_occupancy(
+    api: TestClient, telemetry: Table, card: str, end: int
+) -> None:
+    rejected = Telemetry(START + 20_000, "rollout_groups", '{"step":"6","disposition":"stale"}')
+    telemetry.write([rejected, replace(rejected, execution_uid="iris:other")])
+    assert telemetry.flush(timeout=5) is not None
+    result = api.get(
+        "/window",
+        params={"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": end, "card": card},
+    )
+    assert result.status_code == 200, result.json()
+    releases = [
+        row["attributes_json"]["disposition"] for row in result.json()["rows"] if row["name"] == "rollout_groups"
+    ]
+    assert releases == ["stale"]
+
+
 def test_sampled_reads_share_the_background_cooldown(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": RUN_END + 1}
     monkeypatch.setattr(app, "BACKGROUND_READ_PAUSE_MS", 60_000)
@@ -261,6 +466,35 @@ def test_sampled_reads_share_the_background_cooldown(api: TestClient, monkeypatc
     detail = api.get("/window", params={**params, "to": END, "card": "generation"})
     assert detail.status_code == 200, detail.json()
     assert [row["value"] for row in detail.json()["rows"]] == [10, 110, 210, 310, 410, 5, 105]
+
+
+def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: TestClient, telemetry: Table) -> None:
+    day = START // app.DAY_MS * app.DAY_MS - 3 * app.DAY_MS
+    start, end = day + 10_000, day + 90_000
+    telemetry.write(
+        [
+            Telemetry(
+                start,
+                "lifecycle",
+                '{"role":"controller"}',
+                '{"state":"started"}',
+                execution_uid="iris:dated-first",
+                run_id="same-name",
+            ),
+            Telemetry(end, "terminal", '{"role":"controller"}', execution_uid="iris:dated-first", run_id="same-name"),
+            Telemetry(end + 1000, "rollout_queue_depth", "{}", execution_uid="iris:dated-next", run_id="same-name"),
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+
+    date = datetime.fromtimestamp(day / 1000, UTC).date().isoformat()
+    reply = api.get("/run", params={"run": "same-name", "date": date})
+    assert reply.status_code == 409, reply.json()
+    assert {choice["execution_uid"] for choice in reply.json()["choices"]} == {"iris:dated-first", "iris:dated-next"}
+
+    exact = api.get("/run", params={"run": "iris:dated-first", "date": date})
+    assert exact.status_code == 200, exact.json()
+    assert exact.json()["window"] == {"from": start, "to": end + 1}
 
 
 def test_date_hint_opens_the_full_older_run(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -287,9 +521,23 @@ def test_metrics_pages_keep_counter_deltas_at_the_seam(api: TestClient, monkeypa
     assert [row["value"] for row in rows] == pytest.approx([300, 150])
 
 
-def test_window_over_the_record_limit_returns_no_partial_run(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app, "MAX_WINDOW_ROWS", 4)
-    response = api.get("/window", params={"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": END})
+def test_phase_view_opens_if_step_history_exceeds_the_record_limit(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app, "MAX_WINDOW_ROWS", 6)
+    monkeypatch.setattr(queries, "PAGE_ROWS", 6)
+    telemetry.write(
+        [
+            Telemetry(START + 10_000, "training_metric_value", '{"metric":"async/quarantined_prompts"}'),
+        ]
+    )
+    assert telemetry.flush(timeout=5) is not None
+    params = {"run": f"fixture@iris:fixture@{JOB}", "from": START, "to": END}
+    response = api.get("/window", params=params)
     assert response.status_code == 422
-    assert "Load a shorter window" in response.json()["error"]
-    assert "rows" not in response.json()
+
+    phases = api.get("/window", params={**params, "view": "phases"})
+    assert phases.status_code == 200, phases.json()
+    assert len([row for row in phases.json()["rows"] if row["name"] == "work_completed"]) == 5
+    [wait] = [row for row in phases.json()["rows"] if row["name"] == "async_phase_window"]
+    assert wait["body_json"]["started_unix_ms"] == END - 2_000

@@ -36,7 +36,7 @@ from iris.cluster.controller.schema import jobs_table, task_attempts_table, task
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.platforms.k8s.types import K8sResource
 from iris.cluster.redaction import REDACTED_VALUE, redact_request_env_vars
-from iris.cluster.types import JobName, UserBudgetDefaults, WorkerId, tpu_device
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, JobName, UserBudgetDefaults, WorkerId, tpu_device
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.testing.controller import (
     make_job_request,
@@ -236,10 +236,94 @@ def test_launch_job_batch_capped_user_can_spawn_children(service, state):
     assert status.request.priority_band == job_pb2.PRIORITY_BAND_BATCH
 
 
+@pytest.mark.parametrize(
+    "cap, expected_band",
+    [
+        (job_pb2.PRIORITY_BAND_PRODUCTION, job_pb2.PRIORITY_BAND_INTERACTIVE),
+        (job_pb2.PRIORITY_BAND_BATCH, job_pb2.PRIORITY_BAND_BATCH),
+        (job_pb2.PRIORITY_BAND_SCAVENGER, job_pb2.PRIORITY_BAND_SCAVENGER),
+    ],
+)
+def test_launch_job_root_without_band_runs_at_lower_user_cap(service, state, cap, expected_band):
+    """A band-less root job runs at INTERACTIVE, or at the user's cap when the cap is lower."""
+    _cap_user_at(state, cap)
+    service.launch_job(make_job_request("no-band"), None)
+
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/no-band"), None)
+    assert status.request.priority_band == expected_band
+
+
 def test_launch_job_rejects_an_unknown_priority_band(service, state):
     """proto3 enums are open, so an integer naming no band must not be stored as one."""
     request = make_job_request("bogus-band")
     request.priority_band = 99
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(request, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
+def test_launch_job_rejects_an_unknown_job_category(service, state):
+    request = make_job_request("bogus-category")
+    request.tags.category = "not-a-category"
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(request, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
+def test_job_status_returns_the_jobs_description_and_no_tags_when_only_that_is_set(service, state):
+    request = make_job_request("described")
+    request.description = "made-up description"
+    service.launch_job(request, None)
+
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id="/test-user/described"), None)
+    assert status.request.description == "made-up description"
+    assert not status.request.HasField("tags")
+
+
+def test_launch_job_accepts_a_description_at_the_limit_and_rejects_one_past_it(service, state):
+    at_limit = make_job_request("at-limit")
+    at_limit.description = "x" * MAX_JOB_DESCRIPTION_CHARS
+    service.launch_job(at_limit, None)
+
+    too_long = make_job_request("too-long")
+    too_long.description = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    with pytest.raises(ConnectError) as exc:
+        service.launch_job(too_long, None)
+    assert exc.value.code == Code.INVALID_ARGUMENT
+
+
+@pytest.mark.parametrize(
+    "gh_issue",
+    [
+        "#1234",
+        "https://github.com/marin-community/marin/pull/1",
+        "marin-community/marin#1",
+        f"https://github.com/marin-community/{'r' * 101}/issues/1",
+        f"https://github.com/{'o' * 40}/marin/issues/1",
+        "https://github.com/Marin-Community/marin/issues/1",
+        "https://github.com/../../issues/1",
+        "https://github.com/marin-community/./issues/1",
+        "https://github.com/marin-community/marin/issues/1/",
+        "https://github.com/marin-community/marin/issues/1#issuecomment-2",
+        "https://github.com/marin-community/marin/issues/0",
+    ],
+    ids=[
+        "hash-only",
+        "pull-url",
+        "short-form",
+        "repo-over-100-characters",
+        "owner-over-39-characters",
+        "mixed-case",
+        "dot-segments",
+        "dot-repo",
+        "trailing-slash",
+        "fragment",
+        "issue-zero",
+    ],
+)
+def test_launch_job_rejects_a_github_issue_that_is_not_an_issue_url(service, state, gh_issue):
+    request = make_job_request("bad-issue")
+    request.tags.gh_issue = gh_issue
     with pytest.raises(ConnectError) as exc:
         service.launch_job(request, None)
     assert exc.value.code == Code.INVALID_ARGUMENT

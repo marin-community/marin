@@ -25,8 +25,9 @@ from click.testing import CliRunner
 from fray.types import ANY_REGION, ResourceConfig, create_environment
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
+from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.types import JobName
-from iris.rpc import controller_pb2
+from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
 from marin.external_dependencies import CUDA_TOOLCHAIN_VERSION_BY_BACKEND, VLLM_GPU_RELEASE
 from marin.inference import iris_vllm
@@ -823,12 +824,16 @@ def test_run_iris_service_registers_without_worker_placement_metadata(monkeypatc
 @pytest.mark.parametrize("task_index", [0, 1])
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("tensor_parallel_size,data_parallel_size", [(8, 1), (1, 8)])
+@pytest.mark.parametrize("load_mode", [ObjectStoreLoadMode.STREAM, ObjectStoreLoadMode.STAGE_LOCAL])
 def test_pipeline_service_endpoint_and_shutdown_lifecycle(
-    monkeypatch, task_index, fail, tensor_parallel_size, data_parallel_size
+    monkeypatch, tmp_path, task_index, fail, tensor_parallel_size, data_parallel_size, load_mode
 ):
     events = []
     endpoints = []
     argv = []
+    served_paths = []
+    weights = StoragePath(f"memory://pipeline-models/{tmp_path.name}")
+    (weights / "config.json").write_text('{"model_type": "fake"}')
     coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1")
     if task_index == 0:
         coordinator.follower_stopped(1)
@@ -870,11 +875,17 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     @contextmanager
     def process(**kwargs):
         argv.extend(kwargs["extra_args"])
+        served_path = kwargs["model"].path
+        served_paths.append(served_path)
+        if load_mode is ObjectStoreLoadMode.STAGE_LOCAL:
+            # Each task serves its own local copy, already complete when vLLM starts.
+            assert Path(served_path, "config.json").read_text() == '{"model_type": "fake"}'
         events.append("started")
         try:
             yield SimpleNamespace(
                 wait_until_ready=ready,
                 check_alive=check_alive,
+                publish_compilation_cache=lambda: events.append("published cache"),
                 server_url="http://127.0.0.1:1/v1",
                 metrics_url="http://127.0.0.1:1/metrics",
             )
@@ -884,10 +895,11 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", process)
     service = IrisServiceConfig(
         model=ServedModelConfig(
-            weights="org/model",
+            weights=str(weights),
             tensor_parallel_size=tensor_parallel_size,
             max_model_len=4096,
             chat_template_content="{{ messages }}",
+            object_store_load_mode=load_mode,
         ),
         engine=VllmEngineConfig(extra_args=("--enable-prefix-caching",)),
         iris=IrisConfig(
@@ -931,6 +943,10 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     assert options.node_rank == task_index
     assert options.data_parallel_start_rank == (0 if data_parallel_size > 1 else None)
     assert options.headless == (task_index == 1)
+    if load_mode is ObjectStoreLoadMode.STAGE_LOCAL:
+        assert not Path(served_paths[0]).exists()
+    else:
+        assert served_paths == [str(weights)]
     if fail:
         assert events == ["started", "stopped"]
         assert endpoints == []
@@ -940,7 +956,7 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
         assert endpoints[0]["pipeline_parallel_size"] == "2"
         assert endpoints[0]["tensor_parallel_size"] == str(tensor_parallel_size)
     else:
-        assert events == ["started", "stopped", "acknowledged"]
+        assert events == ["started", "published cache", "stopped", "acknowledged"]
         assert endpoints == []
 
 
@@ -1109,6 +1125,59 @@ def test_iris_serve_configures_region_placement(
     constraints = client.submit.call_args.kwargs["constraints"]
     assert ("region" in {constraint.key for constraint in constraints}) is expects_coordinator_region
     assert services[0].iris.worker_resources.regions == expected_worker_regions
+
+
+@pytest.mark.parametrize(("flags", "non_preemptible"), [([], False), (["--no-preemptible"], True)])
+def test_iris_serve_no_preemptible_sets_the_preemptible_constraint(monkeypatch, flags, non_preemptible):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, "--tpu", "v4-32", *flags)
+
+    assert result.exit_code == 0, result.output
+    constraints = client.submit.call_args.kwargs["constraints"] or []
+    preemptible = [c for c in constraints if c.key == WellKnownAttribute.PREEMPTIBLE]
+    assert bool(preemptible) is non_preemptible
+    if non_preemptible:
+        assert [value.value for value in preemptible[0].values] == ["false"]
+    # Brokered workers are submitted from these resources, so they get the same constraint.
+    assert services[0].iris.worker_resources.preemptible is not non_preemptible
+
+
+@pytest.mark.parametrize(
+    ("flags", "band"), [([], "PRIORITY_BAND_INHERIT"), (["--priority", "production"], "PRIORITY_BAND_PRODUCTION")]
+)
+def test_iris_serve_priority_sets_job_band(monkeypatch, flags, band):
+    result, client, services, _mint = _invoke_iris_serve(monkeypatch, *flags)
+
+    assert result.exit_code == 0, result.output
+    assert client.submit.call_args.kwargs["priority_band"] == job_pb2.PriorityBand.Value(band)
+    # Serving's own submissions (model preparation, brokered workers) read the same band.
+    assert services[0].iris.priority == job_pb2.PriorityBand.Value(band)
+
+
+def test_iris_serve_no_timeout_runs_until_cancelled(monkeypatch):
+    result, client, services, mint = _invoke_iris_serve(monkeypatch, "--no-timeout")
+
+    assert result.exit_code == 0, result.output
+    assert services[0].timeout_hours is None
+    # The Iris job itself carries no wall-clock limit either.
+    assert client.submit.call_args.kwargs.get("timeout") is None
+    assert mint.call_args.args[3] == MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+
+def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(monkeypatch, "--served-model-name", "snowball-10-05")
+
+    assert result.exit_code == 0, result.output
+    assert services[0].model.model_id == "snowball-10-05"
+    assert services[0].model.weights == "Qwen/Qwen3-0.6B"
+
+
+@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
+def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
+
+    assert result.exit_code != 0
+    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    client.submit.assert_not_called()
 
 
 def test_iris_serve_submits_compatible_tpu_alternatives(monkeypatch):
@@ -1361,3 +1430,37 @@ def test_iris_serve_multihost_dry_run_does_not_submit(monkeypatch):
     # Submission geometry is covered by the adjacent submission test; dry-run
     # promises no controller allocation rather than a particular display format.
     client.resolve_endpoint.assert_not_called()
+
+
+def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--tpu",
+        "v6e-4",
+        "--tensor-parallel-size",
+        "1",
+        "--data-parallel-size",
+        "4",
+        "--session-router",
+        "--no-wait",
+    )
+    assert result.exit_code == 0, result.output
+    service = services[0]
+    assert isinstance(service.engine, VllmEngineConfig)
+    assert service.engine.launcher is VllmLauncherType.TPU
+    assert service.engine.router is not None
+    assert service.iris.serving_geometry is None
+    assert service.engine.extra_args[:2] == ("--data-parallel-size", "4")
+
+
+@pytest.mark.parametrize(
+    ("tpu", "tp", "dp", "accepted"),
+    [("v4-32", "16", "1", True), ("v6e-4", "1", "4", True), ("v6e-4", "2", "4", False), ("v5p-8", "2", "2", True)],
+)
+def test_iris_serve_checks_tpu_layout_against_the_slice(monkeypatch, tpu, tp, dp, accepted):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch, "--tpu", tpu, "--tensor-parallel-size", tp, "--data-parallel-size", dp, "--no-wait"
+    )
+
+    assert (result.exit_code == 0) is accepted, result.output
+    assert client.submit.called is accepted

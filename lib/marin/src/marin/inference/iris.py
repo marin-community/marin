@@ -236,7 +236,8 @@ class IrisServiceConfig:
     endpoint_name: str
     instances: int = 1
     broker: BrokerConfig | None = None
-    timeout_hours: float = 24.0
+    # None removes the wall-clock deadline; the server still stops if its health check fails.
+    timeout_hours: float | None = 24.0
     # Covers both the Iris proxy and dashboard upstream client for long generations.
     controller_proxy_timeout_seconds: float = 12 * 60 * 60
     port_name: str | None = "http"
@@ -522,8 +523,8 @@ def _register_dashboard(
             yield
 
 
-def _block_until_timeout(check_alive: Callable[[], None], timeout_hours: float) -> None:
-    deadline = time.monotonic() + timeout_hours * _SECONDS_PER_HOUR
+def _block_until_timeout(check_alive: Callable[[], None], timeout_hours: float | None) -> None:
+    deadline = math.inf if timeout_hours is None else time.monotonic() + timeout_hours * _SECONDS_PER_HOUR
     while time.monotonic() < deadline:
         check_alive()
         time.sleep(_TIMEOUT_POLL_SECONDS)
@@ -688,9 +689,11 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     assert geometry is not None
     assert isinstance(service.engine, VllmEngineConfig)
     model, num_chips = _resolved_model(service.model, service.iris)
-    spec = _vllm_model_spec(model, num_chips, None)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
-    with iris_vllm_launch(geometry) as launch:
+    # Followers that finish staging before the leader wait for its coordinator. The leader's
+    # vLLM startup waits for any followers still staging.
+    with _staged_model(model) as model, iris_vllm_launch(geometry) as launch:
+        spec = _vllm_model_spec(model, num_chips, None)
         with backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment:
             if launch.is_leader:
                 with iris_vllm_followers(launch):
@@ -704,6 +707,7 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
                         _block_until_timeout(environment.check_alive, service.timeout_hours)
             else:
                 wait_for_iris_vllm_shutdown(launch, environment.check_alive)
+                environment.publish_compilation_cache()
         if not launch.is_leader:
             notify_iris_vllm_stopped(launch)
 
@@ -841,7 +845,7 @@ def _start_direct_inference(
         engine=config.engine,
         iris=iris,
         endpoint_name=endpoint_name,
-        timeout_hours=iris.task_timeout.to_seconds() / _SECONDS_PER_HOUR if iris.task_timeout is not None else 24 * 365,
+        timeout_hours=iris.task_timeout.to_seconds() / _SECONDS_PER_HOUR if iris.task_timeout is not None else None,
         port_name=None,
     )
     device = iris.worker_resources.device
