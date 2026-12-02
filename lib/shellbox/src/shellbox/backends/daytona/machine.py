@@ -49,7 +49,7 @@ from shellbox.backends.daytona.snapshot import (
     snapshot_request_for_spec,
     validate_source,
 )
-from shellbox.backends.daytona.transient import retry_transient
+from shellbox.backends.daytona.transient import TRANSIENT_RETRIES, retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
@@ -117,15 +117,29 @@ def _control_command(script: str) -> str:
 async def _create_sandbox(
     client: AsyncDaytona, params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams, timeout: float
 ) -> AsyncSandbox:
-    """Retry throttling using a caller-owned name to recover an accepted creation.
+    """Create a sandbox under a caller-owned name, so that repeating a create Daytona already accepted finds it.
+
+    Throttling is retried until the caller's deadline, and a request that failed in transit up to
+    ``TRANSIENT_RETRIES`` times.
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
-        ConnectionError: A request failed in transit, or Daytona answered other than by refusing it in its JSON
-            error format, such as with a gateway's error page.
+        ConnectionError: A request still failed in transit after its retries, or Daytona answered other than by
+            refusing it in its JSON error format, such as with a gateway's error page.
     """
     assert params.name is not None
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
+    transient_retries = 0
+
+    async def retry_or_raise(error: DaytonaError, lost: str) -> None:
+        nonlocal transient_retries
+        if transient_retries == TRANSIENT_RETRIES:
+            raise ConnectionError(f"{lost} sandbox {params.name}: {error}") from error
+        transient_retries += 1
+        delay = backoff.next_interval()
+        logger.warning("Retrying Daytona creation after %s: delay=%.3f", type(error).__name__, delay)
+        await sleep(delay)
+
     while True:
         try:
             try:
@@ -149,7 +163,10 @@ async def _create_sandbox(
             logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
             await sleep(delay)
         except (DaytonaConnectionError, DaytonaTimeoutError) as error:
-            raise ConnectionError(f"Lost the connection to Daytona creating sandbox {params.name}: {error}") from error
+            # A connection that cannot succeed, such as one whose TLS certificate fails verification, is permanent.
+            if daytona_error_identity(error, operation="create").retry_disposition is RetryDisposition.PERMANENT:
+                raise
+            await retry_or_raise(error, "Lost the connection to Daytona creating")
         except DaytonaError as error:
             # An error without a response, such as a sandbox that entered its error state, or the API's own refusal,
             # such as of an invalid sandbox spec, is the provider's verdict.
@@ -157,7 +174,7 @@ async def _create_sandbox(
                 error.status_code < HTTPStatus.INTERNAL_SERVER_ERROR and _json_error_response(error)
             ):
                 raise
-            raise ConnectionError(f"Daytona failed to create sandbox {params.name}: {error}") from error
+            await retry_or_raise(error, "Daytona failed to create")
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:

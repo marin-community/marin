@@ -249,6 +249,61 @@ def test_daytona_creation_reports_only_a_refused_request_as_the_provider_error(f
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("failure", ["gateway-then-created", "accepted-then-gateway"])
+def test_daytona_creation_retries_a_gateway_error_and_finds_an_accepted_sandbox(no_retry_wait, failure):
+    async def scenario():
+        requests = []
+        created = False
+
+        async def endpoint(request):
+            nonlocal created
+            if request.path.startswith("/socket.io"):
+                return web.Response(status=HTTPStatus.NOT_FOUND)
+            requests.append(request.method)
+            if request.method == "POST" and created:
+                return web.json_response({"message": "name already exists"}, status=HTTPStatus.CONFLICT)
+            if request.method == "POST" and requests.count("POST") == 1:
+                # Daytona either never saw the request, or created the sandbox and its answer was lost.
+                created = failure == "accepted-then-gateway"
+                return web.Response(text=GATEWAY_ERROR_PAGE, status=HTTPStatus.BAD_GATEWAY, content_type="text/html")
+            created = True
+            return web.json_response(sandbox_json("created-once", "started", "https://fixture.invalid/toolbox"))
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                sandbox = await _create_sandbox(client, params, 60)
+                assert sandbox.id == "created-once"
+        assert requests.count("POST") == 2
+        # Only the accepted sandbox is looked up by name after the second create's conflict.
+        after_second_create = requests[[i for i, method in enumerate(requests) if method == "POST"][1] + 1 :]
+        assert ("GET" in after_second_create) == (failure == "accepted-then-gateway")
+
+    asyncio.run(scenario())
+
+
+def test_daytona_creation_keeps_a_connection_that_cannot_succeed_permanent(no_retry_wait):
+    class UntrustedCertificate:
+        requests = 0
+
+        async def create(self, params, timeout):
+            self.requests += 1
+            failure = DaytonaConnectionError("TLS connection failed")
+            failure.__cause__ = SSLCertVerificationError("certificate verify failed")
+            raise failure
+
+    client = UntrustedCertificate()
+    params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+    with pytest.raises(DaytonaConnectionError) as failure:
+        asyncio.run(_create_sandbox(client, params, 60))
+    assert not isinstance(failure.value, ConnectionError)
+    assert client.requests == 1
+
+
 def command_script(command: str) -> str:
     script = shlex.split(command)[2].partition("export PATH; ")[2]
     argv = shlex.split(script)
@@ -552,9 +607,14 @@ class SlowStart:
         pass
 
 
-@pytest.mark.parametrize("lost", ["timed-out", "connection-reset"])
+@pytest.mark.parametrize("lost", ["timed-out", "connection-reset", "execution-timeout"])
 def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait, lost):
-    error = _sdk_error(TimeoutError()) if lost == "timed-out" else CONNECTION_RESET
+    error = {
+        "timed-out": _sdk_error(TimeoutError()),
+        "connection-reset": CONNECTION_RESET,
+        # The toolbox's answer when a command outlasts its execution limit.
+        "execution-timeout": DaytonaError("PROCESS_EXECUTION_TIMEOUT", status_code=HTTPStatus.REQUEST_TIMEOUT),
+    }[lost]
     client = LocalDaytona()
     client.sandbox.process = SlowStart(error, unanswered=5)
 
