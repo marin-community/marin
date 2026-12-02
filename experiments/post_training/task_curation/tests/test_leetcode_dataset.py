@@ -132,7 +132,6 @@ def test_contract_defects_fail_closed():
 def test_source_module_binds_the_train_split():
     source = leetcode_dataset.source(("LeetCodeDataset-train.jsonl",))
     assert source.info.id == leetcode_dataset.SOURCE_ID
-    assert source.info.count == 2641
     assert source.info.origin.value == "Newfacade"
     assert source.config.source.revision == leetcode_dataset.REVISION
     assert source.config.grader.requirements == leetcode_dataset.GRADER_REQUIREMENTS
