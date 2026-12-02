@@ -4,9 +4,8 @@
 import json
 
 import pytest
-from evalrecords.records import BenchmarkMetricRef
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt
-from evalrecords.rollout_results import benchmark_scores, upgraded_protocol
+from evalrecords.rollout_results import benchmark_scores
 from finestore.eval import EvalSample, EvaluationStore, Grading, SampleKind, sample_to_archive_row
 from finestore.reader import ReadView
 from finestore.schema import arrow_schema
@@ -141,25 +140,6 @@ def test_pass_at_k_leaves_out_an_item_missing_a_trial(tmp_path):
     write_trials(root, PASS_AT_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0, 1.0]), "c": (1.0, [0.0, 0.0])})
     scores = benchmark_scores(ReadView(root))["puzzles"]
     assert scores.metrics["pass_at_2"] == pytest.approx(0.5)
-
-
-def test_a_pass_at_k_metric_stored_under_its_earlier_name_reads_as_its_trial_aggregation():
-    stored = PASS_AT_2.model_dump(mode="json")
-    stored["metrics"][0] = {"name": "pass_at_2", "kind": "binary", "higher_is_better": True, "any_trial_of": "accuracy"}
-
-    protocol = EvaluationProtocol.model_validate(upgraded_protocol(stored))
-    metric = BenchmarkMetricRef.model_validate(
-        {
-            "name": "pass_at_2",
-            "source_name": "pass_at_2",
-            "kind": "binary",
-            "higher_is_better": True,
-            "any_trial_of": "accuracy",
-        }
-    )
-
-    assert protocol == PASS_AT_2
-    assert (metric.trial_aggregation, metric.of) == (TrialAggregation.PASS_AT_K, "accuracy")
 
 
 def test_a_run_whose_trial_count_differs_from_its_pass_at_k_is_not_scored(tmp_path):

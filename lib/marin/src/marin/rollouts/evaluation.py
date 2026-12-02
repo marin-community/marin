@@ -312,18 +312,14 @@ def _sample(
         ),
         grading=Grading(
             method="taskcompendium:" + task.grader.kind,
-            metric=protocol.attempt_metric,
+            metric=protocol.attempt_metric.name,
             score=grade.reward,
             passed=grade.passed,
             detail=json.dumps(dataclasses.asdict(grade), allow_nan=False),
         ),
         metrics=metrics,
         correct=(
-            grade.reward == 1
-            if grade.reward is not None
-            and next(metric.kind for metric in protocol.metrics if metric.name == protocol.attempt_metric)
-            == MetricKind.BINARY
-            else None
+            grade.reward == 1 if grade.reward is not None and protocol.attempt_metric.kind == MetricKind.BINARY else None
         ),
         doc=json.dumps({"source": case.item.source_row, "groups": case.item.groups}),
     )

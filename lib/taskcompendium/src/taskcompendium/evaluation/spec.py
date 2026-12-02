@@ -370,6 +370,7 @@ class EvaluationProtocol(EvaluationModel):
     trials: TrialPolicy
     metrics: tuple[Metric, ...]
     primary_metric: str
+    """The benchmark's headline metric, reduced over items; ``attempt_metric`` is the one each attempt is scored on."""
     num_fewshot: int | None = Field(default=None, ge=0)
     requires_judge: bool = False
     summary: SummaryKind
@@ -406,10 +407,14 @@ class EvaluationProtocol(EvaluationModel):
         return self
 
     @property
-    def attempt_metric(self) -> str:
-        """The metric each attempt is graded on: the primary metric, or the graded one it aggregates over trials."""
-        primary = next(metric for metric in self.metrics if metric.name == self.primary_metric)
-        return primary.of or primary.name
+    def attempt_metric(self) -> Metric:
+        """The metric graders score on each attempt and samples carry.
+
+        It is the primary metric, unless the primary combines an item's trials; then it is the metric combined.
+        """
+        metrics = {metric.name: metric for metric in self.metrics}
+        primary = metrics[self.primary_metric]
+        return metrics[primary.of] if primary.of is not None else primary
 
     @property
     def fingerprint(self) -> str:

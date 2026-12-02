@@ -346,7 +346,7 @@ def _task_table(results_path: str, task: str) -> pa.Table | None:
 def sample_metric(record: EvalRunRecord, sample_task: str) -> BenchmarkMetricRef | None:
     """Resolve the publication metric or the evaluator's recorded default.
 
-    A metric reduced over an item's trials, such as pass@2, resolves to the per-sample metric it reduces.
+    A primary metric that combines an item's trials, such as pass@2, resolves to its attempt metric.
     """
     selected = PUBLICATION_METRICS.get(record.evaluation.name) if record.evaluation.curated is None else None
     if selected is not None:
@@ -357,7 +357,7 @@ def sample_metric(record: EvalRunRecord, sample_task: str) -> BenchmarkMetricRef
         if benchmark is not None and (
             len(tasks) == 1 or sample_task == benchmark.task or sample_task.startswith(f"{benchmark.task}_")
         ):
-            return benchmark.sample_metric
+            return benchmark.attempt_metric
     return None
 
 

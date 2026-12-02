@@ -25,7 +25,6 @@ from evalrecords.records import (
     PromptFormat,
     ResolvedEvaluationSelection,
     TaskCoverage,
-    upgraded_metric,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 
@@ -52,9 +51,6 @@ def upgraded_protocol(payload: Any) -> Any:
         if payload.get("schema_version") == 3:
             payload.pop("expected_population", None)
             payload["schema_version"] = EVALUATION_SCHEMA_VERSION
-        if isinstance(payload.get("metrics"), list):
-            trials = (payload.get("trials") or {}).get("count")
-            payload["metrics"] = [upgraded_metric(metric, k=trials) for metric in payload["metrics"]]
     return payload
 
 
@@ -101,7 +97,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
         datasets = {entry["dataset"] for entry, _ in entries}
         rows = [row for row in attempts.values() if row["dataset"] in datasets]
         protocol = entries[0][1]
-        attempt_metric = next(metric for metric in protocol.metrics if metric.name == protocol.attempt_metric)
+        attempt_metric = protocol.attempt_metric
         errors = defaultdict(int)
         scored, correct = 0, 0
         for attempt in rows:
@@ -191,11 +187,11 @@ def _benchmark_summary(
             continue
         sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
         observed = dict(sample["metrics"] or {})
-        if protocol.attempt_metric not in observed:
+        if protocol.attempt_metric.name not in observed:
             score = (sample["grading"] or {}).get("score")
             if score is None:
                 continue
-            observed[protocol.attempt_metric] = score
+            observed[protocol.attempt_metric.name] = score
         weights = {}
         if protocol.summary is SummaryKind.WEIGHTED_MEAN:
             grade = json.loads(sample["grading"]["detail"])

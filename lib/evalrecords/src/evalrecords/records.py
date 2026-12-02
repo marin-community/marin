@@ -59,21 +59,6 @@ class RunStatus(StrEnum):
     INFRA_FAILED = "infra_failed"
 
 
-def upgraded_metric(payload: Any, *, k: int | None = None) -> Any:
-    """Rewrite a stored metric's ``any_trial_of`` as its ``PASS_AT_K`` trial aggregation over ``k`` trials.
-
-    Runs of the ``marin-2026-11-30`` policy recorded pass@k metrics under that earlier field name, with k equal
-    to their protocol's trial count.
-    """
-    if isinstance(payload, dict) and "any_trial_of" in payload:
-        payload = dict(payload)
-        payload["of"] = payload.pop("any_trial_of")
-        payload["trial_aggregation"] = TrialAggregation.PASS_AT_K.value
-        if k is not None:
-            payload["k"] = k
-    return payload
-
-
 class MetricKind(StrEnum):
     """How a metric's uncertainty is computed."""
 
@@ -97,11 +82,6 @@ class BenchmarkMetricRef(BaseModel):
     """The per-sample metric a ``PASS_AT_K`` metric aggregates over an item's trials; samples carry that one."""
     k: int | None = Field(default=None, exclude_if=lambda value: value is None)
     """The trials a ``PASS_AT_K`` metric needs per item."""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _upgrade(cls, payload: Any) -> Any:
-        return upgraded_metric(payload)
 
 
 class BenchmarkSourceRef(TypedDict):
@@ -143,6 +123,7 @@ class BenchmarkMetadataRef(BaseModel):
     schema_version: Literal[1]
     task: str
     primary_metric: str
+    """The benchmark's headline metric, reduced over items; ``attempt_metric`` is the one each attempt is scored on."""
     metric_kind: MetricKind
     metrics: tuple[BenchmarkMetricRef, ...]
     n_benchmark: int | None = Field(ge=0)
@@ -168,8 +149,8 @@ class BenchmarkMetadataRef(BaseModel):
         return self
 
     @property
-    def sample_metric(self) -> BenchmarkMetricRef:
-        """The metric each sample carries: the primary metric, or the one it aggregates over an item's trials."""
+    def attempt_metric(self) -> BenchmarkMetricRef:
+        """The metric graders score on each attempt and samples carry, as ``EvaluationProtocol.attempt_metric``."""
         metrics = {metric.name: metric for metric in self.metrics}
         primary = metrics[self.primary_metric]
         return metrics[primary.of] if primary.of is not None else primary
