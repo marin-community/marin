@@ -183,11 +183,11 @@ jobs:
             review packet or review ${{ github.event.comment.id || github.event.review.id }}
             and run simplify-code.
             Validate only the cleanup relative to the reviewed head using the
-            deslop rules. Skip pytest when cleanup only edits prose or deletes
-            standalone tests. When tests are needed, pass individual files or
-            test node IDs to pytest. Leave branch-wide testing to CI. If cleanup
-            is ready to push, make one commit whose subject starts with Deslop
-            and post one concise 🤖 reply ending with the deslop marker.
-            Publish a typed result.
+            deslop rules. Skip pytest for prose-only edits or standalone test
+            deletions that leave the remaining test setup and behavior intact.
+            When tests are needed, pass individual files or test node IDs to
+            pytest. Leave branch-wide testing to CI. If cleanup is ready to push,
+            make one commit whose subject starts with Deslop and post one concise
+            🤖 reply ending with the deslop marker. Publish a typed result.
           base: main
           github-issue: ${{ github.event.issue.number || github.event.pull_request.number }}
