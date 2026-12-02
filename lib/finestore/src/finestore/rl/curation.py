@@ -171,6 +171,7 @@ class SourceOrigin(StrEnum):
     GPQA = "GPQA"
     GRETEL = "Gretel"
     HARBOR_HUB = "Harbor Hub"
+    HUGGINGFACEBIO = "HuggingFaceBio"
     HUGGINGFACEH4 = "HuggingFaceH4"
     LEGO_X = "Lego-X"
     LITE_CODER = "Lite-Coder"

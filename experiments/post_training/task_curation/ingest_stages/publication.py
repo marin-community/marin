@@ -189,7 +189,11 @@ def source_conversion(job: StageJob) -> RlDataSource[CurationRecipe]:
     recipe = CurationRecipe(
         name=policy.source_id,
         source=HfSource(
-            policy.upstream.repository, policy.upstream.revision, (policy.upstream.path,), binding.source_format
+            policy.upstream.repository,
+            policy.upstream.revision,
+            (policy.upstream.path,),
+            binding.source_format,
+            select=binding.select,
         ),
         convert=binding.convert,
         version=actor.input.converter_version,
