@@ -28,6 +28,7 @@ from skyrl_train.config.progress import ProgressSettings
 from skyrl_train.config.query_bias import resolve_grug_query_bias_update
 from skyrl_train.config.reward_shaping import parse_trajectory_reward_shaping_config
 from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
+from skyrl_train.config.sampling import validate_sampling_reversion
 from skyrl_train.config.trajectory_selection import best_of_n_sample_count, optimization_samples_per_prompt
 from skyrl_train.config.utils import generation_context_limit, model_expert_count, normalize_logging_backends
 from skyrl_train.config.validation import (
@@ -265,8 +266,10 @@ def validate_cfg(cfg: DictConfig, *, check_runtime_resources: bool = True):
         contract=contract,
     )
     algorithm_config.resolved_group_advantage = group_advantage.to_config()
-    # Sequence-normalized losses use the same bound as model generation.
-    algorithm_config.max_seq_len = generation_context_limit(cfg.generator)
+    # Sequence-normalized losses use the training rollout context.
+    algorithm_config.max_seq_len = generation_context_limit(
+        cfg.generator, max_generate_length=int(cfg.generator.sampling_params.max_generate_length)
+    )
 
     cfg.trainer.algorithm = algorithm_config
 
@@ -567,6 +570,8 @@ def validate_driver_config(
 
     normalize_logging_backends(cfg)
     validate_rollout_launch(cfg, operation)
+    if operation is EntrypointOperation.TRAIN:
+        validate_sampling_reversion(cfg.data.sampling)
     validate_cfg(cfg, check_runtime_resources=check_runtime_resources)
     if check_runtime_resources:
         from skyrl_train.utils.progress import configure_progress

@@ -7,13 +7,20 @@ from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
 
 import pytest
+from omegaconf import OmegaConf
+from rigging.task_errors import RetrySettings
 
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from rolloutengine.models import ModelRequest
+from skyrl_train.rollouts.training_record import ModelGenerationUsage
 from skyrl_train.rollouts.agent_backend import AgentInferenceBackend, TRIAL_HEADER
-from skyrl_train.rollouts.task_worker import _model_turn
+from skyrl_train.config.utils import get_default_config
+from skyrl_train.rollouts.task_projections import WholeTaskProjection
+from skyrl_train.rollouts.task_worker import TaskRolloutWorker, _model_turn
 from skyrl_train.inference_engines.base import InferenceEngineInput
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient
+from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
+from tests.cpu.task_specs import lowered_task, task_input, text_task
 
 PLAN, CALL, END_OF_TURN, TOOL_CALL_END, END_OF_TEXT = 3, 4, 5, 6, 9
 THINK_START, THINK_END = 1, 2
@@ -141,6 +148,40 @@ def test_agent_output_cap_reaches_the_chat_server(options, effective_cap):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("phase", "request_limit", "serving_window", "expected"),
+    [("train", 16, 32, 11), ("eval", 16, 32, 16), ("eval", 32, 24, 23)],
+    ids=["training-context", "evaluation-horizon", "serving-context"],
+)
+async def test_task_evaluation_reserves_its_configured_response_window(phase, request_limit, serving_window, expected):
+    config = get_default_config().generator
+    config.max_input_length = 4
+    config.sampling_params.max_generate_length = 8
+    config.sampling_params.logprobs = None
+    OmegaConf.update(config, "engine_init_kwargs.max_model_len", serving_window, force_add=True)
+    engine = _InferenceClient([PLAN, END_OF_TURN], "stop")
+    worker = TaskRolloutWorker(
+        config,
+        WholeTaskProjection(config, engine.tokenizer),
+        DirectModelClient(engine),
+        {},
+        RetrySettings(max_retries=0),
+        shutdown_timeout=1,
+    )
+    request = TaskRequestBatch(
+        rows=(task_input(lowered_task(text_task(), max_turns=1)),),
+        sampling_params={"max_tokens": request_limit},
+        batch_metadata=BatchMetadata(0, phase),
+    )
+    try:
+        await worker.generate(request)
+    finally:
+        await worker.shutdown()
+    [request_at_engine] = engine.chat_requests
+    assert request_at_engine["max_completion_tokens"] == expected
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("agent_transport", [False, True], ids=["skyrl", "pi-transport"])
 @pytest.mark.parametrize(
     "response_ids,content,reply",
@@ -188,6 +229,7 @@ async def test_tool_call_history_renders_without_reply_terminators(agent_transpo
             max_prompt_length=HISTORY_CONTEXT_LENGTH,
             chat_template_kwargs={},
             session_id=AGENT_TRIAL_ID,
+            usage=ModelGenerationUsage(),
         )
 
     messages = [{"role": "user", "content": "go"}]
