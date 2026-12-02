@@ -879,8 +879,8 @@ async def _score_rollout(
             and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
         ):
             permanent_error = cause
-    # A verifier timeout fails the attempt; grader setup that times out, or a machine lost during grading,
-    # stays infrastructure.
+    # A verifier that outlasts its timeout or the verifier deadline fails the attempt; a grading step's own
+    # timeout, or a machine lost during grading, stays infrastructure.
     if isinstance(operation, AgentEpisode) and _verifier_timed_out(grade, interrupted_operation):
         failed_attempt = True
         grade = dataclasses.replace(grade, status=Outcome.SUBMISSION_FAILURE, reward=0.0)
