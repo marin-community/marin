@@ -22,7 +22,7 @@ import type {
   JobStatus,
   JobQuery,
 } from '@/types/rpc'
-import { timestampMs, formatRelativeTime, bandDisplayName, bandColor } from '@/utils/formatting'
+import { timestampMs, formatRelativeTime, bandAbbreviation, bandDisplayName, bandColor } from '@/utils/formatting'
 import { buildSliceView, type SliceJob, type SliceStatus, type SliceView } from '@/utils/slices'
 import SliceList from '@/components/controller/SliceList.vue'
 import FleetOverview from '@/components/controller/FleetOverview.vue'
@@ -632,6 +632,7 @@ const BANDS = [
   'PRIORITY_BAND_PRODUCTION',
   'PRIORITY_BAND_INTERACTIVE',
   'PRIORITY_BAND_BATCH',
+  'PRIORITY_BAND_SCAVENGER',
 ] as const
 type Band = typeof BANDS[number]
 
@@ -1305,7 +1306,7 @@ function sliceIdShort(sliceId?: string): string {
                     class="mr-2 tabular-nums"
                     :title="bandDisplayName(band) + ': ' + user.bands.running[band] + ' running / ' + user.bands.pending[band] + ' pending'"
                   >
-                    <span :class="bandColor(band)">{{ bandDisplayName(band).charAt(0) }}</span>
+                    <span :class="bandColor(band)">{{ bandAbbreviation(band) }}</span>
                     <span class="text-accent">{{ user.bands.running[band] }}</span>
                     <span class="text-text-muted">/</span>
                     <span :class="user.bands.pending[band] > 0 ? 'text-status-warning' : 'text-text-muted'">{{ user.bands.pending[band] }}</span>
