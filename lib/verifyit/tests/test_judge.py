@@ -266,8 +266,8 @@ def test_second_attempt_is_accepted(tmp_path, fake_judge):
     assert reward.reward == 1.0
     assert reward.detail["attempt_count"] == 2
     assert reward.detail["attempts"] == [
-        {"finish_reason": "stop", "completion_tokens": None},
-        {"finish_reason": "stop", "completion_tokens": None},
+        {"max_completion_tokens": 8192, "temperature": 0.0, "finish_reason": "stop", "completion_tokens": None},
+        {"max_completion_tokens": 8192, "temperature": 0.0, "finish_reason": "stop", "completion_tokens": None},
     ]
 
 
@@ -290,8 +290,8 @@ def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path,
     assert [request["reasoning_effort"] for request in fake_judge.requests] == ["low", "low"]
     assert reward.detail["attempt_count"] == 2
     assert reward.detail["attempts"] == [
-        {"finish_reason": "length", "completion_tokens": 1024},
-        {"finish_reason": "stop", "completion_tokens": 1600},
+        {"max_completion_tokens": 1024, "temperature": 0.0, "finish_reason": "length", "completion_tokens": 1024},
+        {"max_completion_tokens": 2048, "temperature": 0.7, "finish_reason": "stop", "completion_tokens": 1600},
     ]
     assert [reply["usage"]["prompt_tokens"] for reply in reward.detail["judge_responses"]] == [123, 123]
     assert reward.detail["judge_responses"][-1]["choices"][0]["message"]["content"] == "SCORE: 0.5"
@@ -310,8 +310,8 @@ def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake
     assert (reward.reward, reward.status) == (0.0, Status.INFRA_ERROR)
     assert reward.detail["attempt_count"] == 2
     assert reward.detail["attempts"] == [
-        {"finish_reason": "length", "completion_tokens": 1024},
-        {"finish_reason": "length", "completion_tokens": 2048},
+        {"max_completion_tokens": 1024, "temperature": 0.0, "finish_reason": "length", "completion_tokens": 1024},
+        {"max_completion_tokens": 2048, "temperature": 0.7, "finish_reason": "length", "completion_tokens": 2048},
     ]
 
 
@@ -368,10 +368,10 @@ def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
     assert [criterion["attempt_count"] for criterion in reward.detail["criteria"]] == [2, 1]
     assert [criterion["attempts"] for criterion in reward.detail["criteria"]] == [
         [
-            {"finish_reason": "length", "completion_tokens": 1024},
-            {"finish_reason": "stop", "completion_tokens": 1500},
+            {"max_completion_tokens": 1024, "temperature": 0.0, "finish_reason": "length", "completion_tokens": 1024},
+            {"max_completion_tokens": 2048, "temperature": 0.7, "finish_reason": "stop", "completion_tokens": 1500},
         ],
-        [{"finish_reason": "stop", "completion_tokens": 100}],
+        [{"max_completion_tokens": 1024, "temperature": 0.0, "finish_reason": "stop", "completion_tokens": 100}],
     ]
     assert [
         reply["usage"]["prompt_tokens"]
@@ -589,12 +589,13 @@ def test_label_parse_retry_preserves_context_and_attempt_diagnostics(fake_judge,
         detail = result.detail
     assert detail["parse_attempt"] == 2
     assert detail["previous_parse_attempts"] == [{"attempt": 1, "completion": "unclear"}]
+    # A second parse attempt that runs out of tokens gets its own temperature retry.
     assert [request["messages"] for request in fake_judge.requests] == [
         [
             {"role": "system", "content": "Context: trusted context"},
             {"role": "user", "content": "A: reference answer\nB: candidate"},
         ]
-    ] * 2
+    ] * (3 if finish_reason == "length" else 2)
 
 
 @pytest.mark.parametrize(
@@ -1212,6 +1213,67 @@ def test_answers_judge_scores_strictly_with_one_verdict_per_reference(
             ),
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("spec", "reply", "temperatures", "budgets"),
+    [
+        # A reasoning judge at the endpoint's default temperature, with a larger retry budget.
+        (
+            replace(_answers_spec(), max_completion_tokens=1024, incomplete_retry_tokens=2048),
+            _verdicts("yes", "yes"),
+            [None, 0.7],
+            [1024, 2048],
+        ),
+        (_label_spec(), "[[A=B]]", [0.0, 0.7], [8192, 8192]),
+        (_label_spec(sampling=JudgeSamplingParams(temperature=0.7)), "[[A=B]]", [0.7, 1.0], [8192, 8192]),
+    ],
+)
+def test_judge_out_of_tokens_is_retried_once_at_another_temperature(fake_judge, spec, reply, temperatures, budgets):
+    fake_judge.replies = ["", reply]
+    fake_judge.finish_reasons = ["length", "stop"]
+    fake_judge.usage_tokens = [budgets[0], 300]
+    result = grade_judge.grade_judge_candidate(spec, "Answers:\n(a) T = 2\\pi\\sqrt{l/g}\n(b) 3 J")
+    assert (result.status, result.reward) == (Status.SCORED, 1.0)
+    assert [request.get("temperature") for request in fake_judge.requests] == temperatures
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == budgets
+    assert result.detail["completion_attempts"] == [
+        {
+            "max_completion_tokens": budget,
+            "temperature": temperature,
+            "finish_reason": finish_reason,
+            "completion_tokens": tokens,
+        }
+        for budget, temperature, finish_reason, tokens in zip(
+            budgets, temperatures, ["length", "stop"], [budgets[0], 300], strict=True
+        )
+    ]
+
+
+def test_judge_out_of_tokens_at_both_temperatures_is_an_infrastructure_failure(fake_judge):
+    fake_judge.replies = [""]
+    fake_judge.finish_reason = "length"
+    with pytest.raises(GradingInfraError, match="incomplete") as raised:
+        grade_judge.grade_judge_candidate(_answers_spec(), "Answers:\n(a) 1\n(b) 2")
+    assert [request.get("temperature") for request in fake_judge.requests] == [None, 0.7]
+    assert [attempt["temperature"] for attempt in raised.value.detail["completion_attempts"]] == [None, 0.7]
+
+
+def test_completed_judge_reply_makes_one_request(fake_judge):
+    fake_judge.replies = [_verdicts("yes", "no")]
+    result = grade_judge.grade_judge_candidate(_answers_spec(), "Answers:\n(a) 1\n(b) 2")
+    assert (result.status, result.reward) == (Status.SCORED, 0.0)
+    assert len(fake_judge.requests) == 1
+
+
+def test_judge_reply_retries_out_of_tokens_at_another_temperature(fake_judge):
+    fake_judge.replies = ["", "VERDICT: 8"]
+    fake_judge.finish_reasons = ["length", "stop"]
+    spec = JudgeSpec(references=("document",), exact_gate=False)
+    reply = grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
+    assert reply.text == "VERDICT: 8"
+    assert [request["temperature"] for request in fake_judge.requests] == [0.0, 0.7]
+    assert [attempt["finish_reason"] for attempt in reply.detail["completion_attempts"]] == ["length", "stop"]
 
 
 BOOLEAN_FORMAT = {

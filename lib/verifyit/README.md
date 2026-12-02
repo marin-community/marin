@@ -231,17 +231,21 @@ The request options are:
 - `system_role` sends `system_prompt` as a `system` (default) or `developer` message.
 - `response_format` is sent with each `labels` request over Chat Completions.
 - `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
-  An empty table uses the endpoint defaults, as the `answers` rubric always does.
+  An empty table uses the endpoint defaults, as the `answers` rubric's first request always does.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
 - `reasoning_effort`, when set, is sent with each request.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
-A positive `incomplete_retry_tokens` must exceed it and permits one larger
-request when a reply ends with `finish_reason="length"`. Reference verdicts record `attempt_count`
-and `attempts` in `detail`; checklist verdicts record them under each entry in `detail.criteria`.
-Each attempt contains `finish_reason` and `completion_tokens` (`null` when the endpoint omits
-usage). An exhausted retry remains `infra_error`, with the available attempt diagnostics in
-`detail`.
+A reply that runs out of tokens (`finish_reason="length"`, or a Responses reply incomplete at
+`max_output_tokens`) is retried once at a different temperature: `0.7`, or `1.0` when the first
+request already used `0.7`. A reasoning judge that loops at its first temperature usually escapes the
+loop when resampled. A positive `incomplete_retry_tokens` must exceed `max_completion_tokens` and
+sets the retry's budget; otherwise the retry keeps the initial budget. Reference verdicts record
+`attempt_count` and `attempts` in `detail`; checklist verdicts record them under each entry in
+`detail.criteria`; the other rubrics record `completion_attempts`. Each attempt contains
+`max_completion_tokens`, `temperature` (`null` for the endpoint default), `finish_reason` and
+`completion_tokens` (`null` when the endpoint omits usage). An exhausted retry remains `infra_error`,
+with the available attempt diagnostics in `detail`.
 
 For each model reply, the judge allows up to three API attempts (one request plus two retries)
 for transient HTTP or connection failures and shares a 180-second budget across them, including

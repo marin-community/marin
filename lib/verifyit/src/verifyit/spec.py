@@ -390,7 +390,9 @@ class JudgeSpec:
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
-    uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+    uses the endpoint defaults. The ``answers`` rubric's first request always uses the endpoint defaults.
+    A reply that runs out of tokens is retried once at a different temperature, with
+    ``incomplete_retry_tokens`` as its budget when that is set.
     """
 
     references: tuple[str, ...] = ()

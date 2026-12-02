@@ -73,6 +73,9 @@ MODEL_ENV = "VERIFYIT_JUDGE_MODEL"
 
 REASONING_LIMIT = 400
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+# A reasoning judge can loop at its first temperature until the budget runs out; resampling at 0.7 usually
+# escapes the loop, and 1.0 takes its place when the first request already sampled at 0.7.
+INCOMPLETE_RETRY_TEMPERATURES = (0.7, 1.0)
 _TransportResult = TypeVar("_TransportResult")
 
 
@@ -144,7 +147,14 @@ class JudgeConnection:
 
 
 @dataclass(frozen=True)
+class _CompletionRequest:
+    max_completion_tokens: int
+    temperature: float | None
+
+
+@dataclass(frozen=True)
 class _CompletionAttempt:
+    request: _CompletionRequest
     finish_reason: str | None
     completion_tokens: int | None
     response: dict[str, Any]
@@ -221,13 +231,8 @@ def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> 
     client, model = _client(spec, None)
     try:
         with client:
-            completion = _label_completion(
-                spec,
-                client.with_options(max_retries=0),
-                model,
-                messages,
-                spec.max_completion_tokens,
-                spec.sampling.temperature,
+            completion, _, completion_attempts = _completed_label(
+                spec, client.with_options(max_retries=0), model, messages, spec.sampling.temperature
             )
     except GradingInfraError as error:
         raise GradingInfraError(str(error), model=model, **error.detail) from error
@@ -239,6 +244,7 @@ def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> 
         "response_id": completion.response_id,
         "finish_reason": completion.finish_reason,
         "transport_attempts": completion.transport_attempts,
+        "completion_attempts": completion_attempts,
         "usage": completion.usage,
     }
     if completion.incomplete:
@@ -417,30 +423,45 @@ def _judged_answer(
 
     ``temperature=None`` leaves sampling to the judge's defaults.
     """
-    budgets = _completion_budgets(spec)
-    for index, budget in enumerate(budgets):
-        completion = _label_completion(spec, client, model, messages, budget, temperature)
-        detail: dict[str, Any] = {
-            "model": model,
-            "requested_model": model,
-            "response_model": completion.response_model,
-            "response_id": completion.response_id,
-            "finish_reason": completion.finish_reason,
-            "transport_attempts": completion.transport_attempts,
-            "completion": completion.text,
-            "judge_request": completion.request,
-            "prompt_tokens": completion.prompt_tokens,
-            **attempt_detail,
-        }
-        if completion.incomplete:
-            if index + 1 < len(budgets):
-                continue
-            raise GradingInfraError("judge completion is incomplete", **detail)
-        answer = answer_text(
-            completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning"
-        )
-        return answer, detail, budget
-    raise RuntimeError("judge exhausted completion budgets")
+    completion, request, completion_attempts = _completed_label(spec, client, model, messages, temperature)
+    detail: dict[str, Any] = {
+        "model": model,
+        "requested_model": model,
+        "response_model": completion.response_model,
+        "response_id": completion.response_id,
+        "finish_reason": completion.finish_reason,
+        "transport_attempts": completion.transport_attempts,
+        "completion_attempts": completion_attempts,
+        "completion": completion.text,
+        "judge_request": completion.request,
+        "prompt_tokens": completion.prompt_tokens,
+        **attempt_detail,
+    }
+    if completion.incomplete:
+        raise GradingInfraError("judge completion is incomplete", **detail)
+    answer = answer_text(completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning")
+    return answer, detail, request.max_completion_tokens
+
+
+def _completed_label(
+    spec: JudgeSpec,
+    client: openai.OpenAI,
+    model: str,
+    messages: list[ChatCompletionMessageParam],
+    temperature: float | None,
+) -> tuple[_LabelCompletion, _CompletionRequest, list[dict[str, Any]]]:
+    """Return the last completion, its request, and a record of each request made.
+
+    A completion that ran out of tokens is retried once, as ``_completion_requests`` plans.
+    """
+    attempts: list[dict[str, Any]] = []
+    for request in _completion_requests(spec, temperature):
+        completion = _label_completion(spec, client, model, messages, request.max_completion_tokens, request.temperature)
+        usage = completion.usage or {}
+        attempts.append(_attempt_record(request, completion.finish_reason, usage.get("completion_tokens")))
+        if not completion.incomplete:
+            break
+    return completion, request, attempts
 
 
 def _reply_label(spec: JudgeSpec, answer: str, labels: dict[str, float]) -> str | None:
@@ -864,24 +885,22 @@ def _judge_checklist(
 def _ask(
     spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, *, allowed_scores: tuple[float, ...]
 ) -> _ScoreResult:
-    """Parse a final SCORE, retrying truncated replies with the larger budget."""
+    """Parse a final SCORE, retrying a truncated reply once as ``_completion_requests`` plans."""
     attempts: list[_CompletionAttempt] = []
-    budgets = _completion_budgets(spec)
     for attempt in range(1, spec.parse_attempts + 1):
-        for index, budget in enumerate(budgets):
-            response = _complete(spec, client, model, prompt, budget)
+        for request in _completion_requests(spec, spec.sampling.temperature):
+            response = _complete(spec, client, model, prompt, request)
             choice = _completion_choice(response)
             attempts.append(
                 _CompletionAttempt(
+                    request=request,
                     finish_reason=choice.finish_reason,
                     completion_tokens=response.usage.completion_tokens if response.usage else None,
                     response=response.model_dump(mode="json"),
                 )
             )
             if choice.finish_reason == "length":
-                if index + 1 < len(budgets):
-                    continue
-                raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
+                continue
             try:
                 reply = _completed_text(choice)
             except RuntimeError as error:
@@ -891,6 +910,8 @@ def _ask(
                 return _ScoreResult(score, reply, tuple(attempts))
             logger.warning("judge %s returned no SCORE line on attempt %d", model, attempt)
             break
+        else:
+            raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
     raise GradingInfraError(
         f"judge {model!r} returned no valid SCORE after {spec.parse_attempts} attempts", **_attempt_detail(attempts)
     )
@@ -900,22 +921,45 @@ def _attempt_detail(attempts: tuple[_CompletionAttempt, ...] | list[_CompletionA
     return {
         "attempt_count": len(attempts),
         "attempts": [
-            {"finish_reason": attempt.finish_reason, "completion_tokens": attempt.completion_tokens}
-            for attempt in attempts
+            _attempt_record(attempt.request, attempt.finish_reason, attempt.completion_tokens) for attempt in attempts
         ],
         "judge_responses": [attempt.response for attempt in attempts],
     }
 
 
-def _completion_budgets(spec: JudgeSpec) -> tuple[int, ...]:
-    if spec.incomplete_retry_tokens:
-        return spec.max_completion_tokens, spec.incomplete_retry_tokens
-    return (spec.max_completion_tokens,)
+def _attempt_record(
+    request: _CompletionRequest, finish_reason: str | None, completion_tokens: int | None
+) -> dict[str, Any]:
+    return {
+        "max_completion_tokens": request.max_completion_tokens,
+        "temperature": request.temperature,
+        "finish_reason": finish_reason,
+        "completion_tokens": completion_tokens,
+    }
 
 
-def _complete(spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, budget: int) -> ChatCompletion:
+def _completion_requests(spec: JudgeSpec, temperature: float | None) -> tuple[_CompletionRequest, _CompletionRequest]:
+    """Plan the first judge request and the one retry a reply that ran out of tokens gets.
+
+    The retry uses ``incomplete_retry_tokens`` when set and samples at a temperature unlike the first.
+    """
+    retry_temperature = next(value for value in INCOMPLETE_RETRY_TEMPERATURES if value != temperature)
+    return (
+        _CompletionRequest(spec.max_completion_tokens, temperature),
+        _CompletionRequest(spec.incomplete_retry_tokens or spec.max_completion_tokens, retry_temperature),
+    )
+
+
+def _complete(
+    spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, request: _CompletionRequest
+) -> ChatCompletion:
     return _chat_result(
-        spec, client, model, [{"role": "user", "content": prompt}], budget, temperature=spec.sampling.temperature
+        spec,
+        client,
+        model,
+        [{"role": "user", "content": prompt}],
+        request.max_completion_tokens,
+        temperature=request.temperature,
     ).response
 
 
