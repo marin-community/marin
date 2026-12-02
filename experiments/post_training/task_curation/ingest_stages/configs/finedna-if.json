@@ -1,0 +1,12 @@
+{
+  "source_id": "HuggingFaceBio:FineDNA/if",
+  "upstream": {
+    "repository": "HuggingFaceBio/FineDNA",
+    "revision": "e918c3649ffc614684d10e46e1eb5ba41170e7f9",
+    "path": "rl/mix/train-00000-of-00001.parquet"
+  },
+  "intended_use": ["train"],
+  "converter_module": "experiments.post_training.task_curation.datasets.finedna.instruction_following",
+  "cluster": "cw-us-east-02a",
+  "mode": "ingest"
+}

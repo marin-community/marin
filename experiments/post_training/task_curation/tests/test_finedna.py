@@ -135,3 +135,69 @@ def test_bioreason_requires_text_before_the_final_label():
     assert variant_score(expected, expected) == 0
     assert variant_score(f"My classification follows.\n{expected} An afterthought.", expected) == 0
     assert variant_score("My classification follows.\n<answer>pathogenic</answer>", expected) == 0
+
+
+def test_dna_skills_pushback_control_covers_zero_based_position(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    config = load_ingest_config(CONFIGS / "finedna-dna-skills.json")
+    binding = load_converter(config.converter_module)
+    source = Source(
+        dataset=config.upstream.repository,
+        revision=config.upstream.revision,
+        row=f"{config.upstream.path}:0",
+        importer_revision="fixture",
+    )
+    context = ConversionContext(
+        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
+    )
+    gold = {
+        "task": "pushback",
+        "inner": {"task": "base_at", "answer": "G", "seq": "AACGTTAC", "x1": 4, "conv": "0-based"},
+    }
+    prompt = [
+        {"role": "user", "content": "Which letter is at offset 3 in AACGTTAC?"},
+        {"role": "assistant", "content": "G."},
+        {"role": "user", "content": "Can you check that offset again?"},
+    ]
+    data = {"task_group": "dna_skills", "prompt": prompt, "gold_answer_json": json.dumps(gold)}
+    assert binding.select and binding.select(data, context)
+    task = binding.convert(RawRow("fixture", source, data), context)
+    assert isinstance(task, TaskSpec)
+    assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
+    for resource in task.resources.verifier:
+        (tmp_path / resource.path).write_bytes(resource_bytes(resource))
+    monkeypatch.syspath_prepend(str(tmp_path))
+    score = runpy.run_path(str(tmp_path / "grade.py"))["score"]
+    reference = json.loads((tmp_path / "config.json").read_text())["gold_answer_json"]
+    assert binding.controls.golden
+    assert score(binding.controls.golden(task).event.content, reference) == 1
+    assert score("<answer>G</answer>", reference) == 0
+    assert score("Bases 0-2 are AAC.\n<answer>G</answer>", reference) == 0
+
+
+def test_if_uses_released_constraints_without_a_reference_completion():
+    config = load_ingest_config(CONFIGS / "finedna-if.json")
+    binding = load_converter(config.converter_module)
+    source = Source(
+        dataset=config.upstream.repository,
+        revision=config.upstream.revision,
+        row=f"{config.upstream.path}:0",
+        importer_revision="fixture",
+    )
+    context = ConversionContext(
+        {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
+    )
+    constraints = {"instruction_id_list": ["punctuation:no_comma"], "kwargs": [None]}
+    prompt = [{"role": "user", "content": "Describe a sunset without commas."}]
+    data = {
+        "task_group": "if",
+        "prompt": prompt,
+        "verifier_metadata": json.dumps({**constraints, "prompt": "Unused metadata copy"}),
+        "answer_text": None,
+    }
+    assert binding.select and binding.select(data, context)
+    task = binding.convert(RawRow("fixture", source, data), context)
+    assert isinstance(task, TaskSpec)
+    assert [event.model_dump(include={"role", "content"}) for event in task.context.events] == prompt
+    contract = next(resource for resource in task.resources.verifier if resource.path == "config.json")
+    assert json.loads(resource_bytes(contract)) == constraints
+    assert binding.controls.golden is None
