@@ -57,6 +57,23 @@ from experiments.post_training.task_curation.difficulty_trials import (
 
 LOGGER = logging.getLogger(__name__)
 
+# Per-process write journal: attempt identity -> its recorded row. Attempt ids are
+# receipt-path digests, deterministic per task and attempt number, so a re-executed
+# job rewrites the same identity; identical evidence replays idempotently while a
+# changed reward for one identity is conflicting evidence. Catching that at the write
+# keeps a poisoned partition (which the next cross-shard read would reject) out of
+# the ledger. Stochastic rollouts across DISTINCT attempt ids are unaffected.
+_ATTEMPT_JOURNAL: dict[tuple[str, str], LedgerRow] = {}
+
+
+def journal_attempt(ledger: str, row: LedgerRow) -> None:
+    """Fail closed when one attempt identity would carry two different rows."""
+    key = (ledger, row.attempt_id)
+    previous = _ATTEMPT_JOURNAL.get(key)
+    if previous is not None and previous != row:
+        raise ValueError(f"Attempt {row.attempt_id} was already recorded with different evidence: {row.evidence_uri}")
+    _ATTEMPT_JOURNAL[key] = row
+
 
 def source_has_judge_traffic(tasks: Iterable[PreparedTask]) -> bool:
     """Whether this source's tasks route judge traffic: a prepared or a declared judge."""
@@ -98,6 +115,7 @@ def record_attempt(
             reason=GapReason.GRADER_INFRASTRUCTURE_FAILURE,
             error_identity="reward_outside_unit_interval",
         )
+    journal_attempt(ledger, row)
     append_rows(ledger, [row])
     LOGGER.info(
         "Recorded %s/%s: %s, %s, %.6f GPU-h",

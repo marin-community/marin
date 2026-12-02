@@ -4,6 +4,7 @@
 """Controller credentials reach Iris through versioned Secret Manager references."""
 
 import json
+import logging
 import sys
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -364,6 +365,125 @@ def test_controller_recovers_catalog_connection_failure_before_reconciling(tmp_p
     assert sleeps == [controller.CONTROLLER_INTERVAL]
 
 
+def test_controller_serves_on_when_rotation_retires_a_quarantined_source(tmp_path, monkeypatch, caplog):
+    source = CatalogSource("fixture", "revision", (("task", "sha"),), "queue", "digest")
+    reconciled = []
+
+    def catalog(*args, **kwargs):
+        # The rotation retired "held": it is absent from the served catalog.
+        return [source]
+
+    def reconcile(ledger, sources, *args):
+        reconciled.append(sources)
+        raise StopIteration
+
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=None, job_id="fixture"))
+    monkeypatch.setattr(controller, "IrisBackend", lambda *args: SimpleNamespace(jobs=lambda: []))
+    monkeypatch.setattr(controller, "require_secret", lambda name: "fixture-refresh")
+    monkeypatch.setattr(controller, "served_catalog", catalog)
+    monkeypatch.setattr(controller, "read_rows", lambda ledger: [])
+    monkeypatch.setattr(controller, "available_artifact_uris", lambda cells: frozenset())
+    monkeypatch.setattr(controller, "reconcile_once", reconcile)
+    records = []
+    monkeypatch.setattr(
+        controller.LOGGER,
+        "warning",
+        lambda message, *args: records.append((message, args)) if "QUARANTINE" in str(message) else None,
+    )
+    with pytest.raises(StopIteration):
+        controller.run_controller(
+            str(tmp_path), "fixture", False, frozenset(), 800, excluded_sources=frozenset({"held"})
+        )
+    assert reconciled == [[source]]
+    assert len(records) == 2  # the standing quarantine warning + the retired warning
+    retired = [args[0] for message, args in records if "DIFFICULTY_QUARANTINE_RETIRED" in message]
+    assert retired == [json.dumps({"excluded_source_ids": ["held"], "note": "absent from the served catalog"})]
+
+
+def test_controller_warns_about_retired_quarantine_only_when_it_changes(tmp_path, monkeypatch):
+    source = CatalogSource("fixture", "revision", (("task", "sha"),), "queue", "digest")
+    reconciled, records = [], []
+
+    def reconcile(ledger, sources, *args):
+        reconciled.append(sources)
+        if len(reconciled) == 3:
+            raise StopIteration
+
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=None, job_id="fixture"))
+    monkeypatch.setattr(controller, "IrisBackend", lambda *args: SimpleNamespace(jobs=lambda: []))
+    monkeypatch.setattr(controller, "require_secret", lambda name: "fixture-refresh")
+    monkeypatch.setattr(controller, "served_catalog", lambda *args, **kwargs: [source])
+    monkeypatch.setattr(controller, "read_rows", lambda ledger: [])
+    monkeypatch.setattr(controller, "available_artifact_uris", lambda cells: frozenset())
+    monkeypatch.setattr(controller, "reconcile_once", reconcile)
+    monkeypatch.setattr(controller.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(
+        controller.LOGGER,
+        "warning",
+        lambda message, *args: records.append(message) if "QUARANTINE_RETIRED" in str(message) else None,
+    )
+    with pytest.raises(StopIteration):
+        controller.run_controller(
+            str(tmp_path), "fixture", False, frozenset(), 800, excluded_sources=frozenset({"held"})
+        )
+    assert len(reconciled) == 3
+    assert len(records) == 1  # the retired set is stable: warn once, not per cycle
+
+
+def test_controller_backs_off_transient_cycle_failures_instead_of_dying(tmp_path, monkeypatch):
+    source = CatalogSource("fixture", "revision", (("task", "sha"),), "queue", "digest")
+    reconciled, sleeps = [], []
+
+    def reconcile(ledger, sources, *args):
+        reconciled.append(len(reconciled))
+        if len(reconciled) <= 2:
+            raise requests.ConnectionError("attempt dispatch hit a dead connection")
+        raise StopIteration
+
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=None, job_id="fixture"))
+    monkeypatch.setattr(controller, "IrisBackend", lambda *args: SimpleNamespace(jobs=lambda: []))
+    monkeypatch.setattr(controller, "require_secret", lambda name: "fixture-refresh")
+    monkeypatch.setattr(controller, "served_catalog", lambda *args, **kwargs: [source])
+    monkeypatch.setattr(controller, "read_rows", lambda ledger: [])
+    monkeypatch.setattr(controller, "available_artifact_uris", lambda cells: frozenset())
+    monkeypatch.setattr(controller, "reconcile_once", reconcile)
+    monkeypatch.setattr(controller.time, "sleep", sleeps.append)
+    with pytest.raises(StopIteration):
+        controller.run_controller(str(tmp_path), "fixture", False, frozenset(), 800, excluded_sources=frozenset())
+    assert len(reconciled) == 3
+    # Backoff doubles per consecutive failure: 2*60, 4*60, then the cycle succeeds.
+    assert sleeps == [120, 240]
+
+
+def test_controller_dies_after_unrecoverable_cycle_failures(tmp_path, monkeypatch):
+    source = CatalogSource("fixture", "revision", (("task", "sha"),), "queue", "digest")
+
+    def reconcile(ledger, sources, *args):
+        raise requests.ConnectionError("attempt dispatch hit a dead connection")
+
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=None, job_id="fails"))
+    monkeypatch.setattr(controller, "IrisBackend", lambda *args: SimpleNamespace(jobs=lambda: []))
+    monkeypatch.setattr(controller, "require_secret", lambda name: "fixture-refresh")
+    monkeypatch.setattr(controller, "served_catalog", lambda *args, **kwargs: [source])
+    monkeypatch.setattr(controller, "read_rows", lambda ledger: [])
+    monkeypatch.setattr(controller, "available_artifact_uris", lambda cells: frozenset())
+    monkeypatch.setattr(controller, "reconcile_once", reconcile)
+    monkeypatch.setattr(controller.time, "sleep", lambda seconds: None)
+    with pytest.raises(requests.ConnectionError):
+        controller.run_controller(str(tmp_path), "fixture", False, frozenset(), 500, excluded_sources=frozenset())
+
+
+def test_quarantine_catalog_sources_reports_retired_ids_without_dropping_served_sources():
+    served = [
+        CatalogSource("fixture", "revision", (("task", "sha"),), "queue", "digest"),
+        CatalogSource("other", "revision", (("task", "sha"),), "queue", "digest"),
+    ]
+    result = controller.quarantine_catalog_sources(served, frozenset({"held"}))
+    assert [source.source_id for source in result.sources] == ["fixture", "other"]
+    assert result.retired == ("held",)
+    assert controller.quarantine_catalog_sources(served, frozenset({"fixture"})).retired == ()
+
+
 def test_launcher_loads_provider_credentials_from_explicit_file(tmp_path, monkeypatch):
     names = ("GLM_BULK_TOKEN", "HF_TOKEN", "DAYTONA_DATA_API_KEY")
     secret_file = tmp_path / "credentials.env"
@@ -417,6 +537,37 @@ def test_tpu_controller_admits_ready_pools_then_large_after_its_full_receipt(tmp
             str(tmp_path), "fixture", False, frozenset(), None, str(pools), excluded_sources=frozenset()
         )
     assert reconciled == [frozenset({Solver.SMALL, Solver.SNOWBALL, Solver.HOSTED}), frozenset(Solver)]
+
+
+def test_recovering_pool_reports_chip_state_separately_from_source_mix(tmp_path, monkeypatch, caplog):
+    pools = tmp_path / "pools"
+    pools.mkdir()
+    receipt = {
+        "solver": Solver.LARGE.value,
+        "model": SOLVER_MODELS[Solver.LARGE],
+        "revision": PINS[Solver.LARGE].revision,
+        "platform": "tpu",
+        "region": "us-central2",
+        "chip_count": 64,
+        "endpoint_name": "/serve/frozen-large-generation",
+    }
+    (pools / "large.json").write_text(json.dumps(receipt))
+    with caplog.at_level(logging.INFO, logger=controller.LOGGER.name):
+        qualified = controller.qualified_tpu_solvers(str(pools))
+    assert qualified == frozenset({Solver.HOSTED})
+    record = next(
+        json.loads(record.args[0])
+        for record in caplog.records
+        if record.message.startswith("DIFFICULTY_SOLVER_QUALIFICATION ")
+    )
+    # A recovering pool (64/128) is a capacity axis fact, not a source-mix fact.
+    assert record["large"] == {
+        "chips": 64,
+        "target_chips": 128,
+        "pool_capacity": "recovering",
+        "source_mix": "served",
+        "endpoint": "waiting_for_chips",
+    }
 
 
 @pytest.mark.parametrize("failure", ["withdrawn", "http503", "wrong-model"])
@@ -505,3 +656,61 @@ def test_explicit_controller_handover_preserves_live_children_and_refuses_third_
     with pytest.raises(ValueError, match="unrelated active controller"):
         controller.launch_controller(*args, excluded_sources=frozenset(), handover_from=old)
     assert len(submitted) == 1
+
+
+def test_handover_preflights_the_solver_pool_registry_before_submitting(tmp_path, monkeypatch, caplog):
+    old = "/fixture/atlas-difficulty-reconciler-controller-old"
+    active = [SimpleNamespace(job_id=old, state="running", active=True)]
+    submitted = []
+    pools = tmp_path / "pools"
+    pools.mkdir()
+    monkeypatch.setattr(controller, "list_iris_jobs", lambda: active)
+    monkeypatch.setattr(controller, "campaign_record", lambda ledger: None)
+    monkeypatch.setattr(controller, "load_credentials", lambda profile: SimpleNamespace(edge_refresh_token="fixture"))
+    monkeypatch.setattr(controller.subprocess, "run", lambda command, **kwargs: submitted.append(command))
+    # Missing pool records: the handover must refuse to submit, leaving the old root serving.
+    with pytest.raises(ValueError, match="pool preflight failed"):
+        controller.launch_controller(
+            str(tmp_path),
+            "applet",
+            False,
+            frozenset(),
+            "new",
+            None,
+            None,
+            str(pools),
+            excluded_sources=frozenset(),
+            handover_from=old,
+        )
+    assert submitted == []
+    # A readable registry (even a degraded/recovering one) passes the preflight.
+    for solver in controller.SELF_HOSTED_SOLVERS:
+        (pools / (solver.value + ".json")).write_text(
+            json.dumps(
+                {
+                    "model": SOLVER_MODELS[solver],
+                    "revision": PINS[solver].revision,
+                    "chip_count": 1,
+                }
+            )
+        )
+    with caplog.at_level(logging.INFO, logger=controller.LOGGER.name):
+        controller.launch_controller(
+            str(tmp_path),
+            "applet",
+            False,
+            frozenset(),
+            "new",
+            None,
+            None,
+            str(pools),
+            excluded_sources=frozenset(),
+            handover_from=old,
+        )
+    assert len(submitted) == 1
+    handover = next(
+        json.loads(record.args[0])
+        for record in caplog.records
+        if record.message.startswith("DIFFICULTY_CONTROLLER_HANDOVER ")
+    )
+    assert handover["pool_preflight"] == {solver.value: 1 for solver in controller.SELF_HOSTED_SOLVERS}

@@ -22,8 +22,8 @@ from experiments.post_training.task_curation.difficulty.controller import contro
 from experiments.post_training.task_curation.difficulty.ledger import (
     DEFAULT_LEDGER,
     LEDGER_READ_WORKERS,
-    decode_partition_rows,
     digest,
+    partition_rows,
 )
 from experiments.post_training.task_curation.difficulty.report import cells_for_catalog
 from experiments.post_training.task_curation.difficulty.state import (
@@ -54,11 +54,10 @@ def ledger_partitions(ledger: str) -> tuple[str, ...]:
 
 
 def verified_partition(uri: str) -> tuple[dict, tuple[LedgerRow, ...]]:
+    """Verify content addressing through the shared read path (one hash check per process)."""
+    records = partition_rows(uri)
     payload = StoragePath(uri).read_bytes()
-    sha256 = hashlib.sha256(payload).hexdigest()
-    if StoragePath(uri).name != sha256 + ".jsonl":
-        raise ValueError(f"Ledger partition content hash differs: {uri}")
-    return {"uri": uri, "sha256": sha256, "bytes": len(payload)}, decode_partition_rows(payload)
+    return {"uri": uri, "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}, records
 
 
 def snapshot_cells(rows: list[LedgerRow], catalog: list[CatalogSource], provenance: dict) -> list[dict]:

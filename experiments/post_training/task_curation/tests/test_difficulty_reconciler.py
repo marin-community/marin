@@ -153,6 +153,24 @@ def test_planner_schedules_only_missing_tasks_and_replay_submits_nothing(tmp_pat
     assert plan([cell], restored) == []
 
 
+def test_tampered_partition_fails_closed_at_the_read_boundary(tmp_path):
+    rows = [row("done-a")]
+    append_rows(str(tmp_path), rows)
+    (path,) = (tmp_path / LEDGER_VERSION / "rows").glob("*.jsonl")
+    # Overwrite the partition content so its bytes no longer match its hash name.
+    path.write_text(json.dumps(row_payload(replace(row("done-a"), reward=0.5)), sort_keys=True) + "\n")
+    partition_rows.cache_clear()
+    with pytest.raises(ValueError, match="content hash differs"):
+        read_rows(str(tmp_path))
+
+
+def test_replayed_identical_rows_reuse_their_partition(tmp_path):
+    rows = [row("done-a")]
+    first = append_rows(str(tmp_path), rows)
+    assert append_rows(str(tmp_path), rows) == first
+    assert len(list((tmp_path / LEDGER_VERSION / "rows").glob("*.jsonl"))) == 1
+
+
 @pytest.mark.parametrize("solver", [Solver.SMALL, Solver.SNOWBALL])
 def test_snowball_release_binding_allows_fixed_batch_after_recorded_legacy_failure(solver):
     cell = cell_state([], SOURCE, solver, CoveragePolicy())

@@ -110,8 +110,17 @@ def append_rows(root: str, rows: list[LedgerRow]) -> str | None:
 
 @cache
 def partition_rows(uri: str) -> tuple[LedgerRow, ...]:
-    """Decode one immutable content-addressed partition once per controller process."""
-    return decode_partition_rows(StoragePath(uri).read_bytes())
+    """Decode one immutable content-addressed partition once per controller process.
+
+    The partition name is its content hash: a partition whose bytes no longer match
+    its name is corruption or tampering, and must not silently flow into coverage
+    decisions. The controller reads each partition once per process and fails closed.
+    """
+    payload = StoragePath(uri).read_bytes()
+    name = uri.rsplit("/", 1)[-1].removesuffix(".jsonl")
+    if hashlib.sha256(payload).hexdigest() != name:
+        raise ValueError(f"Ledger partition content hash differs: {uri}")
+    return decode_partition_rows(payload)
 
 
 def decode_partition_rows(payload: bytes) -> tuple[LedgerRow, ...]:

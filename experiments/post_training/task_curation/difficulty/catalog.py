@@ -5,7 +5,7 @@
 
 import json
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from finestore.rl.curation import SourceUse
 from marina.client import DEFAULT_MARINA_URL, AppletQuery, applet_query
@@ -32,12 +32,32 @@ DEFAULT_QUEUES = (
 )
 
 
+@dataclass(frozen=True)
+class QuarantineResult:
+    """Served catalog after exclusions, plus exclusions the rotation already retired."""
+
+    sources: list[CatalogSource]
+    retired: tuple[str, ...]
+
+
 def exclude_catalog_sources(catalog: Sequence[CatalogSource], excluded_sources: frozenset[str]) -> list[CatalogSource]:
     """Apply explicit source quarantines and reject unknown source IDs."""
     missing = excluded_sources - {source.source_id for source in catalog}
     if missing:
         raise ValueError(f"Excluded sources are absent from the served catalog: {sorted(missing)}")
     return [source for source in catalog if source.source_id not in excluded_sources]
+
+
+def quarantine_catalog_sources(catalog: Sequence[CatalogSource], excluded_sources: frozenset[str]) -> QuarantineResult:
+    """Serve the catalog with quarantines; rotation-retired exclusions only warn.
+
+    An always-on controller must survive a catalog rotation that retires a source it
+    was quarantining: the quarantine goal (never serve the source) is already met,
+    so the retired ID is reported for observability instead of raising.
+    """
+    served = {source.source_id for source in catalog}
+    retired = tuple(sorted(excluded_sources - served))
+    return QuarantineResult([source for source in catalog if source.source_id not in excluded_sources], retired)
 
 
 def available_artifact_uris(cells: Sequence[CellState]) -> frozenset[str]:

@@ -24,11 +24,12 @@ from rigging.credential_store import load_credentials
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 
+from experiments.post_training.task_curation.difficulty.alerts import alert_key, detect_burn_signatures
 from experiments.post_training.task_curation.difficulty.campaign import campaign_record
 from experiments.post_training.task_curation.difficulty.capacity import available_provider_solvers
 from experiments.post_training.task_curation.difficulty.catalog import (
     available_artifact_uris,
-    exclude_catalog_sources,
+    quarantine_catalog_sources,
     served_catalog,
 )
 from experiments.post_training.task_curation.difficulty.executor import EscalationLog, collect_finished, reconcile_once
@@ -51,6 +52,11 @@ from experiments.post_training.task_curation.difficulty_report import list_iris_
 LOGGER = logging.getLogger(__name__)
 CONTROLLER_INTERVAL = 60
 CONTROLLER_FAILURE_RETRIES = 3
+# Consecutive unexpected cycle failures tolerated in-process before re-raising: each
+# process death costs a full ledger re-warm and one of the job's Iris retries, so a
+# failing cycle backs off and retries instead of crashing the controller.
+CONTROLLER_CYCLE_FAILURE_LIMIT = 3
+CONTROLLER_BACKOFF_CAP = 900
 CONTROLLER_JOB_PREFIX = "atlas-difficulty-reconciler-controller-"
 REFRESH_TOKEN_ENV = "DIFFICULTY_MARINA_REFRESH"
 CONTROLLER_SECRET_NAMES = (
@@ -119,16 +125,28 @@ def run_controller(
     reporting_started = datetime.now(UTC)
     if excluded_sources:
         LOGGER.warning("DIFFICULTY_SOURCE_QUARANTINE %s", json.dumps(sorted(excluded_sources)))
+    retired_reported: frozenset[str] = frozenset()
+    cycle_failures = 0
     while True:
         qualified = qualified_tpu_solvers(serving_pool, policy) if campaign is not None and serving_pool else None
         try:
-            catalog = exclude_catalog_sources(
+            quarantine = quarantine_catalog_sources(
                 served_catalog(applet_id, token_provider=provider, ledger=ledger), excluded_sources
             )
         except (requests.ConnectionError, requests.Timeout):
             LOGGER.exception("DIFFICULTY_CATALOG_UNAVAILABLE; retrying after %d seconds", CONTROLLER_INTERVAL)
             time.sleep(CONTROLLER_INTERVAL)
             continue
+        if frozenset(quarantine.retired) != retired_reported:
+            retired_reported = frozenset(quarantine.retired)
+            if retired_reported:
+                LOGGER.warning(
+                    "DIFFICULTY_QUARANTINE_RETIRED %s",
+                    json.dumps(
+                        {"excluded_source_ids": sorted(retired_reported), "note": "absent from the served catalog"}
+                    ),
+                )
+        catalog = quarantine.sources
         rows = read_rows(ledger)
         cells = cells_for_catalog(rows, catalog, policy)
         available = available_artifact_uris(cells)
@@ -142,14 +160,33 @@ def run_controller(
                 else providers or (available_provider_solvers(ledger) if waiting else frozenset())
             )
         )
-        result = reconcile_once(
-            ledger, catalog, policy, backend, notifications, capacity, available, budget_gpu_hours, serving_pool
-        )
+        try:
+            result = reconcile_once(
+                ledger, catalog, policy, backend, notifications, capacity, available, budget_gpu_hours, serving_pool
+            )
+            cycle_failures = 0
+        except StopIteration:
+            # Control-flow escape (a caller's loop-termination convention), not a failure.
+            raise
+        except Exception:
+            cycle_failures += 1
+            if cycle_failures > CONTROLLER_CYCLE_FAILURE_LIMIT:
+                raise
+            delay = min(2**cycle_failures * CONTROLLER_INTERVAL, CONTROLLER_BACKOFF_CAP)
+            LOGGER.exception(
+                "DIFFICULTY_CYCLE_FAILED attempts=%d backoff_seconds=%d limit=%d",
+                cycle_failures,
+                delay,
+                CONTROLLER_CYCLE_FAILURE_LIMIT,
+            )
+            time.sleep(delay)
+            continue
         LOGGER.info("DIFFICULTY_RECONCILED %s", json.dumps(result, sort_keys=True))
         now = datetime.now(UTC)
+        rows = read_rows(ledger)
         scored = Counter(
             row.solver.value
-            for row in read_rows(ledger)
+            for row in rows
             if row.outcome == Outcome.SCORED and row.recorded_at >= reporting_started.isoformat()
         )
         elapsed = (now - reporting_started).total_seconds()
@@ -167,6 +204,11 @@ def run_controller(
                 sort_keys=True,
             ),
         )
+        for alert in detect_burn_signatures(rows, now):
+            notifications.write(
+                alert_key(alert["signature"], now),
+                "burn signature detected: " + json.dumps(alert, sort_keys=True),
+            )
         if once:
             while any(job.active and job.job_id.startswith(str(context.job_id) + "/") for job in backend.jobs()):
                 time.sleep(CONTROLLER_INTERVAL)
@@ -194,6 +236,7 @@ def qualified_tpu_solvers(registry: str, policy: CoveragePolicy = CoveragePolicy
     """Admit each solver only after its complete allocation publishes measured readiness."""
     available = {Solver.HOSTED}
     chips = 0
+    qualification = {}
     for solver, shape in SHAPES.items():
         if not (StoragePath(registry) / f"{solver.value}.json").exists():
             continue
@@ -204,14 +247,29 @@ def qualified_tpu_solvers(registry: str, policy: CoveragePolicy = CoveragePolicy
         if pool["chip_count"] > target:
             raise ValueError(f"TPU solver pool exceeds its measured allocation: {solver}")
         chips += pool["chip_count"]
+        # Pool capacity and the served source mix are independent axes: report each
+        # solver's chip state separately from its protocol (source-mix) state so a
+        # recovering pool is never mistaken for an admissibility problem.
+        qualification[solver.value] = {
+            "chips": pool["chip_count"],
+            "target_chips": target,
+            "pool_capacity": "complete" if pool["chip_count"] == target else "recovering",
+        }
         if pool.get("solver_protocol_id", PROTOCOL_ID) != policy.solver_protocol_id(solver):
+            qualification[solver.value]["source_mix"] = "protocol_mismatch"
             LOGGER.warning("DIFFICULTY_POOL_PROTOCOL_MISMATCH solver=%s", solver)
             continue
+        qualification[solver.value]["source_mix"] = "served"
         if pool["chip_count"] == target and _tpu_pool_is_live(pool):
             available.add(solver)
+        else:
+            qualification[solver.value]["endpoint"] = (
+                "unverified" if pool["chip_count"] == target else "waiting_for_chips"
+            )
     if chips > CHIP_BUDGET:
         raise ValueError("TPU campaign exceeds the 256-chip allocation")
     LOGGER.info("DIFFICULTY_QUALIFIED_SOLVERS %s", json.dumps(sorted(available)))
+    LOGGER.info("DIFFICULTY_SOLVER_QUALIFICATION %s", json.dumps(qualification, sort_keys=True))
     return frozenset(available)
 
 
@@ -258,9 +316,25 @@ def launch_controller(
         print(json.dumps({"controller_job": same.job_id, "state": same.state}))
         return
     if handover_from is not None:
-        LOGGER.info(
-            "DIFFICULTY_CONTROLLER_HANDOVER %s", json.dumps({"from": handover_from, "to": name, "ledger": ledger})
-        )
+        # Freeze-only-after-warm: this submission never cancels the old root; the old
+        # root stays serving until the new controller proves warm (its readiness
+        # receipt) and the operator then cancels it. The submission itself must not
+        # hand control to a controller that cannot even read its solver pools, so a
+        # handover prelights the pool registry: every self-hosted record must exist
+        # and decode. Recovery (degraded chips) is fine — a missing registry is not.
+        preflight = {"from": handover_from, "to": name, "ledger": ledger, "pool_preflight": None}
+        if serving_pool is not None:
+            missing = [
+                solver.value
+                for solver in SELF_HOSTED_SOLVERS
+                if not (StoragePath(serving_pool) / f"{solver.value}.json").exists()
+            ]
+            if missing:
+                raise ValueError(f"Handover pool preflight failed; missing solver pool records: {missing}")
+            preflight["pool_preflight"] = {
+                solver.value: solver_pool_record(solver, serving_pool)["chip_count"] for solver in SELF_HOSTED_SOLVERS
+            }
+        LOGGER.info("DIFFICULTY_CONTROLLER_HANDOVER %s", json.dumps(preflight, sort_keys=True))
     elif active:
         print(json.dumps({"controller_job": active[0].job_id, "state": active[0].state}))
         return
