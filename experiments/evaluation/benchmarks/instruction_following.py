@@ -4,7 +4,7 @@
 """Full-population IFEval and IFBench instruction evaluations.
 
 IFEval protocol 2026.11.22.1 grades through verifyit with corrected repeat and language checks.
-IFBench keeps its source checkers and protocol.
+IFBench uses its source checkers.
 """
 
 from functools import partial
@@ -93,8 +93,7 @@ def instruction_following_evaluation(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=(),
-                    # IFBench runs thinking-on: thinking off, models whose "off" still reasons outscored stronger
-                    # models whose reasoning truly stops, so the score tracked the reasoning setting.
+                    # Models differ in how much reasoning they do with thinking disabled.
                     chat_template_kwargs={} if profile is InstructionProfile.HARNESS else {"enable_thinking": True},
                 ),
                 trials=TrialPolicy(count=1, seed=None),
