@@ -237,7 +237,6 @@ class StepRunner:
             return path_to_name.get(output_path, output_path)
 
         def _harvest(block: bool = False) -> None:
-            """Move finished steps to completed or failed."""
             if not running:
                 return
             if block:
