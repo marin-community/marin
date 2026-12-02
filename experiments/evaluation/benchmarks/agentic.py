@@ -21,7 +21,9 @@ from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmar
 from experiments.evaluation.benchmarks.harbor import (
     IMAGE_LOCKS,
     PI_MAX_OUTPUT_TOKENS,
+    TMUX_INSTALL,
     HarborDataset,
+    PackageCopy,
     PackageEdit,
     github_packages,
     harbor_source,
@@ -41,6 +43,8 @@ VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
+# Bump this version when package edits change how the agent runs or is graded.
+SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
 
@@ -296,6 +300,55 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
     version=VERSION,
     images=SWEBENCH_VERIFIED.recipe,
 )
+SWEBENCH_WORKSPACE = "/testbed"
+SWEBENCH_GIT = f"git -c safe.directory={SWEBENCH_WORKSPACE}"
+# Baseline git tree from the image's workspace, including untracked files.
+SWEBENCH_WORKSPACE_TREE = "/opt/marin/workspace-tree"
+SWEBENCH_ARTIFACTS = "/logs/artifacts"
+SWEBENCH_PATCH = f"{SWEBENCH_ARTIFACTS}/model.patch"
+SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
+# Exclude new files above this size from the patch.
+SWEBENCH_LARGE_FILE_BYTES = 1024 * 1024
+SWEBENCH_COLLECT = (
+    f'set -e; cd {SWEBENCH_WORKSPACE}; git="{SWEBENCH_GIT} -c core.quotePath=false"; '
+    f"tree=$(cat {SWEBENCH_WORKSPACE_TREE}); $git add -A; "
+    '$git diff --cached --name-only --diff-filter=A "$tree" | while IFS= read -r file; do '
+    f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {SWEBENCH_LARGE_FILE_BYTES} ]; then '
+    '$git rm -q --cached -- "$file"; fi; '
+    "done; "
+    f'mkdir -p {SWEBENCH_ARTIFACTS}; $git diff --cached --binary "$tree" > {SWEBENCH_PATCH}'
+)
+# Exit before writing a reward so patch failures surface as infrastructure errors.
+SWEBENCH_APPLY = (
+    f"if [ -s {SWEBENCH_PATCH} ]; then\n"
+    f'    echo "Applying the agent\'s patch, $(wc -c < {SWEBENCH_PATCH}) bytes"\n'
+    f"    {SWEBENCH_GIT} -C {SWEBENCH_WORKSPACE} apply --binary {SWEBENCH_PATCH} || exit 1\n"
+    "fi\n"
+)
+# Run the agent offline to prevent fetching upstream fixes. The verifier uses the same base image
+# and needs network access to install the test log parser.
+SWEBENCH_MULTILINGUAL_EDITS = (
+    PackageCopy("environment/Dockerfile", "tests/Dockerfile"),
+    PackageEdit(
+        "environment/Dockerfile",
+        "RUN mkdir -p /logs\n",
+        "RUN mkdir -p /logs\n"
+        f"RUN mkdir -p {SWEBENCH_WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {SWEBENCH_WORKSPACE} && {SWEBENCH_GIT} add -A"
+        f" && {SWEBENCH_GIT} write-tree > {SWEBENCH_WORKSPACE_TREE} && {SWEBENCH_GIT} reset -q\n",
+    ),
+    PackageEdit(
+        "task.toml",
+        SWEBENCH_ENVIRONMENT,
+        SWEBENCH_ENVIRONMENT.replace("[environment]", "[verifier.environment]")
+        + "allow_internet = true\n\n"
+        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = 600\n\n"
+        + SWEBENCH_ENVIRONMENT
+        + "allow_internet = false\n",
+    ),
+    PackageEdit(
+        "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'
+    ),
+)
 SWEBENCH_MULTILINGUAL = HarborDataset(
     recipe="swebench-multilingual",
     benchmark="swebench-multilingual",
@@ -308,7 +361,8 @@ SWEBENCH_MULTILINGUAL = HarborDataset(
         "acf34269d8d282fc2fba779f973ef4cd0cf80c9745076294cbfc128601574325",
         root="datasets/swebench_multilingual",
     ),
-    version=VERSION,
+    version=SWEBENCH_MULTILINGUAL_VERSION,
+    edits=SWEBENCH_MULTILINGUAL_EDITS,
 )
 SWEBENCH_MULTILINGUAL_100_PACKAGES = frozenset(
     {
@@ -505,9 +559,14 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             trials=CAMPAIGN_TRIALS,
             protocol=PACKAGE_TIMEOUTS_PROTOCOL,
         ),
-        # Terminus 2 as Harbor ran it, with the 16,384-token replies of the Harbor runs this port reproduces.
+        # Match Harbor's 16,384-token reply limit and install tmux before the agent goes offline.
         *(
-            harbor_source(dataset, terminus, max_output_tokens=LONG_MAX_OUTPUT_TOKENS)
+            harbor_source(
+                dataset,
+                terminus,
+                max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+                job=JobSettings(agent_install=TMUX_INSTALL),
+            )
             for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
         ),
         harbor_source(DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, job=CAMPAIGN_JOB),
