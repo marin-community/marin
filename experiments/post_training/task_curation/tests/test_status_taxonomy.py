@@ -56,6 +56,7 @@ from experiments.post_training.task_curation.source import (
     lexical_blocker_reason,
     population_blocker_reason,
 )
+from experiments.post_training.task_curation.source_owners import source_owner
 from experiments.post_training.task_curation.source_policy import CROSSCODE_EVAL_SOURCE_IDS
 from experiments.post_training.task_curation.sources import all_sources, configured_sources, pending_measurement_sources
 from experiments.post_training.task_curation.tests.numbers_pipeline import number_source
@@ -895,6 +896,109 @@ def test_hardmath_rhs_grader_defect_closure_is_excluded_with_issue_linked_eviden
     assert served == registry
     reasons = {claim.reason for claim in source.exclusion_claims}
     assert ExclusionReason.LICENSE_BAN not in reasons, "the licence was never the exclusion"
+
+
+@pytest.mark.data_integration
+def test_all_puzzles_v2_grader_defect_closure_is_excluded_with_issue_linked_evidence():
+    """The 2026-12-02 burndown ruling (marin#12722): stop serving the v1 population.
+
+    The v2-mix-019 audit found every Alphabetical_sorting descending puzzle graded
+    against an ascending gold: 145 of 733 retained rows are unpassable by
+    construction, so the population's reward is untrustworthy. The v1 variant
+    ships Excluded pending repair (the v3 with regenerated descending golds);
+    re-admission goes through the repair in issue 12722.
+    """
+    source = all_sources()["TaskTrove:laion__all-puzzles-v2"]
+    assert source.status is SourceStatus.EXCLUDED
+    claims = [claim for claim in source.exclusion_claims if claim.reason is ExclusionReason.GRADER_DEFECT]
+    assert claims, "all-puzzles-v2 must carry its grader-defect closure claim"
+    for claim in claims:
+        assert claim.binding is None
+        assert claim.evidence.kind is ExclusionEvidenceKind.ISSUE_LINK
+        assert claim.evidence.uri == "https://github.com/marin-community/marin/issues/12722"
+        message = claim.evidence.message
+        assert "pending repair, see #12722" in message
+        assert "145" in message and "733" in message
+    declaration = source.declaration
+    assert declaration.status is SourceStatus.EXCLUDED
+    assert declaration.task_count is None, "a claim-only projection serves no measured population"
+    served = {json.dumps(claim.model_dump(mode="json"), sort_keys=True) for claim in declaration.exclusion_claims}
+    registry = {
+        json.dumps(claim.model_dump(mode="json"), sort_keys=True) for claim in manual_exclusion_claims(source.info.id)
+    }
+    assert served == registry
+    assert ExclusionReason.LICENSE_BAN not in {claim.reason for claim in source.exclusion_claims}
+
+
+@pytest.mark.data_integration
+def test_competitive_coding_v2_grader_defect_closure_is_excluded_with_issue_linked_evidence():
+    """The 2026-12-02 burndown ruling (marin#12727): stop serving the v1 population.
+
+    The instruction contract and the grading contract are two different tasks:
+    every prompt demands a ```python chat answer while the grader only runs
+    python3 /app/solution.py, so 70 percent of verified rows are structurally
+    ungradeable. The v1 variant ships Excluded pending repair (the re-converted
+    v2); re-admission goes through the repair in issue 12727.
+    """
+    source = all_sources()["TaskTrove:laion__nemotron-gym-competitive-coding-v2"]
+    assert source.status is SourceStatus.EXCLUDED
+    claims = [claim for claim in source.exclusion_claims if claim.reason is ExclusionReason.GRADER_DEFECT]
+    assert claims, "competitive-coding-v2 must carry its grader-defect closure claim"
+    for claim in claims:
+        assert claim.binding is None
+        assert claim.evidence.kind is ExclusionEvidenceKind.ISSUE_LINK
+        assert claim.evidence.uri == "https://github.com/marin-community/marin/issues/12727"
+        message = claim.evidence.message
+        assert "pending repair, see #12727" in message
+        assert "394" in message and "564" in message
+    declaration = source.declaration
+    assert declaration.status is SourceStatus.EXCLUDED
+    assert declaration.task_count is None, "a claim-only projection serves no measured population"
+    served = {json.dumps(claim.model_dump(mode="json"), sort_keys=True) for claim in declaration.exclusion_claims}
+    registry = {
+        json.dumps(claim.model_dump(mode="json"), sort_keys=True) for claim in manual_exclusion_claims(source.info.id)
+    }
+    assert served == registry
+
+
+@pytest.mark.data_integration
+def test_swesmith_verifier_repaired_v5_is_readmitted_under_the_repackager_ruling():
+    """The 2026-12-02 user ruling reaffirms the 11/15 repackager rule (marin#11497).
+
+    The repackaged SWE-smith containers carry their upstream MIT grant, so the
+    2026-11-30 closure — which let the F2 aggregate-card table override the
+    user's clearance — is reversed: the manual license-ban claim retires, the
+    receipt re-pins to the current taskspec release resolving MIT through
+    SWE-bench/SWE-smith, and the source serves Available again.
+    """
+    source = all_sources()["TaskTrove:swesmith-verifier-repaired-v5"]
+    assert source.status is SourceStatus.AVAILABLE
+    assert source.declaration.task_count == 7016
+    assert tuple(source.exclusion_claims) == ()
+    receipt = source.info.license_receipt
+    assert receipt is not None
+    assert receipt.dataset_id == "open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g"
+    assert receipt.resolved_source is not None
+    assert receipt.resolved_source.dataset_id == "SWE-bench/SWE-smith"
+    assert receipt.resolved_source.revision == "ea6d7173829c7ec8fa16c22055699ff2e9188091"
+    assert manual_exclusion_claims("TaskTrove:swesmith-verifier-repaired-v5") == ()
+
+
+@pytest.mark.data_integration
+def test_the_burndown_evidence_links_are_recorded_on_the_served_records():
+    """The 2026-12-02 second correction: calibforge and structured-outputs-v4 stay
+    as-is with their evidence links recorded (no exclusion, no status change).
+    """
+    calibforge = source_owner("TaskTrove:smartie-calibforge-rebuilt-v1")
+    assert calibforge is not None
+    assert "https://github.com/marin-community/marin/issues/12730" in calibforge.note
+    structured = source_owner("TaskTrove:laion__nemotron-gym-structured-outputs-v4")
+    assert structured is not None
+    assert "https://github.com/marin-community/marin/issues/12718" in structured.note
+    # Both rows keep their serving state: the burndown records evidence only.
+    sources = all_sources()
+    assert sources["TaskTrove:smartie-calibforge-rebuilt-v1"].status is SourceStatus.AVAILABLE
+    assert sources["TaskTrove:laion__nemotron-gym-structured-outputs-v4"].status is SourceStatus.AVAILABLE
 
 
 @pytest.mark.data_integration

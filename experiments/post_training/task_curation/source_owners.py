@@ -704,7 +704,12 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     ),
     "TaskTrove:laion__nemotron-gym-structured-outputs-v4": SourceOwner(
         owner="ingest B · Codex 01a1e039",
-        note="admitted R41 intake; surfaces at the load",
+        note=(
+            "admitted R41 intake; surfaces at the load. Evidence recorded per the "
+            "2026-12-02 burndown ruling (marin#12718): 880 of 880 sampled rollouts score "
+            "zero reward with zero tool calls against shell-required prompts — the audit "
+            "findings and lane guidance live at https://github.com/marin-community/marin/issues/12718"
+        ),
     ),
     "TaskTrove:laion__nemotron-gym-sysbench-v4": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -756,11 +761,22 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     ),
     "TaskTrove:smartie-calibforge-rebuilt-v1": SourceOwner(
         owner="R41 self-executing · ses_deccb722",
-        note="release readmission from sealed receipts / disk_root / host-image routes",
+        note=(
+            "release readmission from sealed receipts / disk_root / host-image routes. "
+            "Evidence recorded per the 2026-12-02 burndown ruling (marin#12730): the verifier "
+            "resource is staged under /tests so the delivered harness path /tests/test.sh "
+            "resolves to /tests/tests/test.sh (exit 127, 0 of 5,577 cohort rows graded) — "
+            "a deterministic, repairable staging bug; findings at "
+            "https://github.com/marin-community/marin/issues/12730"
+        ),
     ),
     "TaskTrove:swesmith-verifier-repaired-v5": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        note=(
+            "re-admitted Available under the 2026-12-02 user ruling (marin#11497): MIT inherited "
+            "from SWE-bench/SWE-smith @ ea6d7173, reversing the 2026-11-30 closure that let the "
+            "aggregate card's mixed license table override the user's clearance"
+        ),
     ),
     "TaskTrove:tasktrove-code-contests-built-image": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",

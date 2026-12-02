@@ -41,6 +41,7 @@ from experiments.post_training.task_curation.source_duplicate_ci import (
     source_declarations,
 )
 from experiments.post_training.task_curation.source_population_cache import PopulationLocations
+from infra.marina.apps.rl_data_catalog.server.source_identity import original_source_id
 
 PROPOSAL_DIRECTORY = Path("experiments/post_training/task_curation/ingest_stages/landing_proposals")
 
@@ -98,7 +99,10 @@ def refresh_plan(source_id: str, checkout: Path) -> RefreshPlan:
     # The survey artifact carries forward byte-identically: the fingerprint
     # content describes the population, which did not change.
     survey = read_ref(ArtifactRef(uri=reference.uri, sha256=reference.sha256))
-    if survey.get("fingerprints", {}).get(source_id) is None:
+    fingerprints = survey.get("fingerprints", {})
+    # Surveys publish fingerprints under historical IDs ("Task Trove:…") while the
+    # index keys canonically ("TaskTrove:…"); accept either spelling.
+    if source_id not in fingerprints and original_source_id(source_id) not in fingerprints:
         raise ValueError(f"published survey carries no fingerprint for {source_id}")
     return RefreshPlan(
         source_id=source_id,

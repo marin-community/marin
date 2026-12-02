@@ -1,0 +1,18 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:laion__all-puzzles-v2",
+      "previous_input_sha256": "c1f4450b7839330c13070d3d9108405ab293725c549c0842d0d848b262adfe2c",
+      "refreshed_input_sha256": "dabaefe15ed8cfc0d4214bfe5c90059232c514392afad125c0a5aeabce3ee33b",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/20261113/final326-review-v5/source-identities-acknowledged-5edd8c04ea3ccd32.json",
+      "survey_sha256": "5edd8c04ea3ccd32f3e850a9f1fc70940c8eec9e788d6a62b60a5e722c1be1c0"
+    },
+    {
+      "source_id": "TaskTrove:laion__nemotron-gym-competitive-coding-v2",
+      "previous_input_sha256": "ace9447217968151371e658fe06478505555af5287c765f98767c750c8d9474c",
+      "refreshed_input_sha256": "27d17ee6a97492b9891a593ee3bb19223ab7fa11425580567e78c5142ff4413a",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/ingest-b-neighbor-prepared-20261128-v2/source-identities-content-nn-v4.json",
+      "survey_sha256": "a9b8bd07dcbd90805fb9490dbe30af05b203bfac6c21c6242141f6e637fd220a"
+    }
+  ]
+}

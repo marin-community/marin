@@ -7,7 +7,14 @@ from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
-from finestore.rl.licenses import LicenseBan, LicenseCheckVerdict, check_license, require_license
+from finestore.rl.licenses import (
+    LicenseBan,
+    LicenseCheckVerdict,
+    LicenseDecision,
+    LicenseDecisionKind,
+    check_license,
+    require_license,
+)
 from requests import HTTPError
 
 from experiments.post_training.task_curation import license_check, license_resolution
@@ -87,6 +94,68 @@ def test_unknown_custom_terms_fail_and_unidentified_third_party_terms_escalate()
     assert check_license(uncertain).rule_id.value == "E3"
     with pytest.raises(ValueError, match="ESCALATE E3"):
         require_license(uncertain, uncertain.source_id, "train", ban=None)
+
+
+def test_a_cleared_repackager_aggregate_card_passes_through_its_upstream_receipt():
+    """The 2026-12-02 repackager ruling (marin#11497): the aggregate card's mixed
+    license table is not the source's licence.
+
+    A repackaged cohort whose upstream licence the user cleared (an approved
+    exception decision bound on the receipt, evidenced at the upstream pin)
+    passes through that clearance; the aggregate table's "other" row never
+    drives the verdict.
+    """
+    receipt = fixture_license("TaskTrove:fixture-repackaged", "open-athena/fixture-retained-v1", "b" * 40)
+    aggregate_card = license_evidence(
+        "https://huggingface.co/datasets/open-athena/task-trove/resolve/0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c/README.md",
+        b"---\nlicense:\n- apache-2.0\n- cc-by-4.0\n- mit\n- other\n---\n",
+        "dataset_card",
+    )
+    cleared = receipt.model_copy(
+        update={
+            "evidence": [aggregate_card, *receipt.evidence],
+            "decisions": [
+                LicenseDecision(
+                    kind=LicenseDecisionKind.EXCEPTION,
+                    approved=True,
+                    who="user",
+                    when="2026-11-15T00:00:00+00:00",
+                    source_id="TaskTrove:fixture-repackaged",
+                    dataset_id="open-athena/fixture-retained-v1",
+                    revision="b" * 40,
+                    scope=["train"],
+                    rationale="User ruling: the repackaged containers carry their upstream MIT grant.",
+                    evidence_urls=["https://huggingface.co/datasets/SWE-bench/SWE-smith/blob/ea6d7173829c"],
+                    issue_url="https://github.com/marin-community/marin/issues/11497",
+                )
+            ],
+        }
+    )
+    check = check_license(cleared)
+    assert (check.verdict.value, check.rule_id.value) == ("PASS", "P1")
+    assert "SWE-bench/SWE-smith" in check.evidence_url
+    require_license(cleared, cleared.source_id, "train", ban=None)
+
+
+def test_a_repackaged_folder_with_no_upstream_licence_still_fails_closed():
+    """The same ruling's fail-closed side: a clearance is upstream evidence, not a
+    blanket override.
+
+    A repackaged folder whose own card is mixed AND carries no approved
+    exception decision — its upstream is genuinely unlicensed or uncleared —
+    keeps the F2 failure.
+    """
+    receipt = fixture_license("TaskTrove:fixture-unlicensed", "open-athena/fixture-unlicensed-v1", "c" * 40)
+    aggregate_card = license_evidence(
+        "https://huggingface.co/datasets/open-athena/task-trove/resolve/0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c/README.md",
+        b"---\nlicense:\n- apache-2.0\n- cc-by-4.0\n- mit\n- other\n---\n",
+        "dataset_card",
+    )
+    uncleared = receipt.model_copy(update={"evidence": [aggregate_card, *receipt.evidence]})
+    check = check_license(uncleared)
+    assert (check.verdict.value, check.rule_id.value) == ("FAIL", "F2")
+    with pytest.raises(ValueError, match="FAIL F2"):
+        require_license(uncleared, uncleared.source_id, "train", ban=None)
 
 
 def test_ban_wins_and_retains_the_underlying_evidence_verdict(monkeypatch):

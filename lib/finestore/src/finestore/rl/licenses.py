@@ -379,6 +379,34 @@ def check_license(receipt: LicenseReceipt, ban: LicenseBan | None = None) -> Lic
     elif not signals:
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, evidence[0]
     elif unknown:
+        # The 2026-12-02 repackager ruling (marin#11497): an aggregate or repackager
+        # card's mixed license table is not the source's licence — the licence is
+        # the per-folder upstream check recorded as the receipt's approved decision
+        # (the bound third-party receipt). A mixed table without a clearance still
+        # fails closed, and a genuinely unlicensed upstream never passes.
+        aggregate_cleared = all(
+            item.kind == DATASET_CARD_KIND and len({identifier.lower() for identifier in item.license_ids}) > 1
+            for item in unknown
+        ) and any(
+            decision.approved and decision.kind is LicenseDecisionKind.EXCEPTION and bool(decision.evidence_urls)
+            for decision in receipt.decisions
+        )
+        if aggregate_cleared:
+            cleared = next(
+                decision
+                for decision in receipt.decisions
+                if decision.approved and decision.kind is LicenseDecisionKind.EXCEPTION and decision.evidence_urls
+            )
+            verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, unknown[0]
+            return LicenseCheck(
+                source_id=receipt.source_id,
+                dataset_id=receipt.dataset_id,
+                revision=receipt.revision,
+                verdict=verdict,
+                rule_id=rule,
+                quote=f"user-cleared repackager lineage: {cleared.evidence_urls[0]}",
+                evidence_url=cleared.evidence_urls[0],
+            )
         verdict, rule, selected = LicenseCheckVerdict.FAIL, LicenseCheckRule.MISSING, unknown[0]
     elif dataset_permissive:
         verdict, rule, selected = LicenseCheckVerdict.PASS, LicenseCheckRule.PERMISSIVE, dataset_permissive[0]
