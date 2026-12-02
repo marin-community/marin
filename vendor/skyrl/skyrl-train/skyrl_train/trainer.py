@@ -318,6 +318,7 @@ class RayPPOTrainer:
         self._checkpoint_save_failures = 0.0
         self._ftpo_stopped = False
         self._shutdown_complete = False
+        self._exit_watchdog: threading.Timer | None = None
         self._restored_rollout_state: TrainingContextState | None = None
         self.global_step = 0
         self.loaded_checkpoint_path: str | None = None
@@ -591,7 +592,7 @@ class RayPPOTrainer:
 
     def finish_shutdown(self) -> None:
         """Disarm the process guard after the caller has joined the event-loop executor."""
-        watchdog = getattr(self, "_exit_watchdog", None)
+        watchdog = self._exit_watchdog
         if watchdog is not None:
             watchdog.cancel()
             self._exit_watchdog = None
