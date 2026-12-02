@@ -575,11 +575,22 @@ without changing evaluation rewards.
 `max_concurrent` bounds calls per worker across concurrent batches. Calls run in
 threads so other rollout work can continue; a group's admission waits for its
 verdict. Transport or parse failures apply no penalty and increment
-`generate/loop_judge/fail_closed`. Every attempted call writes a JSON trace with
+`generate/loop_judge/fail_closed`, split into `fail_closed_transport` and
+`fail_closed_parse` so provider outages are not conflated with strict-schema
+rejections; the trace's `error.cause` records the same classification. Every
+attempted call writes a JSON trace with
 its input, verdict, reply, provider reasoning, token usage, latency, and error
 before applying a penalty. Storage errors propagate to prevent learning from
 unrecorded verdicts. The trace prefix must be private and retained for archival;
 it is independent of the sampled trajectory-retention byte limits.
+
+`reward_floor` (default −2.0, `0` disables) clamps the terminal reward of a
+judged failed row after the judge penalty is applied, so the combined shaping
+stack cannot push a charged failure below the floor. When the floor binds,
+`generate/loop_judge/floor_clipped_delta` accumulates the clamped distance
+(negative) and the delta is added back to the reward; the per-row
+`reward_shaping_components.loop_judge` still records the full unclamped judge
+penalty. It never applies to passes, unjudged rows, or eval rows.
 
 Per-step `generate/loop_judge/` counters sum calls, flags, failures, token counts,
 latency, and penalties across consumed groups. Divide `latency_total` by `calls`

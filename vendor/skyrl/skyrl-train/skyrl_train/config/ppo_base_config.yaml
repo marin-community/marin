@@ -459,6 +459,8 @@ generator:
   loop_judge:
     enabled: false
     penalty: 1.0
+    # Terminal-reward floor for judged failed rows; 0 disables the floor.
+    reward_floor: -2.0
     max_concurrent: 4
     trace_root: ""
   trajectory_reward_shaping:

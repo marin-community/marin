@@ -765,6 +765,8 @@ class TrajectoryRetention(Section):
 class LoopJudge(Section):
     enabled: bool = field(False)
     penalty: NonNegativeFloat = field(1.0)
+    reward_floor: float = field(-2.0)
+    "Terminal-reward floor for judged failed rows; 0 disables the floor"
     max_concurrent: PositiveInt = field(4)
     trace_root: str = field("")
 
