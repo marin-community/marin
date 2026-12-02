@@ -756,8 +756,17 @@ The forwarding cursor and fully covered segment removals share a local catalog
 transaction. The next turn uses that cursor immediately. The table publisher
 checkpoints the cursor and removals together in HEAD and can group consecutive
 turns into one publication. On a cold recovery from object storage, the relay
-may replay the prefix acknowledged after its last published checkpoint. New
-rows still enter the forwarding scan at the configured durability watermark.
+may replay the prefix acknowledged after its last published checkpoint.
+
+For active object-native tables on a node-local relay, a sealed ingest batch
+has up to three seconds to reach the hub durably before the relay stages it for
+object-store publication. If the hub acknowledges the batch, the relay records
+its cursor and sequence watermark locally and publishes only the catalog
+change. The normal object spool handles timeouts, other failures, and batches
+that exceed the forwarding size limit. A request whose hub reply is lost can
+be delivered twice. The relay keeps each table in order, so a batch behind
+unsettled spool data follows that data through the spool. During a table or
+telemetry migration, the existing spool path handles all ingest.
 
 Covered segments leave the relay's local query view at settlement. Their objects
 remain through HEAD publication and the query and rollback retention window.

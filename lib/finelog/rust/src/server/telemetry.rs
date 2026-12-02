@@ -31,6 +31,7 @@ use crate::proto::finelog::stats::ColumnType;
 use crate::server::auth::{auth_gate, AuthIdentity, AuthPolicy};
 use crate::server::ingest_health::IngestHealth;
 use crate::store::schema::{schema_to_arrow, Column, CoveringProjection, Schema};
+use crate::store::table::ingest::DEFAULT_PERSIST_TIMEOUT;
 use crate::store::Store;
 use crate::telemetry_policy::TELEMETRY_NAMESPACE;
 
@@ -296,6 +297,7 @@ impl IntoResponse for ApiError {
 struct CachedBatch {
     digest: [u8; 32],
     ack: TelemetryAck,
+    persisted_targets: Arc<[(String, i64)]>,
 }
 
 struct DedupeCache {
@@ -313,7 +315,7 @@ impl DedupeCache {
         }
     }
 
-    fn get(&self, batch_id: &Uuid, digest: &[u8; 32]) -> Result<Option<TelemetryAck>, ApiError> {
+    fn get(&self, batch_id: &Uuid, digest: &[u8; 32]) -> Result<Option<CachedBatch>, ApiError> {
         let Some(cached) = self.entries.get(batch_id) else {
             return Ok(None);
         };
@@ -324,9 +326,9 @@ impl DedupeCache {
                 "batch_id was already used with different content",
             ));
         }
-        let mut ack = cached.ack.clone();
-        ack.deduplicated = true;
-        Ok(Some(ack))
+        let mut cached = cached.clone();
+        cached.ack.deduplicated = true;
+        Ok(Some(cached))
     }
 
     fn insert(&mut self, batch_id: Uuid, batch: CachedBatch) {
@@ -549,49 +551,62 @@ async fn complete_request(
             .await?;
     }
 
-    // Holding this small process-local mutex through the append makes concurrent
-    // same-ID requests share one decision. It is not durable state and vanishes
-    // on restart by design.
+    // Serialize appends for the same batch ID. A retry reuses the durability
+    // targets, and waits without holding the cache lock.
     let mut dedupe = state.dedupe.lock().await;
-    if let Some(ack) = dedupe.get(&prepared.batch_id, &prepared.digest)? {
-        return Ok(ack);
-    }
-    let store = Arc::clone(&state.store);
-    let partitions = prepared.partitions;
-    let record_count = prepared.record_count;
-    tokio::task::spawn_blocking(move || {
-        store.write_prepared_ingestion_batches(
-            record_count as i64,
-            partitions,
-            origin_cluster.as_deref(),
-        )?;
-        Ok::<(), StatsError>(())
-    })
-    .await
-    .map_err(|join| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            ERROR_CODE_INTERNAL,
-            format!("telemetry storage task failed: {join}"),
-        )
-    })?
-    .map_err(store_error)?;
+    let cached = if let Some(cached) = dedupe.get(&prepared.batch_id, &prepared.digest)? {
+        cached
+    } else {
+        let store = Arc::clone(&state.store);
+        let partitions = prepared.partitions;
+        let record_count = prepared.record_count;
+        let write = tokio::task::spawn_blocking(move || {
+            store.write_prepared_ingestion_batches(
+                record_count as i64,
+                partitions,
+                origin_cluster.as_deref(),
+            )
+        })
+        .await
+        .map_err(|join| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ERROR_CODE_INTERNAL,
+                format!("telemetry storage task failed: {join}"),
+            )
+        })?
+        .map_err(store_error)?;
 
-    let ack = TelemetryAck {
-        version: TELEMETRY_VERSION,
-        batch_id: prepared.batch_id_text,
-        status: "accepted",
-        deduplicated: false,
-        record_count: prepared.record_count,
-    };
-    dedupe.insert(
-        prepared.batch_id,
-        CachedBatch {
+        let persisted_targets = if state.store.relay_ingest_enabled() {
+            write.persisted_targets.into()
+        } else {
+            Arc::from([])
+        };
+        let cached = CachedBatch {
             digest: prepared.digest,
-            ack: ack.clone(),
-        },
-    );
-    Ok(ack)
+            ack: TelemetryAck {
+                version: TELEMETRY_VERSION,
+                batch_id: prepared.batch_id_text,
+                status: "accepted",
+                deduplicated: false,
+                record_count,
+            },
+            persisted_targets,
+        };
+        dedupe.insert(prepared.batch_id, cached.clone());
+        cached
+    };
+    drop(dedupe);
+
+    let waits = cached.persisted_targets.iter().map(|(namespace, seq)| {
+        state
+            .store
+            .await_persisted(namespace, *seq, DEFAULT_PERSIST_TIMEOUT)
+    });
+    futures::future::try_join_all(waits)
+        .await
+        .map_err(store_error)?;
+    Ok(cached.ack)
 }
 
 /// Await work in its own task. Dropping the waiter detaches rather than cancels

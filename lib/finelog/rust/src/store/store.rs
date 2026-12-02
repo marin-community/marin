@@ -1496,6 +1496,19 @@ impl Store {
             .set_maintenance_profile(MaintenanceProfile::Relay);
     }
 
+    /// Install the regional relay's direct ingest path before serving requests.
+    pub fn configure_relay_ingest(
+        &self,
+        relay: std::sync::Weak<dyn crate::store::table::RelayIngest>,
+    ) {
+        self.tables.set_relay_ingest(relay);
+    }
+
+    /// Whether this source acknowledges fresh ingest through either durable destination.
+    pub(crate) fn relay_ingest_enabled(&self) -> bool {
+        self.tables.relay_ingest_enabled()
+    }
+
     /// Select the recovery authority an ingest acknowledgement must reach.
     pub fn configure_ack_durability(&self, durability: AckDurability) -> Result<(), StatsError> {
         if durability == AckDurability::ObjectStore && self.object_store.is_none() {

@@ -63,6 +63,53 @@ impl Catalog {
             .map_err(sqlite_err)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sqlite_err)
     }
+    /// Highest sequence the hub made durable before it was staged in the object store.
+    pub(crate) fn hub_delivered_seq(&self, namespace: &str) -> Result<i64, StatsError> {
+        let inner = self.inner.lock().unwrap();
+        let seq = inner
+            .conn
+            .query_row(
+                "SELECT hub_delivered_seq FROM table_heads WHERE namespace = ?1",
+                [namespace],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(sqlite_err)?;
+        Ok(seq.unwrap_or(0))
+    }
+
+    /// A hub-only batch consumes local sequence positions without creating an object.
+    /// Record the sequence floor and forwarding cursor in the same catalog revision.
+    pub(crate) fn record_hub_delivery(
+        &self,
+        target: &str,
+        namespace: &str,
+        cursor: i64,
+    ) -> Result<TableRevision, StatsError> {
+        let mut inner = self.inner.lock().unwrap();
+        let transaction = inner.conn.transaction().map_err(sqlite_err)?;
+        let updated = transaction
+            .execute(
+                "UPDATE table_heads SET hub_delivered_seq = MAX(hub_delivered_seq, ?2)
+                 WHERE namespace = ?1",
+                rusqlite::params![namespace, cursor],
+            )
+            .map_err(sqlite_err)?;
+        if updated == 0 {
+            return Err(StatsError::NamespaceNotFound(namespace.to_string()));
+        }
+        transaction
+            .execute(
+                "INSERT INTO forward_state (target, namespace, cursor) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(target, namespace) DO UPDATE SET cursor = MAX(cursor, excluded.cursor)",
+                rusqlite::params![target, namespace, cursor],
+            )
+            .map_err(sqlite_err)?;
+        let revision = advance_generation_in(&transaction, namespace)?;
+        transaction.commit().map_err(sqlite_err)?;
+        Ok(revision)
+    }
+
     /// Record `cursor` as settled for `(target, namespace)`. Callers write it only once
     /// the rows below it can never be sent again, so a crash mid-batch re-forwards that
     /// batch rather than losing it.

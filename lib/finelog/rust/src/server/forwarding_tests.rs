@@ -1872,9 +1872,7 @@ async fn drive_object_activation(store: &Store, namespace: &str, rounds: usize) 
     );
 }
 
-/// As [`write_id_rows`], but for a store with no background maintenance: one
-/// explicit round makes the rows durable. Returns the last written seq.
-async fn durable_id_rows(store: &Store, namespace: &str, ids: std::ops::Range<usize>) -> i64 {
+fn append_id_rows(store: &Store, namespace: &str, ids: std::ops::Range<usize>) -> i64 {
     let arrow_schema = Arc::new(ArrowSchema::new(vec![Field::new(
         "id",
         DataType::Utf8,
@@ -1888,13 +1886,157 @@ async fn durable_id_rows(store: &Store, namespace: &str, ids: std::ops::Range<us
     )
     .unwrap();
     let ipc = encode_ipc(&batch.schema(), &[batch]).unwrap();
-    let (_, last_seq) = store.write_rows(namespace, &ipc, None).unwrap();
+    store.write_rows(namespace, &ipc, None).unwrap().1
+}
+
+/// Persist rows with one explicit maintenance cycle on a shadow store.
+async fn durable_id_rows(store: &Store, namespace: &str, ids: std::ops::Range<usize>) -> i64 {
+    let last_seq = append_id_rows(store, namespace, ids);
     store.maintain_namespace(namespace, false).await.unwrap();
     store
         .await_persisted(namespace, last_seq, Duration::from_secs(5))
         .await
         .unwrap();
     last_seq
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fresh_relay_ingest_uses_the_hub_before_the_object_spool() {
+    const EVENTS: &str = "events";
+    let target = disk_store("fresh_relay_target");
+    let (target_addr, _, outage) =
+        serve_with_outage(Arc::clone(&target), hub_policy(SOURCE_CLUSTER)).await;
+    let target_url = format!("http://{target_addr}");
+    let source_data = crate::test_support::unique_dir("fresh_relay_data");
+    let source_remote = crate::test_support::unique_dir("fresh_relay_remote");
+    let recovered_data = crate::test_support::unique_dir("fresh_relay_recovery");
+    let backend = Arc::new(Mutex::new(None));
+    let captured = Arc::clone(&backend);
+    let source = Arc::new(
+        Store::open(
+            Some(source_data.clone()),
+            source_remote.to_string_lossy().into_owned(),
+            crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+            crate::store::ServeMode::Live,
+            TelemetryRootWriteMode::SemanticOnly,
+            None,
+            Some(Arc::new(move |inner| {
+                let backend = FaultInjectingObjectStore::new(inner);
+                *captured.lock().unwrap() = Some(Arc::clone(&backend));
+                backend as Arc<dyn ObjectStore>
+            })),
+        )
+        .unwrap(),
+    );
+    source
+        .register_versioned_table(EVENTS, id_object_spec())
+        .unwrap();
+    source.publish_object_catalog(EVENTS).await.unwrap();
+    drive_object_activation(&source, EVENTS, 8).await;
+    source.configure_relay();
+    source
+        .configure_ack_durability(AckDurability::ObjectStore)
+        .unwrap();
+    let forwarder = Arc::new(test_forwarder(
+        source.clone(),
+        target_url.clone(),
+        target_addr,
+        PRIV_A,
+    ));
+    let relay: Arc<dyn RelayIngest> = forwarder.clone();
+    source.configure_relay_ingest(Arc::downgrade(&relay));
+
+    let backend = backend.lock().unwrap().take().unwrap();
+    backend.arm(
+        ObjectFault::new(
+            ObjectOp::Write,
+            ObjectPattern::Contains("/objects/".into()),
+            FaultAction::Fail(StatsError::Internal(
+                "injected object payload outage".into(),
+            )),
+        )
+        .forever(),
+    );
+    backend.arm(
+        ObjectFault::new(
+            ObjectOp::CompareAndSwap,
+            ObjectPattern::Contains(EVENTS.into()),
+            FaultAction::Fail(StatsError::Internal("injected checkpoint outage".into())),
+        )
+        .forever(),
+    );
+    source.bootstrap_maintenance();
+    let first = append_id_rows(&source, EVENTS, 0..1);
+    source
+        .await_persisted(EVENTS, first, FORWARD_TURN_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(
+        source.forward_cursor(&target_url, EVENTS).unwrap(),
+        Some(first)
+    );
+    assert!(source.list_segments(EVENTS).unwrap().is_empty());
+    wait_for_scalar(&target, "SELECT count(*) FROM events", 1).await;
+    assert!(source.publish_object_catalog(EVENTS).await.is_err());
+    backend.clear_faults();
+    let checkpoint = source.publish_object_catalog(EVENTS).await.unwrap();
+    assert_eq!(
+        checkpoint.state().catalog().persisted_high_water,
+        Some(first)
+    );
+
+    outage.store(true, Ordering::SeqCst);
+    let second = append_id_rows(&source, EVENTS, 1..2);
+    source
+        .await_persisted(EVENTS, second, FORWARD_TURN_TIMEOUT)
+        .await
+        .unwrap();
+    assert_eq!(
+        source.forward_cursor(&target_url, EVENTS).unwrap(),
+        Some(first)
+    );
+    assert_eq!(source.namespace_published_seq(EVENTS).unwrap(), second);
+    assert_eq!(source.list_segments(EVENTS).unwrap().len(), 1);
+    assert_eq!(
+        target.namespace_persisted_seq(EVENTS).unwrap(),
+        first,
+        "when the hub is unavailable the second row must be spooled"
+    );
+
+    outage.store(false, Ordering::SeqCst);
+    let (_stop_sender, mut stop) = watch::channel(false);
+    forwarder
+        .forward_round(&mut Progress::new(), &mut stop)
+        .await;
+    wait_for_scalar(&target, "SELECT count(*) FROM events", 2).await;
+    let published = source.publish_object_catalog(EVENTS).await.unwrap();
+    assert_eq!(
+        published.state().catalog().persisted_high_water,
+        Some(second)
+    );
+    source.shutdown(Duration::from_secs(1)).await;
+    drop(relay);
+    drop(forwarder);
+    drop(source);
+
+    let recovered = Store::new(
+        Some(recovered_data.clone()),
+        source_remote.to_string_lossy().into_owned(),
+        crate::indices::cache::DEFAULT_INDEX_CACHE_MB,
+        crate::store::ServeMode::Shadow,
+    )
+    .unwrap();
+    recovered.recover_tables().await.unwrap();
+    assert_eq!(
+        recovered.forward_cursor(&target_url, EVENTS).unwrap(),
+        Some(second)
+    );
+    assert_eq!(durable_id_rows(&recovered, EVENTS, 2..3).await, second + 1);
+    recovered.shutdown(Duration::from_secs(1)).await;
+    drop(recovered);
+    for directory in [source_data, source_remote, recovered_data] {
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

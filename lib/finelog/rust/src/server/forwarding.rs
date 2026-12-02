@@ -63,6 +63,7 @@ use arrow::compute::{concat, concat_batches};
 use arrow::datatypes::{Field, Int64Type, Schema as ArrowSchema};
 use connectrpc::client::{CallOptions, ClientConfig, ServiceTransport};
 use connectrpc::compression::{CompressionRegistry, GzipProvider, ZstdProvider};
+use futures::future::BoxFuture;
 use futures::StreamExt;
 use hyper_util::client::legacy::Client as HyperClient;
 use hyper_util::rt::TokioExecutor;
@@ -90,6 +91,7 @@ use crate::store::schema::{
     MAX_WRITE_ROWS_BYTES,
 };
 use crate::store::store::LOG_NAMESPACE_NAME;
+use crate::store::table::RelayIngest;
 use crate::store::Store;
 use crate::telemetry_policy::{FINELOG_NAMESPACE, TELEMETRY_NAMESPACE};
 
@@ -97,6 +99,9 @@ use crate::telemetry_policy::{FINELOG_NAMESPACE, TELEMETRY_NAMESPACE};
 /// progress. Backlogged namespaces trigger another round immediately, so throughput
 /// does not depend on this cadence.
 const FORWARD_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Give the hub time to coalesce and durably flush before falling back to the spool.
+const RELAY_INGEST_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Relay liveness travels independently of row delivery. This cadence is short enough
 /// for a two-minute missing-heartbeat alert to tolerate several dropped reports.
@@ -771,6 +776,11 @@ where
             }
             None => {
                 if self.store.namespace_uses_object_state(name)? {
+                    // A fresh table can deliver its first sealed batch before
+                    // an empty checkpoint is ever published.
+                    if persisted <= 0 {
+                        return Ok(0);
+                    }
                     let cursor = self
                         .store
                         .query_snapshot(name)?
@@ -1216,6 +1226,79 @@ where
             }
         }
         unreachable!("the bounded push loop always returns on its last attempt")
+    }
+}
+
+impl<T> RelayIngest for Forwarder<T>
+where
+    T: connectrpc::client::ClientTransport,
+    <T::ResponseBody as http_body::Body>::Error: std::fmt::Display,
+{
+    fn target(&self) -> &str {
+        &self.config.target
+    }
+
+    fn deliver<'a>(
+        &'a self,
+        namespace: &'a str,
+        schema: &'a Schema,
+        batch: RecordBatch,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            // A sealed batch may contain rows that should stay on the regional
+            // store. Send it only when the entire batch belongs to this relay.
+            if batch.get_array_memory_size() > FORWARD_BATCH_BYTES
+                || batch
+                    .column_by_name(IMPLICIT_CLUSTER_COLUMN)
+                    .is_some_and(|column| {
+                        column.as_string::<i32>().iter().any(|origin| {
+                            origin.is_some_and(|origin| {
+                                !origin.is_empty() && origin != self.config.cluster
+                            })
+                        })
+                    })
+            {
+                return false;
+            }
+
+            let attempt = async {
+                if !self.ensure_registered(namespace, schema).await {
+                    return false;
+                }
+                let cluster = self.config.cluster.clone();
+                let encode = tokio::task::spawn_blocking(move || {
+                    let result = QueryResult {
+                        schema: batch.schema(),
+                        batches: vec![batch],
+                        timings: Default::default(),
+                    };
+                    let rows = prepare_forward_batches(result, &cluster)?;
+                    let (ship, _) = &rows[0];
+                    encode_ipc(&ship.schema(), std::slice::from_ref(ship)).map_err(|error| {
+                        StatsError::Internal(format!("encoding fresh relay batch: {error}"))
+                    })
+                })
+                .await;
+                let Ok(Ok(ipc)) = encode else {
+                    return false;
+                };
+                if ipc.len() > FORWARD_BATCH_BYTES {
+                    return false;
+                }
+                let (_stop, stop) = watch::channel(false);
+                match self.push(namespace, ipc, stop).await {
+                    Ok(()) => true,
+                    Err(PushError::SchemaConflict(_)) => {
+                        self.registered.lock().unwrap().remove(namespace);
+                        false
+                    }
+                    Err(_) => false,
+                }
+            };
+            tokio::time::timeout(RELAY_INGEST_TIMEOUT, attempt)
+                .await
+                .unwrap_or(false)
+        })
     }
 }
 

@@ -282,6 +282,7 @@ impl Catalog {
                     catalog_generation = excluded.catalog_generation,
                     active_table_spec_version = excluded.active_table_spec_version,
                     desired_table_spec_version = excluded.desired_table_spec_version,
+                    hub_delivered_seq = 0,
                     filesystem_adoption_disabled = MAX(
                         table_heads.filesystem_adoption_disabled,
                         excluded.filesystem_adoption_disabled)",
