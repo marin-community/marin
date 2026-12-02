@@ -1,33 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Terminal-Pivot v2: filtered pivot points graded by a terminal-action judge.
-
-The v1 pinned release
-(``open-athena/atlas-terminal-pivot-oracle-20261115-v1``) keeps every pivot of the public
-``nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1`` and grades the final reply by comparing its
-concatenated keystrokes against one hidden reference at SequenceMatcher 0.9 — rewarding verbatim
-mimicry, rewarding pure waits, and rejecting valid alternative commands (row audit F1-F2, the
-oracle's BAD 54/97 sample). The prompts also leak the recorded agent's completion summary (F3)
-and contradict their own answer protocol with a trailing "Give your answer as plain text." (F4).
-
-v2 repairs the source instead of requalifying its grader:
-
-- **Filters** drop pivot points whose reference action is a pure wait or empty keystrokes, whose
-  visible history already contains the agent's ``task_complete: true`` declaration, and whose
-  final visible terminal state is unterminated (stuck continuation prompt, unclosed quote or
-  parenthesis). Unexecuted-echo states whose reference is a real action are kept: with the judge,
-  interrupting a hung command is a correct, progress-making action (see DROPPED.md).
-- **Grader** is a verifyit ``JudgeSpec`` on the standing Together GLM judge: it sees the task, the
-  terminal history up to the pivot, the candidate action and the recorded teacher action, and
-  decides whether the candidate is a correct, progress-making next action; equivalent
-  alternatives pass, waits at action points do not, unsafe or destructive commands do not, and
-  candidates without a parsable action do not. Transport, parse and ambiguity failures fail
-  closed with typed statuses and never score a pass.
-- **Answer contract** is one consistent protocol: the ``next_action`` final tool advertises the
-  Terminus-2 action schema, the episode ends on that call or on a plain reply, and no
-  contradictory trailing instruction is appended.
-"""
+"""Filter the pinned Terminal-Pivot v1 tasks and grade progress with a next-action judge."""
 
 import base64
 import hashlib
@@ -36,11 +10,28 @@ import re
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.convert.answers import source_defect, unsupported
+from taskcompendium.grader import verifyit_package
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    FinalAction,
+    FunctionDefinition,
+    GraderMachine,
+    ReasoningMarkupPolicy,
+    ResourceGroups,
+    Source,
+    TaskSpec,
+)
+from taskcompendium.pipeline.controls import answer_reply
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
+from taskcompendium.runtime.resources import inline_resource
 from verifyit.spec import (
+    RUBRIC_LABELS,
     ExtractGroup,
     JudgeSamplingParams,
     JudgeSpec,
-    RUBRIC_LABELS,
     StripOuterWhitespace,
     StripReasoningBlocks,
 )
@@ -55,26 +46,8 @@ from experiments.post_training.task_curation.source import (
     SourceReference,
     TaskFormat,
 )
-from taskcompendium.convert.answers import source_defect, unsupported
-from taskcompendium.grader import verifyit_package
-from taskcompendium.models import (
-    AnswerType,
-    ConversationInput,
-    Source,
-    FinalAction,
-    FunctionDefinition,
-    GraderMachine,
-    ReasoningMarkupPolicy,
-    ResourceGroups,
-    TaskSpec,
-)
-from taskcompendium.pipeline.controls import answer_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
-from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
-from taskcompendium.runtime.resources import inline_resource
 
 DATASET = "open-athena/atlas-terminal-pivot-oracle-20261115-v1"
-"""The pinned v1 pivot release this variant repairs; its rows carry the full v1 TaskSpecs."""
 REVISION = "749601f48a75f03d4068e5d2106ffed706f5fec7"
 UPSTREAM = SourceReference(
     "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
@@ -152,21 +125,10 @@ Before choosing, identify the visible evidence for each concrete path, value or 
 Give your one-sentence check results, then end with a final line of exactly PASS or FAIL."""
 
 ACTION_OBJECT_PATTERN = r'(\{\s*"analysis"[^{}]*(?:\{[^{}]*\}[^{}]*)*\})[ \t\r\n]*(?:<\|eot_id\|>)?[ \t\r\n]*$'
-"""The Terminus-2 action object closing the reply, balanced to one nesting level.
-
-Anchored at ``{"analysis"`` and the reply end so a reasoning span's example object does not win:
-when the reply ends with the action — the Terminus-2 protocol — the action is the match, whatever
-the reasoning before it contained. A reply that does not end with the action is passed unchanged
-and the judge grades the action it contains.
-"""
+"""Match the trailing action object so example JSON in the reasoning is skipped."""
 
 ACTION_OBJECT_FALLBACK = r'(\{\s*"analysis"[\s\S]*\})'
-"""The last-resort extraction: from the first ``{"analysis"`` to the final closing brace.
-
-Used when the end-anchored pattern fails — for example when the recorded action's keystroke
-strings contain braces the one-level scan cannot balance. The blob may carry reasoning text
-between braces; the judge prompt says to grade the action it contains.
-"""
+"""Allow braces inside keystroke strings when the trailing-object match fails."""
 
 TERMINAL_OUTPUT_PREFIX = "New Terminal Output:"
 PROMPT_SUFFIX = re.compile(r"[#$]\s*$")
@@ -200,7 +162,7 @@ def is_wait_reference(reference: dict[str, Any]) -> bool:
 
 
 def leaks_prefix(events: tuple) -> bool:
-    """Any assistant turn in the visible history declares completion (audit F3)."""
+    """Check for a completion declaration in an assistant turn."""
     for event in events:
         content = str(getattr(event, "content", "") or "") if event.role == "assistant" else ""
         if not content:
@@ -213,11 +175,9 @@ def leaks_prefix(events: tuple) -> bool:
 
 
 def degenerate_final_state(events: tuple) -> bool:
-    """Whether the final visible terminal state is unterminated (audit F8).
+    """Detect an unterminated final terminal state.
 
-    Stuck continuation prompts, unclosed quotes and unclosed parentheses have no next action the
-    judge can resolve from the state; plain unexecuted echoes are kept because interrupting the
-    hung command is a correct next action.
+    Keep plain command echoes because interrupting a hung command can make progress.
     """
     output = next(
         (
@@ -229,7 +189,7 @@ def degenerate_final_state(events: tuple) -> bool:
     )
     if output is None:
         return False
-    lines = [line for line in output[len(TERMINAL_OUTPUT_PREFIX):].split("\n") if line.strip()]
+    lines = [line for line in output[len(TERMINAL_OUTPUT_PREFIX) :].split("\n") if line.strip()]
     if not lines:
         return False
     last = lines[-1]
