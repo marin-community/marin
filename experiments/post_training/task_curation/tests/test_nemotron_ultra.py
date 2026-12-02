@@ -26,6 +26,7 @@ from taskcompendium.models import (
     grades_in_process,
     verifyit_spec,
 )
+from taskcompendium.submission import chat_request
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_digest
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -469,12 +470,28 @@ def test_math_grader_compares_the_answer_symbolically_with_the_expected_answer(s
     assert text_grade(task, r"\boxed{\frac{\sqrt[5]{2}-1}{\sqrt[5]{2}+1}}") == (Outcome.GRADED, 0.0)
 
 
-@pytest.mark.parametrize("path", ["ultra_sft_step3200_math_cot", "ultra_sft_step3200_math_tir"])
-def test_math_declares_the_boxed_format_the_comparator_grades(staged, path):
+@pytest.mark.parametrize(
+    ("path", "reply"),
+    [
+        ("ultra_sft_step3200_math_cot", r"So $x = \boxed{\frac{\sqrt[5]{2}+1}{\sqrt[5]{2}-1}}$."),
+        ("ultra_sft_step3200_math_tir", r"The sum is $\boxed{4}$."),
+    ],
+)
+def test_math_declares_the_boxed_format_the_comparator_grades(staged, path, reply):
     """The appended instruction must ask for \boxed{}, which the math comparator reads (marin#12717)."""
     task = task_for(path, staged)
     assert task.answer_format == Boxed()
     assert task.answer_type == AnswerType.TEXT
+    # A boxed reply extracts to the boxed content and grades against the reference.
+    assert text_grade(task, reply) == (Outcome.GRADED, 1.0)
+
+
+def test_math_cot_appends_the_instruction_the_comparator_grades(staged):
+    """The only appended turn on the no-tool path asks for the boxed answer (marin#12717)."""
+    task = task_for("ultra_sft_step3200_math_cot", staged)
+    request = chat_request(task)
+    instructions = [m["content"] for m in request["messages"] if m["role"] == "user"]
+    assert instructions[-1] == "Put your final answer within \\boxed{}."
 
 
 def test_abstention_declares_the_boxed_format_the_source_prompt_demands(staged):
@@ -503,6 +520,25 @@ def test_abstention_idk_gets_source_partial_credit_after_reasoning_is_removed(st
     assert isinstance(spec, JudgeSpec)
     result = grade_judge_candidate(spec, r"<think>I cannot verify this.</think>\boxed{[IDK]}", runtime=None)
     assert (result.status, result.reward) == ("scored", 0.5)
+
+
+def test_abstention_boxed_extraction_unwraps_the_idk_the_gate_matches(staged):
+    """Boxed unwraps the reply the source prompt demands, so both gate forms match (marin#12712)."""
+    task = task_for("ultra_sft_step3200_abstention", staged)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, JudgeSpec)
+    attempt = GradingAttempt(
+        ConversationTrace(
+            events=(
+                TextMessage(role="user", content="Answer the question."),
+                TextMessage(role="assistant", content=r"I cannot verify this. \boxed{[IDK]}"),
+            )
+        )
+    )
+    submission = task.answer_format.extract(attempt, task.answer_type)
+    assert submission.value == "[IDK]"
+    unwrapped = grade_judge_candidate(spec, submission.value, runtime=None)
+    assert (unwrapped.status, unwrapped.reward) == ("scored", 0.5)
 
 
 def test_instruction_following_accepts_source_null_constraint_parameters(staged):
