@@ -5,10 +5,8 @@
 
 The nemotron-gym structured-outputs generator serialized each task's JSON Schema
 into its prompt with ``repr``: single quotes, ``True``/``False``/``None``, tuples.
-The instruction asks for a machine-readable document in that schema, so a repr
-the model must mentally transpile before following is a defect in the public
-contract, not just cosmetics. ``repr_schemas`` rewrites those literals to the
-JSON they denote, leaving every other byte of the instruction untouched.
+``repr_schemas`` converts those literals to JSON and preserves the surrounding
+instruction.
 """
 
 import ast

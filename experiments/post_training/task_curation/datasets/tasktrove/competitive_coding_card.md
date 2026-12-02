@@ -16,7 +16,7 @@ language:
 
 TaskCompendium repair of the competitive-coding cohort. This cohort supersedes
 `open-athena/tasktrove-competitive-coding-v1-taskcompendium-20261112`, whose every
-prompt demanded a ```python chat answer while the grader only ever ran
+prompt demanded a fenced Python answer in chat while the grader only ever ran
 `python3 /app/solution.py` and never read the conversation — 70% of the audited
 verified rows followed the instructed chat protocol and scored 0 regardless of
 correctness (#12727).
@@ -24,10 +24,9 @@ correctness (#12727).
 > **Private pending release.** This repository is private. It is used for training and
 > auditability within Marin and is not a public dataset release; do not cite it as one.
 
-> **Research artifact.** These tasks are training data for reinforcement learning on
-> software agents. They are not a benchmark, they carry no leaderboard, and their
-> graders are the original tasks' own verifiers, not a reviewed specification. Scores
-> produced from them are not comparable across sources or over time.
+> **Research artifact.** These tasks train software agents through reinforcement
+> learning. They use the original verifiers and have no leaderboard or reviewed
+> grading specification. Scores are specific to each source and cohort version.
 
 ## What changed from V1
 
@@ -58,10 +57,9 @@ The grader, hidden cases, environment and fixtures are unchanged from V1.
 
 ## Validation (audit sample re-grade)
 
-The 50-record audit sample (v2-mix-028) contains 31 records whose response is a
-chat ```python answer — the instructed format that scored 0.0 for every one of them
-as-run. Re-grading the same answer written to `/app/solution.py` through the shipped
-grader, contract unchanged:
+In the 50-record audit sample (v2-mix-028), 31 responses followed the instruction
+to submit a fenced Python answer in chat. All 31 scored 0.0 as run. The audit
+re-graded the same answers as `/app/solution.py` files with the shipped grader.
 
 | Re-grade outcome | Records |
 | --- | --- |
@@ -70,10 +68,9 @@ grader, contract unchanged:
 | Task rejected as multi-answer | 3 |
 | No chat block in the response (file-writers and errors) | 19 |
 
-The auditor's named false negatives behave exactly this way: the island-bridges
-answer passes all 50 hidden cases; the alarm-clock problem states "If there are
-multiple answers, you can print any" and is correctly rejected. A deliberately wrong
-solution still scores 0.0.
+The island-bridges answer passes all 50 hidden cases. The filter rejects the
+alarm-clock problem, which says "If there are multiple answers, you can print
+any." A deliberately wrong solution still scores 0.0.
 
 ## License
 

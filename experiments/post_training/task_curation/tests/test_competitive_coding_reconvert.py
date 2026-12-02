@@ -62,12 +62,6 @@ def test_repair_envelope_keeps_the_file_contract_and_drops_the_chat_protocol():
     assert repaired["task"]["source"]["importer_revision"] == COMPETITIVE_CODING_VERSION
 
 
-def test_repair_envelope_rejects_a_print_any_problem():
-    instruction = f"{FILE_CONTRACT}\n\n---\n\n{CHAT_PROTOCOL_BLOCK}Print any pair that sums to zero."
-    _, reason = repair_envelope(envelope(instruction))
-    assert reason == ConvertStatus.MULTIPLE_VALID_OUTPUTS
-
-
 def test_repair_cohort_writes_the_repaired_population_and_manifest(tmp_path):
     good = cohort_row(f"{FILE_CONTRACT}\n\n---\n\n{CHAT_PROTOCOL_BLOCK}Print the sum of the two numbers.")
     ambiguous = cohort_row(
