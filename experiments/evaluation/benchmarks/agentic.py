@@ -196,11 +196,14 @@ LONG_MAX_OUTPUT_TOKENS = 16384
 """The context and reply limits of the Terminal-Bench 2.1 and BixBench policies."""
 # The 2026-09-25 evaluation campaign's Harbor policies, which ran datasets of marin-community/harbor@38742b0f's
 # registry.json. Each gives the agent 1,800 seconds and the verifier 300, whatever the package sets.
+BIXBENCH_STORAGE_MB = 10240
 CAMPAIGN_JOB = JobSettings(agent_timeout=1800, verifier_timeout=300)
 CAMPAIGN_TRIALS = 3
 """The trials of the campaign's Terminal-Bench policies."""
 CAMPAIGN_PROTOCOL = "campaign-2026-09-25"
 """The protocol of a campaign policy whose agent is also the benchmark's default protocol."""
+PACKAGE_TIMEOUTS_PROTOCOL = "package-timeouts"
+"""A campaign policy's agent, limits and trials, with each package's own agent and verifier time limits."""
 CAMPAIGN_MAX_INPUT_TOKENS = 32768
 CAMPAIGN_PI = PiAgent(version="0.87.0", setup_timeout=360)
 TERMINAL_BENCH_2_1_3TRIAL = replace(
@@ -487,6 +490,21 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=CAMPAIGN_JOB,
             protocol=CAMPAIGN_PROTOCOL,
         ),
+        harbor_source(
+            TERMINAL_BENCH_2_1_3TRIAL,
+            terminus,
+            max_input_tokens=LONG_MAX_INPUT_TOKENS,
+            max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+        ),
+        harbor_source(
+            OT_TBLITE_3TRIAL,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            trials=CAMPAIGN_TRIALS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+        ),
         # Terminus 2 as Harbor ran it, with the 16,384-token replies of the Harbor runs this port reproduces.
         *(
             harbor_source(dataset, terminus, max_output_tokens=LONG_MAX_OUTPUT_TOKENS)
@@ -501,18 +519,37 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=replace(CAMPAIGN_JOB, agent_install=pi_install(CAMPAIGN_PI)),
         ),
         harbor_source(
+            DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, protocol=PACKAGE_TIMEOUTS_PROTOCOL
+        ),
+        harbor_source(
+            BFCL_PARITY_PI,
+            CAMPAIGN_PI,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            max_output_tokens=PI_MAX_OUTPUT_TOKENS,
+            job=JobSettings(agent_install=pi_install(CAMPAIGN_PI)),
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+        ),
+        harbor_source(
             BIXBENCH,
             BIXBENCH_PI,
             max_input_tokens=LONG_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=replace(CAMPAIGN_JOB, storage_mb=10240, agent_install=pi_install(BIXBENCH_PI)),
+            job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI)),
+        ),
+        harbor_source(
+            BIXBENCH,
+            BIXBENCH_PI,
+            max_input_tokens=LONG_MAX_INPUT_TOKENS,
+            max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+            job=JobSettings(storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI)),
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
         ),
         harbor_source(
             BIXBENCH,
             BIXBENCH_PI_32K,
             max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
             max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
-            job=replace(CAMPAIGN_JOB, storage_mb=10240, agent_install=pi_install(BIXBENCH_PI_32K)),
+            job=replace(CAMPAIGN_JOB, storage_mb=BIXBENCH_STORAGE_MB, agent_install=pi_install(BIXBENCH_PI_32K)),
             protocol=BIXBENCH_32K_PROTOCOL,
         ),
     ]
