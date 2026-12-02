@@ -755,13 +755,10 @@ class TrajectoryRetention(Section):
 class Generator(Section):
     model_loading: Literal["stream", "stage_local"] = field("stream")
     "stage_local copies immutable model weights before Ray starts on each node"
-    model_name: str = unset_field()
     model_dtype: str = field("bfloat16")
     timeout_multiplier: int | float = field(1.0)
     engine_init_timeout_seconds: int = field(1800)
-    run_engines_locally: bool = field(True)
-    """TOPOLOGY-SENSITIVE: switching between local and remote engines adds or removes the local rollout resource
-    pool. Wrappers must update endpoint configuration and the compiled physical plan at the same time."""
+    run_engines_locally: Literal[True] = field(True)
     num_inference_engines: PositiveInt | None = field(1)
     """TOPOLOGY-SENSITIVE: this is a replica count; local disaggregated launchers compile replica geometry into a
     packed whole-node rollout pool. Wrappers must not assume that changing replicas leaves the requested gang
@@ -808,7 +805,6 @@ class Generator(Section):
     inference_stats_interval: int = field(1)
     gpu_memory_utilization: int | float = field(0.8)
     max_num_seqs: int = field(1024)
-    remote_inference_engine_urls: tuple[str, ...] = field(["127.0.0.1:8001"])
     enable_http_endpoint: bool = field(False)
     http_endpoint_host: str = field("127.0.0.1")
     http_endpoint_port: int = field(8000)
@@ -822,7 +818,6 @@ class Generator(Section):
     speculative_decoding: SpeculativeDecoding | None = field(None)
     """Managed speculative decoding with optional online training for EAGLE3. SkyRL mirrors pinned Hugging Face
     drafts and streams object-store checkpoints into vLLM through Run:ai."""
-    override_existing_update_group: Literal["auto", "enable", "disable"] = field("auto")
     sampling_params: SamplingParams = Field(default_factory=SamplingParams)
     """Objectives that consume rollout logprobs use processed probabilities and require full-distribution,
     temperature-only sampling."""

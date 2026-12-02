@@ -276,7 +276,7 @@ def build_experiment(
             raise click.BadParameter("candidate tasks must record the full held-out selection in recipe.exclusions")
     initializer = recipe.stored_initializer(init, preset=preset) if init is not None else None
     spec = recipe.run_spec(
-        preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
+        preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_family=table.model
     )
     evaluation_inputs = [
         (evaluation.name, source.name, source.version)

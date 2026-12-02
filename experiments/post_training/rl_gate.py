@@ -72,6 +72,7 @@ GATE_MARKDOWN_FILENAME = "gate_report.md"
 _NATIVE_PREPARATION_TIMEOUT = 300
 _NATIVE_CONFIG_MODULE = "cloud.iris.config_cli"
 _NATIVE_ERROR = "native configuration cannot be composed"
+_MODEL_STAGING = "<model-staging>"
 
 logger = logging.getLogger(__name__)
 
@@ -511,8 +512,7 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
         if tokenizer_uri
         else model_metadata
     )
-    model_staging = "<model-staging>"
-    model["local_path"] = model_staging
+    model["local_path"] = _MODEL_STAGING
     for path, metadata in (
         ("skyrl.trainer.policy.model.path", model_metadata),
         ("skyrl.trainer.ref.model.path", model_metadata),
@@ -538,7 +538,7 @@ def _normalize_model_bindings(config: dict, recorded: RecordedLaunch) -> None:
                 raise InvalidComparison(f"native tokenizer revision differs from the staged tokenizer: {revision_path}")
             # Staging resolves the revision into the path, so the worker no longer needs it.
             set_path(config, revision_path, recorded.model_identity)
-        set_path(config, path, model_staging)
+        set_path(config, path, _MODEL_STAGING)
 
 
 def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -> dict:
@@ -615,9 +615,14 @@ def _comparison_document(launch: dict, recorded: RecordedLaunch | None = None) -
                 )
 
     _normalize_model_bindings(config, recorded)
+    # Keep the comparison keys used to index completed controls after removing these runtime fields.
+    generator = config["skyrl"]["generator"]
+    generator.setdefault("model_name", _MODEL_STAGING)
+    generator.setdefault("remote_inference_engine_urls", ["127.0.0.1:8001"])
+    generator.setdefault("override_existing_update_group", "auto")
     replace_alias(
         "skyrl.generator.engine_init_kwargs.served_model_name",
-        [uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path)],
+        [MISSING, *(uri.rstrip("/").rsplit("/", 1)[-1] for uri in (recorded.model_uri, recorded.model_local_path))],
         "<served-model-name>",
     )
     for field in ("checkpoint_root", "export_root", "attempts_root", "resolved_config_uri", "terminal_manifest_uri"):

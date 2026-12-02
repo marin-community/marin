@@ -39,6 +39,7 @@ from marinskyrl.speculative_decoding import (
 )
 from marinskyrl.runtime_options import (
     EvaluationRunner,
+    POLICY_MODEL_ID,
     WeightSyncTransport,
     inference_engines_required,
     static_preference_pairs_requested,
@@ -156,6 +157,7 @@ def create_ray_wrapped_inference_engines_from_config(
         "openai_sampling_params": OmegaConf.to_container(cfg.generator.sampling_params, resolve=True),
     }
     if cfg.generator.backend == "vllm":
+        engine_init_kwargs["served_model_name"] = POLICY_MODEL_ID
         engine_init_kwargs["chat_template"] = get_custom_chat_template(cfg.generator.chat_template)
         engine_init_kwargs["default_chat_template_kwargs"] = OmegaConf.to_container(
             cfg.generator.chat_template_kwargs, resolve=True
@@ -266,24 +268,6 @@ def create_ray_wrapped_inference_engines_from_config(
     return create_ray_wrapped_inference_engines(**engine_kwargs)
 
 
-def create_remote_inference_engines_from_config(cfg: DictConfig):
-    from skyrl_train.inference_engines.remote_inference_engine import create_remote_inference_engines  # noqa: PLC0415
-
-    # TODO(tgriggs): We may want a separate config for the model name in case it's different from the name used in the OpenAI API
-    return create_remote_inference_engines(
-        urls=cfg.generator.remote_inference_engine_urls,
-        model_name=cfg.trainer.policy.model.path,
-        tensor_parallel_size=cfg.generator.inference_engine_tensor_parallel_size,
-        pipeline_parallel_size=cfg.generator.inference_engine_pipeline_parallel_size,
-        data_parallel_size=cfg.generator.inference_engine_data_parallel_size,
-        expert_parallel_size=cfg.generator.inference_engine_expert_parallel_size,
-        # DCP metadata only: for remote engines the operator must pass `-dcp <n>` on the
-        # external `vllm serve` launch — SkyRL does not spawn remote servers. Carried here
-        # for geometry/GPU-accounting consistency (DCP reuses the TP GPUs; no extra GPUs).
-        decode_context_parallel_size=cfg.generator.get("inference_engine_decode_context_parallel_size", 1),
-    )
-
-
 class BasePPOExp:
     def __init__(
         self,
@@ -324,27 +308,23 @@ class BasePPOExp:
     def create_inference_engine_client(
         self, *, operation: EntrypointOperation = EntrypointOperation.TRAIN
     ) -> InferenceEngineClient:
-        """Create the configured local or remote inference-engine client."""
+        """Create the client for the run's inference engines."""
         from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient  # noqa: PLC0415
 
         if not inference_engines_required(self.cfg):
             logger.info("Skipping inference engines: preference-pair training reads static completions")
             return InferenceEngineClient([], self.tokenizer, self.cfg)
 
-        engine_mode = "local" if self.cfg.generator.run_engines_locally else "remote"
-        logger.info("Starting inference engines: mode={}", engine_mode)
-        if self.cfg.generator.run_engines_locally:
-            entrypoint = STANDARD_TRAINING_ENTRYPOINT if type(self) is BasePPOExp else type(self).__module__
-            inference_engines = create_ray_wrapped_inference_engines_from_config(
-                self.cfg,
-                self.colocate_pg,
-                entrypoint=entrypoint,
-                operation=operation,
-                evaluation_profiles=self.evaluation_profiles,
-            )
-        else:
-            inference_engines = create_remote_inference_engines_from_config(self.cfg)
-        logger.info("Inference engines ready: mode={} count={}", engine_mode, len(inference_engines))
+        logger.info("Starting inference engines")
+        entrypoint = STANDARD_TRAINING_ENTRYPOINT if type(self) is BasePPOExp else type(self).__module__
+        inference_engines = create_ray_wrapped_inference_engines_from_config(
+            self.cfg,
+            self.colocate_pg,
+            entrypoint=entrypoint,
+            operation=operation,
+            evaluation_profiles=self.evaluation_profiles,
+        )
+        logger.info("Inference engines ready: count={}", len(inference_engines))
         return InferenceEngineClient(inference_engines, self.tokenizer, self.cfg)
 
     def _configure_log_level(self):

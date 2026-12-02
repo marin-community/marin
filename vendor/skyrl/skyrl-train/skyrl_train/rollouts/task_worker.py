@@ -112,7 +112,9 @@ async def _tokenize(
     inference: InferenceEngineClient, template_kwargs: Mapping[str, Any], payload: dict[str, Any]
 ) -> dict[str, Any]:
     """Tokenize agent prompts on the same serving actors that sample replies."""
-    body = {**payload, "model": inference.model_name}
+    # Pi includes its provider's model ID when asking the relay to count tokens.
+    body = dict(payload)
+    body.pop("model", None)
     if "messages" in body and template_kwargs:
         body["chat_template_kwargs"] = {**template_kwargs, **body.get("chat_template_kwargs", {})}
     result = await inference.tokenize({"json": body, "headers": {}})
@@ -661,7 +663,6 @@ class TaskRolloutWorkerSpec:
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(
                 AgentHarnessSettings.model_validate(OmegaConf.to_container(configured_agents, resolve=True)),
-                inference.model_name,
                 partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
             )
         factories = task_machine_factories(task_sessions)

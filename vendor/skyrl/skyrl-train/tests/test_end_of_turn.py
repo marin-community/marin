@@ -9,16 +9,11 @@ from transformers import PreTrainedTokenizerFast
 import pytest
 
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
-from rolloutengine.models import ModelRequest
-from skyrl_train.rollouts.agent_backend import AgentInferenceBackend, TRIAL_HEADER
-from skyrl_train.rollouts.task_worker import _model_turn
 from skyrl_train.inference_engines.base import InferenceEngineInput
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient
 
 PLAN, CALL, END_OF_TURN, TOOL_CALL_END, END_OF_TEXT = 3, 4, 5, 6, 9
 THINK_START, THINK_END = 1, 2
-HISTORY_CONTEXT_LENGTH = 1024
-AGENT_TRIAL_ID = "pi"
 VOCABULARY = {
     THINK_START: "<think>",
     THINK_END: "</think>",
@@ -44,7 +39,6 @@ class _LlamaStyleTokenizer:
 
 
 class _InferenceClient:
-    model_name = "policy"
     tokenizer = _LlamaStyleTokenizer()
 
     def __init__(self, response_ids, finish_reason):
@@ -141,7 +135,6 @@ def test_agent_output_cap_reaches_the_chat_server(options, effective_cap):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("agent_transport", [False, True], ids=["skyrl", "pi-transport"])
 @pytest.mark.parametrize(
     "response_ids,content,reply",
     [
@@ -150,7 +143,7 @@ def test_agent_output_cap_reaches_the_chat_server(options, effective_cap):
     ],
     ids=["plain", "reasoning"],
 )
-async def test_tool_call_history_renders_without_reply_terminators(agent_transport, response_ids, content, reply):
+async def test_tool_call_history_renders_without_reply_terminators(response_ids, content, reply):
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]")),
         chat_template=MARIN_CHAT_TEMPLATE,
@@ -177,42 +170,19 @@ async def test_tool_call_history_renders_without_reply_terminators(agent_transpo
 
     engine = ToolClient(response_ids, "tool_calls")
     client = DirectModelClient(engine)
-    backend = AgentInferenceBackend("policy", HISTORY_CONTEXT_LENGTH, engine.tokenize, engine.tokenizer)
-
-    async def complete(prompt):
-        return await _model_turn(
-            client,
-            ModelRequest(prompt.messages, prompt.options),
-            sampling_params={"skip_special_tokens": False},
-            max_context_length=HISTORY_CONTEXT_LENGTH,
-            max_prompt_length=HISTORY_CONTEXT_LENGTH,
-            chat_template_kwargs={},
-            session_id=AGENT_TRIAL_ID,
-        )
 
     messages = [{"role": "user", "content": "go"}]
     for _ in range(3):
-        if agent_transport:
-            with backend.session(AGENT_TRIAL_ID, complete):
-                response = await backend.chat_completion(
-                    {
-                        "headers": {TRIAL_HEADER: AGENT_TRIAL_ID},
-                        "json": {"messages": list(messages)},
-                    }
-                )
-            assert response["choices"][0]["token_ids"] == response_ids
-            message = response["choices"][0]["message"]
-        else:
-            output = await client.generate(
-                InferenceEngineInput(
-                    prompts=[list(messages)],
-                    chat_completion_params=[{}],
-                    sampling_params={"skip_special_tokens": False},
-                )
+        output = await client.generate(
+            InferenceEngineInput(
+                prompts=[list(messages)],
+                chat_completion_params=[{}],
+                sampling_params={"skip_special_tokens": False},
             )
-            assert output["responses"] == [reply]
-            assert output["response_ids"] == [response_ids]
-            message = output["assistant_messages"][0]
+        )
+        assert output["responses"] == [reply]
+        assert output["response_ids"] == [response_ids]
+        message = output["assistant_messages"][0]
         messages.extend([message, {"role": "tool", "tool_call_id": "lookup", "content": "12"}])
 
     initial = "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\ngo<|eot_id|>\n"

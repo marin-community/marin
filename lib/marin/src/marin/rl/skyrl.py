@@ -655,7 +655,7 @@ class SkyRLSpec:
     seed: int
     evaluation_data: tuple[tuple[str, tuple[SkyRLDataSource, ...]], ...] = ()
     starting_checkpoint: ArtifactStep[Artifact] | None = None
-    model_name: str | None = None
+    model_family: str | None = None
 
     def __post_init__(self) -> None:
         _validate_skyrl_recipe(self.config_yaml, self.topology)
@@ -1153,7 +1153,7 @@ def _launch_config_yaml(
             "mode": "train",
             "submission": "wait",
             "export_hf": export_hf,
-            **({"model": spec.model_name} if spec.model_name is not None else {}),
+            **({"model": spec.model_family} if spec.model_family is not None else {}),
             **({"coordinator_iris_job_id": coordinator_iris_job_id} if coordinator_iris_job_id is not None else {}),
         },
         "runtime": {

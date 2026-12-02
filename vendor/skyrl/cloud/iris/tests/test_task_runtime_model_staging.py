@@ -12,6 +12,8 @@ import huggingface_hub.constants
 import fsspec
 import numpy as np
 import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
 from omegaconf import OmegaConf
 from safetensors.numpy import save
 from tokenizers import Tokenizer
@@ -34,6 +36,10 @@ from cloud.iris.tests.model_snapshot_fixtures import memory_model_snapshot
 from marinskyrl.speculative_decoding import SpeculatorModelConfig
 from skyrlrecipe.model_staging import HuggingFaceModelCache
 from marinskyrl.resource_locator import RolloutModelLoading
+from skyrl_train.inference_engines.base import InferenceEngineInput
+from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
+from skyrl_train.inference_engines.inference_engine_client_http_endpoint import create_app, set_global_state
+from skyrl_train.trajectory_runners.model_clients import DirectModelClient
 
 
 @pytest.mark.parametrize(
@@ -205,7 +211,6 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
                     "ref": {"model": {"path": "policy"}},
                 },
                 "generator": {
-                    "engine_init_kwargs": {"served_model_name": "policy"},
                     "speculative_decoding": {"model": {"source_uri": "old", "source_identity": "old"}},
                 },
                 "data": {"train_data": [], "val_data": []},
@@ -227,12 +232,14 @@ def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -
     assert resolved.skyrl.generator.speculative_decoding.model.source_uri == draft.source_uri
 
 
-def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def staged_policy_launch(tmp_path, monkeypatch):
     source = tmp_path / "model-with-tokenizer"
     _write_tokenizer(source)
     (source / "config.json").write_text('{"model_type": "llama"}')
     (source / "model.safetensors").write_bytes(save({"weight": np.arange(4, dtype=np.float32)}))
     document = raw_launch_config()
+    document["skyrl"]["generator"]["model_loading"] = "stage_local"
     document["inputs"]["model"].update(
         uri="s3://test/own-tokenizer-export",
         identity="own-tokenizer-export",
@@ -252,17 +259,107 @@ def test_staged_policy_model_supplies_its_embedded_tokenizer(tmp_path, monkeypat
     monkeypatch.setattr(hf_model_cache, "snapshot_download", reject_hub_download)
     policy = prepare_policy_model(args)
     assert policy is not None
+    assert (Path(policy.local_path) / "model.safetensors").read_bytes() == (source / "model.safetensors").read_bytes()
     tokenizer = prepare_policy_tokenizer(args)
     assert tokenizer is None
     path = _write_final_config(launch_config, policy_model=policy, policy_tokenizer=tokenizer, draft_model=None)
-    resolved = OmegaConf.load(path)
+    return OmegaConf.load(path)
+
+
+def test_staged_policy_supplies_its_embedded_tokenizer(staged_policy_launch):
+    resolved = staged_policy_launch
+    policy_path = resolved.skyrl.trainer.policy.model.path
+    assert Path(policy_path).name != resolved.inputs.model.uri.rsplit("/", 1)[-1]
     for role in ("policy", "ref"):
         model = resolved.skyrl.trainer[role].model
-        assert model.path == policy.local_path
-        assert model.tokenizer_path == policy.local_path
+        assert model.path == policy_path
+        assert model.tokenizer_path == policy_path
         assert model.tokenizer_revision is None
-        loaded = AutoTokenizer.from_pretrained(model.tokenizer_path, local_files_only=True)
-        assert loaded.encode("hello world") == [1, 2]
+    tokenizer = AutoTokenizer.from_pretrained(resolved.skyrl.trainer.policy.model.tokenizer_path, local_files_only=True)
+    assert tokenizer.encode("hello world") == [1, 2]
+
+
+@pytest.fixture
+def staged_policy_engine():
+    class SingleModelEngine:
+        """A serving boundary with a default model and no accepted path aliases."""
+
+        max_model_len = 1024
+
+        def __init__(self):
+            self.chat_response = {
+                "choices": [
+                    {"message": {"role": "assistant", "content": "world"}, "token_ids": [2], "finish_reason": "stop"}
+                ],
+                "usage": {"completion_tokens": 1},
+            }
+
+        async def tokenize(self, request):
+            assert "model" not in request["json"]
+            return {"tokens": [1]}
+
+        async def chat_completion(self, request):
+            assert "model" not in request["json"]
+            return self.chat_response
+
+    return SingleModelEngine()
+
+
+@pytest.fixture
+def staged_policy_client(staged_policy_launch, staged_policy_engine):
+    config = staged_policy_launch.skyrl
+    tokenizer = AutoTokenizer.from_pretrained(config.trainer.policy.model.tokenizer_path, local_files_only=True)
+    return InferenceEngineClient([staged_policy_engine], tokenizer, config)
+
+
+@pytest_asyncio.fixture
+async def staged_policy_http(staged_policy_client):
+    set_global_state(staged_policy_client, None)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=create_app()), base_url="http://skyrl") as http:
+            yield http
+    finally:
+        set_global_state(None, None)
+
+
+@pytest.mark.asyncio
+async def test_local_evaluation_uses_the_staged_engines_default_model(staged_policy_client):
+    messages = [{"role": "user", "content": "hello"}]
+    evaluation = await DirectModelClient(staged_policy_client).generate(
+        InferenceEngineInput(prompts=[messages], chat_completion_params=[{}])
+    )
+    assert evaluation["responses"] == ["world"]
+    assert evaluation["response_ids"] == [[2]]
+
+
+@pytest.mark.asyncio
+async def test_openai_bridge_routes_its_advertised_model_to_the_staged_engine(staged_policy_http):
+    messages = [{"role": "user", "content": "hello"}]
+    [card] = (await staged_policy_http.get("/v1/models")).raise_for_status().json()["data"]
+    assert card["id"] == "policy"
+    request = {"model": card["id"], "messages": messages}
+    assert (await staged_policy_http.post("/tokenize", json=request)).raise_for_status().json()["tokens"] == [1]
+    response = (await staged_policy_http.post("/v1/chat/completions", json=request)).raise_for_status().json()
+    assert response["choices"][0]["message"]["content"] == "world"
+
+
+@pytest.mark.asyncio
+async def test_openai_bridge_returns_bad_request_from_the_staged_engine(staged_policy_http, staged_policy_engine):
+    engine_error = {
+        "error": {
+            "message": "Requested completion exceeds the model's context window",
+            "type": "Bad Request",
+            "param": None,
+            "code": 400,
+        }
+    }
+    staged_policy_engine.chat_response = engine_error
+    response = await staged_policy_http.post(
+        "/v1/chat/completions",
+        json={"model": "policy", "messages": [{"role": "user", "content": "hello"}], "max_completion_tokens": 2048},
+    )
+    assert response.status_code == 400
+    assert response.json() == engine_error
 
 
 @pytest.mark.parametrize("requested_revision", ["a" * 40, "main", "refs/pr/7"])

@@ -5,6 +5,9 @@ from enum import StrEnum
 from typing import Any
 
 
+POLICY_MODEL_ID = "policy"
+
+
 class BatchBuilder(StrEnum):
     DRIVER = "driver"
     WORKER = "worker"

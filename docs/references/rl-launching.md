@@ -123,6 +123,10 @@ The launch recipe binds agent settings, machine resources, and separately scoped
 checkpoint evaluation Daytona credentials. See [task rollouts](task-rollouts.md) for execution
 and backend limits.
 
+The policy checkpoint supplies the model for generation. Pi and the optional OpenAI API
+use the runtime ID `policy`. SkyRL leaves `model` out of requests to vLLM so each engine
+uses its default, even when it loads weights from a different path.
+
 The launcher runs the vendored uv version through `uv tool run`, then starts
 SkyRL's frozen CPU environment with `uv run --project vendor/skyrl`. Both uv
 selections prefer a compatible system interpreter over cached managed builds,
