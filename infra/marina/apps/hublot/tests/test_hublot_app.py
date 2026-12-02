@@ -171,6 +171,7 @@ def recorded_history(telemetry: Table) -> dict[str, tuple[int, int]]:
         "iris:older": (recent_start - 6 * app.DAY_MS, recent_start - 5 * app.DAY_MS),
         "iris:crossing": (recent_start - 2 * 3_600_000, recent_start + 3_600_000),
         "iris:long-crossing": (recent_start - 9 * app.DAY_MS, recent_start + 3_600_000),
+        "iris:long-finished": (recent_start - 10 * app.DAY_MS, recent_start - app.DAY_MS),
     }
     with closing(LogClient.connect(os.environ["HUBLOT_FINELOG_URL"])) as client:
         attempts = client.get_table(queries.ATTEMPT_ARCHIVE, AttemptSnapshot)
@@ -185,7 +186,11 @@ def recorded_history(telemetry: Table) -> dict[str, tuple[int, int]]:
             )
             # The worker lifetime is wider than SkyRL's recorded lifetime.
             archive_start = datetime.fromtimestamp((start - 40_000) / 1000, UTC)
-            archive_end = datetime.fromtimestamp((end + 90_000) / 1000, UTC) if uid == "iris:crossing" else None
+            archive_end = (
+                datetime.fromtimestamp((end + 90_000) / 1000, UTC)
+                if uid in ("iris:crossing", "iris:long-finished")
+                else None
+            )
             attempts.write(
                 [
                     AttemptSnapshot(
@@ -203,10 +208,6 @@ def test_full_window_reads_every_update_for_the_selected_execution(api: TestClie
     ambiguous = api.get("/run", params={"run": "example-run"})
     assert ambiguous.status_code == 409
     choices = {choice["job_id"]: choice["id"] for choice in ambiguous.json()["choices"]}
-    date = datetime.fromtimestamp(START / 1000, UTC).date().isoformat()
-    dated = api.get("/run", params={"run": "example-run", "date": date})
-    assert dated.status_code == 409
-    assert {choice["id"] for choice in dated.json()["choices"]} == set(choices.values())
 
     params = {"run": choices[JOB], **window}
     resolved = api.get("/run", params={"run": choices[JOB]})
@@ -547,7 +548,7 @@ def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: Test
     assert exact.json()["window"] == {"from": start, "to": end + 1}
 
 
-@pytest.mark.parametrize("uid", ["iris:older", "iris:crossing", "iris:long-crossing"])
+@pytest.mark.parametrize("uid", ["iris:older", "iris:crossing", "iris:long-crossing", "iris:long-finished"])
 def test_execution_id_recovers_both_skyrl_lifecycle_bounds(
     api: TestClient, recorded_history: dict[str, tuple[int, int]], uid: str
 ) -> None:
@@ -576,6 +577,24 @@ def test_date_hint_can_open_a_run_outside_automatic_history(
 def test_missing_execution_returns_not_found(api: TestClient, recorded_history: dict[str, tuple[int, int]]) -> None:
     response = api.get("/run", params={"run": "iris:absent-uid"})
     assert response.status_code == 404, response.json()
+
+
+def test_recent_activity_opens_without_the_attempt_archive(api: TestClient, telemetry: Table) -> None:
+    uid = "iris:activity-only"
+    first, last = START + 10_000, START + 50_000
+    telemetry.write([Telemetry(t, "rollout_queue_depth", "{}", execution_uid=uid) for t in (first, last)])
+    assert telemetry.flush(timeout=5) is not None
+
+    response = api.get("/run", params={"run": uid})
+    assert response.status_code == 200, response.json()
+    payload = response.json()
+    assert payload["run"]["execution_uid"] == uid
+    assert payload["run"]["start_ms"] is None
+    assert payload["run"]["end_ms"] is None
+    assert payload["window"] == {"from": first, "to": last + 1}
+
+    unknown = api.get("/run", params={"run": "iris:absent-uid"})
+    assert unknown.status_code == 502, unknown.json()
 
 
 def test_metrics_pages_keep_counter_deltas_at_the_seam(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

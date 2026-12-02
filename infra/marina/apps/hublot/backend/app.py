@@ -188,20 +188,23 @@ def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatc
     return [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), queries.CHOICE_LIMIT + 1)]
 
 
-def _older_attempt_window(read: ReadRows, run: str, recent: Window) -> Window | None:
+def _older_attempt_windows(read: ReadRows, run: str, recent: Window) -> tuple[Window, ...]:
     history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
     [bounds] = read(queries.attempt_bounds_sql(run, history), 1)
     started, finished = bounds["start_ms"], bounds["end_ms"]
     if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
-        return None
+        return ()
     # The archive locates the attempt. SkyRL records supply the chart bounds.
     start = started - ATTEMPT_MARGIN_MS
-    if finished is None:
-        # A missing Iris finish can still have an older SkyRL terminal record.
-        return Window(start, min(recent.end, started + MAX_OVERVIEW_MS + ATTEMPT_MARGIN_MS))
-    end = min(recent.end, finished + ATTEMPT_MARGIN_MS)
-    start = max(start, end - MAX_OVERVIEW_MS - 2 * ATTEMPT_MARGIN_MS)
-    return Window(start, end) if start < end else None
+    search_end = finished if finished is not None else started + MAX_OVERVIEW_MS
+    end = min(recent.end, search_end + ATTEMPT_MARGIN_MS)
+    if start >= end:
+        return ()
+    tail = Window(max(start, end - MAX_OVERVIEW_MS - 2 * ATTEMPT_MARGIN_MS), end)
+    if tail.start == start:
+        return (tail,)
+    # Keep the recorded start of a long run whose chart covers its last seven days.
+    return Window(start, min(start + DAY_MS, tail.start)), tail
 
 
 def _merge_runs(earlier: list[RunMatch], later: list[RunMatch]) -> list[RunMatch]:
@@ -231,9 +234,26 @@ def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: 
             return lifecycle
         run = match.execution.link_id
         if match.start_ms is not None:
-            search = Window(match.start_ms, search.end)
+            search = Window(max(search.start, match.start_ms), search.end)
     activity = [RunMatch(**row) for row in read(queries.activity_sql(run, search), queries.CHOICE_LIMIT + 1)]
-    return _merge_runs(lifecycle, activity) if activity and lifecycle else activity
+    return _merge_runs(lifecycle, activity) if lifecycle else activity
+
+
+def _matches_from_archive(read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+    try:
+        windows = _older_attempt_windows(read, run, recent)
+    except (StatsError, ConnectError, OSError, RuntimeError, RunError) as error:
+        matches = _matches_with_activity(read, run, recent, lifecycle)
+        if not matches:
+            raise
+        logger.warning("Iris attempt archive read failed (%s). Using recent SkyRL records.", type(error).__name__)
+        return matches
+    if not windows:
+        return []
+    historical: list[RunMatch] = []
+    for window in windows:
+        historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
+    return _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle))
 
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
@@ -250,10 +270,7 @@ def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str 
     lifecycle = _lifecycle_matches(read, run, search) if exact else []
     matches: list[RunMatch] = []
     if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
-        older = _older_attempt_window(read, run, search)
-        if older is not None:
-            historical = _lifecycle_matches(read, run, older)
-            matches = _matches_with_activity(read, run, older, _merge_runs(historical, lifecycle))
+        matches = _matches_from_archive(read, run, search, lifecycle)
     if not matches:
         matches = _matches_with_activity(read, run, search, lifecycle)
 
