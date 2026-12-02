@@ -288,7 +288,7 @@ class RolloutEngine:
                 failure = failure or grade.failure
                 if failure is not None:
                     diagnostics[GRADING_FAILURE] = failure.value
-                elif grade.status in {Outcome.INFRA_ERROR, Outcome.INVALID_TASK}:
+                elif grade.status in {Outcome.INFRA_ERROR, Outcome.INVALID_TASK, Outcome.UNGRADABLE}:
                     diagnostics[GRADING_FAILURE] = grade.status.value
                 attempt.grade = replace(grade, diagnostics=diagnostics)
         grade = attempt.grade

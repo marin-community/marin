@@ -297,7 +297,7 @@ def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path,
     assert reward.detail["judge_responses"][-1]["choices"][0]["message"]["content"] == "SCORE: 0.5"
 
 
-def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake_judge):
+def test_reference_exhausted_truncation_is_ungradable_with_attempts(tmp_path, fake_judge):
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reasons = ["length", "length"]
     fake_judge.usage_tokens = [1024, 2048]
@@ -307,7 +307,7 @@ def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake
 
     reward = run(spec_path, _workspace(tmp_path, "a paraphrase"))
 
-    assert (reward.reward, reward.status) == (0.0, Status.INFRA_ERROR)
+    assert (reward.reward, reward.status) == (0.0, Status.UNGRADABLE)
     assert reward.detail["attempt_count"] == 2
     assert reward.detail["attempts"] == [
         {"finish_reason": "length", "completion_tokens": 1024},
@@ -390,7 +390,7 @@ def test_checklist_truncated_criterion_keeps_partial_diagnostics_without_score(t
 
     reward = run(spec_path, _workspace(tmp_path, "candidate"))
 
-    assert (reward.reward, reward.status) == (0.0, Status.INFRA_ERROR)
+    assert (reward.reward, reward.status) == (0.0, Status.UNGRADABLE)
     assert [criterion["attempt_count"] for criterion in reward.detail["criteria"]] == [1, 2]
     assert [attempt["finish_reason"] for attempt in reward.detail["criteria"][1]["attempts"]] == ["length", "length"]
     assert [attempt["completion_tokens"] for attempt in reward.detail["criteria"][1]["attempts"]] == [1024, 2048]
@@ -475,8 +475,9 @@ def test_incomplete_judge_score_is_unscored_and_removes_stale_rewards(tmp_path, 
     spec_path.write_text(render_spec(spec))
     verdict = run(spec_path, workspace)
     write_reward(logs, verdict)
-    assert verdict.status == Status.INFRA_ERROR
-    assert json.loads((logs / "verdict.json").read_text())["status"] == "infra_error"
+    status = Status.UNGRADABLE if finish_reason == "length" else Status.INFRA_ERROR
+    assert verdict.status == status
+    assert json.loads((logs / "verdict.json").read_text())["status"] == status.value
     assert not (logs / "reward.json").exists()
     assert not (logs / "reward.txt").exists()
 
@@ -627,7 +628,7 @@ def test_configured_judge_incomplete_score_cannot_pass(tmp_path, fake_judge, rea
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(_label_spec()))
     result = run(spec_path, tmp_path)
-    assert result.status is Status.INFRA_ERROR
+    assert result.status is (Status.UNGRADABLE if reason == "length" else Status.INFRA_ERROR)
     assert result.reward == 0.0
 
 
@@ -786,6 +787,7 @@ def test_empty_judge_policy_never_turns_task_or_transport_failure_into_abstentio
         status = Status.INVALID_TASK
     elif fault == "incomplete_provider":
         fake_judge.finish_reason = "length"
+        status = Status.UNGRADABLE
     else:
         fake_judge.replies = [""]
     _workspace(tmp_path, "")
@@ -993,7 +995,8 @@ def test_responses_nonanswers_cannot_preserve_stale_credit(tmp_path, fake_judge,
     write_reward(logs, grade_judge.scored(1))
     result = run(path, _workspace(tmp_path, "candidate"))
     write_reward(logs, result)
-    assert (result.reward, result.status) == (0, Status.INFRA_ERROR)
+    out_of_tokens = fields.get("incomplete_details") == {"reason": "max_output_tokens"}
+    assert (result.reward, result.status) == (0, Status.UNGRADABLE if out_of_tokens else Status.INFRA_ERROR)
     assert not (logs / "reward.txt").exists()
     assert not (logs / "reward.json").exists()
 
@@ -1212,6 +1215,18 @@ def test_answers_judge_scores_strictly_with_one_verdict_per_reference(
             ),
         }
     ]
+
+
+def test_answers_judge_out_of_tokens_after_its_retry_is_ungradable(tmp_path, fake_judge):
+    fake_judge.replies = [""]
+    fake_judge.finish_reasons = ["length", "length"]
+    spec = replace(_answers_spec(), max_completion_tokens=1024, incomplete_retry_tokens=2048)
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(spec))
+    result = run(spec_path, _workspace(tmp_path, "Answers:\n(a) T = 2\\pi\\sqrt{l/g}\n(b) 3 J"))
+    assert (result.status, result.reward) == (Status.UNGRADABLE, 0.0)
+    assert [request["max_completion_tokens"] for request in fake_judge.requests] == [1024, 2048]
+    assert result.detail["finish_reason"] == "length"
 
 
 BOOLEAN_FORMAT = {

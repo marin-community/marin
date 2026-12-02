@@ -13,7 +13,7 @@ import math
 
 from openai import APIError
 from verifyit.candidate import Candidate, grade_candidate, grade_ejection_candidate
-from verifyit.grade import GradingInfraError, InvalidTask, Reward, Status, empty_output_policy
+from verifyit.grade import GradingInfraError, InvalidTask, Reward, Status, Ungradable, empty_output_policy
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.reasoning_markup import COMPLETED_STOP_REASON, ReasoningReply
 from verifyit.spec import (
@@ -77,7 +77,9 @@ def grade_result(verifier: Spec | None, verdict: Reward) -> GradeResult:
                 raise ValueError("Invalid numeric submissions cannot receive a positive reward")
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, verdict.detail.get("error"), verdict.detail)
         return GradeResult(Outcome.GRADED, float(verdict.reward), verdict.detail.get("error"), verdict.detail)
-    status = Outcome.INVALID_TASK if verdict.status == Status.INVALID_TASK else Outcome.INFRA_ERROR
+    status = {Status.INVALID_TASK: Outcome.INVALID_TASK, Status.UNGRADABLE: Outcome.UNGRADABLE}.get(
+        verdict.status, Outcome.INFRA_ERROR
+    )
     return GradeResult(status, None, verdict.detail.get("error"), verdict.detail)
 
 
@@ -241,6 +243,8 @@ def grade_remote_judge_answer(
         verdict = grade_judge_candidate(verifier, candidate, connection=connection, runtime=None, context=context)
     except InvalidTask as error:
         return GradeResult(Outcome.INVALID_TASK, None, str(error))
+    except Ungradable as error:
+        return GradeResult(Outcome.UNGRADABLE, None, str(error), detail=error.detail)
     except GradingInfraError as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error), detail=error.detail)
     except APIError as error:

@@ -29,7 +29,7 @@ from evalrecords.records import (
     TaskEvidence,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
-from evalrecords.rollout_results import score_curated_record, terminal_attempts
+from evalrecords.rollout_results import benchmark_scores, score_curated_record, terminal_attempts
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.layout import RESERVED_COLUMNS
 from finestore.reader import ReadView
@@ -913,6 +913,87 @@ async def test_driver_judge_identity_pins_explicit_and_default_models_across_fai
     with pytest.raises(ValueError, match="Resume requires"):
         await run_evaluation((corpus,), output, changed, model, machine_factories={}, judge_connection=connection)
     assert len(model_requests) == 2
+
+
+def convert_budgeted_judge_row(row, _context):
+    judge = JudgeSpec(
+        references=("2",),
+        rubric="labels",
+        transport_attempts=1,
+        parse_attempts=1,
+        exact_gate=False,
+        prompt_template="Reference: {reference}\nCandidate: {candidate}",
+        label_scores={"A": 1, "B": 0},
+        label_metrics={
+            label: {"exact_match,strict_answer": score, "exact_match,extract_answer": score}
+            for label, score in (("A", 1), ("B", 0))
+        },
+        label_scan="whole",
+        label_case="upper",
+        max_completion_tokens=1024,
+        incomplete_retry_tokens=2048,
+    )
+    return answer_task(row, prompt=row.data["prompt"], spec=judge, evidence=row.data).model_copy(
+        update={"tags": ("eval",)}
+    )
+
+
+@pytest.mark.asyncio
+async def test_judge_out_of_tokens_after_its_retry_is_ungradable_and_not_retried(tmp_path, run_config, monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    judge_budgets = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            looping = "loop" in request["messages"][-1]["content"]
+            judge_budgets.append((looping, request["max_completion_tokens"]))
+            message = {"role": "assistant", "content": "" if looping else "A"}
+            choice = {"index": 0, "finish_reason": "length" if looping else "stop", "message": message}
+            body = {"id": "judge", "object": "chat.completion", "created": 0, "model": "judge", "choices": [choice]}
+            payload = json.dumps(body).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    corpus = publish_policy_corpus(
+        tmp_path, [{"prompt": "loop"}, {"prompt": "answer"}], converter=convert_budgeted_judge_row
+    )
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "judge": JudgeIdentity(deployment="fixture", models={"judge": "revision"}, default_model="judge"),
+        }
+    )
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": request.messages[-1]["content"]}, (), (), None, "stop")
+
+    output = str(tmp_path / "results")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        connection = JudgeConnection(f"http://127.0.0.1:{server.server_port}/v1", "judge-key")
+        for _ in range(2):
+            await run_evaluation((corpus,), output, config, model, machine_factories={}, judge_connection=connection)
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+    # The second run resumes without asking the judge again.
+    assert sorted(judge_budgets) == [(False, 1024), (True, 1024), (True, 2048)]
+    reader = ReadView(output)
+    assert Counter(row["outcome"] for row in terminal_attempts(reader).values()) == {"ungradable": 1, "graded": 1}
+    [scores] = benchmark_scores(reader).values()
+    assert (scores.coverage.n_attempted, scores.coverage.n_scored, scores.coverage.errors) == (2, 1, {"ungradable": 1})
+    assert scores.metrics["exact_match,strict_answer"] == 1.0
 
 
 @pytest.mark.asyncio

@@ -109,6 +109,8 @@ logger = logging.getLogger(__name__)
 REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
+# Outcomes a resumed run keeps; any other finished attempt is retried.
+TERMINAL_OUTCOMES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK, Outcome.UNGRADABLE})
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
 EVALUATION_EXECUTION_REVISION = "2026.12.01"
 
@@ -1045,11 +1047,7 @@ async def run_evaluation(
             for case, selection in cases:
                 for trial in range(protocol.trials.count):
                     old = latest.get(_attempt_key(dataset_id, case.item.source_row, trial))
-                    if (
-                        old is not None
-                        and old.phase == AttemptPhase.FINISHED
-                        and old.outcome in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE, Outcome.INVALID_TASK)
-                    ):
+                    if old is not None and old.phase == AttemptPhase.FINISHED and old.outcome in TERMINAL_OUTCOMES:
                         continue
                     await queue.put(
                         (

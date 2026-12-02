@@ -13,9 +13,11 @@ The command writes `/logs/verifier/verdict.json`:
 {"reward": 1.0, "status": "scored", "detail": {"extracted": "C"}}
 ```
 
-Statuses are `scored`, `invalid_task`, and `infra_error`. A scored result also writes Harbor's
-`reward.json` and `reward.txt`. Invalid tasks and infrastructure failures omit those reward files,
-so the trial can be masked instead of recorded as a zero. Candidate output never causes a nonzero
+Statuses are `scored`, `invalid_task`, `infra_error`, and `ungradable`. A scored result also writes
+Harbor's `reward.json` and `reward.txt`. The other statuses omit those reward files, so the trial can
+be masked instead of recorded as a zero. `ungradable` means the grader ran but reached no verdict on
+this candidate, such as a judge that ran out of tokens; unlike `infra_error`, retrying is not
+expected to help. Candidate output never causes a nonzero
 process exit after a verdict has been written.
 
 ## Modes
@@ -240,8 +242,9 @@ A positive `incomplete_retry_tokens` must exceed it and permits one larger
 request when a reply ends with `finish_reason="length"`. Reference verdicts record `attempt_count`
 and `attempts` in `detail`; checklist verdicts record them under each entry in `detail.criteria`.
 Each attempt contains `finish_reason` and `completion_tokens` (`null` when the endpoint omits
-usage). An exhausted retry remains `infra_error`, with the available attempt diagnostics in
-`detail`.
+usage). A reply that still runs out of tokens after the retry (`finish_reason="length"`, or a
+Responses reply incomplete at `max_output_tokens`) is `ungradable`, with the available attempt
+diagnostics in `detail`.
 
 For each model reply, the judge allows up to three API attempts (one request plus two retries)
 for transient HTTP or connection failures and shares a 180-second budget across them, including

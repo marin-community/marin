@@ -661,6 +661,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
         "invalid_task": 0,
         "infra_error": 0,
         "unavailable": 2,
+        "ungradable": 0,
     }
     assert metrics["eval/all/outcome/rollout_failure"] == 2
     for raw in TASK_TIMING_KEYS:

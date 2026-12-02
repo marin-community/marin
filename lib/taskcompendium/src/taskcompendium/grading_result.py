@@ -27,6 +27,11 @@ class Outcome(StrEnum):
     INVALID_TASK = "invalid_task"
     INFRA_ERROR = "infra_error"
     UNAVAILABLE = "unavailable"
+    UNGRADABLE = "ungradable"
+    """The grader ran but reached no verdict, such as a judge that exhausted its token budget.
+
+    It is terminal and unscored: neither the model nor the task is credited or blamed.
+    """
 
 
 class GradingFailure(StrEnum):

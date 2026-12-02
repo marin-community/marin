@@ -45,7 +45,7 @@ def control_result(grade: GradeResult, name: str, expected_reward: float) -> Che
     """
     if grade.status == Outcome.UNAVAILABLE:
         status = CheckStatus.UNSUPPORTED
-    elif grade.status == Outcome.INFRA_ERROR:
+    elif grade.status in (Outcome.INFRA_ERROR, Outcome.UNGRADABLE):
         status = CheckStatus.INFRA_ERROR
     elif (grade.status == Outcome.GRADED and grade.reward == expected_reward) or (
         grade.status == Outcome.SUBMISSION_FAILURE and expected_reward == 0.0
@@ -149,7 +149,7 @@ def answer_checks(task: TaskSpec, controls: tuple[tuple[str, str, float], ...]) 
             else (expected == 0.0 and result.status == Outcome.SUBMISSION_FAILURE)
         )
         status = CheckStatus.PASS if passed else CheckStatus.FAIL
-        if result.status in (Outcome.UNAVAILABLE, Outcome.INFRA_ERROR):
+        if result.status in (Outcome.UNAVAILABLE, Outcome.INFRA_ERROR, Outcome.UNGRADABLE):
             status = CheckStatus.UNSUPPORTED
         results.append(CheckResult(check=name, status=status, detail=f"{result.status}: reward={result.reward}"))
     return results

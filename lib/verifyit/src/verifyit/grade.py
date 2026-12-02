@@ -49,6 +49,7 @@ class Status(StrEnum):
     SCORED = "scored"
     INVALID_TASK = "invalid_task"
     INFRA_ERROR = "infra_error"
+    UNGRADABLE = "ungradable"
 
 
 class PreparationCategory(StrEnum):
@@ -76,6 +77,13 @@ class GradingInfraError(RuntimeError):
     def __init__(self, message: str, **detail: object) -> None:
         super().__init__(message)
         self.detail = detail
+
+
+class Ungradable(GradingInfraError):
+    """The grader ran but reached no verdict on this candidate, such as a judge that exhausted its token budget.
+
+    Callers that do not distinguish it record an infrastructure error.
+    """
 
 
 @dataclass(frozen=True)
@@ -130,8 +138,8 @@ def aggregate_rewards(
 ) -> Reward:
     """Combine component grades without dropping missing or unscored components.
 
-    Missing components earn zero. An invalid task or infrastructure error discards
-    all credit; infrastructure errors take precedence when both occur. MIN keeps
+    Missing components earn zero. An invalid task, infrastructure error or ungradable
+    component discards all credit, with that precedence when several occur. MIN keeps
     fractional credit only when every required component permits it. Optional
     decimal rounding is applied after aggregation, with ties-to-even scaling.
     """
@@ -144,7 +152,7 @@ def aggregate_rewards(
     if len(verdicts) > expected_total:
         return invalid_task("more component grades than expected")
     validated = [_validated_reward(verdict) for verdict in verdicts]
-    for status in (Status.INFRA_ERROR, Status.INVALID_TASK):
+    for status in (Status.INFRA_ERROR, Status.INVALID_TASK, Status.UNGRADABLE):
         for index, verdict in enumerate(validated):
             if verdict.status == status:
                 return Reward(0.0, status, {"component": index, "cause": verdict.detail, "total": expected_total})
@@ -212,6 +220,10 @@ def numeric_tolerance(spec: NumericSpec) -> Fraction:
 
 def infra_error(message: str, **detail: object) -> Reward:
     return Reward(0.0, Status.INFRA_ERROR, {"error": message, **detail})
+
+
+def ungradable(message: str, **detail: object) -> Reward:
+    return Reward(0.0, Status.UNGRADABLE, {"error": message, **detail})
 
 
 def write_reward(logs_dir: Path, reward: Reward) -> None:
@@ -328,6 +340,8 @@ def grade(spec: Spec, tests_dir: Path, workspace: Path) -> Reward:
         return grader_for(mode_of(spec))(spec, tests_dir, workspace)
     except InvalidTask as error:
         return invalid_task(str(error))
+    except Ungradable as error:
+        return ungradable(str(error), **error.detail)
 
 
 def run(spec_path: Path, workspace: Path) -> Reward:

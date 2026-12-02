@@ -44,6 +44,7 @@ from verifyit.grade import (
     GradingInfraError,
     InvalidTask,
     Reward,
+    Ungradable,
     aggregate_rewards,
     empty_output_policy,
     read_output,
@@ -72,6 +73,7 @@ API_KEY_ENV = "VERIFYIT_JUDGE_API_KEY"
 MODEL_ENV = "VERIFYIT_JUDGE_MODEL"
 
 REASONING_LIMIT = 400
+JUDGE_OUT_OF_TOKENS = "judge completion is incomplete"
 RETRYABLE_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 _TransportResult = TypeVar("_TransportResult")
 
@@ -212,8 +214,8 @@ class JudgeReply:
 def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeReply:
     """Return the judge's reply to ``messages``, retrying transient transport failures.
 
-    Only the chat completions API with the completed-text policy is supported. An incomplete, empty or
-    refused reply raises ``GradingInfraError``.
+    Only the chat completions API with the completed-text policy is supported. A reply that exhausts
+    the completion budget raises ``Ungradable``; an empty or refused reply raises ``GradingInfraError``.
     """
     validated_judge_spec(spec)
     if spec.api != "chat_completions" or spec.completion_policy is not JudgeCompletionPolicy.COMPLETED_TEXT:
@@ -230,7 +232,7 @@ def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> 
                 spec.sampling.temperature,
             )
     except GradingInfraError as error:
-        raise GradingInfraError(str(error), model=model, **error.detail) from error
+        raise type(error)(str(error), model=model, **error.detail) from error
     except RuntimeError as error:
         raise GradingInfraError(str(error), model=model) from error
     detail: dict[str, Any] = {
@@ -242,7 +244,7 @@ def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> 
         "usage": completion.usage,
     }
     if completion.incomplete:
-        raise GradingInfraError("judge completion is incomplete", **detail)
+        raise Ungradable(JUDGE_OUT_OF_TOKENS, **detail)
     return JudgeReply(completion.text, detail)
 
 
@@ -257,7 +259,8 @@ def grade_judge_candidate(
 ) -> Reward:
     """Grade candidate text using the same contract as file-based judge tasks.
 
-    Invalid tasks and provider failures raise, so callers cannot aggregate partial success.
+    Invalid tasks, provider failures and a judge that exhausts its completion budgets raise, so
+    callers cannot aggregate partial success.
     A supplied connection avoids process-wide environment mutation. With runtime=None,
     deterministic gates run, but remote grading requires a supplied connection.
     """
@@ -374,7 +377,7 @@ def _strict_label_answer(
             temperature=spec.sampling.temperature,
         )
     except GradingInfraError as error:
-        raise GradingInfraError(str(error), **(attempt_detail | error.detail)) from error
+        raise type(error)(str(error), **(attempt_detail | error.detail)) from error
 
 
 def _label_format_correction(spec: JudgeSpec) -> str:
@@ -435,7 +438,7 @@ def _judged_answer(
         if completion.incomplete:
             if index + 1 < len(budgets):
                 continue
-            raise GradingInfraError("judge completion is incomplete", **detail)
+            raise Ungradable(JUDGE_OUT_OF_TOKENS, **detail)
         answer = answer_text(
             completion.text, spec.strip_reasoning_blocks, unfinished_error="judge has unfinished reasoning"
         )
@@ -846,7 +849,7 @@ def _judge_checklist(
         try:
             result = _ask(spec, client, model, prompt, allowed_scores=(0.0, 1.0))
         except GradingInfraError as error:
-            raise GradingInfraError(
+            raise type(error)(
                 str(error), model=model, criteria=[*results, {"criterion": criterion, **error.detail}]
             ) from error
         results.append(
@@ -881,7 +884,7 @@ def _ask(
             if choice.finish_reason == "length":
                 if index + 1 < len(budgets):
                     continue
-                raise GradingInfraError("judge completion is incomplete", **_attempt_detail(attempts))
+                raise Ungradable(JUDGE_OUT_OF_TOKENS, **_attempt_detail(attempts))
             try:
                 reply = _completed_text(choice)
             except RuntimeError as error:

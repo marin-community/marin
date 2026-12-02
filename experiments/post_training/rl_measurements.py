@@ -341,7 +341,7 @@ def _grader_errors(
         return math.fsum(row.get(prefix + outcome, 0) for row in rows for outcome in outcomes)
 
     total = count(*Outcome)
-    bad = count(Outcome.INFRA_ERROR, Outcome.UNAVAILABLE, Outcome.INVALID_TASK)
+    bad = count(Outcome.INFRA_ERROR, Outcome.UNAVAILABLE, Outcome.INVALID_TASK, Outcome.UNGRADABLE)
     failures = count("rollout_failure")
     upper = min(total, bad + failures) / total if total else 1.0
     if answers is not None and (not recorded or total != answers or failures > total):
