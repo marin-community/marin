@@ -347,7 +347,8 @@ An episode that reaches its turn, token, length, or agent deadline is graded on 
 completed. An attempt that fails before the harness starts, such as a failed machine
 build, provider call, or setup command, is an infrastructure failure, as are an expired
 attempt backstop, a terminated machine, and a deadline reached before the first model
-response. Other unexpected errors stop the run after saving their evidence.
+response. Other unexpected errors stop the run after saving their evidence. The worker logs agent attempts
+that have run for 45 minutes, with what its tasks are waiting on, every 15 minutes.
 
 Repeat the same command and output root to resume. Request concurrency may change
 without invalidating completed observations; model, source, selection and scoring
