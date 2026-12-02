@@ -64,3 +64,14 @@ def test_marker_charge_path_wires_into_loop_advantages_and_logs_the_hit_rate(tmp
     metrics = outcome["metrics"]
     assert metrics[f"{SHAPING_PREFIX}/reasoning_span_incidence"] == pytest.approx(0.5)
     assert metrics[f"{SHAPING_PREFIX}/reasoning_span_penalty_mean"] == pytest.approx(charge / 2)
+
+
+def test_arms_mask_failed_wall_clock_timeouts_through_error_handling():
+    control = _generator_config("mochi-loop-judge-control")
+    treatment = _generator_config("mochi-loop-judge-treatment")
+
+    # The .715 audit (21% reasoning_gym, 27% POLARIS total_turn_timeout) masks
+    # failed wall-clock timeouts in both arms through the existing
+    # error_handling control; a passing timeout keeps its reward.
+    assert control["error_handling"]["mask_exceptions"] == ["AgentTimeoutError"]
+    assert treatment["error_handling"]["mask_exceptions"] == ["AgentTimeoutError"]

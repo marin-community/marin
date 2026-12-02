@@ -192,8 +192,21 @@ _JUDGE_PATCH = RecipePatch(
     ),
 )
 
-_CONTROL_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL)
-_JUDGE_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_JUDGE_PATCH))
+# Wall-clock timeouts that fail grading are MASKED in both arms (marin-logbooks
+# #105, .715 audit: 21% of reasoning_gym and 27% of POLARIS episodes end on
+# total_turn_timeout with 20-60k unclosed-think tokens acting as negatives in
+# mixed groups). A passing timeout keeps its reward. Deliberate deviation from
+# the .715/.744 treatment, which had no timeout masking.
+_TIMEOUT_MASK = RecipePatch(
+    generator=sections.Generator(
+        error_handling=sections.ErrorHandling(mask_exceptions=("AgentTimeoutError",)),
+    ),
+)
+
+_CONTROL_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK))
+_JUDGE_RECIPE = Recipe(
+    layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK).merge(_JUDGE_PATCH)
+)
 
 
 def _arm(name: str, recipe: Recipe) -> Preset:
