@@ -165,7 +165,8 @@ sentence explaining the main reason for the rating. Include the rating even
 when the review has no findings, and reassess it against the full change on
 every re-review.
 
-Rate the consequences if the change behaves unexpectedly after merge. Trace
+Rate the operational risk of merging the change, including its intended
+compatibility effects and plausible failures. Trace
 the production systems, callers, and users that depend on it. Check
 compatibility with existing clients, configs, and data, and consider the blast
 radius and how safely an operator can roll back.
@@ -193,9 +194,9 @@ facts from the change being reviewed:
 ```markdown
 🤖 Holistic review of <sha>.
 
-🟡 RISK: MED
+🔴 RISK: HIGH
 
-Reverting restores submissions if the new validation blocks valid jobs.
+A validation regression could block all submissions to the shared job scheduler.
 
 This change validates job settings before reserving a worker, so invalid
 jobs fail without holding resources. One retry path still needs the same
