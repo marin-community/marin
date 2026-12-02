@@ -10,10 +10,9 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-
-import pytest
 from typing import ClassVar
 
+import pytest
 from shellbox.backends.local.commands import NPROC_HEADROOM, command_config
 from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.backends.local.launch import COMMAND_NICENESS
