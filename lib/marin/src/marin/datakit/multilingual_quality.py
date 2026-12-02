@@ -77,10 +77,10 @@ CHINESE_WORDS = re.compile(
     r"因为|因為|所以|如果|然后|然後|这个|這個|可以|我们|我們|他们|他們|对于|對於|"
     r"平分线|平分線|那么|那麼|这里|這裡|应该|應該|没有|沒有|因此|也就是|答案是|题目|題目|所有解都是|的階|的阶|能被|表示一个方框"
 )
-MCQ_OPTION = re.compile(r"(?m)^\s*(?:[（(]([A-JＡ-Ｊ])[）)]|([A-JＡ-Ｊ])[.)）．、:：])\s*", re.MULTILINE)
+MCQ_OPTION = re.compile(r"^\s*(?:[（(]([A-JＡ-Ｊ])[）)]|([A-JＡ-Ｊ])[.)）．、:：])\s*", re.MULTILINE)
 PROMPT_ANSWER = re.compile(r"(?im)^\s*(?:\*\*)?Answer\s*[:：]\s*(?:\*\*)?\s*[A-J][.。]?\s*\Z")
 CHOICE_FINAL = re.compile(
-    r"(?im)(?:^\s*|(?:答案|解答|正解|答え|Answer|Antwort|Respuesta|Réponse|Risposta|Resposta|"
+    r"(?im)(?:^\s*|(?:答案|解答|正解|答え|Answer|Antwort|Respuesta|Réponse|Risposta|"
     r"정답|उत्तर|Die endgültige Antwort ist)\s*[:：]?\s*)"
     r"(?:[*_$]|\\boxed\{)*\s*[（(]?[A-JＡ-Ｊ][）).。}\s*_$]*\Z"
 )
@@ -101,8 +101,8 @@ LITERAL_GROUPS = (
     frozenset("no nein non não いいえ 否 아니요".split()),
     frozenset("possible möglich posible possibile possível 可能".split()),
     frozenset("impossible unmöglich imposible impossibile impossível 不可能".split()),
+    frozenset({"no", "kein", "keine", "keinen", "nein"}),
 )
-LITERAL_GROUPS += (frozenset({"no", "kein", "keine", "keinen", "nein"}),)
 TARGET_LANGUAGE = re.compile(
     r"(?:\b(?:answer|respond|reply|write|responde|responda|répondez|antworten|rispondi)\b.{0,45}"
     r"\b(?:german|spanish|french|italian|japanese|chinese|portuguese|korean|hindi|"
