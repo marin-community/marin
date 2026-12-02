@@ -9,12 +9,17 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from experiments.post_training.task_curation.datasets.tasktrove.code import CHAT_PROTOCOL_BLOCK
+from experiments.post_training.task_curation.datasets.tasktrove.code import (
+    CHAT_PROTOCOL_BLOCK,
+    COMPETITIVE_CODING_VERSION,
+)
 from experiments.post_training.task_curation.datasets.tasktrove.competitive_coding_reconvert import (
-    MULTI_ANSWER_REASON,
+    COHORT_SCHEMA,
+    RepairStatus,
     repair_cohort,
     repair_envelope,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import ConvertStatus
 
 FILE_CONTRACT = (
     "You are solving a competitive programming problem. Read the problem below and write a "
@@ -42,26 +47,25 @@ def cohort_row(instruction: str, path: str = "comp-coding-fixture.tar.gz") -> di
 
 def write_cohort(tmp_path: Path, rows: list[dict]) -> Path:
     cohort = tmp_path / "tasks.parquet"
-    schema = pa.schema([("path", pa.string()), ("lowered_task_spec", pa.string())])
-    pq.write_table(pa.Table.from_pylist(rows, schema=schema), cohort)
+    pq.write_table(pa.Table.from_pylist(rows, schema=COHORT_SCHEMA), cohort)
     return cohort
 
 
 def test_repair_envelope_keeps_the_file_contract_and_drops_the_chat_protocol():
     instruction = f"{FILE_CONTRACT}\n\n---\n\n{CHAT_PROTOCOL_BLOCK}Print the sum of the two numbers."
-    repaired, reason = repair_envelope("comp-coding-fixture.tar.gz", envelope(instruction))
+    repaired, reason = repair_envelope(envelope(instruction))
     assert reason is None
     content = repaired["task"]["context"]["events"][-1]["content"]
     assert "write a Python 3 solution at `/app/solution.py`" in content
     assert "```python" not in content
     assert "Print the sum of the two numbers." in content
-    assert repaired["task"]["source"]["importer_revision"] == "3"
+    assert repaired["task"]["source"]["importer_revision"] == COMPETITIVE_CODING_VERSION
 
 
 def test_repair_envelope_rejects_a_print_any_problem():
     instruction = f"{FILE_CONTRACT}\n\n---\n\n{CHAT_PROTOCOL_BLOCK}Print any pair that sums to zero."
-    _, reason = repair_envelope("comp-coding-fixture.tar.gz", envelope(instruction))
-    assert reason == MULTI_ANSWER_REASON
+    _, reason = repair_envelope(envelope(instruction))
+    assert reason == ConvertStatus.MULTIPLE_VALID_OUTPUTS
 
 
 def test_repair_cohort_writes_the_repaired_population_and_manifest(tmp_path):
@@ -70,11 +74,12 @@ def test_repair_cohort_writes_the_repaired_population_and_manifest(tmp_path):
         f"{FILE_CONTRACT}\n\n---\n\n{CHAT_PROTOCOL_BLOCK}Print any pair that sums to zero.",
         path="comp-coding-ambiguous.tar.gz",
     )
-    manifest = repair_cohort(write_cohort(tmp_path, [good, ambiguous]))
-    assert manifest["input_rows"] == 2
-    assert manifest["repaired_rows"] == 1
-    assert manifest["rejections"] == {MULTI_ANSWER_REASON: 1}
-    output = tmp_path / "tasks-repaired.parquet"
+    output, manifest = repair_cohort(write_cohort(tmp_path, [good, ambiguous]))
+    assert manifest.input_rows == 2
+    assert manifest.repaired_rows == 1
+    assert manifest.rejections == {ConvertStatus.MULTIPLE_VALID_OUTPUTS: 1}
+    assert manifest.repair_revision == COMPETITIVE_CODING_VERSION
+    assert [row.status for row in manifest.tasks] == [RepairStatus.REPAIRED, RepairStatus.REJECTED]
     assert output.exists()
     rows = pq.read_table(output).to_pylist()
     assert [row["path"] for row in rows] == ["comp-coding-fixture.tar.gz"]

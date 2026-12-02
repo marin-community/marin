@@ -106,10 +106,7 @@ def multi_answer_rejection(instruction: str) -> Rejected | None:
 
     Exact line comparison grades one canonical answer, so a task whose statement allows
     printing any valid one fails every response except the judge's own sample. Rejecting
-    keeps the reward contract honest where no special judge exists. Wired into the
-    competitive-coding converter, whose audit measured the pattern on 13% of its rows
-    (#12727); taco and code-contests keep their own converters untouched until their
-    audits show the same defect.
+    keeps the reward contract honest where no special judge exists.
     """
     if not (_ANY_ANSWER_RE.search(instruction) or _ANY_ORDER_RE.search(instruction) or _ANYONE_RE.search(instruction)):
         return None

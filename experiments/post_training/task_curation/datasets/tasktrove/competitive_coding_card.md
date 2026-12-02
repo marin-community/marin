@@ -65,8 +65,8 @@ grader, contract unchanged:
 
 | Re-grade outcome | Records |
 | --- | --- |
-| Pass (reward 1.0, every hidden case) | 21 |
-| Fail (reward 0.0, wrong solution) | 7 |
+| Pass (reward 1.0, every hidden case) | 22 |
+| Fail (reward 0.0, wrong solution) | 6 |
 | Task rejected as multi-answer | 3 |
 | No chat block in the response (file-writers and errors) | 19 |
 

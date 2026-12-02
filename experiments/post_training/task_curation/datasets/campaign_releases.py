@@ -378,7 +378,7 @@ def sources() -> list[RlDataSource]:
                 oracle_validation=OracleValidation.SKIPPED,
                 oversight=OversightEvidence(
                     campaign="RL Data Atlas",
-                    recipe_revision="datasets/tasktrove/competitive_coding_reconvert.py (dq-repair-contract #12727)",
+                    recipe_revision="datasets/tasktrove/competitive_coding_reconvert.py @ repair_revision 3",
                     verification=(
                         "Audit-sample re-grade through the shipped grader with the instructed chat answer "
                         "written to /app/solution.py: 22 of the 28 chat-answer records in the 50-record "

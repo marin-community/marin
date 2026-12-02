@@ -25,6 +25,7 @@ from experiments.post_training.task_curation.datasets.tasktrove import (
     python_tests,
     structured_outputs,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.code import CHAT_PROTOCOL_BLOCK
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     SOLVE_SH,
     TEST_SH,
@@ -223,11 +224,7 @@ COMPETITIVE_CHAT_INSTRUCTION = (
     "stdin and comparing your stdout against the expected output (trailing whitespace ignored). All test "
     "cases must match.\n\n"
     "---\n\n"
-    "You are a helpful and harmless assistant. You should think step-by-step before responding to the "
-    "instruction below.\n\n"
-    "Please use python programming language only.\n\n"
-    "You must use ```python for just the final solution code block with the following format:\n"
-    "```python\n# Your code here\n```\n\n"
+    f"{CHAT_PROTOCOL_BLOCK}\n"
     "Read two integers from stdin and print their sum."
 )
 
@@ -461,7 +458,7 @@ def test_structured_outputs_rewrite_python_repr_schemas_as_json():
     assert [change.field for change in result.changes] == ["instruction"]
 
 
-def test_repr_schemas_leave_prose_and_valid_json_untouched():
+def test_repr_schemas_rewrite_only_schema_literals():
     prose = (
         "Use the schema: {'type': 'object'} and return /app/answer.txt. "
         'Response format: {"type": "array"}. The word {brace} is not a schema.'
