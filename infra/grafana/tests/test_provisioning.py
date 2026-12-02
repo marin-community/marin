@@ -1407,10 +1407,11 @@ def test_fleet_utilization_allocated_panels_pass_the_range_the_route_caps():
         assert params["bucket_ms"] == "${__interval_ms}" and panel.get("maxDataPoints"), panel["title"]
 
 
-def test_fleet_utilization_chip_type_dropdown_offers_the_bridges_generations_one_at_first():
+def test_fleet_utilization_chip_type_dropdown_offers_the_bridges_generations_all_at_first():
     variable = next(v for v in json.loads(UTILIZATION.read_text())["templating"]["list"] if v["name"] == "generation")
 
-    assert variable["type"] == "custom" and variable["multi"] and not variable.get("includeAll")
+    assert variable["type"] == "custom" and variable["multi"] and variable["includeAll"]
+    # "All" with no allValue expands to the listed types, which the route validates one by one.
+    assert "allValue" not in variable
     assert variable["query"].split(",") == list(GENERATIONS)
-    # Different chips are not comparable, so the page opens on one type, not on a sum.
-    assert len(variable["current"]["value"]) == 1 and variable["current"]["value"][0] in GENERATIONS
+    assert variable["current"]["value"] == ["$__all"]
