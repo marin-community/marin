@@ -19,9 +19,22 @@ FINAL_CLAIM = re.compile(r"\b(?:is|equals)\s+|^answer:\s*", re.IGNORECASE)
 OPENING_ANSWER = re.compile(r"^(?:the\s+.+?\s+(?:is|equals)\s+|answer:\s*)", re.IGNORECASE)
 FINAL_EXPRESSION = re.compile(r"^(?:[+\-\d.(√]|\\(?:frac|dfrac|sqrt|boxed)\b|\\\(|\\\[|\$|[A-Za-z]\s*[=^])")
 NEGATION = re.compile(r"\b(?:not|never|incorrect|wrong|false)\b", re.IGNORECASE)
+ALTERNATIVE = re.compile(r"\b(?:or|either)\b", re.IGNORECASE)
 UNITS = frozenset({"mm", "cm", "m", "km", "mg", "g", "kg", "s", "sec", "min", "h", "hr", "mile", "miles"})
-QUANTITY = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s+([a-z]+)")
+QUANTITY = re.compile(r"(.+?)\s+([a-z]+)")
 UNICODE_ROOT = re.compile(r"√([0-9]+(?:\.[0-9]+)?)(?![\w.])")
+DEGREES = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:°|\^(?:\\circ|\{\\circ\}))")
+LEADING_PRODUCT = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?=\()")
+BULLET = re.compile(r"^[-*•]\s+")
+PART = re.compile(r"^\(([12ab])\)\s+", re.IGNORECASE)
+CONCLUSION = re.compile(r"^(?:therefore|thus|hence|so)(?:,\s*|\s+)", re.IGNORECASE)
+ANSWER_PREFIX = re.compile(r"^(?:the )?(?:final )?answer(?:\s*:\s*|\s+is\s+)", re.IGNORECASE)
+EXTREMUM = re.compile(r"^((?:local )?(minimum|maximum) value)\s*:\s*(.+)$", re.IGNORECASE)
+EXTREMUM_LOCATION = re.compile(r"(\\\(.*?\\\)|\$[^$]+\$)\s+at\s+(.+)", re.IGNORECASE)
+VARIABLE_ASSIGNMENT = re.compile(r"([A-Za-z])\s*=\s*([^=]+)")
+BARE_VARIABLE_QUESTION = re.compile(
+    r"\b(?:find|compute|determine|solve for)\s+([A-Za-z])(?=\s*(?:[?.!,]|$))", re.IGNORECASE
+)
 PROOF_END = re.compile(r"(?:This completes the proof\.|Q\.E\.D\.)\s*$", re.IGNORECASE)
 DISPLAY = re.compile(r"\\\[(.*?)\\\]", re.DOTALL)
 EXPLANATION = re.compile(r"\*{0,2}(?:justification|explanation|proof)\*{0,2}:\s*", re.IGNORECASE)
@@ -39,6 +52,8 @@ FIND_VARIABLE = re.compile(r"\bfind\s+(?:\\\(\s*|\$\s*)([A-Za-z])\s*(?:\\\)|\$)"
 ASSIGNMENTS = re.compile(r"\s*[A-Za-z]\s*=\s*[^,;\n]+(?:[,;]\s*[A-Za-z]\s*=\s*[^,;\n]+)*\s*")
 CHOICE_LABEL = re.compile(r"\\textbf\{\s*\(([A-Z])\)\s*\}\s*")
 CHOICE_PADDING = re.compile(r"(?:\\qquad|\\quad|\$|\s)+$")
+CHOICE_PREFIX = re.compile(r"^(?:~|\\[ ,;:!]|\s)+")
+CHOICE_ANSWER = re.compile(r"\(([A-Z])\)\s*")
 DIGIT_PUZZLE = re.compile(
     r"Let (?P<left>[A-Z]{2}), multiplied by (?P<factor>[A-Z]), equal (?P<product>[A-Z]{2})\. "
     r"If (?P=product) is subtracted from (?P<minuend>[A-Z]{2}), the result is (?P<difference>[A-Z]{2})\. "
@@ -99,15 +114,28 @@ def choice_values(problem: str) -> dict[str, str]:
         value = CHOICE_PADDING.sub("", problem[label.end() : end]).strip()
         if label[1] in result:
             raise InvalidTask("Polaris question repeats a choice label")
-        result[label[1]] = value.replace("{-}", "-")
+        result[label[1]] = choice_content(value)
     return result
+
+
+def choice_content(value: str) -> str:
+    return CHOICE_PREFIX.sub("", value).strip().replace("{-}", "-")
+
+
+def normalize_notation(text: str) -> str:
+    """Preserve operators and grouping while spelling supported notation in LaTeX."""
+    angle = DEGREES.fullmatch(text)
+    if angle:
+        return rf"\frac{{{angle[1]}\pi}}{{180}}"
+    text = UNICODE_ROOT.sub(r"\\sqrt{\1}", text)
+    return LEADING_PRODUCT.sub(r"\1\\cdot", text)
 
 
 def answer_reward(candidate: str, reference: str) -> float:
     """Compare categorical words literally and mathematical answers symbolically."""
     if reference.isalpha() and len(reference) > 1:
         return float(candidate.strip().casefold() == reference.casefold())
-    return grade_math_candidate(MathSpec(expected=reference), candidate).reward
+    return grade_math_candidate(MathSpec(expected=normalize_notation(reference)), normalize_notation(candidate)).reward
 
 
 def math_reference(reference: str, choices: dict[str, str]) -> str:
@@ -115,20 +143,23 @@ def math_reference(reference: str, choices: dict[str, str]) -> str:
     label = CHOICE_LABEL.match(reference)
     if label is None:
         return reference
-    value = reference[label.end() :].strip().replace("{-}", "-")
+    value = choice_content(reference[label.end() :])
     if label[1] not in choices:
         raise InvalidTask("Polaris reference names an undeclared choice")
-    if answer_reward(value, choices[label[1]]) != 1.0:
+    choice = choices[label[1]]
+    if not choice or (value and value != choice and answer_reward(value, choice) != 1.0):
         raise InvalidTask("Polaris reference label and choice content disagree")
-    return value
+    return value or choice
 
 
-def final_candidate(answer: str, problem: str) -> str | None:
+def final_candidate(final: str, problem: str) -> str | None:
     """Read one final claim without consulting the reference or earlier reasoning."""
-    final = final_answer_text(answer)
     targets = list(FIND_VARIABLE.finditer(problem))
     if targets and ASSIGNMENTS.fullmatch(final):
-        assignments = dict(re.findall(r"([A-Za-z])\s*=\s*([^,;\n]+)", final))
+        pairs = re.findall(r"([A-Za-z])\s*=\s*([^,;\n]+)", final)
+        assignments = dict(pairs)
+        if len(assignments) != len(pairs):
+            return None
         final = assignments.get(targets[-1][1], "")
     final = PROOF_END.sub("", final).strip()
     line = last_line(final)
@@ -149,46 +180,154 @@ def final_candidate(answer: str, problem: str) -> str | None:
     opening_answers = [value for value in opening_sentences if OPENING_ANSWER.match(value)]
     if opening_answers and not FINAL_EXPRESSION.match(line) and not display:
         sentence = opening_answers[-1]
-    if NEGATION.search(sentence):
+    if NEGATION.search(sentence) or ALTERNATIVE.search(sentence) or sentence.count(BOXED) > 1:
         return None
     change = SIGNED_CHANGE.search(sentence)
     if change and re.search(r"\bchange\b", problem, re.IGNORECASE):
         number = change["number"]
         return f"-({number})" if change["direction"].lower().startswith("decrease") else number
-    if BOXED in final:
-        candidate = extract_boxed(final)
-    else:
-        claims = list(FINAL_CLAIM.finditer(sentence))
-        candidate = sentence[claims[-1].end() :] if claims else sentence
-    if not candidate:
-        return None
-    candidate = strip_math_delimiters(candidate.strip().rstrip(".!"))
+    claims = list(FINAL_CLAIM.finditer(sentence))
+    candidate = sentence[claims[-1].end() :] if claims else sentence
+    if BOXED in candidate:
+        candidate = presentation_text(candidate)
+        boxed = extract_boxed(candidate)
+        if not boxed or not re.search(
+            rf"{re.escape(BOXED)}\s*{re.escape(boxed)}\s*\}}\s*(?:\\[)\]]|\$\$?)?\s*\.?$", candidate
+        ):
+            return None
+        candidate = boxed
+    candidate = strip_math_delimiters(candidate.strip().removesuffix("."))
     candidate = re.sub(r"^(?:exactly|precisely)\s+", "", candidate, flags=re.IGNORECASE)
+    if candidate.startswith("- "):
+        magnitude = presentation_text(candidate[2:])
+        if NUMBER.fullmatch(magnitude):
+            candidate = f"-({magnitude})"
+    return normalize_quantity(candidate, problem)
+
+
+def normalize_quantity(candidate: str, problem: str) -> str:
     quantity = QUANTITY.fullmatch(candidate)
     if quantity:
-        number, unit = quantity.groups()
-        problem_units = UNITS.intersection(re.findall(r"\b[a-z]+\b", problem.lower()))
-        if problem_units != {unit}:
-            return None
-        candidate = number
-    return UNICODE_ROOT.sub(r"sqrt(\1)", candidate)
+        value, unit = quantity.groups()
+        value = strip_math_delimiters(value)
+        if NUMBER.fullmatch(value):
+            problem_units = UNITS.intersection(re.findall(r"\b[a-z]+\b", problem.lower()))
+            return value if problem_units == {unit} else ""
+    return candidate
+
+
+def presentation_text(text: str) -> str:
+    text = text.strip().removesuffix(".").rstrip()
+    if text.startswith("**") and text.endswith("**") and text.count("**") == 2:
+        text = text[2:-2].strip().removesuffix(".")
+    return strip_math_delimiters(text)
+
+
+def normalized_claim(line: str, problem: str) -> str:
+    """Remove bounded wrappers from a complete claim for literal comparison."""
+    if NEGATION.search(line) or ALTERNATIVE.search(line):
+        return ""
+    unbulleted = BULLET.sub("", line)
+    # A leading hyphen can be a minus sign on a bare mathematical expression.
+    if not line.startswith("-") or any(
+        prefix.match(unbulleted) for prefix in (CONCLUSION, ANSWER_PREFIX, EXTREMUM, PART)
+    ):
+        line = unbulleted
+    part = PART.match(line)
+    # A numeric prefix followed by bare math can be an implicit product.
+    if part and line[part.end() :].startswith((r"\(", r"\[", "$", "**")):
+        line = line[part.end() :]
+    claim = presentation_text(ANSWER_PREFIX.sub("", CONCLUSION.sub("", line)))
+    extremum = EXTREMUM.fullmatch(claim)
+    if extremum:
+        target, objective, value = extremum.groups()
+        objectives = set(re.findall(r"\b(?:minimum|maximum)\b", problem.lower()))
+        if target.lower() not in problem.lower() or objectives != {objective.lower()}:
+            return ""
+        location = EXTREMUM_LOCATION.fullmatch(value)
+        if location:
+            if re.search(r"\b(?:where|at what|location|coordinates?)\b", problem, re.IGNORECASE):
+                return ""
+            position = VARIABLE_ASSIGNMENT.fullmatch(strip_math_delimiters(location[2]))
+            if not position or not NUMBER.fullmatch(position[2]):
+                return ""
+            value = location[1]
+        claim = presentation_text(value)
+    assignment = VARIABLE_ASSIGNMENT.fullmatch(claim)
+    target = FIND_VARIABLE.search(problem) or BARE_VARIABLE_QUESTION.search(problem)
+    if assignment and target and assignment[1] == target[1]:
+        claim = presentation_text(assignment[2])
+    return normalize_quantity(claim, problem)
+
+
+def same_claim(candidate: str, reference: str) -> bool:
+    expected = normalize_notation(presentation_text(reference))
+    actual = normalize_notation(candidate)
+    if expected.isalpha() and len(expected) > 1:
+        return actual.casefold() == expected.casefold()
+    return bool(actual) and " ".join(actual.split()) == " ".join(expected.split())
+
+
+def multipart_reward(lines: list[str], reference: str, problem: str) -> float | None:
+    """Match two explicitly numbered parts to an ordered two-part key."""
+    lines_without_bullets = [BULLET.sub("", line) for line in lines]
+    parts = [PART.match(line) for line in lines_without_bullets]
+    if len(lines) < 2 or not all(part or BULLET.match(line) for line, part in zip(lines, parts, strict=True)):
+        return None
+    expected = re.split(r"(?<!\\);", reference)
+    if len(expected) == 1:
+        return answer_reward("", reference)
+    labels = [part[1].lower() for part in parts if part is not None]
+    if labels not in (["1", "2"], ["a", "b"]) or len(lines) != 2 or len(expected) != 2:
+        return 0.0
+    for value in expected:
+        answer_reward("", presentation_text(value))
+    return float(
+        all(
+            same_claim(normalized_claim(PART.sub("", line), problem), value)
+            for line, value in zip(lines_without_bullets, expected, strict=True)
+        )
+    )
 
 
 def score(answer: str, contract: dict[str, str]) -> float:
-    constraint_reward = digit_assignment_reward(answer, contract["problem"])
+    problem = contract["problem"]
+    constraint_reward = digit_assignment_reward(answer, problem)
     if constraint_reward is not None:
         return constraint_reward
-    choices = choice_values(contract["problem"])
+    choices = choice_values(problem)
     reference = contract["answer"]
     if BOXED in reference:
         reference = extract_boxed(reference)
         if reference is None:
             raise ValueError("Polaris reference contains an incomplete box")
+    reference_label = CHOICE_LABEL.match(reference)
     reference = math_reference(reference, choices)
-    candidate = final_candidate(answer, contract["problem"]) or ""
-    if candidate in choices:
-        candidate = choices[candidate]
-    return answer_reward(candidate, reference)
+    final = final_answer_text(answer)
+    lines = [line.strip() for line in final.splitlines() if line.strip()]
+    multipart = multipart_reward(lines, reference, problem)
+    if multipart is not None:
+        return multipart
+    if len(lines) > 1 and all(NUMBER.fullmatch(presentation_text(line)) for line in lines):
+        return answer_reward("", reference)
+    candidate = final_candidate(final, problem) or ""
+    if reference_label:
+        choice_answer = presentation_text(candidate)
+        labelled = CHOICE_ANSWER.match(choice_answer) or CHOICE_LABEL.match(choice_answer)
+        if labelled or choice_answer in choices:
+            label = labelled[1] if labelled else choice_answer
+            value = choice_content(choice_answer[labelled.end() :]) if labelled else ""
+            return answer_reward((value or reference) if label == reference_label[1] else "", reference)
+    else:
+        candidate = choices.get(candidate, candidate)
+    assignment = VARIABLE_ASSIGNMENT.fullmatch(candidate)
+    target = FIND_VARIABLE.search(problem) or BARE_VARIABLE_QUESTION.search(problem)
+    if assignment and target and assignment[1] != target[1] and "=" not in reference:
+        candidate = ""
+    reward = answer_reward(candidate, reference)
+    if reward or len(lines) != 1:
+        return reward
+    return float(same_claim(normalized_claim(lines[0], problem), reference))
 
 
 def main() -> None:

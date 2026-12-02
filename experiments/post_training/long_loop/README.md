@@ -1854,7 +1854,7 @@ or missing row fails the candidate build without publishing completed output.
 Print the artifact plan without downloading the cohort or building an environment:
 
 ```bash
-uv run python -m experiments.post_training.long_loop.polaris_release --version 2026.11.27.2
+uv run python -m experiments.post_training.long_loop.polaris_release --version 2026.12.02.1
 ```
 
 Build with `--run` inside an Iris CPU task in the target storage region, with
@@ -1899,3 +1899,10 @@ the answer key. This preserves the original subtraction reference without accept
 unrelated equalities. Other prompt grammars use the scalar comparator. Multi-target
 questions with an unlabelled partial reference still require a faithful target
 binding; their known regressions remain strict expected failures and prevent admission.
+
+Policy v5 preserves factorials and normalizes Unicode roots, leading numeric
+products with parentheses, and degree angles before calling the pinned Verifyit
+comparator. It accepts whole final claims with common presentation wrappers and
+matches explicitly numbered parts against an ordered semicolon-separated key.
+The v5 policy and grader file hashes identify the new candidate independently
+of the released v4 artifact.

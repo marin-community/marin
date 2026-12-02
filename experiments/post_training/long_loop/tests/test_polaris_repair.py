@@ -246,3 +246,75 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
     repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
     # A complete constraint check has no dependency on the scalar answer-key representation.
     assert repaired(answer, {"problem": problem, "answer": "unused scalar representation"}) == 1.0
+
+
+@pytest.mark.parametrize(
+    ("problem", "reference", "correct", "wrong"),
+    [
+        ("Name the person.", "Fred", "**Fred**", "**Freddy**"),
+        ("Name the person.", "Fred", "The answer is **Fred**.", "The answer is **Freddy**."),
+        ("Find the count.", "63", r"**\boxed{63}**", r"**\boxed{62}**"),
+        ("Find the total.", "11", "Therefore, 11.", "Therefore, 111."),
+        (
+            "Find the local minimum value.",
+            r"\frac{1}{e}",
+            r"- Local minimum value: \(\frac{1}{e}\) at \(x = -1\)",
+            r"- Local maximum value: \(\frac{1}{e}\) at \(x = -1\)",
+        ),
+        ("Find the value.", r"\frac{3}{2}", r"(2) \(\frac{3}{2}\)", r"(2) \(\frac{3}{2}+1\)"),
+        (
+            "Find r.",
+            r"\frac{k}{2}(3-2\sqrt{2})",
+            r"r = \frac{k}{2}(3-2\sqrt{2})",
+            r"k = \frac{k}{2}(3-2\sqrt{2})",
+        ),
+        ("Find the number of arrangements.", "n!", "The answer is n!.", "n"),
+        ("Evaluate.", r"2+2\sqrt{3}", "2(1+√3)", "2(1+√3)+1"),
+        ("Find the angle.", r"\frac{\pi}{3}", "60°", "60"),
+        ("Find the signed result.", "-63", r"- \(63\)", "63"),
+        ("Find the length in cm.", "12", r"**\(12\) cm**", r"**\(12\) m**"),
+        ("Find both counts.", "12; 34", "(1) **12**\n(2) **34**", "(1) **13**\n(2) **34**"),
+    ],
+)
+def test_polaris_normalizes_complete_answers(problem, reference, correct, wrong, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    contract = {"problem": problem, "answer": reference}
+    assert repaired(correct, contract) == 1.0
+    assert repaired(wrong, contract) == 0.0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Therefore, **63** or **62**.",
+        r"Therefore, 62 or \boxed{63}.",
+        r"\boxed{62} or \boxed{63}",
+        r"Earlier we got \boxed{63} but the answer is 62.",
+        r"\boxed{63} cm",
+        "Therefore, **63** is wrong.",
+        "Therefore, **63** is an intermediate value.",
+        "Therefore, **63**, **62**.",
+        "- **62**\n- **63**",
+        "- 63",
+        r"- \(63\)",
+        "62\n63",
+        "(1) **62**\n(2) **63**",
+        "<think>Therefore, **63**.",
+    ],
+)
+def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    assert repaired(answer, {"problem": "Find the count.", "answer": "63"}) == 0.0
+
+
+@pytest.mark.parametrize("reference", [r"\textbf{(D)}~182", r"\textbf{(D)}\ 182", r"\textbf{(D)}"])
+def test_polaris_accepts_choice_label_and_value_with_latex_padding(reference, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    contract = {"problem": r"Choose: $\textbf{(C)}~181\qquad\textbf{(D)}~182$", "answer": reference}
+    assert repaired("182", contract) == 1.0
+    assert repaired("D", contract) == 1.0
+    assert repaired("**D**", contract) == 1.0
+    assert repaired("(D) 182", contract) == 1.0
+    assert repaired("C", contract) == 0.0
+    assert repaired("(D) 181", contract) == 0.0
+    assert repaired("(C) 182", contract) == 0.0
