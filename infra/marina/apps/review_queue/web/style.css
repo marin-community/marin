@@ -96,7 +96,7 @@ h2 { margin: 0; font-size: 25px; letter-spacing: -.04em; font-weight: 600; }
 .pr-row:last-child { border-bottom: 0; }
 .pr-subject { display: flex; align-items: baseline; gap: 4px 8px; flex-wrap: wrap; }
 .status-pill { padding: 2px 7px; border-radius: 8px; background: #edf0ea; color: #415b4a; font-size: 10px; font-weight: 650; }
-.status-pill.first-review { background: #f5ead8; color: #754c11; }
+.status-pill.review-request { background: #f5ead8; color: #754c11; }
 .status-pill.review-changed { background: #ece3f8; color: #51347a; }
 .pr-title { overflow-wrap: anywhere; text-decoration: none; font-size: 12px; line-height: 1.4; font-weight: 600; }
 .pr-meta { flex: none; color: var(--muted); font: 10px ui-monospace, monospace; white-space: nowrap; }

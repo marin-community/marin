@@ -42,8 +42,7 @@ function prTime(label, timestamp) {
 function queueStatus(pr) {
   if (pr.changesSinceReview === true) return ["review-changed", "Updated"];
   if (pr.reviewStatus === REVIEWED) return [REVIEWED, "Reviewed"];
-  if (pr.reviewedAt) return ["first-review", "Re-requested"];
-  return ["first-review", "Needs review"];
+  return ["review-request", pr.reviewedAt ? "Re-requested" : "Needs review"];
 }
 
 function compareOpenPulls(a, b) {
