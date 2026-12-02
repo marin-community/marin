@@ -611,28 +611,8 @@ def _label_completion(
             )
         try:
             choice = _completion_choice(response)
-        except RuntimeError as error:
-            raise GradingInfraError(
-                str(error),
-                judge_request=request,
-                judge_response=response.model_dump(mode="json"),
-                transport_attempts=attempts,
-            ) from error
-        if choice.finish_reason == "length":
-            return _LabelCompletion(
-                choice.message.content or "",
-                True,
-                response.model,
-                response.id,
-                choice.finish_reason,
-                attempts,
-                request,
-                response.usage.prompt_tokens if response.usage else None,
-                usage=response.usage.model_dump(mode="json") if response.usage else None,
-                response_message=choice.message.model_dump(mode="json"),
-            )
-        try:
-            text = _completed_text(choice)
+            incomplete = choice.finish_reason == "length"
+            text = (choice.message.content or "") if incomplete else _completed_text(choice)
         except RuntimeError as error:
             raise GradingInfraError(
                 str(error),
@@ -642,7 +622,7 @@ def _label_completion(
             ) from error
         return _LabelCompletion(
             text,
-            False,
+            incomplete,
             response.model,
             response.id,
             choice.finish_reason,
