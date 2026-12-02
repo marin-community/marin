@@ -160,16 +160,15 @@ The review questions apply to both.
 ### Risk rating
 
 Immediately after the opening line, add exactly one of `🔴 RISK: HIGH`,
-`🟡 RISK: MED`, or `🟢 RISK: LOW` on its own line. Follow it with one
-sentence explaining the main reason for the rating. Include the rating even
-when the review has no findings, and reassess it against the full change on
-every re-review.
+`🟡 RISK: MED`, or `🟢 RISK: LOW` on its own line. Follow it with a one-sentence
+rationale. Include a rating even when the review has no findings. Reassess it
+against the full change on each re-review.
 
 Rate the operational risk of merging the change, including its intended
-compatibility effects and plausible failures. Trace
-the production systems, callers, and users that depend on it. Check
-compatibility with existing clients, configs, and data, and consider the blast
-radius and how safely an operator can roll back.
+compatibility effects and plausible failures. Identify affected production
+systems, callers, and users. Check compatibility with existing clients,
+configs, and data. Consider the blast radius and how safely an operator can
+roll back.
 
 - **HIGH.** A plausible failure could disrupt a shared production system,
   break compatibility across many callers, expose or lose data, or require a
