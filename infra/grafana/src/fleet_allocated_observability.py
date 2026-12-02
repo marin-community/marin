@@ -61,8 +61,8 @@ _MAX_WINDOW_ERROR = (
 )
 
 # Chip generation by accelerator type. A GPU type names its generation; a TPU type names a slice,
-# whose generation is the part before the first '-'. Any other type is shown as "other".
-# The fleet's GPU types; any other shows as "other".
+# whose generation is the part before the first '-'. Any other type is shown as "other". The GPU
+# types are the variants the Iris cluster configs give (lib/iris/config/cw-*.yaml).
 GPU_GENERATIONS = ("GB200", "H100")
 TPU_GENERATIONS = {"v4": "v4", "v5litepod": "v5e", "v5p": "v5p", "v6e": "v6e"}
 OTHER_GENERATION = "other"

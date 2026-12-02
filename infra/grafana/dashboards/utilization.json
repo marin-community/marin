@@ -87,7 +87,7 @@
     {
       "id": 201,
       "type": "timeseries",
-      "title": "Chips allocated by priority band: $generation",
+      "title": "$generation: chips by band",
       "description": "Mean chips of this type allocated in each bucket, stacked by the job's priority band. One panel per selected chip type, so different chips are never added together. The range is capped at 7 days; a wider range shows an error. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are counted apart, under \"Tasks with unknown chips\". TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end; see \"Running attempts with no recent usage sample\".",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
@@ -214,7 +214,7 @@
     {
       "id": 202,
       "type": "timeseries",
-      "title": "Chips allocated by user: $generation",
+      "title": "$generation: chips by user",
       "description": "Mean chips of this type allocated in each bucket, stacked by the job's owner: the ten largest users across the range, and \"others\". The range is capped at 7 days; a wider range shows an error. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are counted apart, under \"Tasks with unknown chips\". TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end; see \"Running attempts with no recent usage sample\".",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
