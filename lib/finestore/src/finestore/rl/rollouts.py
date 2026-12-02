@@ -7,8 +7,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
-from rigging.grading import GradeFailure, GradeStatus
+from pydantic import BaseModel, Field
 from rigging.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
@@ -20,6 +19,24 @@ from finestore.store import DataStore
 ROLLOUTS_TABLE = "rollouts"
 ROLLOUTS_KEY = ("attempt_id", "rollout_id")
 RolloutPhase = Literal["train", "eval"]
+
+
+class GradeStatus(StrEnum):
+    GRADED = "graded"
+    SUBMISSION_FAILURE = "submission_failure"
+    INVALID_TASK = "invalid_task"
+    INFRA_ERROR = "infra_error"
+    UNAVAILABLE = "unavailable"
+
+
+class GradeFailure(StrEnum):
+    TIMEOUT = "timeout"
+    MISSING_REWARD = "missing_reward"
+    EMPTY_REWARD = "empty_reward"
+    INVALID_REWARD = "invalid_reward"
+    EXECUTION = "execution"
+    GRADER_EXIT = "grader_exit"
+    GRADER_TIMEOUT = "grader_timeout"
 
 
 class GradeVerdict(StrEnum):
@@ -153,6 +170,11 @@ class RolloutGroupGrader(BaseModel):
     parameters_json: str
 
 
+class RolloutMetric(BaseModel):
+    name: str
+    value: float
+
+
 class RolloutRecord(BaseModel):
     """One physical rollout attempt and its evidence, with the train or eval step that scheduled it."""
 
@@ -181,12 +203,7 @@ class RolloutRecord(BaseModel):
     group_grader: RolloutGroupGrader | None = None
     failure: RolloutFailure | None = None
     artifacts: list[RolloutArtifact] = Field(default_factory=list)
-    metrics: dict[str, float] = Field(default_factory=dict)
-
-    @field_validator("metrics", mode="before")
-    @classmethod
-    def normalize_metrics(cls, value):
-        return dict(value or {})
+    metrics: list[RolloutMetric] = Field(default_factory=list)
 
 
 _ROLLOUT_SCHEMA = arrow_schema(RolloutRecord)

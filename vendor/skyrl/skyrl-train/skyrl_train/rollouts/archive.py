@@ -3,7 +3,7 @@
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import sha256
 
 from pydantic_core import to_json
@@ -11,6 +11,8 @@ from pydantic_core import to_json
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
     CapturedStream,
+    GradeFailure,
+    GradeStatus,
     GraderSource,
     GradeVerdict,
     GraderProcess,
@@ -23,18 +25,17 @@ from finestore.rl.rollouts import (
     RolloutGroupGrader,
     RolloutLog,
     RolloutMessage,
+    RolloutMetric,
     RolloutRecord,
     RolloutTaskSource,
     TokenSpan,
     UnansweredRequest,
 )
-from rigging.grading import GradeFailure
 from rigging.redaction import redact_string, redact_value
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord
 from skyrl_gym.task_records import StepReward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
-from taskcompendium.runtime.environment import host_variables
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES, ProcessDiagnostics
 
 from skyrl_train.json_serialization import to_jsonable
@@ -57,19 +58,15 @@ class CompletedRollout:
     finished_at_ms: int
 
 
-@dataclass
 class RolloutArchive:
-    export_path: str
-    attempt_id: str
-    run_id: str | None
-    log: RolloutLog = field(init=False, repr=False)
-    _published_tasks: set[str] = field(default_factory=set, init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        self.log = RolloutLog(self.export_path)
+    def __init__(self, export_path: str, attempt_id: str, run_id: str | None):
+        self.attempt_id = attempt_id
+        self.run_id = run_id
+        self._log = RolloutLog(export_path)
+        self._published_tasks: set[str] = set()
 
     def close(self) -> None:
-        self.log.close()
+        self._log.close()
 
     def write_group(
         self,
@@ -80,7 +77,7 @@ class RolloutArchive:
         sampling_json = _redacted_json(sampling)
         records = []
         blobs = {}
-        task_configs = {}
+        task_names = set()
         for finished in completed:
             rollout = finished.rollout
             assert rollout.rollout_id is not None
@@ -91,14 +88,15 @@ class RolloutArchive:
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
                 )
-            task_config = _task_config(finished.task)
+            task_config = finished.task.spec.model_dump_json().encode()
             task_name = f"rollout-tasks/{sha256(task_config).hexdigest()}"
             if task_name not in self._published_tasks:
-                task_configs[task_name] = task_config
+                blobs[task_name] = task_config
+                task_names.add(task_name)
             task_config_uri = build_uri(BlobTables.DESCRIPTORS, task_name)
             records.append(self._record(finished, metadata, sampling_json, task_config_uri, artifacts))
-        self.log.write(records, {**blobs, **task_configs})
-        self._published_tasks.update(task_configs)
+        self._log.write(records, blobs)
+        self._published_tasks.update(task_names)
 
     def _record(
         self,
@@ -160,43 +158,16 @@ class RolloutArchive:
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,
-            metrics={
-                key: value
+            metrics=[
+                RolloutMetric(name=key, value=value)
                 for key, value in rollout.metrics.items()
                 if isinstance(value, (float, int)) and math.isfinite(value)
-            },
+            ],
         )
 
 
 def _redacted_json(value: object) -> str:
     return to_json(redact_value(to_jsonable(value)), inf_nan_mode="null").decode()
-
-
-def _task_config(task: TaskInput) -> bytes:
-    original = task.spec.model_dump(mode="json")
-    published = redact_value(original)
-    _restore_task_inputs(original, published)
-    return to_json(published, inf_nan_mode="null")
-
-
-def _restore_task_inputs(original: object, published: object) -> None:
-    if isinstance(original, dict) and isinstance(published, dict):
-        if original.get("kind") == "inline_file" and "content_base64" in original:
-            # Resource and build-context file contents are byte encodings.
-            published["content_base64"] = original["content_base64"]
-        for key, value in original.items():
-            redacted = published[key]
-            if key in {"env", "environment_variables"} and isinstance(value, dict) and isinstance(redacted, dict):
-                for name, expression in value.items():
-                    if isinstance(expression, str) and any(
-                        expression == f"${{{variable}}}" for variable in host_variables({name: expression})
-                    ):
-                        redacted[name] = expression
-            else:
-                _restore_task_inputs(value, redacted)
-    elif isinstance(original, list) and isinstance(published, list):
-        for value, redacted in zip(original, published, strict=True):
-            _restore_task_inputs(value, redacted)
 
 
 def _stream(value: object, truncated: object) -> CapturedStream | None:
@@ -228,7 +199,7 @@ def _grade(grade: GradeResult, source: GraderSource, message_ref: MessageRef | N
     return RolloutGrade(
         source=source,
         message_ref=message_ref,
-        status=grade.status,
+        status=GradeStatus(grade.status.value),
         scores=[] if grade.reward is None else [grade.reward],
         verdict=_VERDICTS[grade.passed],
         failure=GradeFailure(failure) if isinstance(failure, str) and failure in GradeFailure else None,

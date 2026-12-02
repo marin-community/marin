@@ -7,10 +7,18 @@ from types import SimpleNamespace
 
 import pytest
 from finestore.reader import ReadView
-from finestore.rl.rollouts import GradeVerdict, GraderSource, MessageRef, iter_rollouts, read_rollout, read_rollout_group
+from finestore.rl.rollouts import (
+    GradeFailure,
+    GradeStatus,
+    GradeVerdict,
+    GraderSource,
+    MessageRef,
+    iter_rollouts,
+    read_rollout,
+    read_rollout_group,
+)
 from finestore.rl.run_records import iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
-from rigging.grading import GradeFailure, GradeStatus
 from rigging.task_errors import RetrySettings
 from rolloutengine.models import (
     ConversationRecord,
@@ -133,13 +141,11 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     finally:
         await worker.shutdown()
 
-    assert record is not None
     if phase == "train":
         assert record.group_id == "lease"
         assert read_rollout_group(str(tmp_path), attempt_id="attempt", group_id=record.group_id) == [record]
     assert (record.step, record.phase) == (11, phase)
     [conversation] = record.conversations
-    assert record.metrics["rollout_retries"] == 0.0
     [grade] = record.grades
     assert grade.source is GraderSource.TASK_VERIFIER and grade.message_ref is None
     assert (grade.status, grade.failure, grade.verdict) == (

@@ -271,6 +271,7 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
     assert [record.retry_index for record in records] == [0, 1, 2]
     assert len({record.rollout_id for record in records}) == 3
     assert [record.failure.operation if record.failure else None for record in records] == ["start", "start", None]
+    assert {metric.name: metric.value for metric in final.metrics}["rollout_retries"] == 2
 
 
 @pytest.mark.asyncio
