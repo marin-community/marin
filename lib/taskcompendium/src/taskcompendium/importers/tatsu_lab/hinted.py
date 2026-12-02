@@ -105,7 +105,7 @@ def mask_words(text: str, fraction: float, *, seed: str) -> str:
 
 
 def truncate_words(text: str, fraction: float) -> str:
-    """Keep the source text through the last of the first ``ceil(fraction * words)`` words."""
+    """Keep the first ``ceil(fraction * words)`` words, with all whitespace when keeping every word."""
     words = list(_WORD.finditer(text))
     keep = _kept_words(words, fraction)
     if keep == 0:

@@ -56,7 +56,7 @@ HINTED_TEMPERATURE = 0.4
 HINTED_TOP_K = 1000
 # vLLM reads -1 as "no top-k"; the paper's unhinted runs disable top-k.
 UNHINTED_TOP_K = -1
-GSM8K_TRIALS = {HintMethod.NONE: 64, HintMethod.TRUNCATION: 32, HintMethod.MASKING: 32}
+GSM8K_TRIALS = ((HintMethod.NONE, 64), (HintMethod.TRUNCATION, 32), (HintMethod.MASKING, 32))
 GSM8K_METRICS = (Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),)
 
 
@@ -115,35 +115,38 @@ def hinted_source(
 
 
 def gsm8k_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
-    return [
-        hinted_source(
-            name=f"gsm8k-hinted-{method.value}",
-            source=replace(
-                GSM8K_SOURCE,
-                read=partial(
-                    read_hinted_gsm8k,
-                    method=method,
-                    pool_file=GSM8K_POOL_FILE,
-                    source_row_prefix=f"{GSM8K_SOURCE.repo}@{GSM8K_SOURCE.revision[:8]}:test",
+    sources = []
+    for method, trials in GSM8K_TRIALS:
+        benchmark = f"gsm8k-hinted-{method.value}"
+        sources.append(
+            hinted_source(
+                name=benchmark,
+                source=replace(
+                    GSM8K_SOURCE,
+                    read=partial(
+                        read_hinted_gsm8k,
+                        method=method,
+                        pool_file=GSM8K_POOL_FILE,
+                        source_row_prefix=f"{GSM8K_SOURCE.repo}@{GSM8K_SOURCE.revision[:8]}:test",
+                    ),
                 ),
-            ),
-            inputs={"fewshot": replace(GSM8K_SOURCE, files=(GSM8K_POOL_FILE,))},
-            convert=partial(convert_hinted_gsm8k, benchmark=f"gsm8k-hinted-{method.value}"),
-            scorer_revision=GSM8K_SCORER_REVISION,
-            grader=BASIC_GRADER,
-            protocol=hinted_protocol(
-                benchmark=f"gsm8k-hinted-{method.value}",
-                method=method,
-                trials=trials,
-                metrics=GSM8K_METRICS,
-                shots=GSM8K_SHOTS,
-                problems=GSM8K_HINTED_POPULATION,
-                stop=GSM8K_STOPS,
-                max_tokens=GSM8K_MAX_TOKENS,
-            ),
+                inputs={"fewshot": replace(GSM8K_SOURCE, files=(GSM8K_POOL_FILE,))},
+                convert=partial(convert_hinted_gsm8k, benchmark=benchmark),
+                scorer_revision=GSM8K_SCORER_REVISION,
+                grader=BASIC_GRADER,
+                protocol=hinted_protocol(
+                    benchmark=benchmark,
+                    method=method,
+                    trials=trials,
+                    metrics=GSM8K_METRICS,
+                    shots=GSM8K_SHOTS,
+                    problems=GSM8K_HINTED_POPULATION,
+                    stop=GSM8K_STOPS,
+                    max_tokens=GSM8K_MAX_TOKENS,
+                ),
+            )
         )
-        for method, trials in GSM8K_TRIALS.items()
-    ]
+    return sources
 
 
 def benchmarks() -> list[EvaluationBenchmark]:

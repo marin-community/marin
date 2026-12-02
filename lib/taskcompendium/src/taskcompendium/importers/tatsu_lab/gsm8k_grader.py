@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The Hinted Scaling Laws GSM8K rule: the number after the first ``####``, compared as a number.
+"""The Hinted Scaling Laws GSM8K rule: compare the first number marked by ``####``.
 
 Ported from tatsu-lab/hinted-scaling-laws ``src/hinted/benchmarks/gsm8k_delphi.py``
 (commit c0490e53ba8eae58bf5375f6b56956f0d57dad30). Unlike lm-eval's strict match, any whitespace
@@ -18,7 +18,7 @@ _FIRST_HASH_NUMBER = re.compile(r"####\s*(-?[$0-9.,]+)")
 
 
 def first_hash_answer(completion: str) -> str | None:
-    """The normalized number after the first ``####``, or None without one."""
+    """Normalize the first number marked by ``####``, returning None if none matches."""
     match = _FIRST_HASH_NUMBER.search(completion)
     if match is None:
         return None
@@ -26,7 +26,7 @@ def first_hash_answer(completion: str) -> str | None:
 
 
 def grade_gsm8k_hinted(expected: str, response: str) -> Reward:
-    """Grade a completion with the Hinted Scaling Laws answer extraction rule."""
+    """Compare parsed numbers, falling back to normalized strings if parsing fails."""
     extracted = first_hash_answer(response)
     if extracted is None:
         return scored(0, extracted=None, expected=expected)
