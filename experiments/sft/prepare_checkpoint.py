@@ -35,6 +35,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -44,7 +45,6 @@ import numpy as np
 from fray.types import ResourceConfig
 from fsspec import AbstractFileSystem
 from huggingface_hub import HfFileSystem, list_repo_files
-from levanter.compat.hf_checkpoints import is_hf_model_id
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.execution.remote import remote
@@ -78,6 +78,29 @@ _COPY_CHUNK = 32 * 1024 * 1024
 
 # Delphi's embedding and LM-head tensors share a roughly 5 GB shard.
 DEFAULT_PREPARE_RESOURCES = ResourceConfig.with_cpu(cpu=4, ram="32g", disk="20g")
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+@dataclass(frozen=True)
+class HubCheckpoint:
+    """A Hub repo pinned to a full commit sha, so the artifact fingerprint names fixed weights."""
+
+    repo: str
+    revision: str
+
+    def __post_init__(self):
+        if not _COMMIT_SHA.fullmatch(self.revision):
+            raise ValueError(f"{self.repo} needs a full commit sha, got {self.revision!r}")
+
+
+@dataclass(frozen=True)
+class CheckpointDir:
+    """An HF checkpoint directory in object storage or on local disk."""
+
+    path: str
+
+
+CheckpointSource = HubCheckpoint | CheckpointDir
 
 
 @dataclass(frozen=True)
@@ -89,8 +112,7 @@ class PrepareCheckpointConfig:
     the step context at run time, so they never enter the artifact's identity.
     """
 
-    source_model: str  # HF repo id, or an object-store / local dir of the base checkpoint
-    source_revision: str | None  # commit pin for a Hub repo (fingerprint stability); None for a dir
+    source: CheckpointSource
     token_renames: Mapping[int, str]  # reserved-slot id -> canonical string
     seed: int  # PRNG seed for the embedding reinitialization
     output_path: str
@@ -140,18 +162,20 @@ class _Source:
         return prefix_join(self.root, name)
 
 
-def _resolve_source(source_model: str, revision: str | None) -> _Source:
-    if is_hf_model_id(source_model):
-        root = f"{source_model}@{revision}" if revision else source_model
-        return _Source(HfFileSystem(), root, tuple(list_repo_files(source_model, revision=revision)))
-    if revision is not None:
-        raise ValueError(f"source_revision applies only to Hub repos, not {source_model}")
-    base = StoragePath(source_model)
-    files = tuple(sorted((dirpath / name).relative_to(base) for dirpath, _, names in base.walk() for name in names))
-    if not files:
-        raise ValueError(f"{source_model} is not a nonempty checkpoint directory")
-    fs, root = url_to_fs(source_model)
-    return _Source(fs, root, files)
+def _resolve_source(source: CheckpointSource) -> _Source:
+    match source:
+        case HubCheckpoint(repo=repo, revision=revision):
+            files = tuple(list_repo_files(repo, revision=revision))
+            return _Source(HfFileSystem(), f"{repo}@{revision}", files)
+        case CheckpointDir(path=path):
+            base = StoragePath(path)
+            files = tuple(
+                sorted((dirpath / name).relative_to(base) for dirpath, _, names in base.walk() for name in names)
+            )
+            if not files:
+                raise ValueError(f"{path} is not a nonempty checkpoint directory")
+            fs, root = url_to_fs(path)
+            return _Source(fs, root, files)
 
 
 def _stream_copy(src_fs: AbstractFileSystem, src: str, dst: str) -> None:
@@ -196,7 +220,7 @@ def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
     Runs on a worker. A Hub source needs ``HF_TOKEN`` in the environment for gated repos
     (propagated the same way as the training job).
     """
-    source = _resolve_source(config.source_model, config.source_revision)
+    source = _resolve_source(config.source)
     target_shards = _target_shards(source, _EMBEDDING_TENSORS)
 
     # (1) Rename the reserved slots so the canonical strings are single ids.
@@ -223,8 +247,7 @@ def prepare_checkpoint_step(
     *,
     name: str,
     version: str,
-    source_model: str,
-    source_revision: str | None,
+    source: CheckpointSource,
     token_renames: Mapping[int, str],
     seed: int = 0,
     override_path: str | None = None,
@@ -242,8 +265,7 @@ def prepare_checkpoint_step(
 
     def build_config(ctx: StepContext) -> PrepareCheckpointConfig:
         return PrepareCheckpointConfig(
-            source_model=source_model,
-            source_revision=source_revision,
+            source=source,
             token_renames=dict(token_renames),
             seed=seed,
             output_path=ctx.output_path,

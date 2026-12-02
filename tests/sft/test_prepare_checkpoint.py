@@ -21,6 +21,8 @@ from experiments.marin_tokenizer import inject_special_tokens
 from experiments.sft.delphi_chat_template import DELPHI_RESERVED_TOKEN_RENAMES
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedModel, SFTSpec, sft_step
 from experiments.sft.prepare_checkpoint import (
+    CheckpointDir,
+    HubCheckpoint,
     PrepareCheckpointConfig,
     _reinit_rows,
     _reinit_shard_bytes,
@@ -90,8 +92,7 @@ def _prepared_step(**overrides):
     kwargs = dict(
         name="checkpoints/base-prepared",
         version="2026.07.16",
-        source_model="some-org/base-model",
-        source_revision="deadbeef",
+        source=HubCheckpoint("some-org/base-model", "d" * 40),
         token_renames=DELPHI_RESERVED_TOKEN_RENAMES,
     )
     kwargs.update(overrides)
@@ -196,7 +197,8 @@ def test_fingerprint_tracks_preparation_inputs():
 
     renamed = _prepared_step(token_renames={**DELPHI_RESERVED_TOKEN_RENAMES, 128002: "<|other|>"})
     assert renamed.fingerprint() != base
-    assert _prepared_step(source_revision="feedface").fingerprint() != base
+    assert _prepared_step(source=HubCheckpoint("some-org/base-model", "f" * 40)).fingerprint() != base
+    assert _prepared_step(source=CheckpointDir("gs://bucket/base-model")).fingerprint() != base
     assert _prepared_step(seed=1).fingerprint() != base
 
 
@@ -306,8 +308,7 @@ def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_
     output.mkdir()  # StoragePath.upload_from does not create local parent dirs
     run_prepare_checkpoint(
         PrepareCheckpointConfig(
-            source_model=str(source),
-            source_revision=None,
+            source=CheckpointDir(str(source)),
             token_renames={15: "<|start_think|>"},
             seed=0,
             output_path=str(output),
