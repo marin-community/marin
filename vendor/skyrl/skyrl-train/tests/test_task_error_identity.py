@@ -208,7 +208,6 @@ def _project_decision(rollout: TrainingRollout, handling: ErrorHandlingConfig):
 
 
 def test_failed_wall_clock_timeout_defaults_to_zero_reward():
-    """The default config treats a failed total-turn timeout as an agent error (ZERO)."""
     batch = _project_decision(
         _timeout_rollout("total_turn_timeout", 0.0), ErrorHandlingConfig(enable_error_classification=True)
     )
@@ -218,7 +217,6 @@ def test_failed_wall_clock_timeout_defaults_to_zero_reward():
 
 
 def test_failed_wall_clock_timeout_masks_through_existing_config():
-    """mask_exceptions governs wall-clock timeouts through the Harbor-era identity."""
     batch = _project_decision(
         _timeout_rollout("total_turn_timeout", 0.0),
         ErrorHandlingConfig(enable_error_classification=True, mask_exceptions=frozenset({"AgentTimeoutError"})),
@@ -231,7 +229,6 @@ def test_failed_wall_clock_timeout_masks_through_existing_config():
 
 
 def test_passing_wall_clock_timeout_keeps_its_reward():
-    """A timeout that passes final-state grading is not classified."""
     batch = _project_decision(
         _timeout_rollout("total_turn_timeout", 1.0), ErrorHandlingConfig(enable_error_classification=True)
     )
@@ -243,7 +240,6 @@ def test_passing_wall_clock_timeout_keeps_its_reward():
 
 
 def test_repeat_stall_timeout_classification_unchanged():
-    """repeat_stall keeps the .744 treatment: not an error, shaping still runs."""
     batch = _project_decision(
         _timeout_rollout("repeat_stall", 0.0), ErrorHandlingConfig(enable_error_classification=True)
     )
