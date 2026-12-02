@@ -1,15 +1,13 @@
 """The schedule of broadcasts for expert-block weight sync.
 
-Trainer ranks are Megatron ranks. Receivers are vLLM workers, one per expert-parallel rank,
-pipeline stage and replica. Both sides run TP=1. Each expert matrix is broadcast once, from a
+Trainer ranks are Megatron ranks. Each receiver replica has one worker per expert-parallel
+rank and pipeline stage. Both sides run TP=1. Each expert matrix is broadcast once, from a
 trainer rank that holds it to the receivers that serve that expert. There is one NCCL group
 per (root, receiver stage, receiver expert block). Trainer and receiver EP sizes may differ.
 
-Dense weights use the same groups. Each slice goes from a root of its stage to one receiver
-per replica, which broadcasts it to the other workers of that stage over a node-local group.
-
-Receivers that replicate dense weights through their own runtime can land each
-slice on expert rank zero and skip the Torch local broadcast.
+Each dense slice goes from a trainer root to one worker per replica stage. In local broadcast
+mode, that worker forwards the slice over a node-local group. In leader mode, expert rank zero
+receives the slice for replication by the receiver runtime.
 
 Participants are numbered trainers first, by rank, then receivers.
 """
@@ -42,7 +40,7 @@ class TrainerRank:
 
 @dataclass(frozen=True)
 class ReceiverRank:
-    """A vLLM worker. ``pp`` is its pipeline stage."""
+    """A receiver worker. ``pp`` is its pipeline stage."""
 
     rank: int
     replica: int
@@ -102,7 +100,7 @@ class DenseBroadcast:
     source: DenseSlice
     group: str
     root: int
-    # One receiver per replica gets the slice from the root. Local groups opt in to a second broadcast.
+    # Receivers that get the slice directly from the trainer root.
     landings: tuple[int, ...]
     local_groups: tuple[str, ...]
 
