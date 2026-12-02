@@ -62,6 +62,7 @@ LEADING_PRODUCT = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?=\()")
 BULLET = re.compile(r"^[-*•]\s+")
 PART = re.compile(r"^\(([1-9]\d*|[ab])\)\s+", re.IGNORECASE)
 PART_ORDERS = (("1", "2"), ("a", "b"))
+PART_SEPARATOR = re.compile(r"(?<!\\);")
 REQUESTED_PART = re.compile(r"\b(?:answer|solve|complete)\s+(?:only\s+)?part\s+\(?([1-9]\d*|[ab])\b", re.IGNORECASE)
 REQUESTED_ORDER = re.compile(
     r"\b(?:find|determine|give|what is)\s+(?:the\s+)?"
@@ -220,6 +221,16 @@ def measurement(text: str) -> Measurement | None:
     return None
 
 
+def measurement_matches(actual: Measurement, expected: Measurement | None, problem: str) -> bool:
+    if expected:
+        return actual.unit == expected.unit and actual.power == expected.power
+    objective = "area" if actual.power == 2 else "volume"
+    if not re.search(rf"\b{objective}\b", problem, re.IGNORECASE):
+        return False
+    units = LENGTH_UNITS.intersection(re.findall(r"\b[a-z]+\b", problem.lower())) - {"in", "unit", "units"}
+    return actual.unit == "units" or units == {actual.unit}
+
+
 def answer_reward(candidate: str, reference: str, problem: str = "") -> float:
     """Compare complete answers, including clock values and explicit dimensions."""
     reference = presentation_text(reference)
@@ -234,22 +245,15 @@ def answer_reward(candidate: str, reference: str, problem: str = "") -> float:
     expected_measurement = measurement(reference)
     actual_measurement = measurement(candidate)
     if actual_measurement:
-        if expected_measurement:
-            if (actual_measurement.unit, actual_measurement.power) != (
-                expected_measurement.unit,
-                expected_measurement.power,
-            ):
-                return 0.0
-        else:
-            objective = "area" if actual_measurement.power == 2 else "volume"
-            if not re.search(rf"\b{objective}\b", problem, re.IGNORECASE):
-                return 0.0
-            units = LENGTH_UNITS.intersection(re.findall(r"\b[a-z]+\b", problem.lower())) - {"in", "unit", "units"}
-            if actual_measurement.unit != "units" and units != {actual_measurement.unit}:
-                return 0.0
+        if not measurement_matches(actual_measurement, expected_measurement, problem):
+            return 0.0
         candidate = actual_measurement.value
     if expected_measurement:
         reference = expected_measurement.value
+    return expression_reward(candidate, reference)
+
+
+def expression_reward(candidate: str, reference: str) -> float:
     if reference.isalpha() and len(reference) > 1:
         return float(literal_claim_matches(candidate, reference))
     expected = normalize_notation(reference)
@@ -285,12 +289,16 @@ def math_reference(reference: str, choices: dict[str, str], problem: str) -> tup
     return value or choice, label[1]
 
 
+def submitted_choice_label(text: str) -> re.Match[str] | None:
+    return CHOICE_ANSWER.match(text) or CHOICE_LABEL.match(text)
+
+
 def choice_candidate(candidate: str, reference: str, label: str | None, choices: dict[str, str]) -> str | None:
-    """Resolve a submitted label and retain any value submitted with it."""
+    """Resolve a submitted label, returning None if it conflicts with the key."""
     if label is None:
         return choices.get(candidate, candidate)
     text = presentation_text(candidate)
-    labelled = CHOICE_ANSWER.match(text) or CHOICE_LABEL.match(text)
+    labelled = submitted_choice_label(text)
     submitted = labelled[1] if labelled else text
     if labelled is None and submitted not in choices:
         return candidate
@@ -393,12 +401,19 @@ def claim_value(sentence: str, problem: str) -> str | None:
 def formatted_value(candidate: str, problem: str) -> str | None:
     """Read a complete formatted value or a standalone choice label."""
     candidate = presentation_text(CONCLUSION.sub("", presentation_text(candidate)))
-    label = CHOICE_ANSWER.match(candidate) or CHOICE_LABEL.match(candidate)
+    label = submitted_choice_label(candidate)
     if label:
         value = candidate[label.end() :]
         if not value:
             return f"({label[1]})"
         candidate = presentation_text(value)
+    value = complete_value(candidate, problem)
+    if value is not None and label:
+        return f"({label[1]}) {value}"
+    return value
+
+
+def complete_value(candidate: str, problem: str) -> str | None:
     if BOXED in candidate:
         box = last_box(candidate)
         if box is None or not BOX_SUFFIX.fullmatch(candidate[box.end :]):
@@ -416,10 +431,10 @@ def formatted_value(candidate: str, problem: str) -> str | None:
         return None
     if PRESENTATION_DELIMITER.search(candidate) and not (RESTATEMENT.fullmatch(candidate) or measurement(candidate)):
         return None
-    return f"({label[1]}) {candidate}" if label else candidate
+    return candidate
 
 
-def normalize_quantity(candidate: str, problem: str) -> str:
+def measured_quantity(candidate: str, problem: str) -> str | None:
     if (offset := MIDNIGHT_OFFSET.fullmatch(candidate)) and AFTER_MIDNIGHT.search(problem):
         value = presentation_text(offset[1])
         return value if NUMBER.fullmatch(value) else ""
@@ -435,6 +450,13 @@ def normalize_quantity(candidate: str, problem: str) -> str:
                 return value
             if unit in UNITS or unit in UNIT_ALIASES:
                 return ""
+    return None
+
+
+def normalize_quantity(candidate: str, problem: str) -> str:
+    quantity = measured_quantity(candidate, problem)
+    if quantity is not None:
+        return quantity
     if (ratio := RATIO_TAIL.fullmatch(candidate)) and RATIO_QUESTION.search(problem) and not CONDITION.search(candidate):
         if INLINE_MATH.fullmatch(ratio[1]) or NUMBER.fullmatch(ratio[1]):
             return presentation_text(ratio[1])
@@ -443,7 +465,7 @@ def normalize_quantity(candidate: str, problem: str) -> str:
         if NUMBER.fullmatch(value) or INLINE_MATH.fullmatch(value):
             if noun.lower() == "ways" or re.search(rf"\b{COUNT_QUESTION}\s+{re.escape(noun)}\b", problem, re.IGNORECASE):
                 return presentation_text(value)
-        if quantity and NUMBER.fullmatch(presentation_text(quantity[1])):
+        if " " not in noun and NUMBER.fullmatch(presentation_text(value)):
             return ""
     return candidate
 
@@ -504,7 +526,7 @@ def extremum_value(claim: str, problem: str) -> str:
 
 
 def assignment_value(candidate: str, reference: str, problem: str) -> str:
-    """Resolve a single assignment when the question names its target variable."""
+    """Read a requested variable assignment or an approximate dollar amount."""
     assignment = VARIABLE_ASSIGNMENT.fullmatch(candidate)
     target = FIND_VARIABLE.search(problem) or BARE_VARIABLE_QUESTION.search(problem)
     if DOLLAR_AMOUNT.fullmatch(reference) and (amount := APPROXIMATE_DOLLAR_ASSIGNMENT.fullmatch(candidate)):
@@ -546,7 +568,7 @@ def requested_named_count(value: str, problem: str) -> str | None:
 
 
 def requested_part_text(lines: list[str], problem: str) -> str | None:
-    """Read a uniquely requested numbered part of an explicitly labelled reply."""
+    """Read the requested part or named count from a labelled reply."""
     requests = {part.lower() for part in REQUESTED_PART.findall(problem)}
     if len(requests) > 1 or REQUESTED_MULTIPLE.search(problem):
         return None
@@ -585,7 +607,7 @@ def structured_answer_reward(lines: list[str], reference: str, problem: str) -> 
     parts = [PART.match(line) for line in lines_without_bullets]
     if not all(part or BULLET.match(line) for line, part in zip(lines, parts, strict=True)):
         return None
-    expected = re.split(r"(?<!\\);", reference)
+    expected = PART_SEPARATOR.split(reference)
     if len(expected) == 1:
         values = [line.removesuffix(".").rstrip() for line in lines_without_bullets]
         if any(parts) or all(
@@ -626,7 +648,7 @@ def score_final_answer(final: str, problem: str, key: str) -> float:
     reference, label = math_reference(key, choices, problem)
     lines = [line.strip() for line in final.splitlines() if line.strip()]
     structured_lines = trailing_structured_lines(lines)
-    if label is None and not re.search(r"(?<!\\);", reference):
+    if label is None and not PART_SEPARATOR.search(reference):
         part = requested_part_text(structured_lines, problem)
         if part is not None:
             final = part

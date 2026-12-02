@@ -442,38 +442,33 @@ def test_polaris_normalizes_complete_answers(problem, reference, correct, wrong,
 
 
 @pytest.mark.parametrize(
-    "answer",
-    [
-        "Therefore, **63** or **62**.",
-        r"Therefore, 62 or \boxed{63}.",
-        r"\boxed{62} or \boxed{63}",
-        r"62 or $$\boxed{63}$$",
-        "62 or\n$$\n63\n$$",
-        "The answer is 62 or the result is 63.",
-        "The answer is 63. Final answer: 62.",
-        "Therefore, **63**...",
-        "The answer is 63+",
-        r"Earlier we got \boxed{63} but the answer is 62.",
-        r"\boxed{63} cm",
-        "Therefore, **63** is wrong.",
-        "Therefore, **63** is an intermediate value.",
-        "Therefore, **63**, **62**.",
-        "- **62**\n- **63**",
-        "- 63",
-        r"- \(63\)",
-        "62\n63",
-        "(1) **62**\n(2) **63**",
-        "<think>Therefore, **63**.",
-    ],
-)
-def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_path, monkeypatch):
-    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    assert repaired(answer, {"problem": "Find the count.", "answer": "63"}) == 0.0
-
-
-@pytest.mark.parametrize(
     ("problem", "reference", "answer"),
     [
+        *(
+            ("Find the count.", "63", answer)
+            for answer in (
+                "Therefore, **63** or **62**.",
+                r"Therefore, 62 or \boxed{63}.",
+                r"\boxed{62} or \boxed{63}",
+                r"62 or $$\boxed{63}$$",
+                "62 or\n$$\n63\n$$",
+                "The answer is 62 or the result is 63.",
+                "The answer is 63. Final answer: 62.",
+                "Therefore, **63**...",
+                "The answer is 63+",
+                r"Earlier we got \boxed{63} but the answer is 62.",
+                r"\boxed{63} cm",
+                "Therefore, **63** is wrong.",
+                "Therefore, **63** is an intermediate value.",
+                "Therefore, **63**, **62**.",
+                "- **62**\n- **63**",
+                "- 63",
+                r"- \(63\)",
+                "62\n63",
+                "(1) **62**\n(2) **63**",
+                "<think>Therefore, **63**.",
+            )
+        ),
         ("Find both roots.", "43", "31 and 43"),
         ("Find all possible values of n.", "n=2", r"n=2 and n=2^{k}-1, k positive integer"),
         ("Answer both parts.", r"\frac{3}{2}", "(1) 1\n" r"(2) \(\frac{3}{2}\)"),
@@ -498,7 +493,7 @@ def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_p
         ("Find the gcd for all integers n.", "3", r"\[\begin{cases}3& n\text{ odd}\\1& n\text{ even}\end{cases}\]"),
     ],
 )
-def test_polaris_partial_or_conditional_values_score_zero(problem, reference, answer, tmp_path, monkeypatch):
+def test_polaris_rejects_incidental_or_incomplete_answers(problem, reference, answer, tmp_path, monkeypatch):
     repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
     assert repaired(answer, {"problem": problem, "answer": reference}) == 0.0
 
