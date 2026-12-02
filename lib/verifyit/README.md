@@ -218,6 +218,9 @@ The rubric decides how the prepared answer is scored:
 - `whole`: the whole reply is the label.
 - `json`: the reply is a JSON object, optionally in a Markdown code fence, and its `label_field`
   member is the label. A boolean member is read as the label `true` or `false`.
+- `json_line`: the reply starts with a JSON object whose only member is `label_field` with a string
+  value. The object may be in a Markdown code fence. Trailing prose must start on a new line and
+  contain no declared label, verdict field name, or JSON or Markdown delimiters.
 - `pattern`: the last match of the first `verdict_patterns` entry that matches is the label, so the
   judge may name other labels while explaining its verdict.
 

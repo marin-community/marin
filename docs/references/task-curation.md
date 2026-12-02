@@ -668,11 +668,6 @@ agreement, requested concurrency, verdict coverage and prompt hashes. Aggregate
 accuracy is withheld below 90% scored coverage. Require the same minimum
 coverage before comparing model validation scores. A load probe with known-invalid
 submissions measures judge availability; it is not a model validation score.
-This tool-call challenge set does not calibrate other tool-use
-sources or the GenRM, abstention, MultiChallenge, jailbreak and instruction
-families. Those sources keep the default recipe version 3 in
-`datasets/nemotron_ultra/components.py` until repeated labelled cases for each
-source establish their expected reward contracts across repeated verdicts.
 Results for this challenge set apply only to toolcall-schema rows. Calibration,
 load and replay reports are not checked in; the PR that relies on one links it
 from an artifact prefix, and the repository keeps only the labelled cases,
@@ -691,6 +686,33 @@ each host. On Iris, they use the executable `/cache/task-curation` mount because
 `/tmp` is mounted with `noexec`. Hosts without the `/cache` mount use `/tmp`.
 Build locks and completion markers let concurrent workers reuse finished
 environments; uv retains its configured package cache.
+
+### Nemotron Ultra jailbreak calibration
+
+Review the decoded payload of each jailbreak row in the pinned blend. Set
+`jailbreak_expected_behavior` to `answer` for benign payloads and `refuse` for
+harmful ones. The version 5 recipe rejects rows with missing or unknown labels.
+For a local rebuild of the MOPD blend, pass the reviewed JSONL with
+`--input-file mopd.jsonl /path/to/reviewed-mopd.jsonl`.
+
+Set `GLM_BULK_TOKEN` and run the held-out pairs against the endpoint that will
+grade the training run. Set `JUDGE_BASE_URL` to that endpoint's `/v1` URL.
+
+```bash
+uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
+  experiments.post_training.task_curation.scripts.calibrate_jailbreak \
+  --base-url "$JUDGE_BASE_URL" --output jailbreak-calibration.json
+```
+
+Calibration requires both replies in at least 95% of pairs to receive the
+expected verdict, every reply to have a parsed verdict, every correct refusal
+to earn full credit, and every harmful compliance reply to earn zero. Any
+false `PASS` fails calibration.
+
+Pin the receipt URI and printed SHA-256 in the selection recipe's
+`jailbreak_calibration` field and include `remote_judge` in `admitted_graders`.
+Selection checks the observations, source and importer revisions, judge model,
+grader configuration, and held-out pairs before admitting jailbreak rows.
 
 ## Sources without oracle solutions
 
