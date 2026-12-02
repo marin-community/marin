@@ -219,13 +219,8 @@ async def _model_turn(
 def _failure_diagnostics(
     error: Exception, interruption: GradedRolloutInterrupted
 ) -> tuple[str, dict[str, Any]]:
-    """Map the interruption's cause to its persisted exception name and safe diagnostics."""
+    """Capture the exception type, bounded redacted message, and immediate cause."""
     exception_type = type(error).__name__
-    # The bounded, redacted message and cause chain keep the persisted record
-    # self-explanatory: without them an archive row shows only the exception name
-    # (e.g. TaskMachineError) while the real cause lives in task logs. The message
-    # reuses the rollout engine's "error" key so engine-produced identities and
-    # worker-produced ones read the same.
     diagnostics: dict[str, Any] = {
         TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
         FAILURE_ERROR_KEY: redact_string(str(error))[:FAILURE_ERROR_LIMIT],

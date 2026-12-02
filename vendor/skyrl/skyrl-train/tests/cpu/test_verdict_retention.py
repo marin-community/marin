@@ -1,9 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Verdict-only retention: every attempt keeps a verdict and failure record even when
-its content loses the sampling roll."""
-
 import gzip
 import json
 import zipfile
@@ -84,7 +81,6 @@ def test_failed_attempt_losing_the_sampling_roll_keeps_a_verdict_only_record(tmp
     sink.close()
     (record,) = _read_archive_records(tmp_path)
     assert record["verdict_only"] is True
-    # No content survives; the verdict and failure identity do.
     assert record["prompt"]["messages"] is None
     assert record["response"]["token_ids"] == []
     assert record["response"]["text"] is None
@@ -98,7 +94,6 @@ def test_failed_attempt_losing_the_sampling_roll_keeps_a_verdict_only_record(tmp
 
 
 def test_passing_attempt_losing_the_sampling_roll_keeps_its_verdict(tmp_path):
-    """A passing row with no content selection still records its verdict — the 100%-verdict rule."""
     config = parse_trajectory_retention_config(_config(tmp_path))
     output = {
         "prompt_token_ids": [[1]], "response_ids": [[2]], "loss_masks": [[1]],
@@ -118,13 +113,10 @@ def test_passing_attempt_losing_the_sampling_roll_keeps_its_verdict(tmp_path):
     assert record["verification_result"]["passed"] is True
     assert record["verification_result"]["detail"] == {"reason": "correct"}
     assert record["reward"]["outcome"] == 1.0
-    # The marker-token charge leaves the shaped scalar untouched; the record must
-    # still let a reader reconcile the stored shaped reward with the trained reward.
     assert record["reward"]["reasoning_span_token_penalty"] == -0.25
 
 
 def test_selected_attempts_keep_content_and_unselected_ones_keep_verdicts(tmp_path):
-    """Content-selected records are full; only unselected rows fall back to verdict-only."""
     config = parse_trajectory_retention_config({
         **_config(tmp_path), "sample_count_per_step": 1, "always_retain_failures": True,
     })

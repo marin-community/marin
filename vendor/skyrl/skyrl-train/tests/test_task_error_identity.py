@@ -131,14 +131,10 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         return
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump(exclude={"diagnostics_json"}) == failure.model_dump(exclude={"diagnostics"})
-    # The failure identity's safe diagnostics reach the trace as bounded JSON evidence,
-    # so a trace row distinguishes the failure identity from its cause.
     assert json.loads(failed_row.failure.diagnostics_json) == failure.diagnostics
 
 
 def test_machine_failure_cause_is_persisted_in_the_identity():
-    """A TaskMachineError row keeps the bounded, redacted cause of the underlying machine
-    failure next to the exception name, so the record tells the failure from its cause."""
     error = TaskMachineError("Task-machine command failed", MachineOperation.RUN)
     error.__cause__ = FileNotFoundError("skopeo: executable file not found in $PATH")
     interruption = GradedRolloutInterrupted(

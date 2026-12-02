@@ -188,9 +188,7 @@ class _RewardTrace:
     outcome: float
     shaped: float
     components: RewardShapingComponents | None
-    # The trajectory's total reasoning-span token penalty (the sum of the batch's
-    # reasoning_span_token_penalties over the group); ``shaped`` alone understates the
-    # trained reward whenever it is nonzero.
+    # Sum of the per-row penalties applied to token advantages after scalar reward shaping.
     reasoning_span_token_penalty: float | None = None
 
 
@@ -199,8 +197,6 @@ class _DispositionTrace:
     exception_type: str | None
     error_treatment: str | None
     server_error: dict[str, Any] | None
-    # The failure identity's bounded, redacted diagnostics (its message and its
-    # underlying cause), the same evidence the evaluation trace's failure row carries.
     failure_diagnostics: dict[str, Any] | None = None
 
 
@@ -377,7 +373,7 @@ def _redact(record: dict[str, Any], fields: Sequence[str]) -> None:
 
 
 def redaction_covers(fields: Sequence[str], path: str) -> bool:
-    """Whether any redact field covers the serialized record subtree at ``path``."""
+    """Return whether any redaction path matches, contains, or is within ``path``."""
     return any(
         field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.")
         for field in fields
@@ -385,13 +381,7 @@ def redaction_covers(fields: Sequence[str], path: str) -> bool:
 
 
 def _verdict_only(record: "TrajectoryRecord") -> "TrajectoryRecord":
-    """Strip prompt and response content, keeping the verdict, disposition and reward.
-
-    Retention is content-sampled, so a passing attempt can lose the sampling roll and
-    leave no record at all. The verdict and failure identity of every attempt are kept
-    for 100%: the slim record drops transcript, tokens and metrics, but keeps the
-    verification evidence, the bounded exception cause, and the reward outcome.
-    """
+    """Strip prompt and response content for retention within the archive byte limits."""
     return replace(
         record,
         record_id="",
@@ -464,8 +454,7 @@ def build_trajectory_records(
     )
     prompt_evidence = input_batch.public_prompt_evidence
     rows = input_batch.metadata
-    # The rendered prompt text carries the system prompt and tool schema the model saw;
-    # it is dropped when any prompt.* redact field matches.
+    # Rendered text can contain any prompt field, so omit it when any part is redacted.
     keep_rendered = not redaction_covers(config.redact_fields, "prompt")
 
     records = []
@@ -1019,9 +1008,6 @@ class TrajectorySink:
                 continue
             selection = self._selection(record, selection_ledger)
             if selection is None:
-                # No content selection: still keep the attempt's verdict-only record so
-                # every attempt leaves a verdict and failure record (verdict 100%,
-                # content sampled).
                 slim = _verdict_only(record)
                 slim = replace(slim, record_id=_record_digest(slim, self.config.redact_fields))
                 selected_record = _SelectedRecord(
