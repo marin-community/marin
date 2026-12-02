@@ -53,7 +53,6 @@ from experiments.post_training.task_curation.selection import (
     TRAIN_FILENAME,
     VALIDATION_FILENAME,
 )
-from experiments.post_training.task_curation.task_health import task_health_step
 
 SEED = 20261020
 MODEL_ID = "open-athena/Grug-67B-A2B-Datakit-SFT-262K-2026.09.21"
@@ -425,18 +424,6 @@ _TRAIN_LONG_AGENTIC = agentic_preset(
         stall_timeout=10_800,
     ).merge(_AGENTIC_PATCH),
 )
-
-
-def _task_health_and_micro210(run: ArtifactStep) -> tuple[ArtifactStep, ...]:
-    # Load Micro210's tokenizer dependencies only when the post-RL steps are planned.
-    from experiments.evaluation.micro210 import micro210_policy_step  # noqa: PLC0415
-
-    return task_health_step(run), micro210_policy_step(run)
-
-
-# Micro210's frozen policy runs on cw-rno2a at production priority, so one coordinator can submit it only
-# alongside RL that shares that route.
-_TRAIN_LONG_AGENTIC = replace(_TRAIN_LONG_AGENTIC, then=_task_health_and_micro210)
 _TRAIN_MEDIUM_AGENTIC = replace(
     _TRAIN_LONG_AGENTIC.with_updates(10),
     name="train-medium-agentic",
@@ -446,6 +433,7 @@ _TRAIN_MEDIUM_AGENTIC = replace(
             _AGENTIC_LAYOUT,
             name="h100x88",
             workload=Training(replace(_AGENTIC_PLAN, num_inference_engines=1)),
+            priority="interactive",
         ),
     ),
 )

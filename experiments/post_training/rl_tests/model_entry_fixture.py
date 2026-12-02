@@ -18,7 +18,7 @@ def fail_following():
 
 
 def following_step(_):
-    return (apply("tests/following", fail_following, version="2026.11.20.1"),)
+    return apply("tests/following", fail_following, version="2026.11.20.1")
 
 
 def main(config: dict, argv: list[str]) -> int:
