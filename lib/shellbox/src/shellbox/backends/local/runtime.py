@@ -97,6 +97,7 @@ class LocalMachine:
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
         cgroup_parent: Path | None = None,
+        cgroup: MachineCgroup | None = None,
         disk: LocalDisk | None = None,
     ):
         self.spec = spec
@@ -107,7 +108,7 @@ class LocalMachine:
         self._bundle = bundle
         self._disk = disk
         self._cgroup_parent = cgroup_parent
-        self._cgroup: MachineCgroup | None = None
+        self._cgroup = cgroup
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
         self._run_commands: dict[MachineCgroup, asyncio.Task[asyncio.subprocess.Process]] = {}
@@ -134,8 +135,9 @@ class LocalMachine:
             raise MachineTerminated("Machine is closed")
 
     def _prepare_keeper_cgroup(self) -> None:
-        if self._cgroup_parent is not None:
+        if self._cgroup is None and self._cgroup_parent is not None:
             self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+        if self._cgroup is not None:
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -454,7 +456,7 @@ class LocalMachine:
             await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
             if self._keeper_cgroup is not None:
                 await self._keeper_cgroup.close()
-            await self._cgroup.remove()
+            await self._cgroup.release()
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
         if self._init_pidfd is not None:

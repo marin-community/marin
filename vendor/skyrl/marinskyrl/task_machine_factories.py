@@ -8,6 +8,7 @@ from omegaconf import DictConfig
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.cgroup import LOCAL_CGROUP_POOL_SIZE
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, MachineFactory
@@ -30,6 +31,7 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         factories[Backend.LOCAL] = LocalMachineFactory(
             disk_root=None if root is None else Path(root),
             image_cache=None if image_cache is None else Path(image_cache),
+            cgroup_pool_size=LOCAL_CGROUP_POOL_SIZE,
         )
     daytona = task_sessions.get("daytona")
     if daytona is not None:
