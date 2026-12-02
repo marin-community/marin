@@ -14,7 +14,7 @@ import levanter.tracker
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
-from levanter.optim.special_token_scale import SpecialTokenScaledConfig
+from levanter.optim.special_token_scale import SpecialTokenScaledAdamConfig
 from levanter.tracker.helpers import log_optimizer_hyperparams
 
 MODEL_CONFIG = SnowballConfig(
@@ -32,16 +32,17 @@ MODEL_CONFIG = SnowballConfig(
     sliding_window=4,
     attention_implementation="reference",
 )
-BASE = AdamConfig(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
+ADAM = dict(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
+SCALED = SpecialTokenScaledAdamConfig(**ADAM, token_ids=(30, 31), multiplier=4.0)
 
 
 def test_scaled_optimizer_multiplies_only_special_token_updates_and_keeps_base_state(monkeypatch):
-    optimizer = SpecialTokenScaledConfig(base=BASE, token_ids=(30, 31), multiplier=4.0).build(10)
+    optimizer = SCALED.build(10)
     with jax.set_mesh(compact_grug_mesh()):
         params = eqx.filter(MODEL_CONFIG.build(hax.Axis("vocab", 32), key=jax.random.key(0)), eqx.is_inexact_array)
         state = optimizer.init(params)
-        # Checkpoints and resumes see the same optimizer state as the base optimizer alone.
-        assert jax.tree.structure(state) == jax.tree.structure(BASE.build(10).init(params))
+        # Checkpoints and resumes see the same optimizer state as plain Adam.
+        assert jax.tree.structure(state) == jax.tree.structure(AdamConfig(**ADAM).build(10).init(params))
         grads = jax.tree.map(jnp.ones_like, params)
         # The trainer passes extra keyword arguments to update.
         updates, state = optimizer.update(grads, state, params, obj_fn=None, loss=jnp.array(1.0))
@@ -64,7 +65,9 @@ class _OptimizerField:
     optimizer: OptimizerConfig
 
 
-def test_scaled_optimizer_round_trips_through_draccus_as_a_config_field():
-    """Launchers serialize TrainLmConfig for the training pod; the wrapper and its base must survive."""
-    config = _OptimizerField(SpecialTokenScaledConfig(base=BASE, token_ids=(30, 31), multiplier=4.0))
-    assert draccus.load(_OptimizerField, draccus.dump(config)) == config
+def test_scaled_optimizer_round_trips_through_draccus_parse(tmp_path):
+    """Launchers write TrainLmConfig to a file that the training pod parses with draccus.parse."""
+    config = _OptimizerField(SCALED)
+    path = tmp_path / "config.yaml"
+    path.write_text(draccus.dump(config))
+    assert draccus.parse(_OptimizerField, str(path), args=[]) == config
