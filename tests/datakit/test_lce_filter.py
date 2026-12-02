@@ -7,8 +7,8 @@ import random
 from pathlib import Path
 
 import pytest
-from marin.datakit import lce_filter
 from marin.datakit.lce_filter import FlagCategory, flag_verdict
+from marin.datakit.low_value import features
 
 DOCUMENT_CHARS = 40_000
 
@@ -96,7 +96,7 @@ def _word_list() -> str:
 
 def _interleave(first: str, second: str, second_share: float) -> list[str]:
     """Windows of one chunk each, ``second_share`` of them drawn from ``second``."""
-    size = lce_filter.CHUNK_CHARS
+    size = features.CHUNK_CHARS
     total = DOCUMENT_CHARS // size
     from_second = round(total * second_share)
     return [second[i * size : (i + 1) * size] for i in range(from_second)] + [
@@ -135,7 +135,7 @@ def test_flag_verdict_prose_is_kept():
 
 
 def test_flag_verdict_formatted_source_code_is_kept():
-    source = Path(lce_filter.__file__).read_text()
+    source = Path(features.__file__).read_text()
 
     assert flag_verdict([source]).category is None
 
@@ -174,7 +174,7 @@ def test_flag_verdict_document_one_third_base64_is_machine_output():
 
 def test_flag_verdict_judges_sampled_windows_like_the_whole_document():
     document = _json_records()
-    size = lce_filter.CHUNK_CHARS
+    size = features.CHUNK_CHARS
     windows = [document[start : start + size] for start in (0, len(document) // 2, len(document) - size)]
 
     assert flag_verdict(windows).category == flag_verdict([document]).category == FlagCategory.STRUCTURED_DATA
