@@ -52,7 +52,7 @@ def _wait_for_staging(staging: Future[None], write: Future[Metadata]) -> None:
 
 
 def _normalize_prepended_axes(grouped: ShardedStateDict) -> int:
-    """Represent regular prepended axes as singleton dimensions in each local chunk."""
+    """Add regular prepended axes to local chunks and return the number of chunks changed."""
     count = 0
     for key, values in grouped.items():
         if not all(
