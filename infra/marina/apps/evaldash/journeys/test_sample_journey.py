@@ -65,3 +65,15 @@ def test_agent_transcript_links_a_step_and_shows_scoring_and_metadata(journey: J
     journey.sees("Dataset row").sees("task_id")
     page.reload(wait_until="domcontentloaded")
     journey.sees("Dataset row")
+
+
+def test_curated_generation_sample_shows_its_conversation_with_reasoning_apart(journey: Journey) -> None:
+    journey.visit("/runs/native-fixture-gsm8k-0shot/samples?task=gsm8k-0shot&filter=all&i=0")
+    page = journey.page
+    journey.sees("Solve problem 0. Give the final answer.").sees("The answer is 42.").sees("2 steps")
+    reasoning = page.get_by_text(re.compile(r"Reasoning · \d+ chars"))
+    expect(page.get_by_text("adding the terms")).to_be_hidden()
+    reasoning.click()
+    expect(page.get_by_text("adding the terms")).to_be_visible()
+    expect(page.get_by_text("Extracted", exact=True)).to_be_visible()
+    journey.shoot("curated-generation-sample")

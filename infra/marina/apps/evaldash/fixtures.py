@@ -297,6 +297,30 @@ def _mcq_sample(task: str, doc_id: str, *, model_choice: int, target_choice: int
     )
 
 
+def _attempt_evidence(index: int, score: float) -> dict:
+    """A curated attempt's evidence blob: the exchange, with reasoning and usage on the model's turn."""
+    answer = f"The answer is {42 if score else 0}."
+    reply = {"role": "assistant", "content": answer}
+    return {
+        "conversations": [
+            {
+                "messages": [{"role": "user", "content": f"Solve problem {index}. Give the final answer."}, reply],
+                "steps": [
+                    {
+                        "turn": {
+                            "message": reply,
+                            "text": answer,
+                            "metadata": {"reasoning": f"Problem {index} asks for a sum; adding the terms."},
+                            "usage": {"prompt_tokens": 16, "completion_tokens": 8},
+                            "stop_reason": "stop",
+                        }
+                    }
+                ],
+            }
+        ]
+    }
+
+
 def _generation_sample(task: str, doc_id: str, *, extracted: str, target: str) -> EvalSample:
     correct = extracted.strip() == target.strip()
     score = 1.0 if correct else 0.0
@@ -1102,6 +1126,10 @@ def build_native_fixtures(dest: str) -> list[str]:
                             reference_tokens=None,
                         ).model_dump(mode="json")
                     )
+                    result_blob = None
+                    if not likelihood:
+                        result_blob = f"evaluation/attempts/{dataset}-{index}.json"
+                        transaction.write_object(result_blob, json.dumps(_attempt_evidence(index, score)).encode())
                     attempt = Attempt(
                         dataset=dataset,
                         task_id=str(index),
@@ -1112,7 +1140,7 @@ def build_native_fixtures(dest: str) -> list[str]:
                         seed=0,
                         outcome="graded",
                         error=None,
-                        result_blob=None,
+                        result_blob=result_blob,
                         prompt_tokens=16,
                         completion_tokens=8,
                     )

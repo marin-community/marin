@@ -152,6 +152,13 @@ narrows the transcript to matching steps, and `?step=` links one step. A sample'
 payload, the trajectory, lives as an archive blob referenced by URI, so paging the light columns
 never materializes it.
 
+A curated run stores each attempt's full exchange in an evidence blob instead of a trajectory. Its
+samples carry an `evaluation-attempt://<blob>` reference, which the artifact endpoint converts to a
+trajectory: every message in order, with the model's reasoning, token usage and stop reason on the
+turn that produced each reply. The same transcript then serves a curated agent run and a single-turn
+generation sample, where it keeps reasoning apart from the answer. The extracted answer and its
+target appear under the transcript only when the sample recorded them.
+
 The sample and artifact endpoints accept both FineStore format v2 and format v1 during the writer
 rollout. V2 reads are pinned to `HEAD`. V1 reads use `finestore.migrations.LegacyReadView`, which
 captures the listed shards without modifying the archive and therefore has no commit token. Current
