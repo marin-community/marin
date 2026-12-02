@@ -152,9 +152,7 @@ def test_failed_training_keeps_attempt_timing(tmp_path, monkeypatch):
     async def shutdown():
         pass
 
-    trainer = SimpleNamespace(
-        train=train, shutdown=shutdown, finish_shutdown=lambda: None, evaluation_wall_time=7.0
-    )
+    trainer = SimpleNamespace(train=train, shutdown=shutdown, evaluation_wall_time=7.0)
     config = OmegaConf.create(
         {
             "trainer": {"export_path": str(tmp_path)},

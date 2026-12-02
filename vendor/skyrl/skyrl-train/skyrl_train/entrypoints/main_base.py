@@ -59,6 +59,8 @@ mp.set_start_method("spawn", force=True)
 config_dir = str(Path(__file__).parent.parent / "config")
 __all__ = ["BasePPOExp", "config_dir"]
 
+TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT = 300
+
 
 def resolve_entrypoint_node_id(node_ip: str) -> str:
     """Return the live Ray node ID for an explicitly selected node address."""
@@ -290,6 +292,7 @@ class BasePPOExp:
         cfg: DictConfig,
         *,
         sessions: Mapping[str, EpisodeFactory] | None = None,
+        shutdown_watchdog_timeout: int | None = None,
     ):
         """
         Initializes a PPO experiment.
@@ -299,6 +302,7 @@ class BasePPOExp:
         from skyrl_train.tokenizer import validate_checkpoint_vocabulary  # noqa: PLC0415
 
         self.cfg = cfg
+        self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
         self.evaluation_profiles = resolve_evaluation_profiles(cfg)
         self.sessions = {} if sessions is None else dict(sessions)
         self._configure_log_level()
@@ -579,6 +583,7 @@ class BasePPOExp:
                 else trajectory_runner
             ),
             colocate_pg=colocate_pg,
+            shutdown_watchdog_timeout=self._shutdown_watchdog_timeout,
         )
 
     def get_worker_classes(self):
@@ -644,10 +649,7 @@ class BasePPOExp:
             if distillation_runtime is not None:
                 trainer.configure_distillation(distillation_runtime)
         except BaseException:
-            try:
-                asyncio.run(trainer.shutdown())
-            finally:
-                trainer.finish_shutdown()
+            asyncio.run(trainer.shutdown())
             raise
         return trainer
 
@@ -693,8 +695,6 @@ class BasePPOExp:
                             asyncio.run(trainer.shutdown())
                         except Exception as error:
                             logger.warning("Error shutting down trainer: {}", error)
-                        finally:
-                            trainer.finish_shutdown()
         finally:
             if trainer is not None:
                 elapsed = time.monotonic() - started - trainer.evaluation_wall_time
@@ -717,9 +717,10 @@ class BasePPOExp:
                     )
 
 
-@ray.remote(num_cpus=1, max_retries=0)
+# The shutdown watchdog stays armed until this worker exits.
+@ray.remote(num_cpus=1, max_retries=0, max_calls=1)
 def skyrl_entrypoint(cfg: DictConfig):
-    exp = BasePPOExp(cfg)
+    exp = BasePPOExp(cfg, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT)
     exp.run()
 
 

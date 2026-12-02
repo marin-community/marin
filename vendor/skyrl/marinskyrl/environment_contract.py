@@ -271,7 +271,7 @@ ENV_VAR_SPECS = (
         RAY_CLUSTER_OWNER_ENV,
         "runtime.ray_cluster",
         EnvVarSource.EXTERNAL,
-        frozenset({EnvVarScope.DRIVER}),
+        frozenset({EnvVarScope.DRIVER, EnvVarScope.RAY_WORKER}),
     ),
     EnvVarSpec(
         NUMA_AFFINITY_ENV,
@@ -526,6 +526,7 @@ class EnvVarManager:
             CUDA_HOME_ENV,
             LIBRARY_PATH_ENV,
             MAX_JOBS_ENV,
+            RAY_CLUSTER_OWNER_ENV,
             TELEMETRY_ENDPOINT_ENV,
             RUN_ID_ENV,
             RUN_MODEL_ENV,
