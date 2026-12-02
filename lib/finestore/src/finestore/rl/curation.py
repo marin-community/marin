@@ -200,6 +200,9 @@ class SourceOrigin(StrEnum):
     MIROVERSE = "MiroVerse"
     OPENGCUA = "OpenGCUA"
     PAFITIS = "pafitis"
+    SCIENCE_ONE = "ScienceOne"
+    SYNTHLABS = "SynthLabs"
+    YATIN = "Yatin"
 
 
 def huggingface_dataset_url(repo: str, revision: str) -> str:
