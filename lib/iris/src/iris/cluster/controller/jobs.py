@@ -1034,9 +1034,11 @@ def launch_job(
     request = _inject_resource_constraints(request)
     plan = _plan_launch(dependencies, request, launch)
     if plan.disposition == SubmitDisposition.LOCAL:
-        # Rechecked here for an inbound handoff, which skips the routing decision above.
+        # Rechecked here for an inbound handoff, which skips the routing decision above. The
+        # parent retries a FAILED_PRECONDITION handoff, so refuse it with a terminal code.
         if runtime_error := _sandbox_runtime_unavailable(request, dependencies.runtime.backend.descriptor):
-            raise ConnectError(Code.FAILED_PRECONDITION, f"Job {launch.job_id} is unschedulable: {runtime_error}")
+            code = Code.INVALID_ARGUMENT if launch.received_handoff else Code.FAILED_PRECONDITION
+            raise ConnectError(code, f"Job {launch.job_id} is unschedulable: {runtime_error}")
         _resolve_egress(dependencies, request, launch)
         if request.coscheduling.group_sizes and dependencies.runtime.backend.descriptor.kind != BackendKind.KUBERNETES:
             raise ConnectError(Code.INVALID_ARGUMENT, "coscheduling group_sizes requires the Kubernetes backend")

@@ -27,7 +27,6 @@ pytest.importorskip("iris")
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.client.workload_codec import task_status_from_proto
-from iris.cluster.constraints import sandbox_runtime_constraint
 from iris.cluster.types import JobName, SandboxRuntime
 from iris.resources.state import TaskState
 from iris.rpc import job_pb2
@@ -524,7 +523,7 @@ def test_network_policy_selects_the_egress_policy(monkeypatch, network, egress):
 
 @pytest.mark.parametrize(
     ("runtime", "expected"),
-    [(None, None), (SandboxRuntime.KATA, [sandbox_runtime_constraint(SandboxRuntime.KATA)])],
+    [(None, []), (SandboxRuntime.KATA, [("sandbox-runtime", job_pb2.CONSTRAINT_OP_EQ, "kata")])],
 )
 def test_sandbox_runtime_selects_the_job_constraint(monkeypatch, runtime, expected):
     client = RecordingClient()
@@ -536,7 +535,8 @@ def test_sandbox_runtime_selects_the_job_constraint(monkeypatch, runtime, expect
     with pytest.raises(SubmissionRecorded):
         asyncio.run(factory.create(MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir="/tmp")))
 
-    assert client.submitted["constraints"] == expected
+    wire = [c.to_proto() for c in client.submitted["constraints"] or []]
+    assert [(c.key, c.op, c.value.string_value) for c in wire] == expected
 
 
 @pytest.mark.parametrize("task_missing", [False, True])

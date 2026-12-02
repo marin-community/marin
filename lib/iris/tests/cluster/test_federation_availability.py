@@ -221,6 +221,14 @@ def test_pinned_kata_job_goes_only_to_a_peer_advertising_kata(advertised, placed
     assert [p.peer_id for p in promotions] == (["cw"] if placed else [])
 
 
+def test_pinned_kata_job_keeps_the_pin_fallback_for_other_shape_on_a_kata_peer():
+    preemptible = Constraint.create(key=WellKnownAttribute.PREEMPTIBLE, op=ConstraintOp.EQ, value="true")
+    peers = [_peer("cw", [_cpu_backend("b", ["gvisor", "kata"])])]
+    candidate = _pinned_cpu_candidate("j", "cw", [sandbox_runtime_constraint(SandboxRuntime.KATA), preemptible])
+    [promotion] = assign_queued([candidate], peers, ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == "cw"
+
+
 def test_pin_still_force_routes_past_an_unadvertised_non_runtime_shape():
     peers = [_peer("cw", [_cpu_backend("b", None)])]
     candidate = _pinned_cpu_candidate("j", "cw", [availability_constraint("h100")])

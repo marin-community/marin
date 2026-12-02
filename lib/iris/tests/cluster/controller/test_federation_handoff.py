@@ -29,6 +29,7 @@ from iris.cluster.config import (
     resolve_config_secrets,
     resolve_principal_references,
 )
+from iris.cluster.constraints import WellKnownAttribute, sandbox_runtime_constraint
 from iris.cluster.controller import reads, writes
 from iris.cluster.controller.auth import ControllerAuth, create_controller_auth
 from iris.cluster.controller.federation_store import ControllerFederationStore, build_queued_candidates
@@ -39,7 +40,7 @@ from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.peer import FederationPeer
 from iris.cluster.federation.store import HandoffAdmission, HandoffSpec, HandoffState
-from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, LOCAL_CLUSTER, AttemptUid, JobName
+from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, LOCAL_CLUSTER, AttemptUid, JobName, SandboxRuntime
 from iris.managed_thread import get_thread_container
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.auth import FEDERATION_PEER_ROLE
@@ -1118,6 +1119,42 @@ def test_a_handoff_the_peer_refuses_is_rejected_at_delivery_and_stops_the_redriv
 
         # Terminalized, so the sync loop has nothing left to re-drive.
         manager.sync_once()
+        assert connection.launch_calls == 1
+
+
+class _StaleKataPeerConnection(_InProcessPeerConnection):
+    """Peer whose last heartbeat still advertises Kata after its own backend dropped it."""
+
+    def list_backends(self) -> list[controller_pb2.Controller.BackendSummary]:
+        return [
+            controller_pb2.Controller.BackendSummary(
+                backend_id="default",
+                advertised_attributes={
+                    WellKnownAttribute.SANDBOX_RUNTIME: controller_pb2.StringList(values=["gvisor", "kata"])
+                },
+            )
+        ]
+
+
+def test_a_kata_handoff_to_a_peer_that_dropped_kata_is_rejected_once(tmp_path, log_client):
+    """The peer refuses to run Kata as gVisor, and the parent stops re-driving the refusal."""
+    with ExitStack() as stack:
+        parent_service, parent_state = _make_service(stack, "parent", tmp_path, log_client)
+        peer_service, peer_state = _make_service(stack, "peer", tmp_path, log_client)
+        connection = _StaleKataPeerConnection(peer_service)
+        manager = _attach_federation(parent_service, connection)
+
+        request = _cluster_pinned_request("fed-kata")
+        request.container_profile = job_pb2.CONTAINER_PROFILE_SANDBOX
+        request.constraints.append(sandbox_runtime_constraint(SandboxRuntime.KATA).to_proto())
+        parent_service.launch_job(request, None)
+        promote_queued_federation(manager, parent_state)
+        manager.sync_once()
+
+        job_id = JobName.root(_USER, "fed-kata")
+        assert _handle(parent_state, job_id).handoff_state == int(HandoffState.HANDOFF_REJECTED)
+        assert "sandbox runtime kata" in query_job(parent_state, job_id).error
+        assert query_tasks_for_job(peer_state, job_id) == []
         assert connection.launch_calls == 1
 
 

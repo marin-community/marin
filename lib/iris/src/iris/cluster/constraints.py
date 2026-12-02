@@ -388,7 +388,7 @@ def requested_sandbox_runtime(constraints: Sequence[Constraint]) -> SandboxRunti
     if len(requested) > 1:
         raise ValueError("a job may carry at most one sandbox-runtime constraint")
     (constraint,) = requested
-    if constraint.op != ConstraintOp.EQ or constraint.is_soft:
+    if constraint.op != ConstraintOp.EQ or constraint.mode != job_pb2.CONSTRAINT_MODE_REQUIRED:
         raise ValueError("the sandbox-runtime constraint must be a required EQ constraint")
     value = constraint.values[0].value
     if value not in SELECTABLE_SANDBOX_RUNTIMES:

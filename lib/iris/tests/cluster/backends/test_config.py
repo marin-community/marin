@@ -1963,27 +1963,19 @@ def test_k8s_backend_uses_canonical_default_task_image():
     assert backend.pods.default_image == "registry.example/iris-task:abc1234"
 
 
-_GVISOR_ONLY = {SandboxRuntime.GVISOR: "gvisor"}
-_GVISOR_AND_KATA = {SandboxRuntime.GVISOR: "gvisor", SandboxRuntime.KATA: "cw-kata-qemu"}
-
-
 @pytest.mark.parametrize(
-    ("runtime_classes", "requested", "expected_class"),
+    ("provider", "requested", "expected_class"),
     [
-        (_GVISOR_AND_KATA, None, "gvisor"),
-        (_GVISOR_AND_KATA, SandboxRuntime.KATA, "cw-kata-qemu"),
-        ({SandboxRuntime.GVISOR: "iris-gvisor-cpu"}, None, "iris-gvisor-cpu"),
+        (KubernetesProviderConfig(kata_runtime_class="cw-kata-qemu"), None, "gvisor"),
+        (KubernetesProviderConfig(kata_runtime_class="cw-kata-qemu"), SandboxRuntime.KATA, "cw-kata-qemu"),
+        (KubernetesProviderConfig(sandbox_runtime_class="iris-gvisor-cpu"), None, "iris-gvisor-cpu"),
     ],
 )
-def test_k8s_sandbox_pod_uses_requested_runtime_class(monkeypatch, runtime_classes, requested, expected_class):
+def test_k8s_sandbox_pod_uses_requested_runtime_class(monkeypatch, provider, requested, expected_class):
     kubectl = InMemoryK8sService(namespace="iris")
     monkeypatch.setattr("iris.cluster.composer.CloudK8sService", lambda **_: kubectl)
-    config = IrisClusterConfig(
-        kubernetes_provider=KubernetesProviderConfig(
-            kueue=KueueConfig(cluster_queue="iris-cq"), sandbox_runtime_classes=runtime_classes
-        )
-    )
-    backend = make_task_backend(config, descriptor=k8s_backend_descriptor())
+    provider = provider.model_copy(update={"kueue": KueueConfig(cluster_queue="iris-cq")})
+    backend = make_task_backend(IrisClusterConfig(kubernetes_provider=provider), descriptor=k8s_backend_descriptor())
 
     try:
         request = make_run_req("/alice/sandbox/0")
@@ -2002,11 +1994,7 @@ def test_k8s_kata_task_fails_instead_of_running_gvisor_when_kata_is_withdrawn(mo
     """A Kata job accepted before its cluster dropped Kata from config must not fall back to gVisor."""
     kubectl = InMemoryK8sService(namespace="iris")
     monkeypatch.setattr("iris.cluster.composer.CloudK8sService", lambda **_: kubectl)
-    config = IrisClusterConfig(
-        kubernetes_provider=KubernetesProviderConfig(
-            kueue=KueueConfig(cluster_queue="iris-cq"), sandbox_runtime_classes=_GVISOR_ONLY
-        )
-    )
+    config = IrisClusterConfig(kubernetes_provider=KubernetesProviderConfig(kueue=KueueConfig(cluster_queue="iris-cq")))
     backend = make_task_backend(config, descriptor=k8s_backend_descriptor())
 
     try:
@@ -2019,6 +2007,13 @@ def test_k8s_kata_task_fails_instead_of_running_gvisor_when_kata_is_withdrawn(mo
         assert kubectl.list_json(K8sResource.PODS) == []
     finally:
         backend.close()
+
+
+def test_a_cluster_without_kata_serializes_no_kata_runtime_key():
+    """An older controller image rejects unknown config keys, so rollback needs this absent."""
+    provider = KubernetesProviderConfig(kueue=KueueConfig(cluster_queue="iris-cq"))
+    serialized = config_to_dict(IrisClusterConfig(kubernetes_provider=provider))
+    assert "kata_runtime_class" not in serialized["kubernetes_provider"]
 
 
 @pytest.mark.parametrize("kubernetes", [False, True])

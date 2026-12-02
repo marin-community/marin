@@ -739,11 +739,12 @@ class KubernetesProviderConfig(_Config):
     kubeconfig: str = ""  # empty = in-cluster auth
     kube_context: str = ""  # kubeconfig context to bind to; empty = the file's current-context
     service_account: str = ""
-    # RuntimeClass per sandbox runtime. gVisor is required and is the default; a job
-    # opts into any other listed runtime with a sandbox-runtime constraint.
-    sandbox_runtime_classes: dict[SandboxRuntime, str] = Field(
-        default_factory=lambda: {SandboxRuntime.GVISOR: DEFAULT_SANDBOX_RUNTIME_CLASS}
-    )
+    # RuntimeClass for gVisor, the default sandbox runtime.
+    sandbox_runtime_class: str = Field(default=DEFAULT_SANDBOX_RUNTIME_CLASS, min_length=1)
+    # RuntimeClass for Kata, which a sandbox job requests with a sandbox-runtime=kata
+    # constraint. None means this cluster does not offer Kata. Optional, so a cluster
+    # without Kata serializes the same config as before the field existed.
+    kata_runtime_class: str | None = Field(default=None, min_length=1)
     host_network: bool = False
     cache_dir: str = ""  # hostPath base for cache mounts (default: "/cache")
     cache_max_age: DurationField | None = None  # enables cache reclamation
@@ -758,15 +759,12 @@ class KubernetesProviderConfig(_Config):
     # Absent on a cluster without Cilium, which then runs EGRESS_POLICY_ALLOWLIST jobs on the cluster network.
     cilium: CiliumConfig | None = None
 
-    @field_validator("sandbox_runtime_classes")
-    @classmethod
-    def _valid_sandbox_runtime_classes(cls, value: dict[SandboxRuntime, str]) -> dict[SandboxRuntime, str]:
-        if SandboxRuntime.GVISOR not in value:
-            raise ValueError("sandbox_runtime_classes must map gvisor, the default sandbox runtime")
-        empty = sorted(runtime for runtime, runtime_class in value.items() if not runtime_class)
-        if empty:
-            raise ValueError(f"sandbox_runtime_classes has an empty RuntimeClass for {empty}")
-        return value
+    def sandbox_runtime_classes(self) -> dict[SandboxRuntime, str]:
+        """The RuntimeClass of each sandbox runtime this cluster offers."""
+        classes = {SandboxRuntime.GVISOR: self.sandbox_runtime_class}
+        if self.kata_runtime_class is not None:
+            classes[SandboxRuntime.KATA] = self.kata_runtime_class
+        return classes
 
     @field_validator("service_cidr")
     @classmethod
@@ -1413,8 +1411,7 @@ def _sandbox_runtime_attributes(config: IrisClusterConfig) -> dict[str, set[str]
     """The sandbox runtimes a Kubernetes backend can run; a worker backend advertises none."""
     if config.kubernetes_provider is None:
         return {}
-    runtimes = {runtime.value for runtime in config.kubernetes_provider.sandbox_runtime_classes}
-    return {WellKnownAttribute.SANDBOX_RUNTIME.value: runtimes}
+    return {WellKnownAttribute.SANDBOX_RUNTIME.value: set(config.kubernetes_provider.sandbox_runtime_classes())}
 
 
 def backend_attribute_sets(config: IrisClusterConfig) -> dict[str, set[str]]:

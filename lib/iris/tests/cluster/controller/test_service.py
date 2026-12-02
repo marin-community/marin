@@ -17,6 +17,7 @@ from connectrpc.errors import ConnectError
 from fsspec.implementations.local import LocalFileSystem
 from iris.cluster.backends.k8s.tasks import K8sTaskProvider
 from iris.cluster.bundle import BundleStore
+from iris.cluster.config import IrisClusterConfig, KubernetesProviderConfig, backend_attribute_sets
 from iris.cluster.constraints import (
     Constraint,
     ConstraintOp,
@@ -1664,18 +1665,20 @@ def test_recreate_running_kubernetes_job_preserves_existing_pod(coreweave_servic
 
 
 @pytest.mark.parametrize(
-    ("offered", "profile", "expected_code"),
+    ("kata_runtime_class", "profile", "expected_code"),
     [
-        pytest.param({"gvisor", "kata"}, job_pb2.CONTAINER_PROFILE_SANDBOX, None, id="kata_offered"),
-        pytest.param({"gvisor"}, job_pb2.CONTAINER_PROFILE_SANDBOX, Code.FAILED_PRECONDITION, id="kata_not_offered"),
-        pytest.param({"gvisor", "kata"}, job_pb2.CONTAINER_PROFILE_DEFAULT, Code.INVALID_ARGUMENT, id="not_sandbox"),
+        pytest.param("cw-kata-qemu", job_pb2.CONTAINER_PROFILE_SANDBOX, None, id="kata_offered"),
+        pytest.param(None, job_pb2.CONTAINER_PROFILE_SANDBOX, Code.FAILED_PRECONDITION, id="kata_not_offered"),
+        pytest.param("cw-kata-qemu", job_pb2.CONTAINER_PROFILE_DEFAULT, Code.INVALID_ARGUMENT, id="not_sandbox"),
     ],
 )
 def test_kata_request_runs_only_as_a_sandbox_on_a_cluster_offering_kata(
-    controller_service, mock_controller, offered, profile, expected_code
+    controller_service, mock_controller, kata_runtime_class, profile, expected_code
 ):
+    # Advertise what the composer derives from the cluster config.
+    config = IrisClusterConfig(kubernetes_provider=KubernetesProviderConfig(kata_runtime_class=kata_runtime_class))
     backend = K8sTaskProvider(
-        descriptor=k8s_backend_descriptor(advertised_attributes={WellKnownAttribute.SANDBOX_RUNTIME: offered}),
+        descriptor=k8s_backend_descriptor(advertised_attributes=backend_attribute_sets(config)),
         kubectl=InMemoryK8sService(namespace="iris"),
         pods=pod_config(),
     )

@@ -383,8 +383,8 @@ def _place_on_peer(
     all, a shapeless candidate (no routing constraints) or a candidate pinned to this
     peer force-routes with ``backend_id=""`` and no reservation: a job with no routing
     constraints can run on any reachable peer, and a pin selects a peer regardless of
-    what it advertises — except a sandbox runtime, which the peer must advertise
-    because a peer that predates the key would ignore it and run gVisor. A candidate
+    what it advertises, except a sandbox runtime, which some backend of the peer must
+    advertise because a peer that predates the key would ignore it and run gVisor. A candidate
     is NOT force-routed past a shape-matching metric backend that is merely full —
     that waits for the next heartbeat.
     """
@@ -414,9 +414,14 @@ def _place_on_peer(
 
 
 def _pin_force_routes(candidate: QueuedCandidate, peer: PeerAvailability) -> bool:
-    return candidate.pinned_peer_id == peer.peer_id and not any(
-        c.key == WellKnownAttribute.SANDBOX_RUNTIME for c in candidate.shape_constraints
-    )
+    """Whether a pin sends ``candidate`` to ``peer`` despite an unmatched shape.
+
+    The peer must still advertise any requested sandbox runtime on some backend.
+    """
+    if candidate.pinned_peer_id != peer.peer_id:
+        return False
+    runtimes = [c for c in candidate.shape_constraints if c.key == WellKnownAttribute.SANDBOX_RUNTIME]
+    return all(any(_shape_ok(backend, [runtime]) for backend in peer.backends) for runtime in runtimes)
 
 
 def _preempts(capacity: _WorkingCapacity, gate: list[Constraint]) -> bool:

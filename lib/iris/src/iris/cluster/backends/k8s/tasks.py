@@ -42,7 +42,7 @@ from iris.cluster.backends.k8s.output_contract import (
     OUTPUT_RELEASE_PATH,
     output_uploader_environment,
 )
-from iris.cluster.config import EgressAllowlistConfig, NodeHealthConfig, TaskOutputPolicy
+from iris.cluster.config import EgressAllowlistConfig, KubernetesProviderConfig, NodeHealthConfig, TaskOutputPolicy
 from iris.cluster.constraints import AttributeValue, Constraint, evaluate_constraint, requested_sandbox_runtime
 from iris.cluster.controller.backend import (
     AutoscaleRequest,
@@ -70,7 +70,6 @@ from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.node_agent.storage_health import reconcile_storage_health
 from iris.cluster.platforms.k8s.constants import (
     COREWEAVE_INTERRUPTABLE_TOLERATION,
-    DEFAULT_SANDBOX_RUNTIME_CLASS,
     DEFAULT_TASK_CACHE_DIR,
     EGRESS_LABEL,
     NVIDIA_GPU_RESOURCE,
@@ -614,7 +613,7 @@ class PodConfig:
     cache_dir: str = DEFAULT_TASK_CACHE_DIR
     service_account: str = ""
     sandbox_runtime_classes: Mapping[SandboxRuntime, str] = field(
-        default_factory=lambda: {SandboxRuntime.GVISOR: DEFAULT_SANDBOX_RUNTIME_CLASS}
+        default_factory=lambda: KubernetesProviderConfig().sandbox_runtime_classes()
     )
     host_network: bool = False
     controller_address: str | None = None

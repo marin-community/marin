@@ -236,11 +236,12 @@ def test_child_job_does_not_inherit_parent_sandbox_runtime(capturing_client, par
         sandbox_runtime_constraint(SandboxRuntime.KATA),
     ]
 
-    with (
-        iris_ctx_scope(parent_context),
-        patch("iris.client.client.get_job_info", return_value=_parent_job_info({}, constraints=parent_constraints)),
-    ):
-        client.submit(Entrypoint.from_callable(dummy_entrypoint), "child-runtime", ResourceSpec(cpu=1, memory="1g"))
+    set_job_info(_parent_job_info({}, constraints=parent_constraints))
+    try:
+        with iris_ctx_scope(parent_context):
+            client.submit(Entrypoint.from_callable(dummy_entrypoint), "child-runtime", ResourceSpec(cpu=1, memory="1g"))
+    finally:
+        set_job_info(None)
 
     assert [c.key for c in stub.captured_constraints] == [WellKnownAttribute.REGION]
 

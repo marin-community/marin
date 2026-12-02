@@ -75,7 +75,7 @@ from iris.cluster.platforms.types import (
     InfraError,
     Labels,
 )
-from iris.cluster.types import AcceleratorType, SandboxRuntime
+from iris.cluster.types import AcceleratorType
 from iris.cluster.worker.egress_dns import DomainAllowlist
 from rigging.timing import Duration
 
@@ -239,7 +239,7 @@ def _seed_prerequisites(k8s: InMemoryK8sService, cluster_config: IrisClusterConf
     k8s.apply_json(cluster_role_binding_manifest(role_name, namespace, service_account))
     k8s.apply_json(task_secret_role_manifest(namespace))
     k8s.apply_json(task_secret_binding_manifest(namespace, service_account))
-    for runtime_class in cluster_config.kubernetes_provider.sandbox_runtime_classes.values():
+    for runtime_class in cluster_config.kubernetes_provider.sandbox_runtime_classes().values():
         k8s.apply_json(
             {
                 "apiVersion": "node.k8s.io/v1",
@@ -840,10 +840,7 @@ def test_verify_prerequisites_reports_missing_cluster_queue_flavor():
 def test_verify_prerequisites_reports_missing_optional_runtime_class():
     provider, k8s = _make_provider()
     cluster_config = _make_cluster_config()
-    cluster_config.kubernetes_provider.sandbox_runtime_classes = {
-        SandboxRuntime.GVISOR: "gvisor",
-        SandboxRuntime.KATA: "cw-kata-qemu",
-    }
+    cluster_config.kubernetes_provider.kata_runtime_class = "cw-kata-qemu"
     _seed_prerequisites(k8s, cluster_config)
     k8s.delete(K8sResource.RUNTIME_CLASSES, "cw-kata-qemu")
 

@@ -679,7 +679,8 @@ enum ContainerProfile {
   CONTAINER_PROFILE_GVISOR = 5 [deprecated = true];
   // For model-controlled workloads. Runs the whole container under the
   // cluster's sandbox runtime (docker --runtime=runsc / k8s runtimeClassName
-  // from kubernetes_provider.sandbox_runtime_class), so in-container root gets
+  // from kubernetes_provider.sandbox_runtime_class, or kata_runtime_class for a
+  // job with a sandbox-runtime=kata constraint), so in-container root gets
   // the docker default cap set (setuid/apt work) while the sandbox runtime
   // isolates the host. The task receives only the
   // job's own env_vars and Iris task identity: no cluster task_env or injected
