@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.release_stages.qualification_freshn
     replay_frozen_digests,
 )
 from experiments.post_training.task_curation.release_stages.recipe_identity import recipe_identity
+from experiments.post_training.task_curation.release_stages.reverification_admission import admitted_qualification
 from experiments.post_training.task_curation.release_stages.reverification_plan import git_value
 from experiments.post_training.task_curation.source import RlDataSource
 from experiments.post_training.task_curation.sources import all_sources, configured_sources
@@ -88,6 +89,7 @@ def derive_drift_bindings(
         qualification_ref = ArtifactRef.model_validate_json(pointer.read_text())
     qualified, planned, recipe_names, measured_demotions, frozen_replays, owners = {}, {}, {}, {}, {}, {}
     row_exclusions, deferred, resolutions, unresolved = {}, {}, {}, {}
+    admission_owners: dict[str, ArtifactRef] = {}
     if qualification_ref is not None:
         collection = read_qualifications(qualification_ref)
         unresolved = {
@@ -116,12 +118,19 @@ def derive_drift_bindings(
             replays = replay_frozen_digests(repo_root, entry.index.plan, entry.plan, local_recipes, importers)
             for frozen in entry.plan.sources:
                 source_id = frozen.source_id
-                if owners.get(source_id) is not entry:
+                carried = collection.admissions.get(source_id)
+                if carried is not None and (
+                    carried.plan != entry.index.plan or source_id not in entry.index.unavailable
+                ):
+                    carried = None
+                if owners.get(source_id) is not entry and carried is None:
                     continue
                 planned[source_id] = frozen
                 recipe_names[source_id] = local_recipes[source_id]
                 if source_id in entry.index.qualified:
                     qualified[source_id] = entry.index.qualified[source_id]
+                if carried is not None:
+                    qualified[source_id] = admitted_qualification(carried)
                 if source_id in replays:
                     frozen_replays[source_id] = replays[source_id]
             for source_id, claims in entry.index.demotions.items():
@@ -173,17 +182,18 @@ def derive_drift_bindings(
             qualification = qualified.get(source_id)
             if qualification is not None and qualification.current_input == binding:
                 assert qualification_ref is not None
+                index_ref = owners[source_id].reference if source_id in owners else admission_owners[source_id]
                 qualifications[source_id] = measure_qualification_freshness(
                     repo_root,
                     source,
                     original,
                     planned[source_id],
                     recipe_names[source_id]["recipe_definition"],
-                    owners[source_id].reference,
+                    index_ref,
                     qualification.comparison,
                     current_revision,
                     frozen_replays.get(source_id),
-                    catalog=qualification_ref if owners[source_id].reference != qualification_ref else None,
+                    catalog=None if index_ref == qualification_ref else qualification_ref,
                 )
                 recipe_revision = qualification.definition.revision
             fresh = qualifications.get(source_id)

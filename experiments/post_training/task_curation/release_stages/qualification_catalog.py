@@ -17,6 +17,10 @@ from taskcompendium.identity import canonical_sha256
 
 from experiments.post_training.task_curation.release_stages.exposure_probe import seal, seal_bytes
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
+from experiments.post_training.task_curation.release_stages.reverification_admission import (
+    DefinitionAdmission,
+    read_admissions,
+)
 from experiments.post_training.task_curation.release_stages.reverification_deferral import (
     ReverificationDeferral,
     read_deferrals,
@@ -38,6 +42,16 @@ class QualificationCatalog(BaseModel):
     kind: Literal["atlas-definition-qualification-catalog-v1"] = "atlas-definition-qualification-catalog-v1"
     previous: ArtifactRef
     addition: ArtifactRef
+
+
+class QualificationAdmissionCatalog(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["atlas-definition-qualification-admission-catalog-v1"] = (
+        "atlas-definition-qualification-admission-catalog-v1"
+    )
+    previous: ArtifactRef
+    request: ArtifactRef
 
 
 class QualificationDeferralCatalog(BaseModel):
@@ -75,6 +89,7 @@ class Qualifications:
     deferrals: dict[str, ReverificationDeferral] = field(default_factory=dict)
     archived_exclusions: dict[str, tuple[RuledTaskExclusion, ...]] = field(default_factory=dict)
     deferral_resolutions: dict[str, ArtifactRef] = field(default_factory=dict)
+    admissions: dict[str, DefinitionAdmission] = field(default_factory=dict)
 
     @property
     def owners(self) -> dict[str, QualificationPass]:
@@ -88,6 +103,8 @@ class Qualifications:
             for source_id in entry.source_ids:
                 result.pop(source_id, None)
             result.update({key: (entry.reference, detail) for key, detail in entry.index.unavailable.items()})
+        for source_id in self.admissions:
+            result.pop(source_id, None)
         return result
 
     @property
@@ -140,7 +157,11 @@ def read_qualifications(reference: ArtifactRef) -> Qualifications:
         event = (
             QualificationDeferralCatalog.model_validate(document)
             if document.get("kind") == "atlas-definition-qualification-deferral-v1"
-            else QualificationCatalog.model_validate(document)
+            else (
+                QualificationAdmissionCatalog.model_validate(document)
+                if document.get("kind") == "atlas-definition-qualification-admission-catalog-v1"
+                else QualificationCatalog.model_validate(document)
+            )
         )
         events.append(event)
         chain = event.previous
@@ -149,7 +170,15 @@ def read_qualifications(reference: ArtifactRef) -> Qualifications:
     deferred = dict(entries[0].index.deferred)
     resolutions: dict[str, ArtifactRef] = {}
     archived: dict[str, tuple[RuledTaskExclusion, ...]] = {}
+    admissions: dict[str, DefinitionAdmission] = {}
     for event in reversed(events):
+        if isinstance(event, QualificationAdmissionCatalog):
+            for source_id, row in read_admissions(event.request).items():
+                owner = next((entry for entry in entries if source_id in entry.index.unavailable), None)
+                if owner is None:
+                    raise ValueError("A carried admission requires its unavailable check in the catalog")
+                admissions[source_id] = row
+            continue
         if isinstance(event, QualificationDeferralCatalog):
             for source_id, row in read_deferrals(event.request).items():
                 deferred[source_id] = row
@@ -166,7 +195,7 @@ def read_qualifications(reference: ArtifactRef) -> Qualifications:
                 resolutions.pop(source_id, None)
             elif source_id in entry.index.qualified or source_id in entry.index.demotions:
                 resolutions[source_id] = entry.reference
-    return Qualifications(reference, tuple(entries), deferred, archived, resolutions)
+    return Qualifications(reference, tuple(entries), deferred, archived, resolutions, admissions)
 
 
 def publish_catalog(previous: ArtifactRef, addition: ArtifactRef, output_root: str) -> ArtifactRef:
@@ -206,6 +235,23 @@ def deferral_catalog(previous: ArtifactRef, request: ArtifactRef) -> Qualificati
 def publish_deferrals(previous: ArtifactRef, request: ArtifactRef, output_root: str) -> ArtifactRef:
     request = stage_deferral_request(request, output_root)
     candidate = deferral_catalog(previous, request).model_dump(mode="json")
+    return seal(str(StoragePath(output_root) / (canonical_sha256(candidate) + ".json")), candidate)
+
+
+def admission_catalog(previous: ArtifactRef, request: ArtifactRef) -> QualificationAdmissionCatalog:
+    """Bind a ruled sealed-admission carry to its unavailable check in the catalog."""
+    existing = read_qualifications(previous)
+    for source_id, row in read_admissions(request).items():
+        owner = next((entry for entry in reversed(existing.passes) if source_id in entry.index.unavailable), None)
+        if owner is None or row.plan != owner.index.plan:
+            raise ValueError(f"A carried admission requires its unavailable check in the same pass: {source_id}")
+        if source_id not in existing.unavailable:
+            raise ValueError(f"A later qualification decision already supersedes this carry: {source_id}")
+    return QualificationAdmissionCatalog(previous=previous, request=request)
+
+
+def publish_admissions(previous: ArtifactRef, request: ArtifactRef, output_root: str) -> ArtifactRef:
+    candidate = admission_catalog(previous, request).model_dump(mode="json")
     return seal(str(StoragePath(output_root) / (canonical_sha256(candidate) + ".json")), candidate)
 
 
@@ -274,6 +320,7 @@ def main() -> None:
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--addition-ref", type=Path)
     action.add_argument("--deferrals-ref", type=Path)
+    action.add_argument("--admissions-ref", type=Path)
     action.add_argument("--regionalize-deferrals", action="store_true")
     parser.add_argument("--artifact-root", required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -283,6 +330,7 @@ def main() -> None:
     previous = ArtifactRef.model_validate_json(args.previous_ref.read_text())
     addition = ArtifactRef.model_validate_json(args.addition_ref.read_text()) if args.addition_ref else None
     deferrals = ArtifactRef.model_validate_json(args.deferrals_ref.read_text()) if args.deferrals_ref else None
+    admissions = ArtifactRef.model_validate_json(args.admissions_ref.read_text()) if args.admissions_ref else None
     if args.write:
         # The submission module imports the build gate, which consumes this catalog.
         from experiments.post_training.task_curation.release_stages.reverification_jobs import (  # noqa: PLC0415
@@ -296,13 +344,22 @@ def main() -> None:
             else (
                 publish_catalog(previous, addition, args.artifact_root)
                 if addition is not None
-                else publish_deferrals(previous, deferrals, args.artifact_root)
+                else (
+                    publish_admissions(previous, admissions, args.artifact_root)
+                    if admissions is not None
+                    else publish_deferrals(previous, deferrals, args.artifact_root)
+                )
             )
         )
         args.output.write_text(reference.model_dump_json() + "\n")
         return
     if args.regionalize_deferrals:
         parser.error("--regionalize-deferrals requires --write")
+    if admissions is not None:
+        candidate = admission_catalog(previous, admissions)
+        args.output.write_text(candidate.model_dump_json(indent=2) + "\n")
+        print("Read-only: validated ruled sealed-admission carries")
+        return
     if deferrals is not None:
         candidate = deferral_catalog(previous, deferrals)
         args.output.write_text(candidate.model_dump_json(indent=2) + "\n")
