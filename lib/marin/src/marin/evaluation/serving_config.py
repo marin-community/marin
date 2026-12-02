@@ -238,6 +238,7 @@ def _vllm_environment_variables(serve: ServeConfig, platform: Platform) -> dict[
             serve.vllm_batch_invariant,
             serve.vllm_use_flashinfer_sampler,
             serve.vllm_use_nccl_symm_mem,
+            serve.pipeline_layer_partition or None,
             serve.runai_streamer_concurrency,
             serve.runai_streamer_s3_request_timeout_ms,
         )

@@ -304,8 +304,12 @@ def test_gpu_lowering_preserves_independent_serving_instances():
             ServeConfig(vllm_use_flashinfer_sampler=False, auto_overrides=False),
             AcceleratorChoice(platform=Platform.TPU, tpu_type="v6e-4"),
         ),
+        (
+            ServeConfig(pipeline_layer_partition=(35,), auto_overrides=False),
+            AcceleratorChoice(platform=Platform.TPU, tpu_type="v6e-4"),
+        ),
     ],
-    ids=("levanter-gpu", "vllm-tpu"),
+    ids=("levanter-gpu", "vllm-tpu", "layer-partition-tpu"),
 )
 def test_vllm_process_settings_reject_unsupported_lowering(serve, accelerator):
     model = ModelConfig(

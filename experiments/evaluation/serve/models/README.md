@@ -206,4 +206,5 @@ ServingGeometry(
 This gives four tasks, four local ranks per task and 16 router targets. Omitted model TP uses
 geometry; explicit TP must match. Multi-task or routed geometry requires `instances=1`, `broker=None`.
 `ServedModelConfig.object_store_load_mode` defaults to `STREAM`. With `STAGE_LOCAL`, every task stages its
-own local copy of the weights before vLLM starts.
+own local copy of the weights before vLLM starts, on the worker's host disk (`resource_hint.disk`, default
+`100g`); a larger checkpoint needs an explicit `resource_hint.disk`.
