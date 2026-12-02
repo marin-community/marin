@@ -46,7 +46,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | --- | --- | --- | --- | --- |
 | `openthoughts-32k-4node` | OpenThoughts Agent SFT with one conversation per sequence. | 4 nodes × 8 H100s | The five-update smoke used 17.0 H100-hours. | Final Levanter HF export. |
 | `mixture-262k-32node` | Snowball SFT with the published [supervised mixture](https://github.com/marin-community/marin/pull/11120) and its packed chat format. | 32 nodes × 8 H100s | The H100 smoke used a five-update override. | Final Levanter HF export with FP32 weights. |
-| `v10-1-262k-32node` | 360 updates on the sealed V10.1 mix, matching Experiment 4's SFT exposure. | 32 nodes × 8 H100s | CPU plan only. | Final Levanter HF export with FP32 weights. |
+| `v10-1-262k-32node` | 360 updates on the V10.1 mix, matching Experiment 4's SFT exposure. | 32 nodes × 8 H100s | CPU plan only. | Final Levanter HF export with FP32 weights. |
 
 ### Mochi
 
@@ -55,7 +55,7 @@ Preset names use `<data>-<seq-len>-<nodes>`.
 | `mixture-262k-16node` | Three updates using the production recipe. | 1 rack, 16 nodes × 4 GB200s | Three default updates used 13.27 GB200-hours and saved native step 393494. A CPU job exported the checkpoint. | With `--export`, a schema-3 BF16 HF model. |
 | `mixture-262k-48node` | Three updates using the production recipe. | 3 racks, 48 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model. |
 | `mixture-262k-176node` | Full production continuation `hero-sft-fullab-step393k-v2` from its pinned native checkpoint. | 11 racks, 176 nodes × 4 GB200s | 58.0 h of recorded training runtime and 1 h 9 min 53 s of CPU export worker time. | With `--export`, a schema-3 BF16 HF export of step `400407`. |
-| `v10-1-262k-176node` | 524 updates on the sealed V10.1 mix from the production initializer, about the same positions as Snowball's 360. | 11 racks, 176 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model in durable storage. |
+| `v10-1-262k-176node` | 524 updates on the V10.1 mix from the production initializer, about the same positions as Snowball's 360. | 11 racks, 176 nodes × 4 GB200s | CPU plan only. | With `--export`, a schema-3 BF16 HF model in durable storage. |
 
 Run the matching module with `--preset` to print its plan. Add `--run` in the coordinator to execute
 the plan. The preset supplies the training allocation.
@@ -76,9 +76,8 @@ expert bank from the native checkpoint. Short runs use the cluster's `tmp/ttl=3d
 `--prefix` to choose another storage root. Set `GIT_COMMIT` to the source commit when exporting from an
 Iris bundle without Git metadata.
 
-The `v10-1` presets train on a sealed mix from `experiments/post_training/sft_mixes.py`. Each mix
-is a published LM data manifest pinned by the SHA-256 that its release seal records; training refuses
-a manifest that no longer matches. To train on another sealed mix, add it there and declare a preset
+The `v10-1` presets train on a published LM data manifest declared in
+`experiments/post_training/sft_mixes.py`. To train on another mix, add it there and declare a preset
 with its update count. `snowball_rl --sft <preset>` and `mochi_rl --sft <preset>` start RL from the
 resulting export.
 

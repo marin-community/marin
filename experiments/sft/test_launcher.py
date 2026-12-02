@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import hashlib
 import json
 import sys
 from dataclasses import replace
@@ -154,13 +153,12 @@ def test_sft_plan_refuses_invalid_gpu_geometry(monkeypatch, capsys, changes, mes
         ("manifest", "file tokenizer does not match"),
         ("resolved", "resolved SFT model tokenizer"),
         ("epochs", "prepared_data requires num_train_steps"),
-        ("pin", "does not match its SHA-256 pin"),
     ],
 )
 def test_prepared_data_requires_matching_tokenizers_and_fixed_steps(tmp_path, scenario, error):
     artifact = ArtifactStep.adopt(name="mixture", version="2026.11.19", source=str(tmp_path), kind=Artifact)
     model = OPENTHOUGHTS_SPEC.model
-    source = PreparedData(artifact, "mix.json", model.tokenizer_cache_key(), "0" * 64)
+    source = PreparedData(artifact, "mix.json", model.tokenizer_cache_key())
     if scenario == "resolved":
         weights = ArtifactStep.adopt(
             name="weights", version="2026.11.19", source=str(tmp_path / "weights"), kind=Artifact
@@ -171,10 +169,7 @@ def test_prepared_data_requires_matching_tokenizers_and_fixed_steps(tmp_path, sc
         source = replace(source, tokenizer="different-tokenizer")
     tokenizer = "different-tokenizer" if scenario == "manifest" else source.tokenizer
     steps = {"num_train_steps": None, "num_train_epochs": 1} if scenario == "epochs" else {}
-    contents = json.dumps(draccus.encode(LmDataConfig(tokenizer=tokenizer))).encode()
-    (tmp_path / source.file).write_bytes(contents)
-    if scenario != "pin":
-        source = replace(source, sha256=hashlib.sha256(contents).hexdigest())
+    (tmp_path / source.file).write_text(json.dumps(draccus.encode(LmDataConfig(tokenizer=tokenizer))))
     with pytest.raises(ValueError, match=error):
         spec = replace(OPENTHOUGHTS_SPEC, model=model, datasets=(), prepared_data=source, **steps)
         materialized_config(replace(OPENTHOUGHTS_32K_4NODE, recipe=spec).model().step, str(tmp_path))

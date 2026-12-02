@@ -91,7 +91,7 @@ from levanter.optim.config import OptimizerConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import DEFAULT_JAX_CONFIG, TrainerConfig
 from levanter.utils.mesh import MeshConfig
-from marin.execution.artifact import Artifact, is_mutable_version
+from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext, lower
 from marin.execution.step_runner import StepRunner
 from marin.experiment.checkpoints import HfToLevanterCheckpoint
@@ -572,23 +572,16 @@ class LevanterCheckpointModel(_LevanterModelSource):
 
 @dataclass(frozen=True)
 class PreparedData:
-    """A published LM data manifest, its SHA-256 pin and its tokenizer identity."""
+    """A published LM data manifest and its tokenizer identity."""
 
     step: ArtifactStep
     file: str
     tokenizer: str
-    sha256: str
-
-    def __post_init__(self) -> None:
-        if is_mutable_version(self.step.version):
-            raise ValueError(f"prepared data {self.step.name} requires an immutable artifact version")
 
     def load(self, ctx: StepContext) -> LmDataConfig:
-        """Read the manifest, checking its SHA-256 pin and declared tokenizer."""
-        contents = (StoragePath(ctx.artifact_path(self.step)) / self.file).read_bytes()
-        if hashlib.sha256(contents).hexdigest() != self.sha256:
-            raise ValueError(f"prepared data {self.step.name}/{self.file} does not match its SHA-256 pin")
-        data = draccus.decode(LmDataConfig, json.loads(contents))
+        """Read the manifest, checking its declared tokenizer."""
+        with (StoragePath(ctx.artifact_path(self.step)) / self.file).open("r") as stream:
+            data = draccus.decode(LmDataConfig, json.load(stream))
         if data.tokenizer != self.tokenizer:
             raise ValueError("prepared_data file tokenizer does not match prepared_data.tokenizer")
         return data

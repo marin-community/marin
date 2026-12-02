@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the production Mochi SFT recipe at eleven, three, or one rack, and on sealed SFT mixes."""
+"""Run the production Mochi SFT recipe at eleven, three, or one rack, and on published SFT mixes."""
 
 from dataclasses import replace
 from pathlib import Path
