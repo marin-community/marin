@@ -329,7 +329,7 @@ def test_nl2bash_checker_requires_matching_grep_records(tmp_path, capture, rewar
     assert isinstance(spec, ScriptSpec)
     output = tmp_path / "capture.txt"
     output.write_text(capture)
-    local = replace(spec, args=(str(output),), workspace=str(tmp_path))
+    local = replace(spec, args=(str(output),))
     assert grade(local, tmp_path / "tests", tmp_path).reward == reward
 
 
@@ -352,7 +352,7 @@ def test_nl2bash_silent_append_requires_the_capture_and_final_file(tmp_path):
     assert isinstance(task.grader, VerifyitGrader)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, ScriptSpec)
-    local = replace(spec, args=(str(output),), workspace=str(tmp_path))
+    local = replace(spec, args=(str(output),))
     output.touch()
     changed_file.write_bytes(b"existing\n")
     assert grade(local, tests, tmp_path).reward == 0

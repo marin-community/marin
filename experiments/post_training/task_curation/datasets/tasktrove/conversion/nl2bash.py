@@ -43,7 +43,8 @@ _SEEDED_LINE = (
 )
 _SETUP_HEADER = "## Environment Setup (run before starting)\n\n```bash\nbash /setup_files/setup_seeds.sh\n```\n\n---\n\n"
 _FIXTURE_REQUEST = re.compile(
-    r"\bstage\b|\bsandboxes task\b|\b(?:creat\w*|generat\w*|prepar\w*|provid\w*|assembl\w*|invent\w*)\b"
+    r"\bstage\b|\bsandboxes task\b|"
+    r"\b(?:creat\w*|generat\w*|prepar\w*|provid\w*|assembl\w*|invent\w*|includ\w*|ensur\w*)\b"
     r"[^.!?\n]{0,60}\b(?:dummy|sample|fixture|example|synthetic)\b",
     re.IGNORECASE,
 )
@@ -143,7 +144,7 @@ def convert_nl2bash(task: TaskFiles, *, path: str, reference: RuntimeReference) 
         return Rejected(ConvertStatus.NULL_GRADER, "The append requires both its silent capture and its final file")
     return ConvertedTask(
         instruction=instruction,
-        spec=ScriptSpec(path=CHECKER.name, args=(OUTPUT_PATH,), workspace=WORKSPACE),
+        spec=ScriptSpec(path=CHECKER.name, args=(OUTPUT_PATH,), workspace="/"),
         dockerfile=task.text(DOCKERFILE),
         tags=("shell", "bash", "nl2bash", "terminal", "dcagent2"),
         language="bash",
