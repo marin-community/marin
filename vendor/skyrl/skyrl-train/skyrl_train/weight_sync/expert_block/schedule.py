@@ -144,7 +144,7 @@ def build_schedule(
     receiver_layers_by_pp: Sequence[Sequence[int]],
     dense_holders: Mapping[str, Sequence[int]],
     dense_numel: Mapping[str, int],
-    dense_distribution: DenseDistribution = DenseDistribution.LOCAL_BROADCAST,
+    dense_distribution: DenseDistribution,
 ) -> Schedule:
     """Build the schedule from the inventories. It touches no tensors and does no communication.
 
@@ -200,7 +200,7 @@ def build_schedule(
         raise ValueError("Expert entries do not cover every layer, expert and projection exactly once")
     per_receiver_block = num_experts // receiver_ep
     experts = []
-    expert_roots: dict[tuple[int, int], set[int]] = {}
+    dense_roots: dict[tuple[int, int], set[int]] = {}
     for key in sorted(entries, key=lambda item: entries[item].name):
         entry = entries[key]
         # --- Unequal EP sizes: the group is keyed by the receiver's expert block ---
@@ -211,7 +211,8 @@ def build_schedule(
         # block to spread the sending across them.
         root = ranks[(entry.pp + block) % len(ranks)]
         experts.append(ExpertBroadcast(entry, group_for(root, stage, block), root, receivers_of(stage, block)))
-        expert_roots.setdefault((entry.pp, stage), set()).add(root)
+        if dense_distribution == DenseDistribution.LOCAL_BROADCAST or block == 0:
+            dense_roots.setdefault((entry.pp, stage), set()).add(root)
 
     # --- Receiver pipeline stages: one local group per replica stage ---
     local_groups = {}
@@ -245,7 +246,7 @@ def build_schedule(
                 raise ValueError(f"Dense slice of {name} has unsupported dtype {item.wire_dtype}")
             for stage in dense_holders[name]:
                 candidates = sorted(
-                    set(dense_holder_ranks[item.identity()]) & expert_roots.get((item.pp, stage), set())
+                    set(dense_holder_ranks[item.identity()]) & dense_roots.get((item.pp, stage), set())
                 )
                 if not candidates:
                     candidates = dense_holder_ranks[item.identity()]

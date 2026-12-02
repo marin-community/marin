@@ -75,7 +75,7 @@ def plan_from_inventories(
         if report["gpu_uuid"] != worker.gpu_uuid or report["ep_rank"] != worker.ep_rank:
             raise ValueError(f"Receiver on {report['gpu_uuid']} does not match its verified placement {placement}")
         receiver_eps.add(report["expert_parallel_size"])
-        dense_distributions.add(DenseDistribution(report.get("dense_distribution", DenseDistribution.LOCAL_BROADCAST)))
+        dense_distributions.add(DenseDistribution(report["dense_distribution"]))
         receiver_models.add(tuple(sorted(report["model"].items())))
         stage = report["pp_rank"]
         reference = receiver_stages.setdefault(stage, report)

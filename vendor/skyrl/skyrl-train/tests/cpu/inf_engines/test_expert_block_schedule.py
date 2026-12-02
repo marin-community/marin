@@ -28,8 +28,17 @@ def test_dense_replica_leader_only_accounts_for_the_ingress_ranks():
         ExpertEntry(f"{layer}.{expert}.{projection}", layer, 0, expert, projection, matrix_bytes)
         for layer, expert, projection in product(range(2), range(expert_count), projections)
     ]
-    dense = DenseSlice("weight", 0, 3, BF16, "weight", 0, 0)
-    args = ([TrainerRank(0, 0, 0, 0)], receivers, {0: experts}, {0: [dense]})
+    trainers = [TrainerRank(rank, rank, 0, 0) for rank in range(expert_parallel_size)]
+    dense = [
+        DenseSlice("weight", 0, 2, BF16, "weight", 0, 0),
+        DenseSlice("weight", 2, 1, BF16, "weight", 2, 0),
+    ]
+    args = (
+        trainers,
+        receivers,
+        {trainer.rank: experts for trainer in trainers},
+        {trainer.rank: dense for trainer in trainers},
+    )
     kwargs = {
         "receiver_ep": expert_parallel_size,
         "num_experts": expert_count,
@@ -37,21 +46,23 @@ def test_dense_replica_leader_only_accounts_for_the_ingress_ranks():
         "dense_holders": {"weight": [1]},
         "dense_numel": {"weight": 3},
     }
-    fanout = build_schedule(*args, **kwargs)
+    fanout = build_schedule(*args, dense_distribution=DenseDistribution.LOCAL_BROADCAST, **kwargs)
     leaders = build_schedule(*args, dense_distribution=DenseDistribution.REPLICA_LEADER, **kwargs)
 
     assert leaders.experts == fanout.experts
     assert leaders.receiver_experts == fanout.receiver_experts
-    (transfer,) = leaders.dense
-    assert transfer.landings == (5, 13)
-    assert not transfer.local_groups
+    expert_groups = {transfer.group for transfer in leaders.experts}
+    assert {transfer.group for transfer in leaders.dense} <= expert_groups
+    for transfer in leaders.dense:
+        assert transfer.landings == (8, 16)
+        assert not transfer.local_groups
     assert all(not group.name.startswith(LOCAL_GROUP_PREFIX) for group in leaders.groups)
 
     expert_bytes = expert_count // expert_parallel_size * len(projections) * matrix_bytes
     fanout_bytes = dict(fanout.receiver_bytes)
     leader_bytes = dict(leaders.receiver_bytes)
     for receiver in receivers:
-        participant = receiver.rank + 1
-        added_dense_bytes = dense.nbytes if receiver.pp == 1 else 0
+        participant = receiver.rank + len(trainers)
+        added_dense_bytes = sum(item.nbytes for item in dense) if receiver.pp == 1 else 0
         assert fanout_bytes[participant] == expert_bytes + added_dense_bytes
         assert leader_bytes[participant] == expert_bytes + (added_dense_bytes if receiver.ep == 0 else 0)
