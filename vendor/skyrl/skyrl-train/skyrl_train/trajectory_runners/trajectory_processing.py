@@ -7,6 +7,7 @@ from skyrl_train.group_admission import group_is_fully_excluded_from_training
 from skyrl_train.task_inputs import TaskInput, PreferenceInput
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
+    REASONING_SPAN_TOKEN_PENALTIES_KEY,
     TrajectoryBatch,
     TrajectoryRequestBatch,
     TrajectoryID,
@@ -164,7 +165,8 @@ def get_trajectory_passes(trajectory_batch: TrajectoryBatch) -> List[bool]:
     passes = []
     for outcome, result in zip(outcomes, results, strict=True):
         if result is None:
-            passes.append(outcome > 0.0)
+            # Missing evidence is never success: no verdict, no pass.
+            passes.append(False)
         elif result.status is not VerificationStatus.VERIFIED:
             passes.append(False)
         else:
@@ -404,10 +406,10 @@ def normalize_trajectory_batches(
             for output in trajectory_batches
             for row in (output.get("reasoning_span_violation_tokens") or [[] for _ in output["response_ids"]])
         ]
-        result["reasoning_span_token_penalties"] = [
+        result[REASONING_SPAN_TOKEN_PENALTIES_KEY] = [
             row
             for output in trajectory_batches
-            for row in (output.get("reasoning_span_token_penalties") or [0.0] * len(output["response_ids"]))
+            for row in (output.get(REASONING_SPAN_TOKEN_PENALTIES_KEY) or [0.0] * len(output["response_ids"]))
         ]
     if response_span_tags_concat is not None:
         result["response_span_tags"] = response_span_tags_concat
@@ -662,9 +664,9 @@ def rollout_successes(
     successes = _reward_sign_successes(rewards)
     if verification_results is not None:
         for index, result in enumerate(verification_results):
-            if result is None:
-                continue
-            if result.status is not VerificationStatus.VERIFIED:
+            # A present verdict channel must answer every row: a missing verdict is a
+            # missing verdict, never a success.
+            if result is None or result.status is not VerificationStatus.VERIFIED:
                 successes[index] = False
             else:
                 successes[index] = result.passed if result.passed is not None else float(result.score) > 0.0

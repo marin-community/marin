@@ -31,17 +31,27 @@ def test_eval_only_retains_every_record_without_an_optimizer_step_or_byte_cap(tm
     sink.retain(replace(request, batch_metadata=BatchMetadata(1, "train")), output)
     sink.close()
     archives = list(tmp_path.rglob("*.zip"))
-    assert len(archives) == 1
-    assert "step=eval_only" in str(archives[0])
-    with zipfile.ZipFile(archives[0]) as archive:
+    (eval_archive,) = [path for path in archives if "step=eval_only" in str(path)]
+    (train_archive,) = [path for path in archives if "phase=train/" in str(path)]
+    with zipfile.ZipFile(eval_archive) as archive:
         records = [json.loads(gzip.decompress(archive.read(name))) for name in archive.namelist() if name.endswith(".json.gz")]
     assert len(records) == 1
     assert records[0]["global_step"] is None
     assert records[0]["provenance"]["model_version_step"] == 20
     assert records[0]["response"]["token_ids"] == [2]
+    # The train step lost every content selection (fraction 0, no count samples, no
+    # mandatory rows), so it keeps a verdict-only record: no content, still one record.
+    with zipfile.ZipFile(train_archive) as archive:
+        verdict_records = [json.loads(gzip.decompress(archive.read(name))) for name in archive.namelist() if name.endswith(".json.gz")]
+    assert len(verdict_records) == 1
+    assert verdict_records[0]["verdict_only"] is True
+    assert verdict_records[0]["response"]["token_ids"] == []
+    assert verdict_records[0]["prompt"]["messages"] is None
+    assert verdict_records[0]["response"]["stop_reason"] == "stop"
     (tmp_path / "_retention_ledger.json").unlink()
     recovered = TrajectorySink(config, None, InlineTrajectoryPublisher(execute_publication))
     recovered.bind_runner("test")
     recovered.retain(replace(request, trajectory_ids=(TrajectoryID("task", 1),)), output)
     recovered.close()
-    assert len(json.loads((tmp_path / "_retention_ledger.json").read_text())["records"]) == 2
+    # Both eval content records plus the train verdict-only record survive recovery.
+    assert len(json.loads((tmp_path / "_retention_ledger.json").read_text())["records"]) == 3

@@ -14,6 +14,7 @@ from skyrl_train.config.reward_shaping import (
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
+    REASONING_SPAN_TOKEN_PENALTIES_KEY,
     REWARD_SHAPING_COMPONENT_NAMES,
     TrajectoryBatch,
     RewardShapingComponents,
@@ -232,7 +233,7 @@ def _reasoning_span_evidence(
 ) -> tuple[list[int], list[list[int]], list[float]]:
     violations = output.get("reasoning_span_violations") or [0] * batch_size
     violation_tokens = output.get("reasoning_span_violation_tokens") or [[] for _ in range(batch_size)]
-    token_penalties = output.get("reasoning_span_token_penalties") or [0.0] * batch_size
+    token_penalties = output.get(REASONING_SPAN_TOKEN_PENALTIES_KEY) or [0.0] * batch_size
     if not (len(violations) == len(violation_tokens) == len(token_penalties) == batch_size):
         raise ValueError("reasoning span evidence must have one entry per generated row")
     return violations, violation_tokens, token_penalties
@@ -503,6 +504,6 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     output["loop_advantages"] = loop_advantages
     output["reasoning_span_violations"] = list(reasoning_violations)
     output["reasoning_span_violation_tokens"] = [list(tokens) for tokens in violation_tokens]
-    output["reasoning_span_token_penalties"] = token_penalties
+    output[REASONING_SPAN_TOKEN_PENALTIES_KEY] = token_penalties
     output["reward_shaping_versions"] = [config.schema_version] * batch_size
     refresh_trajectory_reward_shaping_metrics(output)
