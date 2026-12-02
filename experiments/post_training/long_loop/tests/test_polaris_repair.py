@@ -308,79 +308,6 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
         ("Find the signed result.", "-63", r"- \(63\)", "63"),
         ("Find the length in cm.", "12", r"**\(12\) cm**", r"**\(12\) m**"),
         ("Find both counts.", "12; 34", "(1) **12**\n(2) **34**", "(1) **13**\n(2) **34**"),
-    ],
-)
-def test_polaris_normalizes_complete_answers(problem, reference, correct, wrong, tmp_path, monkeypatch):
-    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    contract = {"problem": problem, "answer": reference}
-    assert repaired(correct, contract) == 1.0
-    assert repaired(wrong, contract) == 0.0
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "Therefore, **63** or **62**.",
-        r"Therefore, 62 or \boxed{63}.",
-        r"\boxed{62} or \boxed{63}",
-        r"62 or $$\boxed{63}$$",
-        "62 or\n$$\n63\n$$",
-        "The answer is 62 or the result is 63.",
-        "The answer is 63. Final answer: 62.",
-        "Therefore, **63**...",
-        "The answer is 63+",
-        r"Earlier we got \boxed{63} but the answer is 62.",
-        r"\boxed{63} cm",
-        "Therefore, **63** is wrong.",
-        "Therefore, **63** is an intermediate value.",
-        "Therefore, **63**, **62**.",
-        "- **62**\n- **63**",
-        "- 63",
-        r"- \(63\)",
-        "62\n63",
-        "(1) **62**\n(2) **63**",
-        "<think>Therefore, **63**.",
-    ],
-)
-def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_path, monkeypatch):
-    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    assert repaired(answer, {"problem": "Find the count.", "answer": "63"}) == 0.0
-
-
-@pytest.mark.parametrize("reference", [r"\textbf{(D)}~182", r"\textbf{(D)}\ 182", r"\textbf{(D)}"])
-def test_polaris_accepts_choice_label_and_value_with_latex_padding(reference, tmp_path, monkeypatch):
-    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    contract = {"problem": r"Choose: $\textbf{(A)}~181\qquad\textbf{(D)}~182$", "answer": reference}
-    assert repaired("182", contract) == 1.0
-    assert repaired("D", contract) == 1.0
-    assert repaired("**D**", contract) == 1.0
-    assert repaired("(D) 182", contract) == 1.0
-    assert repaired("(D) **182**", contract) == 1.0
-    assert repaired(r"(D) \boxed{182}", contract) == 1.0
-    assert repaired("A", contract) == 0.0
-    assert repaired("(D) 181", contract) == 0.0
-    assert repaired("(A) 182", contract) == 0.0
-    assert repaired("(A) **182**", contract) == 0.0
-    assert repaired(r"(A) \boxed{182}", contract) == 0.0
-
-
-@pytest.mark.parametrize(
-    ("choice", "reference"),
-    [("~181", "~182"), ("~181", "182"), ("181", "~182")],
-)
-def test_polaris_inconsistent_tilde_choice_scores_zero(choice, reference, tmp_path, monkeypatch):
-    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    contract = {
-        "problem": rf"Choose: $\textbf{{(C)}}180\qquad\textbf{{(D)}}{choice}$",
-        "answer": rf"\textbf{{(D)}}{reference}",
-    }
-    assert repaired("D", contract) == 0.0
-    assert repaired("182", contract) == 0.0
-
-
-@pytest.mark.parametrize(
-    ("problem", "reference", "correct", "wrong"),
-    [
         pytest.param(
             "Find the largest possible number of points.",
             "11",
@@ -439,8 +366,71 @@ def test_polaris_inconsistent_tilde_choice_scores_zero(choice, reference, tmp_pa
         ),
     ],
 )
-def test_polaris_audit_final_lines(problem, reference, correct, wrong, tmp_path, monkeypatch):
+def test_polaris_normalizes_complete_answers(problem, reference, correct, wrong, tmp_path, monkeypatch):
     repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
     contract = {"problem": problem, "answer": reference}
     assert repaired(correct, contract) == 1.0
     assert repaired(wrong, contract) == 0.0
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Therefore, **63** or **62**.",
+        r"Therefore, 62 or \boxed{63}.",
+        r"\boxed{62} or \boxed{63}",
+        r"62 or $$\boxed{63}$$",
+        "62 or\n$$\n63\n$$",
+        "The answer is 62 or the result is 63.",
+        "The answer is 63. Final answer: 62.",
+        "Therefore, **63**...",
+        "The answer is 63+",
+        r"Earlier we got \boxed{63} but the answer is 62.",
+        r"\boxed{63} cm",
+        "Therefore, **63** is wrong.",
+        "Therefore, **63** is an intermediate value.",
+        "Therefore, **63**, **62**.",
+        "- **62**\n- **63**",
+        "- 63",
+        r"- \(63\)",
+        "62\n63",
+        "(1) **62**\n(2) **63**",
+        "<think>Therefore, **63**.",
+    ],
+)
+def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    assert repaired(answer, {"problem": "Find the count.", "answer": "63"}) == 0.0
+
+
+@pytest.mark.parametrize("reference", [r"\textbf{(D)}~182", r"\textbf{(D)}\ 182", r"\textbf{(D)}"])
+def test_polaris_accepts_choice_label_and_value_with_latex_padding(reference, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    contract = {"problem": r"Choose: $\textbf{(A)}~181\qquad\textbf{(D)}~182$", "answer": reference}
+    assert repaired("182", contract) == 1.0
+    assert repaired("D", contract) == 1.0
+    assert repaired("**D**", contract) == 1.0
+    assert repaired("(D) 182", contract) == 1.0
+    assert repaired("(D) **182**", contract) == 1.0
+    assert repaired(r"(D) \boxed{182}", contract) == 1.0
+    assert repaired("A", contract) == 0.0
+    assert repaired("(D) 181", contract) == 0.0
+    assert repaired("(D) 182 m", contract) == 0.0
+    assert repaired("(D) ****", contract) == 0.0
+    assert repaired("(A) 182", contract) == 0.0
+    assert repaired("(A) **182**", contract) == 0.0
+    assert repaired(r"(A) \boxed{182}", contract) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("choice", "reference"),
+    [("~181", "~182"), ("~181", "182"), ("181", "~182")],
+)
+def test_polaris_inconsistent_tilde_choice_scores_zero(choice, reference, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    contract = {
+        "problem": rf"Choose: $\textbf{{(C)}}180\qquad\textbf{{(D)}}{choice}$",
+        "answer": rf"\textbf{{(D)}}{reference}",
+    }
+    assert repaired("D", contract) == 0.0
+    assert repaired("182", contract) == 0.0

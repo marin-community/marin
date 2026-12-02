@@ -7,6 +7,7 @@ import json
 import re
 from itertools import permutations
 from pathlib import Path
+from typing import NamedTuple
 
 from polaris_answer_extract import BOXED, collapse_whitespace, extract_boxed, last_line, strip_math_delimiters
 from polaris_final_text import final_answer_text
@@ -25,10 +26,12 @@ PENDING_ALTERNATIVE = re.compile(r"\b(?:or|either)\s*$", re.IGNORECASE)
 UNITS = frozenset({"mm", "cm", "m", "km", "mg", "g", "kg", "s", "min", "h", "hr", "mile", "miles", "points", "ft"})
 UNIT_ALIASES = {"sec": "s", "second": "s", "seconds": "s", "foot": "ft", "feet": "ft"}
 QUANTITY = re.compile(r"(.+?)\s+([a-z]+)")
-AFTER_MIDNIGHT = re.compile(r"\bseconds? after midnight\b", re.IGNORECASE)
-MIDNIGHT_OFFSET = re.compile(r"(.+?)\s+seconds? after midnight", re.IGNORECASE)
+MIDNIGHT_UNIT = r"\bseconds? after midnight"
+AFTER_MIDNIGHT = re.compile(rf"{MIDNIGHT_UNIT}\b", re.IGNORECASE)
+MIDNIGHT_OFFSET = re.compile(rf"(.+?)\s+{MIDNIGHT_UNIT}", re.IGNORECASE)
 UNICODE_ROOT = re.compile(r"√([0-9]+(?:\.[0-9]+)?)(?![\w.])")
 DEGREES = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:°|\^(?:\\circ|\{\\circ\}))$")
+DEGREES_AS_RADIANS = r"\\frac{\1\\pi}{180}"
 DOLLAR_AMOUNT = re.compile(r"\\\$\s*(?:\d{1,3}(?:,(?:\\!)?\d{3})+|\d+)(?:\.\d+)?")
 APPROXIMATE_DOLLAR_ASSIGNMENT = re.compile(rf"([A-Za-z])\s*(?:\\approx|≈)\s*({DOLLAR_AMOUNT.pattern})")
 LEADING_PRODUCT = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?=\()")
@@ -75,6 +78,12 @@ DIGIT_PUZZLE = re.compile(
 DIGIT_WORDS = ("left", "factor", "product", "minuend", "difference")
 DIGIT_ASSIGNMENTS = re.compile(r"[A-Z]\s*=\s*\d(?:\s*[,;\n]\s*[A-Z]\s*=\s*\d)*")
 DIGIT_DIFFERENCE = re.compile(r"(\d{2})\s*-\s*(\d{2})\s*=\s*(\d{2})")
+
+
+class Box(NamedTuple):
+    content: str
+    start: int
+    end: int
 
 
 def digit_assignment_reward(answer: str, problem: str) -> float | None:
@@ -153,9 +162,9 @@ def answer_reward(candidate: str, reference: str) -> float:
     if reward:
         return reward
     if r"\pi" in actual and DEGREES.fullmatch(reference):
-        expected = DEGREES.sub(r"\\frac{\1\\pi}{180}", reference)
+        expected = DEGREES.sub(DEGREES_AS_RADIANS, reference)
     elif r"\pi" in expected and DEGREES.fullmatch(candidate):
-        actual = DEGREES.sub(r"\\frac{\1\\pi}{180}", candidate)
+        actual = DEGREES.sub(DEGREES_AS_RADIANS, candidate)
     else:
         return 0.0
     return grade_math_candidate(MathSpec(expected=expected), actual).reward
@@ -194,8 +203,8 @@ def choice_candidate(candidate: str, reference: str, label: str | None, choices:
     return (choice_content(text[labelled.end() :]) if labelled else "") or reference
 
 
-def last_box(text: str) -> tuple[str, int, int] | None:
-    """Return the last complete box's content and span, if it has a closing brace."""
+def last_box(text: str) -> Box | None:
+    """Read the final box, returning None when it is absent or unterminated."""
     boxed = extract_boxed(text)
     if boxed is None:
         return None
@@ -203,7 +212,7 @@ def last_box(text: str) -> tuple[str, int, int] | None:
     body = start + len(BOXED)
     closing = re.match(rf"\s*{re.escape(boxed)}\s*\}}", text[body:])
     assert closing is not None
-    return boxed, start, body + closing.end()
+    return Box(boxed, start, body + closing.end())
 
 
 def flattened_math(final: str) -> str | None:
@@ -216,20 +225,24 @@ def flattened_math(final: str) -> str | None:
         box = last_box(final)
         if box is None:
             return None
-        _, start, end = box
-        final = final[:start] + " ".join(final[start:end].splitlines()) + final[end:]
+        final = final[: box.start] + " ".join(final[box.start : box.end].splitlines()) + final[box.end :]
     return final
 
 
-def final_candidate(final: str, problem: str) -> str | None:
-    """Read one final claim without consulting the reference or earlier reasoning."""
+def requested_assignment(final: str, problem: str) -> str:
+    if not ASSIGNMENTS.fullmatch(final):
+        return final
     targets = list(FIND_VARIABLE.finditer(problem))
-    if targets and ASSIGNMENTS.fullmatch(final):
-        pairs = re.findall(r"([A-Za-z])\s*=\s*([^,;\n]+)", final)
-        assignments = dict(pairs)
-        if len(assignments) != len(pairs):
-            return None
-        final = assignments.get(targets[-1][1], "")
+    if not targets:
+        return final
+    pairs = re.findall(r"([A-Za-z])\s*=\s*([^,;\n]+)", final)
+    assignments = dict(pairs)
+    return assignments.get(targets[-1][1], "") if len(assignments) == len(pairs) else ""
+
+
+def final_candidate(final: str, problem: str) -> str | None:
+    """Read one final claim without consulting the reference."""
+    final = requested_assignment(final, problem)
     final = flattened_math(PROOF_END.sub("", final).strip())
     if not final:
         return None
@@ -278,26 +291,28 @@ def claim_value(sentence: str, problem: str) -> str | None:
 
 
 def formatted_value(candidate: str, problem: str) -> str | None:
+    """Read a complete formatted value or a standalone choice label."""
     candidate = presentation_text(CONCLUSION.sub("", presentation_text(candidate)))
     label = CHOICE_ANSWER.match(candidate) or CHOICE_LABEL.match(candidate)
     if label:
-        candidate = presentation_text(candidate[label.end() :])
+        value = candidate[label.end() :]
+        if not value:
+            return f"({label[1]})"
+        candidate = presentation_text(value)
     if BOXED in candidate:
         box = last_box(candidate)
-        if box is None or not BOX_SUFFIX.fullmatch(candidate[box[2] :]):
+        if box is None or not BOX_SUFFIX.fullmatch(candidate[box.end :]):
             return None
-        candidate = box[0]
-        if not candidate:
-            return None
+        candidate = box.content
     candidate = re.sub(r"^(?:exactly|precisely)\s+", "", candidate, flags=re.IGNORECASE)
     if candidate.startswith("- "):
         magnitude = presentation_text(candidate[2:])
         if NUMBER.fullmatch(magnitude):
             candidate = f"-({magnitude})"
     candidate = normalize_quantity(extremum_value(presentation_text(candidate), problem), problem)
-    if INCOMPLETE_EXPRESSION.search(candidate) or PRESENTATION_DELIMITER.search(candidate):
+    if not candidate or INCOMPLETE_EXPRESSION.search(candidate) or PRESENTATION_DELIMITER.search(candidate):
         return None
-    return f"({label[1]}) {candidate}".rstrip() if label else candidate
+    return f"({label[1]}) {candidate}" if label else candidate
 
 
 def normalize_quantity(candidate: str, problem: str) -> str:
@@ -385,8 +400,8 @@ def literal_claim_matches(candidate: str, reference: str) -> bool:
     return bool(actual) and collapse_whitespace(actual) == collapse_whitespace(expected)
 
 
-def multipart_reward(lines: list[str], reference: str, problem: str) -> float | None:
-    """Score ordered labelled parts, or return None to defer to scalar grading."""
+def structured_answer_reward(lines: list[str], reference: str, problem: str) -> float | None:
+    """Score ordered parts and reject ambiguous lists. Defer single claims with None."""
     if len(lines) < 2:
         return None
     lines_without_bullets = [BULLET.sub("", line) for line in lines]
@@ -433,9 +448,9 @@ def score_final_answer(final: str, problem: str, key: str) -> float:
     choices = choice_values(problem)
     reference, label = math_reference(key, choices)
     lines = [line.strip() for line in final.splitlines() if line.strip()]
-    multipart = multipart_reward(lines, reference, problem)
-    if multipart is not None:
-        return multipart
+    structured_reward = structured_answer_reward(lines, reference, problem)
+    if structured_reward is not None:
+        return structured_reward
     if len(lines) > 1 and all(NUMBER.fullmatch(presentation_text(line)) for line in lines):
         return answer_reward("", reference)
     candidate = choice_candidate(final_candidate(final, problem) or "", reference, label, choices)
