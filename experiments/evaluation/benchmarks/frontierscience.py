@@ -6,13 +6,11 @@
 from finestore.rl.curation import SourceOrigin
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.spec import (
-    ContextPolicy,
     EvaluationProtocol,
     Metric,
     MetricKind,
     Metrics,
     OperationKind,
-    OutputFit,
     Sampling,
     SummaryKind,
     TrialPolicy,
@@ -42,7 +40,7 @@ RESEARCH_METRICS = (
 
 def benchmarks() -> list[EvaluationBenchmark]:
     sources: list[RlDataSource[EvaluationCorpusRecipe]] = []
-    version = "2026.11.24.2"
+    version = "2026.11.30"
     for track, convert, metrics, scorer_revision, grader in (
         ("olympiad", convert_olympiad, (Metrics.ACCURACY,), None, None),
         ("research", convert_research, RESEARCH_METRICS, RESEARCH_SCORER_REVISION, JUDGE_GRADER),
@@ -75,7 +73,6 @@ def benchmarks() -> list[EvaluationBenchmark]:
                         version=version,
                         operation=OperationKind.CHAT_GENERATION,
                         requires_judge=True,
-                        context_policy=ContextPolicy(output_fit=OutputFit.REQUIRE),
                         sampling=Sampling(
                             temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}
                         ),
