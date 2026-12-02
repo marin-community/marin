@@ -9,6 +9,8 @@ import shlex
 from dataclasses import dataclass
 from enum import StrEnum
 
+SOURCE_PREFIX = "sft/source/"
+PENFEVER_PREFIX = "penfever-traces/"
 HEADER = re.compile(r"<\|start_header_id\|>(system|user|assistant|tool)<\|end_header_id\|>\s*")
 TURN_END = re.compile(r"<\|(?:eot_id|end_of_text)\|>")
 THINK_END = "<|end_think|>"
@@ -113,6 +115,7 @@ def parse_turns(text: str) -> list[Turn]:
 
 
 def _calls(text: str) -> list[tuple[str, dict]]:
+    """Recognize structured calls. Malformed fragments cannot establish an executed action."""
     calls = []
     for match in CALL.finditer(text):
         try:
@@ -129,6 +132,7 @@ def _turn_prose(text: str) -> str:
 
 
 def _observed_output(text: str) -> tuple[str, int | None]:
+    """Return tool output and the recorded exit status, or None when the status is unknown."""
     if wrapper := RESPONSE.fullmatch(text):
         text = wrapper[1]
     if text.startswith("{"):
@@ -216,11 +220,24 @@ def _terminus_action(text: str) -> bool:
     return isinstance(payload, dict) and bool(payload.get("commands")) and payload.get("task_complete") is not True
 
 
+def _empty_container_qa(turns: list[Turn]) -> bool:
+    user_turns = [turn.text for turn in turns if turn.role == "user"]
+    if not user_turns:
+        return False
+    _, sep, state = user_turns[0].partition("Task Description:")
+    prompt, _, terminal = state.rpartition("Current terminal state:")
+    if not (sep and QUESTION.search(prompt) and QA_MARKER.search(prompt)):
+        return False
+    early = "\n".join(user_turns[1:4])
+    missing_file = re.search(r"(?m)^cat: [^\n]+: No such file or directory", early)
+    return bool(EMPTY_LISTING.search(early) or (EMPTY_PROMPT.search(terminal) and missing_file))
+
+
 def scan_trace(source: str, turns: list[Turn]) -> list[Finding]:
     """Return evidence flags. Consumers choose which rules to apply to a source."""
     if not turns:
         return []
-    source = source.removeprefix("sft/source/")
+    source = source.removeprefix(SOURCE_PREFIX)
     findings = []
     last = turns[-1]
     end_index = len(turns) - 1
@@ -233,22 +250,14 @@ def scan_trace(source: str, turns: list[Turn]) -> list[Finding]:
                 if RECALL.search(prose):
                     findings.append(Finding(Rule.UPSTREAM_RECALL, index))
 
-    if source.startswith("penfever-traces/") and last.role == "assistant":
+    if source.startswith(PENFEVER_PREFIX) and last.role == "assistant":
         if last.text.rsplit(THINK_END, 1)[-1].strip() == "(tool use)":
             findings.append(Finding(Rule.LITERAL_STUB, end_index))
         if _terminus_action(last.text) or any(name not in TERMINAL_CALLS for name, _ in _calls(last.text)):
             findings.append(Finding(Rule.MID_TASK, end_index))
 
-    if source == "agenttrove":
-        user_turns = [turn.text for turn in turns if turn.role == "user"]
-        if user_turns:
-            _, sep, state = user_turns[0].partition("Task Description:")
-            prompt, _, terminal = state.rpartition("Current terminal state:")
-            if sep and QUESTION.search(prompt) and QA_MARKER.search(prompt):
-                early = "\n".join(user_turns[1:4])
-                missing_file = re.search(r"(?m)^cat: [^\n]+: No such file or directory", early)
-                if EMPTY_LISTING.search(early) or (EMPTY_PROMPT.search(terminal) and missing_file):
-                    findings.append(Finding(Rule.EMPTY_CONTAINER_QA, end_index))
+    if source == "agenttrove" and _empty_container_qa(turns):
+        findings.append(Finding(Rule.EMPTY_CONTAINER_QA, end_index))
 
     if source.startswith("nemotron_sft_v3/arc_agi_v1/"):
         assistant = [(i, turn.text) for i, turn in enumerate(turns) if turn.role == "assistant"]
@@ -264,10 +273,10 @@ def scan_trace(source: str, turns: list[Turn]) -> list[Finding]:
 
 def keep_for_clean_bundle(source: str, turns: list[Turn]) -> bool:
     """Keep a rendered trace unless it matches a reviewed clean-bundle rule."""
-    source = source.removeprefix("sft/source/")
+    source = source.removeprefix(SOURCE_PREFIX)
     if source == "agenttrove":
         drop_rules = {Rule.EMPTY_CONTAINER_QA}
-    elif source.startswith("penfever-traces/"):
+    elif source.startswith(PENFEVER_PREFIX):
         drop_rules = {Rule.MID_TASK}
         if source.startswith("penfever-traces/qwen35-122b-131k-opencode/"):
             drop_rules.add(Rule.LITERAL_STUB)
