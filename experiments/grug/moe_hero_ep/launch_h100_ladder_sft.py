@@ -30,7 +30,9 @@ from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.data.mixture import StopStrategy
-from levanter.data.text.datasets import ConcatDatasetComponent, LmDataConfig
+from levanter.data.text.datasets import ConcatDatasetComponent, DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
+from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.data.text.number_corruption import NumberCorruptionConfig
 from levanter.tracker.wandb import WandbConfig
 from levanter.trainer import TrainerConfig
 from levanter.utils.mesh import MeshConfig
@@ -104,6 +106,27 @@ SFT_REPLAY_FRACTION = 0.2035
 # Mochi's SFT rate, 3.2905e-5 for Muon and Adam, was 1% of its peak Muon rate.
 SFT_LR_RATIO = 0.01
 SFT_SEQ_LEN = LCE_PHASES[-1].seq_len
+LEAK_COMPONENT = "contamination/leak"
+
+
+@dataclasses.dataclass(frozen=True)
+class SftContamination:
+    """A controlled corruption of the ladder SFT, for testing what evals detect.
+
+    ``number_corruption`` replaces each number in the SFT stores (not the replay) with probability p.
+    ``leak_url`` adds a text component of test documents, weighted so the run reads its ``leak_tokens``
+    tokens about once; the file's repeated copies set how often each document is seen.
+    """
+
+    number_corruption: float | None = None
+    leak_url: str | None = None
+    leak_tokens: int | None = None
+
+    def __post_init__(self):
+        if (self.leak_url is None) != (self.leak_tokens is None):
+            raise ValueError("leak_url and leak_tokens go together")
+        if self.number_corruption is None and self.leak_url is None:
+            raise ValueError("a contamination needs number_corruption or a leak")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -138,6 +161,7 @@ def build_h100_ladder_sft_run(
     version: str | None = None,
     nodes: int | None = None,
     context_axis_size: int = 1,
+    contamination: SftContamination | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
 
@@ -283,12 +307,32 @@ def build_h100_ladder_sft_run(
                 continue
             components[REPLAY_COMPONENT_PREFIX + name_] = replay.components[name_]
             weights[REPLAY_COMPONENT_PREFIX + name_] = SFT_REPLAY_FRACTION * weight / replay_total
+        number_corruption = None
+        leak = contamination is not None and contamination.leak_url is not None
+        if contamination is not None and contamination.number_corruption is not None:
+            number_corruption = NumberCorruptionConfig(
+                probability=contamination.number_corruption, components=(SFT_POOLED_COMPONENT,)
+            )
+        if leak:
+            assert contamination.leak_url is not None and contamination.leak_tokens is not None
+            leak_weight = contamination.leak_tokens / (plan.steps * plan.batch_size * SFT_SEQ_LEN)
+            weights = {name_: weight * (1 - leak_weight) for name_, weight in weights.items()}
+            weights[LEAK_COMPONENT] = leak_weight
+            components[LEAK_COMPONENT] = DatasetComponent(
+                source=UrlDatasetSourceConfig(train_urls=[contamination.leak_url]),
+                cache_dir=f"{contamination.leak_url.rsplit('/', 1)[0]}/cache/{run_id}",
+                format=TextLmDatasetFormat(),
+                pack=SFT_SEQ_LEN,
+            )
+            logger.info("Leak component weight %.5f (%d tokens)", leak_weight, contamination.leak_tokens)
         data = LmDataConfig(
             tokenizer=SFT_TOKENIZER,
             cache_dir=None,
             components=components,
             train_weights=weights,
-            auto_build_caches=False,
+            # Only the leak component has a source; every other component has a prebuilt cache.
+            auto_build_caches=leak,
+            number_corruption=number_corruption,
             shuffle=True,
             block_cross_document_attention=True,
             stop_strategy=StopStrategy.RESTART_STRATEGY,
@@ -331,16 +375,35 @@ def build_h100_ladder_sft_run(
     show_default=True,
     help="GPUs per node each sequence is split over; the rest of the node is the expert axis.",
 )
+@click.option(
+    "--number-corruption",
+    type=click.FloatRange(0.0, 1.0),
+    default=None,
+    help="Replace each number in the SFT stores with this probability (contamination experiments).",
+)
+@click.option("--leak-url", default=None, help="JSONL of test documents to train on (contamination experiments).")
+@click.option("--leak-tokens", type=click.IntRange(min=1), default=None, help="Tokens in --leak-url, with EOS.")
 @build_options
 def main(
-    run_id: str, size: str, initialize_from: str, nodes: int | None, context_axis_size: int
+    run_id: str,
+    size: str,
+    initialize_from: str,
+    nodes: int | None,
+    context_axis_size: int,
+    number_corruption: float | None,
+    leak_url: str | None,
+    leak_tokens: int | None,
 ) -> ArtifactStep[HeroThroughputResult]:
+    contamination = None
+    if number_corruption is not None or leak_url is not None:
+        contamination = SftContamination(number_corruption, leak_url, leak_tokens)
     return build_h100_ladder_sft_run(
         run_id=run_id,
         size=size,
         initialize_from=initialize_from,
         nodes=nodes,
         context_axis_size=context_axis_size,
+        contamination=contamination,
     )
 
 
