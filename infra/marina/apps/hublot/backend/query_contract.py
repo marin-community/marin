@@ -519,13 +519,11 @@ DISPATCH_WAITS = (
     " AND json_get(attributes_json, 'stat') = 'sum')"
 )
 DRIVER_MARKERS = (
-    "(contains(data, '_run_pretraining_evaluation')"
+    "(contains(data, 'skyrl_train.trainer')"
     " AND contains(data, 'Finished: ''eval_before_train'', time cost: '))"
-    " OR (contains(data, '_run_step_end_callbacks')"
+    " OR (contains(data, 'skyrl_train.trainer')"
     " AND contains(data, 'Finished: ''eval'', time cost: '))"
-    " OR (contains(data, '_finalize_training')"
-    " AND contains(data, 'Finished: ''eval'', time cost: '))"
-    " OR (contains(data, '_finalize_training')"
+    " OR (contains(data, 'skyrl_train.trainer')"
     " AND contains(data, 'Finished: ''save_checkpoints'', time cost: '))"
     " OR (contains(data, '_finalize_training')"
     " AND contains(data, 'Saved final checkpoint.'))"
@@ -538,12 +536,9 @@ DRIVER_LINE_PATTERNS = (
     "\\bbatch_policy:\\s+(full_batch|rolling)\\s*$",
     "\\beval_interval:\\s+-1\\s*$",
     "skyrl_train\\.dataset\\.dataset:_read_files_and_tokenize:\\d+ - Filtered dataset size:\\s+(\\d+)\\s*$",
-    "skyrl_train\\.trainer:_finalize_training:\\d+ - Finished: 'eval', time cost: (\\d+(?:\\.\\d+)?)s",
-    "skyrl_train\\.trainer:_finalize_training:\\d+ - Finished: 'save_checkpoints', time cost: (\\d+(?:\\.\\d+)?)s",
+    "skyrl_train\\.trainer:([^:\\s]+):\\d+ - Finished: '(eval_before_train|eval|save_che"
+    "ckpoints)', time cost: (\\d+(?:\\.\\d+)?)s",
     "skyrl_train\\.trainer:_finalize_training:\\d+ - Saved final checkpoint\\.",
-    "skyrl_train\\.trainer:_run_pretraining_evaluation:\\d+ - Finished: 'eval_before_tr"
-    "ain', time cost: (\\d+(?:\\.\\d+)?)s",
-    "skyrl_train\\.trainer:_run_step_end_callbacks:\\d+ - Finished: 'eval', time cost: (\\d+(?:\\.\\d+)?)s",
 )
 DRIVER_TIMESTAMP = "\\b(\\d{4}-\\d{2}-\\d{2}) (\\d{2}:\\d{2}:\\d{2}\\.\\d+) \\|"
 ATTRIBUTE_FIELDS = (
