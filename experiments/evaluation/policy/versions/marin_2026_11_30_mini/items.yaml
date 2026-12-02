@@ -503,7 +503,7 @@ ifbench:
 - "data/train-00000-of-00001.parquet:93"
 - "data/train-00000-of-00001.parquet:95"
 - "data/train-00000-of-00001.parquet:99"
-livecodebench-hero-clean:
+livecodebench-sample:
 - "test.jsonl:248"
 - "test.jsonl:267"
 - "test.jsonl:389"

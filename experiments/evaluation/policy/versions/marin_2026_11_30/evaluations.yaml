@@ -158,8 +158,8 @@ evaluations:
     benchmark: livecodebench
     run:
       max_tokens: 65536
-  livecodebench-hero-clean:
-    benchmark: livecodebench-hero-clean
+  livecodebench-sample:
+    benchmark: livecodebench-sample
     run:
       max_tokens: 65536
   # Each grade stages a test archive of up to 203 MiB in the grader job; more at once runs out of memory (#12217).

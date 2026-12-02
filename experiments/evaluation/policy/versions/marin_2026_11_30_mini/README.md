@@ -92,7 +92,7 @@ evaluation's longest reply at the full run's per-request decode speed, so it err
 | FrontierScience Olympiad | 30 of 100 | 1 | 11 |
 | FrontierScience Research | 20 of 60 | 1 | 12 |
 | IFBench | 30 of 300 | 1 | 9 |
-| LiveCodeBench hero-clean | 30 of 379 | 1 | 7 |
+| LiveCodeBench sample (not decontaminated) | 30 of 379 | 1 | 7 |
 | MRCR | 30 of 1,196 | 1 | 9 |
 | LongBench v2 (thinking) | 30 of 503 | 1 | 7 |
 | Terminal-Bench 2.1 (Terminus 2) | 6 of 89 | 3 | 10 |
