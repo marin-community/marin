@@ -124,7 +124,7 @@ def command_config(machine: CommandHost, command: Command, environment: dict[str
     if command.output_limit_bytes < 0:
         raise ValueError("Output limit must be nonnegative")
     if machine.image is not None:
-        if command.user not in (None, "0", "0:0"):
+        if command.user not in (None, "0", "0:0", "root"):
             raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
         account = None
     else:

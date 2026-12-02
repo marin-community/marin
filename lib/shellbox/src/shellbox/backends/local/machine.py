@@ -401,7 +401,7 @@ class LocalMachineFactory:
         preparation = asyncio.create_task(self._prepare_image(source, disk, bundle))
         try:
             image = await asyncio.shield(preparation)
-            if image.user not in (None, "", "0", "0:0"):
+            if image.user not in (None, "", "0", "0:0", "root"):
                 raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             effective = replace(spec, workdir=spec.workdir or image.workdir)
             machine = LocalMachine(
