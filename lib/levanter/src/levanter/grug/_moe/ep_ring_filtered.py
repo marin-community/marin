@@ -197,7 +197,7 @@ def _xla_send_slots(
     slot = jnp.where(keep, shard_ids * pair_capacity + rank, send_rows)
     token_ids = jnp.broadcast_to(jnp.arange(tokens, dtype=jnp.int32)[:, None], slot.shape)
     source = jnp.full((send_rows,), tokens, jnp.int32).at[slot.reshape(-1)].set(token_ids.reshape(-1), mode="drop")
-    kept_assignments = jnp.sum(jnp.take_along_axis(keep, destination, axis=1), dtype=jnp.int32)
+    kept_assignments = jnp.sum(jnp.take_along_axis(keep, destination, axis=1) & token_valid[:, None], dtype=jnp.int32)
     return SendSlots(slot, source, kept_assignments)
 
 

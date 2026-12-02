@@ -114,6 +114,24 @@ def test_send_slots_match_sequential_reference(tokens, cap, pair_capacity):
     )
 
 
+def test_send_slots_ignore_padding_tokens_routed_past_the_last_expert():
+    """A padding token may carry an expert id past the last expert; it is neither sent nor counted as kept."""
+    local_experts, destinations, topk = 2, 2, 2
+    selected, valid = _routing(jax.random.key(3), 16, experts=local_experts * destinations, topk=topk)
+    valid = valid.copy()
+    valid[-2:] = False
+    padded = selected.copy()
+    padded[-2:] = local_experts * destinations
+    shape = dict(local_experts=local_experts, destinations=destinations, pair_capacity=16)
+    # The reference never reads an invalid token's ids, so it takes the in-range ones.
+    expected_slot, expected_source, expected_kept = _send_reference(selected, valid, 16, **shape)
+    for build in (send_slots, _xla_send_slots):
+        maps = jax.jit(lambda s, v, c, build=build: build(s, v, c, **shape))(padded, valid, jnp.int32(16))
+        np.testing.assert_array_equal(np.asarray(maps.slot), expected_slot, err_msg=build.__name__)
+        np.testing.assert_array_equal(np.asarray(maps.source), expected_source, err_msg=build.__name__)
+        assert int(maps.kept_assignments) == expected_kept, build.__name__
+
+
 @pytest.mark.parametrize(
     ("pair_capacity", "cap", "physical_capacity"),
     [(40, 300, 640), (40, 2000, 1280), (10, 64, 64)],

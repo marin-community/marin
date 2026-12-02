@@ -386,8 +386,9 @@ def test_ring_filtered_under_save_moe_saves_its_routing_maps_with_the_same_gradi
 
         saved_integer, out, grads = run(MOE_REMAT_SAVE_NAMES)
         rebuilt_saved_integer, rebuilt_out, rebuilt_grads = run(without_routing)
-        # Both save the routed expert ids, an input; only save_moe also saves the routing maps.
-        assert saved_integer > rebuilt_saved_integer
+        # Both save the routed expert ids, an input; save_moe also saves the routing maps: the sender's send slots and
+        # sources, and the receiver's group sizes, picked rows and positions (slot_valid is boolean, not counted).
+        assert saved_integer - rebuilt_saved_integer == 5
         np.testing.assert_array_equal(_bits(out), _bits(rebuilt_out))
         for a, e in zip(grads, rebuilt_grads, strict=True):
             assert np.any(np.asarray(e) != 0)

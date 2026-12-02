@@ -131,7 +131,7 @@ _CHECKPOINT_EXPERT_HIDDEN = "grug_moe_expert_hidden"
 _CHECKPOINT_DISPATCH_OUTPUT = "grug_moe_dispatch_output"
 _CHECKPOINT_MOE_OUTPUT = "grug_moe_output"
 _CHECKPOINT_SELECTED_EXPERTS = "grug_moe_selected_experts"
-# Integer routing maps (send slots, expert rows, group sizes); only ring_filtered tags them so far.
+# Integer routing maps (send slots, expert rows, group sizes); only ring_filtered tags them.
 _CHECKPOINT_ROUTING = "grug_moe_routing"
 
 # Save the forward's top-k choice with the dispatch tensors so remat can reuse
