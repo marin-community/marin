@@ -23,6 +23,7 @@ from typing import Annotated, Any, Literal, TypedDict
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
+from taskcompendium.evaluation.spec import TrialAggregation
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,18 @@ class RunStatus(StrEnum):
     INFRA_FAILED = "infra_failed"
 
 
+def upgraded_metric(payload: Any) -> Any:
+    """Rewrite a stored metric's ``any_trial_of`` as its ``PASS_AT_K`` trial aggregation.
+
+    Runs of the ``marin-2026-11-30`` policy recorded pass@k metrics under that earlier field name.
+    """
+    if isinstance(payload, dict) and "any_trial_of" in payload:
+        payload = dict(payload)
+        payload["of"] = payload.pop("any_trial_of")
+        payload["trial_aggregation"] = TrialAggregation.PASS_AT_K.value
+    return payload
+
+
 class MetricKind(StrEnum):
     """How a metric's uncertainty is computed."""
 
@@ -74,8 +87,16 @@ class BenchmarkMetricRef(BaseModel):
     source_name: str
     kind: MetricKind
     higher_is_better: bool
-    any_trial_of: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The per-sample metric this one reduces over an item's trials; samples carry that metric instead."""
+    trial_aggregation: TrialAggregation = Field(
+        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
+    )
+    of: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The per-sample metric a ``PASS_AT_K`` metric aggregates over an item's trials; samples carry that one."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _upgrade(cls, payload: Any) -> Any:
+        return upgraded_metric(payload)
 
 
 class BenchmarkSourceRef(TypedDict):
@@ -143,10 +164,10 @@ class BenchmarkMetadataRef(BaseModel):
 
     @property
     def sample_metric(self) -> BenchmarkMetricRef:
-        """The metric each sample carries: the primary metric, or the one it reduces over an item's trials."""
+        """The metric each sample carries: the primary metric, or the one it aggregates over an item's trials."""
         metrics = {metric.name: metric for metric in self.metrics}
         primary = metrics[self.primary_metric]
-        return metrics[primary.any_trial_of] if primary.any_trial_of is not None else primary
+        return metrics[primary.of] if primary.of is not None else primary
 
 
 class ModelResourceConfig(BaseModel):

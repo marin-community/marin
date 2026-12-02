@@ -6,8 +6,9 @@
 import json
 
 import pytest
+from evalrecords.records import BenchmarkMetricRef
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt
-from evalrecords.rollout_results import benchmark_scores
+from evalrecords.rollout_results import benchmark_scores, upgraded_protocol
 from finestore.eval import EvalSample, EvaluationStore, Grading, SampleKind, sample_to_archive_row
 from finestore.reader import ReadView
 from finestore.schema import arrow_schema
@@ -20,6 +21,7 @@ from taskcompendium.evaluation.spec import (
     Metrics,
     Sampling,
     SummaryKind,
+    TrialAggregation,
     TrialPolicy,
 )
 
@@ -32,7 +34,13 @@ PASS_AT_2 = EvaluationProtocol(
     sampling=Sampling(temperature=None, top_p=None, top_k=None, max_tokens=None, stop=(), chat_template_kwargs={}),
     trials=TrialPolicy(count=2, seed=None),
     metrics=(
-        Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy"),
+        Metric(
+            name="pass_at_2",
+            kind=MetricKind.BINARY,
+            higher_is_better=True,
+            trial_aggregation=TrialAggregation.PASS_AT_K,
+            of="accuracy",
+        ),
         Metrics.ACCURACY,
     ),
     primary_metric="pass_at_2",
@@ -126,3 +134,22 @@ def test_pass_at_k_passes_an_item_on_any_trial_and_keeps_task_weights(tmp_path):
     assert scores.metrics["accuracy"] == pytest.approx(0.375)
     assert scores.coverage.n_scored == 6
     assert scores.coverage.n_correct == 2
+
+
+def test_a_pass_at_k_metric_stored_under_its_earlier_name_reads_as_its_trial_aggregation():
+    stored = PASS_AT_2.model_dump(mode="json")
+    stored["metrics"][0] = {"name": "pass_at_2", "kind": "binary", "higher_is_better": True, "any_trial_of": "accuracy"}
+
+    protocol = EvaluationProtocol.model_validate(upgraded_protocol(stored))
+    metric = BenchmarkMetricRef.model_validate(
+        {
+            "name": "pass_at_2",
+            "source_name": "pass_at_2",
+            "kind": "binary",
+            "higher_is_better": True,
+            "any_trial_of": "accuracy",
+        }
+    )
+
+    assert protocol == PASS_AT_2
+    assert (metric.trial_aggregation, metric.of) == (TrialAggregation.PASS_AT_K, "accuracy")

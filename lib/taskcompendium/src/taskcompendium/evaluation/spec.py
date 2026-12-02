@@ -300,13 +300,23 @@ class MetricKind(StrEnum):
     CONTINUOUS = "continuous"
 
 
+class TrialAggregation(StrEnum):
+    """How one item's trials combine into its score."""
+
+    MEAN = "mean"
+    PASS_AT_K = "pass_at_k"
+    """The item passes when any of its k trials passes, k being the protocol's trial count."""
+
+
 class Metric(EvaluationModel):
     name: str
     kind: MetricKind
     higher_is_better: bool
-    any_trial_of: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The graded binary metric this one reduces per item: an item passes when any of its trials passes it
-    (pass@k over the protocol's trials). The summary derives it from the graded metric."""
+    trial_aggregation: TrialAggregation = Field(
+        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
+    )
+    of: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The graded metric a ``PASS_AT_K`` metric aggregates; the summary derives this metric from it."""
 
 
 class Metrics:
@@ -380,20 +390,22 @@ class EvaluationProtocol(EvaluationModel):
                 raise ValueError("Each likelihood metric must declare its normalization")
         elif self.likelihood_metrics:
             raise ValueError("Generation protocols cannot declare likelihood metrics")
-        graded = {metric.name: metric for metric in self.metrics if metric.any_trial_of is None}
+        graded = {metric.name: metric for metric in self.metrics if metric.of is None}
         for metric in self.metrics:
-            if metric.any_trial_of is None:
+            if metric.trial_aggregation is TrialAggregation.MEAN:
+                if metric.of is not None:
+                    raise ValueError(f"{metric.name} names a metric to aggregate but aggregates its own trials")
                 continue
-            source = graded.get(metric.any_trial_of)
+            source = graded.get(metric.of) if metric.of is not None else None
             if metric.kind is not MetricKind.BINARY or source is None or source.kind is not MetricKind.BINARY:
-                raise ValueError(f"{metric.name} must be binary and reduce a graded binary metric over trials")
+                raise ValueError(f"{metric.name} must be binary and aggregate a graded binary metric over trials")
         return self
 
     @property
     def attempt_metric(self) -> str:
-        """The metric each attempt is graded on: the primary metric, or the graded one it reduces over trials."""
+        """The metric each attempt is graded on: the primary metric, or the graded one it aggregates over trials."""
         primary = next(metric for metric in self.metrics if metric.name == self.primary_metric)
-        return primary.any_trial_of or primary.name
+        return primary.of or primary.name
 
     @property
     def fingerprint(self) -> str:

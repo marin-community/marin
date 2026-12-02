@@ -19,6 +19,7 @@ from taskcompendium.evaluation.spec import (
     OperationKind,
     Sampling,
     SummaryKind,
+    TrialAggregation,
     TrialPolicy,
 )
 from taskcompendium.importers.evalchemy.arc_agi import arc_agi_2_item, convert_arc_agi_2, read_arc_agi_2
@@ -35,7 +36,13 @@ ARC_AGI_2_URL = f"https://codeload.github.com/arcprize/ARC-AGI-2/tar.gz/{ARC_AGI
 ARC_AGI_2_SHA256 = "179681bc01d55810ee0e90d2717ef04b8d130496541c4853479a8d6fffa4b975"
 ARC_AGI_2_ATTEMPTS = 2
 VERSION = "2026.11.30"
-PASS_AT_2 = Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy")
+PASS_AT_2 = Metric(
+    name="pass_at_2",
+    kind=MetricKind.BINARY,
+    higher_is_better=True,
+    trial_aggregation=TrialAggregation.PASS_AT_K,
+    of="accuracy",
+)
 """ARC Prize's headline: a test input passes when either of its two attempts is correct."""
 
 

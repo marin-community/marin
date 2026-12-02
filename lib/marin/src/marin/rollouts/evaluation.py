@@ -289,7 +289,7 @@ def _sample(
     extracted = detail.get("extracted")
     metrics = detail.get("metrics", {})
     if not metrics and grade.reward is not None and grade.status in (Outcome.GRADED, Outcome.SUBMISSION_FAILURE):
-        graded = [metric.name for metric in protocol.metrics if metric.any_trial_of is None]
+        graded = [metric.name for metric in protocol.metrics if metric.of is None]
         if len(graded) == 1:
             metrics = {graded[0]: grade.reward}
         elif grade.status is Outcome.GRADED:

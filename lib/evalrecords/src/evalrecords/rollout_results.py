@@ -13,7 +13,7 @@ from typing import Any
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
-from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
 from evalrecords.records import (
@@ -25,6 +25,7 @@ from evalrecords.records import (
     PromptFormat,
     ResolvedEvaluationSelection,
     TaskCoverage,
+    upgraded_metric,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
 
@@ -46,6 +47,8 @@ def upgraded_protocol(payload: Any) -> Any:
         if payload.get("schema_version") == 3:
             payload.pop("expected_population", None)
             payload["schema_version"] = EVALUATION_SCHEMA_VERSION
+        if isinstance(payload.get("metrics"), list):
+            payload["metrics"] = [upgraded_metric(metric) for metric in payload["metrics"]]
     return payload
 
 
@@ -137,7 +140,7 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
-def _any_trial(observations: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
+def _pass_at_k(observations: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
     """One observation per item that passes when any of the item's trials passes."""
     items: dict[str, tuple[float, float]] = {}
     for source, value, weight in observations:
@@ -196,13 +199,13 @@ def _benchmark_summary(
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
     for metric in protocol.metrics:
-        if metric.any_trial_of is None:
+        if metric.trial_aggregation is not TrialAggregation.PASS_AT_K:
             continue
-        if metric.any_trial_of in values:
-            values[metric.name] = _any_trial(values[metric.any_trial_of])
+        if metric.of in values:
+            values[metric.name] = _pass_at_k(values[metric.of])
         for group_metrics in group_values.values():
-            if metric.any_trial_of in group_metrics:
-                group_metrics[metric.name] = _any_trial(group_metrics[metric.any_trial_of])
+            if metric.of in group_metrics:
+                group_metrics[metric.name] = _pass_at_k(group_metrics[metric.of])
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
@@ -240,7 +243,8 @@ def _task_ref(name: str, protocol: EvaluationProtocol, manifests: list[dict], co
                     source_name=metric.name,
                     kind=MetricKind(metric.kind),
                     higher_is_better=metric.higher_is_better,
-                    any_trial_of=metric.any_trial_of,
+                    trial_aggregation=metric.trial_aggregation,
+                    of=metric.of,
                 )
                 for metric in protocol.metrics
             ),

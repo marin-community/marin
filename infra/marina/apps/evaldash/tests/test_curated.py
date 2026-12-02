@@ -60,6 +60,7 @@ from taskcompendium.evaluation.spec import (
     Metrics,
     Sampling,
     SummaryKind,
+    TrialAggregation,
     TrialPolicy,
 )
 from taskcompendium.identity import canonical_sha256
@@ -317,7 +318,13 @@ def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces
         sampling=Sampling(temperature=0, top_p=None, top_k=None, max_tokens=16, stop=(), chat_template_kwargs={}),
         trials=TrialPolicy(count=2, seed=None),
         metrics=(
-            Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy"),
+            Metric(
+                name="pass_at_2",
+                kind=MetricKind.BINARY,
+                higher_is_better=True,
+                trial_aggregation=TrialAggregation.PASS_AT_K,
+                of="accuracy",
+            ),
             Metrics.ACCURACY,
         ),
         primary_metric="pass_at_2",
