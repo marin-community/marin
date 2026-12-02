@@ -107,6 +107,9 @@ dependency, compatibility path, and public API:
 When edits are authorized, make the cleanup. Do not stop at a findings table
 while safe fixes remain.
 
+For automated deslop follow-ups, use the validation in
+[Deslop follow-through](../review-pr/references/holistic.md#deslop-follow-through).
+
 For PR preparation, follow `manage-pr`'s validation schedule: finish formatting
 and the initial commit, then overlap advisory review with affected tests and
 docs checks. Carry forward passing checks whose inputs remain unchanged.
