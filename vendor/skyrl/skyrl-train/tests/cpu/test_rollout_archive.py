@@ -39,7 +39,11 @@ class Model:
 
 @pytest.mark.parametrize(
     "phase, redact_fields",
-    [("train", ()), ("eval", ("prompt.messages", "verification_result"))],
+    [
+        ("train", ()),
+        ("train", ("metrics.rollout_retries",)),
+        ("eval", ("prompt.messages", "verification_result", "metrics")),
+    ],
 )
 @pytest.mark.asyncio
 async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, phase, redact_fields):
@@ -53,7 +57,7 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
             ),
         }
     )
-    task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
+    task_row = task_input(lowered_task(task, verifier_backend="shellsim"), metric_class="archive_fixture")
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
@@ -125,7 +129,18 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
     assert list(iter_rollouts(str(tmp_path), attempt_id="attempt", group_id=group_id)) == [record]
     [conversation] = record.conversations
     [training] = record.training_rows
-    if redact_fields:
+    if "metrics" in redact_fields:
+        assert record.metrics_json is None
+    else:
+        expected_retries = "[REDACTED]" if "metrics.rollout_retries" in redact_fields else 0.0
+        assert json.loads(record.metrics_json)["rollout_retries"] == expected_retries
+    if any(field.startswith("metrics") for field in redact_fields):
+        assert record.group_metrics_json is None
+        assert "env_metrics" not in json.loads(training.fields_json)
+    else:
+        assert record.group_metrics_json is not None
+        assert json.loads(training.fields_json)["env_metrics"]["rollout_retries"] == 0.0
+    if "verification_result" in redact_fields:
         assert not record.grades
         assert "grader-diagnostic" not in record.model_dump_json()
         assert conversation.messages_json is None and training.response_token_ids is None

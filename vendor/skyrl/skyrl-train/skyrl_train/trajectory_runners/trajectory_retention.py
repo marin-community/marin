@@ -31,6 +31,7 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.trajectory_runners.trajectory_retention_config import (
     TrajectoryRetentionConfig,
     parse_trajectory_retention_config,
+    redact_field_paths,
 )
 from skyrl_train.trajectory_runners.trajectory_retention_publisher import (
     ProcessTrajectoryPublisher,
@@ -347,22 +348,9 @@ def _step_boundaries(
     return boundaries
 
 
-def _redact(record: dict[str, Any], fields: Sequence[str]) -> None:
-    for field in fields:
-        parts = field.split(".")
-        current: Any = record
-        for part in parts[:-1]:
-            if not isinstance(current, dict) or part not in current:
-                current = None
-                break
-            current = current[part]
-        if isinstance(current, dict) and parts[-1] in current:
-            current[parts[-1]] = "[REDACTED]"
-
-
 def _serialized_record(record: TrajectoryRecord, redact_fields: Sequence[str]) -> dict[str, Any]:
     serialized = record.to_json()
-    _redact(serialized, redact_fields)
+    redact_field_paths(serialized, redact_fields)
     return serialized
 
 

@@ -30,7 +30,7 @@ from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
 from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_inputs import TaskInput
-from skyrl_train.trajectory_runners.trajectory_retention_config import redaction_covers
+from skyrl_train.trajectory_runners.trajectory_retention_config import redact_field_paths, redaction_covers
 from skyrl_train.trajectory_runners.types import BatchMetadata, TrajectoryBatch, TrajectoryID
 
 _GRADE_PROCESS_FIELDS = frozenset(
@@ -102,6 +102,7 @@ class RolloutArchive:
         hide_content = self.redacts("prompt") or self.redacts("response")
         hide_grades = self.redacts("verification_result") or self.redacts("verifier")
         hide_failure = any(self.redacts(path) for path in ("failure", "disposition"))
+        redact_metrics = self.redacts("metrics")
         excluded = _OPTIMIZER_COLUMNS | {"rollout_metrics"}
         if hide_content:
             excluded |= _TRAINING_CONTENT
@@ -109,8 +110,11 @@ class RolloutArchive:
             excluded |= _TRAINING_GRADES
         if hide_failure:
             excluded |= _TRAINING_FAILURES
+        if redact_metrics:
+            excluded |= {"env_metrics", "verification_results"}
         training_rows = _training_rows(batch, completed, excluded=excluded, hide_content=hide_content)
-        group_metrics = None if batch is None else _json(batch.get("rollout_metrics") or {})
+        # Aggregate metric names can differ from their source names.
+        group_metrics = None if batch is None or redact_metrics else _json(batch.get("rollout_metrics") or {})
         records = []
         for finished in completed:
             task = finished.task
@@ -154,15 +158,19 @@ class RolloutArchive:
                     ),
                     stop_reason=rollout.stop_reason,
                     conversations=[
-                        _conversation(item, hide_content=hide_content, hide_grades=hide_grades)
+                        _conversation(
+                            item, hide_content=hide_content, hide_grades=hide_grades, redact_metrics=redact_metrics
+                        )
                         for item in rollout.conversations
                     ],
-                    grades=[] if hide_grades else _rollout_grades(finished, hide_content=hide_content),
+                    grades=[]
+                    if hide_grades
+                    else _rollout_grades(finished, hide_content=hide_content, redact_metrics=redact_metrics),
                     failure=None if hide_failure else _failure(rollout.failure),
                     outputs=[]
                     if hide_content or hide_grades or self.redacts("outputs")
                     else [RolloutOutput(path=path, data=data) for path, data in rollout.outputs.items()],
-                    metrics_json=_json(rollout.metrics),
+                    metrics_json=_metrics(rollout.metrics, self.redact_fields),
                     training_rows=training_rows.get(trajectory.to_string(), []),
                     group_metrics_json=group_metrics,
                 )
@@ -183,18 +191,31 @@ def _task_config(task: TaskInput, *, hide_content: bool, hide_grades: bool) -> s
     return _json(config)
 
 
-def _rollout_grades(finished: CompletedRollout, *, hide_content: bool) -> list[RolloutGrade]:
+def _rollout_grades(finished: CompletedRollout, *, hide_content: bool, redact_metrics: bool) -> list[RolloutGrade]:
     rollout = finished.rollout
     if rollout.task_grade is None or rollout.task_grade is rollout.grade:
-        return [_grade("task", rollout.grade, hide_content=hide_content)]
+        return [_grade("task", rollout.grade, hide_content=hide_content, redact_metrics=redact_metrics)]
     return [
-        _grade("task", rollout.task_grade, hide_content=hide_content),
-        _grade("group" if finished.group_graded else "rollout", rollout.grade, hide_content=hide_content),
+        _grade("task", rollout.task_grade, hide_content=hide_content, redact_metrics=redact_metrics),
+        _grade(
+            "group" if finished.group_graded else "rollout",
+            rollout.grade,
+            hide_content=hide_content,
+            redact_metrics=redact_metrics,
+        ),
     ]
 
 
 def _json(value: object) -> str:
     return to_json(redact_value(to_jsonable(value)), inf_nan_mode="null").decode()
+
+
+def _metrics(values: Mapping[str, Any], redact_fields: tuple[str, ...]) -> str | None:
+    if "metrics" in redact_fields:
+        return None
+    record = {"metrics": to_jsonable(values)}
+    redact_field_paths(record, redact_fields)
+    return _json(record["metrics"])
 
 
 def _bounded_json(value: object) -> str | None:
@@ -214,7 +235,7 @@ def _grader_stream(value: object, truncated: object) -> tuple[str | None, bool |
     )
 
 
-def _grade(stage: str, grade: GradeResult, *, hide_content: bool) -> RolloutGrade:
+def _grade(stage: str, grade: GradeResult, *, hide_content: bool, redact_metrics: bool) -> RolloutGrade:
     diagnostics = grade.diagnostics
     stdout, stdout_truncated = (
         (None, None) if hide_content else _grader_stream(diagnostics.get("stdout"), diagnostics.get("stdout_truncated"))
@@ -229,6 +250,9 @@ def _grade(stage: str, grade: GradeResult, *, hide_content: bool) -> RolloutGrad
     reported_failure = diagnostics.get(GRADING_FAILURE)
     if failure is None and isinstance(reported_failure, str) and reported_failure in GradingFailure:
         failure = GradingFailure(reported_failure)
+    projected = {key: val for key, val in diagnostics.items() if key not in _GRADE_PROCESS_FIELDS}
+    if redact_metrics:
+        projected.pop("genrm_metrics", None)
     return RolloutGrade(
         stage=stage,
         outcome=grade.status.value,
@@ -240,9 +264,7 @@ def _grade(stage: str, grade: GradeResult, *, hide_content: bool) -> RolloutGrad
         reason_code=None if hide_content or reason_code is None else redact_string(reason_code)[:_GRADE_REASON_LIMIT],
         reason=None if hide_content or reason is None else redact_string(reason)[:_GRADE_REASON_LIMIT],
         detail_json=None if hide_content else _bounded_json(grade.detail),
-        diagnostics_json=None
-        if hide_content
-        else _bounded_json({key: val for key, val in diagnostics.items() if key not in _GRADE_PROCESS_FIELDS}),
+        diagnostics_json=None if hide_content else _bounded_json(projected),
         duration=diagnostics.get(GRADING_DURATION_SECONDS),
         exit_reason=diagnostics.get("exit_reason"),
         exit_code=diagnostics.get("exit_code"),
@@ -279,13 +301,15 @@ def _columns(values: Mapping[str, Any]) -> tuple[str, list[RolloutArray]]:
     return _json(scalars), arrays
 
 
-def _turn(step: RolloutStep, *, hide_content: bool, hide_grades: bool) -> RolloutTurn:
+def _turn(step: RolloutStep, *, hide_content: bool, hide_grades: bool, redact_metrics: bool) -> RolloutTurn:
     transition, data = step.transition, step.transition.data
+    if redact_metrics:
+        transition = replace(transition, metrics={})
     grades = []
     if isinstance(data, StepReward):
         if not hide_grades:
             grades = [
-                _grade(stage, grade, hide_content=hide_content)
+                _grade(stage, grade, hide_content=hide_content, redact_metrics=redact_metrics)
                 for stage, grade in (("turn", data.grade), ("task", data.task_grade))
                 if grade is not None
             ]
@@ -307,7 +331,9 @@ def _turn(step: RolloutStep, *, hide_content: bool, hide_grades: bool) -> Rollou
     )
 
 
-def _conversation(item: ConversationRecord, *, hide_content: bool, hide_grades: bool) -> RolloutConversation:
+def _conversation(
+    item: ConversationRecord, *, hide_content: bool, hide_grades: bool, redact_metrics: bool
+) -> RolloutConversation:
     return RolloutConversation(
         messages_json=None if hide_content else _json(item.messages),
         initial_options_json=None if hide_content else _json(item.initial_options),
@@ -315,7 +341,10 @@ def _conversation(item: ConversationRecord, *, hide_content: bool, hide_grades: 
         response_token_ids=None if hide_content else list(item.response_token_ids),
         loss_mask=None if hide_content else list(item.loss_mask),
         logprobs=None if hide_content or item.logprobs is None else list(item.logprobs),
-        turns=[_turn(step, hide_content=hide_content, hide_grades=hide_grades) for step in item.steps],
+        turns=[
+            _turn(step, hide_content=hide_content, hide_grades=hide_grades, redact_metrics=redact_metrics)
+            for step in item.steps
+        ],
     )
 
 

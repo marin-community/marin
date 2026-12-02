@@ -136,7 +136,7 @@ class RolloutRecord(BaseModel):
     grades: list[RolloutGrade]
     failure: RolloutFailure | None
     outputs: list[RolloutOutput]
-    metrics_json: str
+    metrics_json: str | None
     training_rows: list[RolloutTrainingRow] = Field(default_factory=list)
     group_metrics_json: str | None = None
 

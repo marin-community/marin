@@ -2,7 +2,23 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from rigging.redaction import REDACTED_VALUE
+
 from skyrl_train.config.reward_shaping import DEFAULT_ACCEPTED_STOP_REASONS
+
+
+def redact_field_paths(record: dict[str, Any], fields: Sequence[str]) -> None:
+    """Replace configured dotted fields in a serialized record."""
+    for field in fields:
+        parts = field.split(".")
+        current: Any = record
+        for part in parts[:-1]:
+            if not isinstance(current, dict) or part not in current:
+                current = None
+                break
+            current = current[part]
+        if isinstance(current, dict) and parts[-1] in current:
+            current[parts[-1]] = REDACTED_VALUE
 
 
 def redaction_covers(fields: Sequence[str], path: str) -> bool:
