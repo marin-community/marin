@@ -221,12 +221,11 @@ class SnowballPublication:
         self.version: int | None = None
         self.exhausted = False
 
-    def inventory(self, version: int) -> dict:
+    def inventory(self) -> dict:
         platforms = {self.devices[rank].platform for rank in self.local_devices}
         if len(platforms) != 1 or not platforms <= {"cpu", "gpu"}:
             raise ValueError("SkyRL publication requires one local CPU or CUDA device platform")
         return {
-            "version": version,
             "payload_order": tuple((source.rank, source.key) for stage in self.stages for source in stage.local_sources),
             "inventories": tuple(self.inventories[rank] for rank in sorted(self.local_devices)),
             "devices": dict(self.local_devices),
