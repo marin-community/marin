@@ -271,13 +271,11 @@ def _prepare_tokenizer(source: _Source, renames: Mapping[int, str], output_path:
 
 
 def _target_shards(source: _Source, tensors: Sequence[str]) -> set[str]:
-    """The shard filename(s) holding ``tensors``, from the safetensors index."""
-    weight_map = (
-        json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
-        if _SAFETENSORS_INDEX in source.files
-        else {}
-    )
-    return {weight_map.get(name, _SINGLE_SAFETENSORS) for name in tensors}
+    """The shard filename(s) holding whichever of ``tensors`` the checkpoint has, from its index."""
+    if _SAFETENSORS_INDEX not in source.files:
+        return {_SINGLE_SAFETENSORS}
+    weight_map = json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
+    return {weight_map[name] for name in tensors if name in weight_map}
 
 
 def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
@@ -287,7 +285,10 @@ def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
     (propagated the same way as the training job).
     """
     source = _resolve_source(config.source)
-    target_shards = _target_shards(source, _edited_tensors(config.row_init))
+    tensors = _edited_tensors(config.row_init)
+    target_shards = _target_shards(source, tensors)
+    if not target_shards:  # e.g. anchor init on a sharded tied model, which has no lm_head.weight
+        raise ValueError(f"{config.source} has none of {tensors}")
 
     renamed = _prepare_tokenizer(source, config.token_renames, config.output_path) if config.token_renames else set()
 

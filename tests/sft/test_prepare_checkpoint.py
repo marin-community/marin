@@ -351,6 +351,27 @@ def test_anchor_init_copies_bf16_lm_head_rows_from_a_local_checkpoint_dir(tmp_pa
         assert (output / name).read_bytes() == (source / name).read_bytes(), name
 
 
+def test_anchor_init_rejects_a_sharded_checkpoint_without_an_lm_head(tmp_path):
+    """A sharded tied model has no LM-head rows to seed; anchor init fails instead of publishing a copy."""
+    source = tmp_path / "base"
+    source.mkdir()
+    embed = np.zeros((16, 8), dtype=np.float32)
+    (source / "model-00001-of-00001.safetensors").write_bytes(_bf16_shard({"model.embed_tokens.weight": embed}))
+    weight_map = {"model.embed_tokens.weight": "model-00001-of-00001.safetensors"}
+    (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    config = PrepareCheckpointConfig(
+        source=CheckpointDir(str(source)),
+        token_renames={},
+        row_init=AnchorRowInit({12: 3}),
+        output_path=str(tmp_path / "prepared"),
+        resources=ResourceConfig.with_cpu(),
+    )
+
+    with pytest.raises(ValueError, match=r"lm_head\.weight"):
+        run_prepare_checkpoint(config)
+    assert not (tmp_path / "prepared").exists()
+
+
 def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_path):
     """A local HF dir is prepared like a Hub repo: renamed tokenizer, reseeded rows, other files byte-equal."""
     rng = np.random.default_rng(0)
