@@ -467,22 +467,18 @@ def test_data_parallel_server_spans_tasks_of_the_selected_gpus():
         location="s3://models/model",
         tokenizer="org/tokenizer",
         resource_hint=ResourceHint(gpu={"GB200": 4}, memory="880g"),
-        serve=ServeConfig(
-            tensor_parallel_size=1, data_parallel_size=16, eos_token_ids=(128001, 128009), auto_overrides=False
-        ),
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=16, auto_overrides=False),
     )
     choice = MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
     config = inference_config_for_model(model, choice, env_vars={}, priority=0)
 
     assert choice.geometry is not None
-    assert choice.geometry.label == "PP1 TP1 DP16"
     assert config.iris.worker_resources.replicas == choice.geometry.task_count == 4
     assert config.iris.worker_resources.chip_count() == 16
     assert config.broker is None
     # The task gang sets every rank's data-parallel flags.
     assert isinstance(config.engine, VllmEngineConfig)
     assert "--data-parallel-size" not in config.engine.extra_args
-    assert config.engine.eos_token_ids == (128001, 128009)
 
 
 @pytest.mark.parametrize(

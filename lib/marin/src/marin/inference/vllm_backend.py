@@ -86,7 +86,6 @@ def _chat_template_argument(content: str | None) -> Iterator[tuple[str, ...]]:
 
 @contextlib.contextmanager
 def _generation_config_argument(eos_token_ids: tuple[int, ...]) -> Iterator[tuple[str, ...]]:
-    """Serve with a generation config that names ``eos_token_ids`` as the stop tokens."""
     if not eos_token_ids:
         yield ()
         return

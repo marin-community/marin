@@ -77,10 +77,9 @@ class ServeConfig:
     """Model-server behavior independent of scheduler placement.
 
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
-    inference settings. ``data_parallel_size`` counts a server's replicas; when tensor x data ranks
-    exceed the selected GPUs per task, the server spans that many Iris tasks. ``instances`` starts
-    independent servers behind Marin's inference broker; it is distinct from pipeline parallelism and
-    multi-task data parallelism, which split one server across multiple Iris tasks.
+    inference settings. ``data_parallel_size`` counts replicas within one server. Its tensor and
+    data ranks can fill multiple Iris tasks. ``instances`` starts independent servers behind
+    Marin's inference broker.
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
@@ -263,16 +262,9 @@ def has_vllm_option(args: tuple[str, ...], option: str) -> bool:
 def serve_config_vllm_args(serve: ServeConfig, *, geometry: ServingGeometry | None) -> tuple[str, ...]:
     """Render a :class:`ServeConfig`'s typed serve knobs into ``vllm serve`` flags.
 
-    The typed knobs (``hf_overrides``, ``limit_mm_per_prompt``, ``tool_call_parser``,
-    ``reasoning_parser``, ``data_parallel_size``) come first, then the explicit ``vllm_extra_args``
-    escape hatch; ``data_parallel_size`` is left to a ``geometry`` that spans several Iris tasks. An
-    explicit ``vllm_extra_args`` entry wins: a typed knob is skipped when its flag is
-    already present there, so a hand-tuned value is never duplicated. ``tensor_parallel_size``,
-    ``max_model_len``, ``max_num_batched_tokens``, ``max_num_seqs``, ``chat_template``,
-    ``eos_token_ids`` and ``auto_overrides`` are consumed by serving configuration or lowering rather than rendered as
-    extra flags. ``vllm_batch_invariant``, ``vllm_use_flashinfer_sampler`` and ``vllm_use_nccl_symm_mem``
-    become GPU-worker process settings. ``--trust-remote-code`` is not rendered here: the native
-    server forces it on for every evaluated model.
+    Explicit ``vllm_extra_args`` take precedence over derived flags. For a server spanning Iris
+    tasks, the task group supplies the data-parallel size. The native server enables
+    ``--trust-remote-code`` for every evaluated model.
     """
     explicit = tuple(serve.vllm_extra_args)
     derived: list[str] = []

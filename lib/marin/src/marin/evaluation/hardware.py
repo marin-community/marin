@@ -182,7 +182,7 @@ def _select_required_gpu(model: ModelConfig, policy: HardwarePolicy) -> Accelera
 def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice) -> ServingGeometry | None:
     """Lay a server's GPU ranks over Iris tasks of the selected size, leaving unset TP to the worker.
 
-    A server whose TP x DP ranks exceed one task's GPUs spans that many tasks of the same accelerator.
+    The TP x DP ranks must fill a whole number of tasks of the same accelerator.
     """
     if serve.pipeline_parallel_size > 1 and choice.platform is not Platform.GPU:
         raise ValueError("pipeline parallelism requires a GPU accelerator")
