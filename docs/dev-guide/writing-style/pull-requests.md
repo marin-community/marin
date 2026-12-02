@@ -36,6 +36,15 @@ Prefer `[sft] Add the OpenCode chat template` over
   retries" or "Retry failed reads", not "Retries were added". When a
   present-tense sentence could describe either `main` or the PR, mark which one
   it means with "previously", "now", or "before this change".
+- For a fix, state the intended behavior before the symptom, so a reader can
+  judge both the bug and the fix: "Grug MoE training should route stacked
+  expert matrices to MuonH and norm weights to Adam. Previously, the generic
+  MuonH backend passed four-dimensional expert directions through without
+  Newton-Schulz."
+- Use "previously" only for behavior the PR changes. A rule the PR leaves in
+  place stays in the present tense, even when it explains the motivation. A PR
+  that adds one user to a budget tier writes "Users without an entry fall back
+  to the default budget", not "Previously, users without an entry fell back".
 - Headings are optional. A short body is usually plain paragraphs. When prior
   and post-PR behavior are easy to confuse, `Before` and `After` labels or
   headings can separate them. Do not add a heading that only restates the next
