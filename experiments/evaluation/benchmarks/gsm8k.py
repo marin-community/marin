@@ -1,10 +1,16 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""GSM8K source data and standard/chain-of-thought evaluation configurations."""
+"""GSM8K source data and standard/chain-of-thought evaluation configurations.
+
+``cot`` is lm-eval's ``gsm8k_cot`` as a raw completion. ``cot-llama`` is lm-eval's chat-model task
+``gsm8k_cot_llama`` with its demonstrations as chat turns, as lm-eval's ``--apply_chat_template
+--fewshot_as_multiturn`` sends them; lm-eval applies that task's ``until`` to the response after removing
+reasoning, so the scorer applies it rather than the request's stop sequences.
+"""
 
 from taskcompendium.evaluation.spec import Sampling
-from taskcompendium.importers.evalchemy.math import gsm8k_cot_template
+from taskcompendium.importers.evalchemy.math import gsm8k_cot_llama_multiturn_template, gsm8k_cot_template
 from taskcompendium.importers.evalchemy.scorers.harness_generation import GSM8K_REQUEST_STOPS
 from taskcompendium.pipeline.inputs import SourceFormat
 
@@ -13,6 +19,7 @@ from experiments.evaluation.benchmarks.environments import MATH_GRADER
 from experiments.evaluation.prompt_compilation import (
     QuestionAnsweringDataset,
     lm_eval_text_generation,
+    multiturn_generation_evaluation,
     text_generation_evaluation,
 )
 from experiments.post_training.task_curation.pipeline import HfSource
@@ -60,5 +67,28 @@ def benchmarks() -> list[EvaluationBenchmark]:
             ],
             "cot",
             {"gsm8k_cot": "gsm8k"},
+        ),
+        *fixed_benchmarks(
+            [
+                multiturn_generation_evaluation(
+                    name="gsm8k_cot_llama",
+                    benchmark="gsm8k_cot_llama",
+                    source=GSM8K_SOURCE,
+                    template=gsm8k_cot_llama_multiturn_template(),
+                    metrics=("exact_match,strict-match", "exact_match,flexible-extract"),
+                    sampling=Sampling(
+                        temperature=None,
+                        top_p=None,
+                        top_k=None,
+                        max_tokens=None,
+                        stop=(),
+                        chat_template_kwargs={},
+                    ),
+                    scorer="gsm8k_cot_llama",
+                    grader=MATH_GRADER,
+                ),
+            ],
+            "cot-llama",
+            {"gsm8k_cot_llama": "gsm8k"},
         ),
     ]

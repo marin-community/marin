@@ -18,6 +18,10 @@ def score(scorer: str, config: dict, response: str) -> Reward:
         from .math import grade_gsm8k_cot  # noqa: PLC0415 - optional scorer resources
 
         return grade_gsm8k_cot(config["document"], response)
+    if scorer == "gsm8k_cot_llama":
+        from .gsm8k_llama import grade_gsm8k_cot_llama  # noqa: PLC0415 - optional scorer resources
+
+        return grade_gsm8k_cot_llama(config["document"], response)
     if scorer == "minerva_math":
         from .math import grade_minerva_completion  # noqa: PLC0415 - optional scorer resources
 
