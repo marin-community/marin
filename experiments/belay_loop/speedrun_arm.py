@@ -1639,6 +1639,41 @@ def embed_lr_mult_extras(extra: tuple[str, ...], mult: float) -> tuple[tuple[str
     return (*extra, "embed_optimizer=ademamix", f"embed_lr_mult={mult!r}"), f"-el{mult:g}"
 
 
+RADIAL_PIN_ENV = "RADIAL_PIN"
+RADIAL_RHO_PATH_ENV = "RADIAL_RHO_PATH"
+RADIAL_RHO_MULT_ENV = "RADIAL_RHO_MULT"
+"""Operator node pin (2026-12-01): learned radii with a pinned total (``radial_pin``: writers / family / global), the
+log-radius rate on the angular (AIR) path (``radial_rho_path=angle``) and its multiplier (``radial_rho_lr_mult``),
+for the softcap carrier. Unset adds nothing (run, label and tag exactly as before)."""
+
+
+def radial_pin_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...], str]:
+    """The optimizer overrides and label suffix of the node-pin knobs."""
+    from experiments.grug.fast_track.radial_muonh import RADIAL_PIN_MODES
+
+    env = os.environ if env is None else env
+    suffix = ""
+    pin = env.get(RADIAL_PIN_ENV) or ""
+    if pin:
+        if pin not in RADIAL_PIN_MODES:
+            raise ValueError(f"{RADIAL_PIN_ENV} must be one of {RADIAL_PIN_MODES}, got {pin!r}")
+        extra, suffix = (*extra, f"radial_pin={pin}"), suffix + f"-pin{pin}"
+    path = env.get(RADIAL_RHO_PATH_ENV) or "base"
+    if path not in ("base", "angle"):
+        raise ValueError(f"{RADIAL_RHO_PATH_ENV} must be base or angle, got {path!r}")
+    if path == "angle":
+        extra, suffix = (*extra, "radial_rho_path=angle"), suffix + "-rpa"
+    raw = env.get(RADIAL_RHO_MULT_ENV) or ""
+    if raw:
+        mult = float(raw)
+        if not (math.isfinite(mult) and 0.0 < mult <= 16.0):
+            raise ValueError(f"{RADIAL_RHO_MULT_ENV} is a positive multiplier up to 16, got {raw!r}")
+        if any(s.startswith("radial_rho_lr_mult=") for s in extra):
+            raise ValueError(f"{RADIAL_RHO_MULT_ENV} would override the variant's own radial_rho_lr_mult")
+        extra, suffix = (*extra, f"radial_rho_lr_mult={mult!r}"), suffix + f"-rr{mult:g}"
+    return extra, suffix
+
+
 def ladder(args) -> None:
     """Node lad: one full ladder run (the rung's own step count unless --num-steps) of MuonH (``control``, the recipe
     unchanged), softcap radial MuonH (c = 2) or the MuonW port at (--lr-mult x the recipe's MuonH LR, --matrix-wd,
@@ -1794,6 +1829,8 @@ def ladder(args) -> None:
     if embed_mult is not None:
         extra, suffix = embed_lr_mult_extras(extra, embed_mult)
         label += suffix
+    extra, suffix = radial_pin_extras(extra)
+    label += suffix
     tag = f"{args.rung}-{label}-s{args.seed}" + nsuffix
     grad_accum = getattr(args, "grad_accum", None)
     if getattr(args, "stop_after", None) is not None:
