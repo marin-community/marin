@@ -45,10 +45,10 @@ def _terminal_lego_release() -> RlDataSource[PrebuiltCohort]:
             family="terminal",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=1215,
             notes="Qualification retained 1215/1241. Typed exclusions: {'negative_control_pending': 2, 'oracle_failed': 19, 'resource_calibration:infrastructure': 1, 'resource_calibration:verifier_timeout': 3, 'ruled_exclusion': 1}. Original source and prior retention evidence remain archived in the release receipt. Transport version 2026.11.22.root-delivery.1 preserves public prompts, archived source files and role budgets. Private verifier delivery and actor quiescence use the maintained root-delivery contract. Fresh DATA oracle and NoP filtration retains 1,216 of 1,241 tasks; all 25 typed exclusions remain archived. Legacy repaired, unprocessed and policy-gap tasks remain outside this population and uncounted. All ten SAMPLE issues and the unavailable observation remain recorded.",
         ),
     )
+
 
 def _litecoder_release() -> RlDataSource[PrebuiltCohort]:
     """The qualified LiteCoder Terminal RL preview native execution release over its private pin."""
@@ -78,10 +78,10 @@ def _litecoder_release() -> RlDataSource[PrebuiltCohort]:
             family="terminal",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=25,
             notes="Qualification retained 25/48. Typed exclusions: {'oracle_failed': 23}. Original source and prior retention evidence remain archived in the release receipt. Only the 48-task file-state execution scope is selected before filtration. Native prompts, archived task files and declared role budgets are preserved. RootDeliveryContract kills agent processes before verification; service-dependent rows are outside this population. Fresh original-oracle and physical NoP controls retain 25 tasks and record 23 oracle failures. The other 554 source rows remain held and uncounted, including service rows without a declared verifier-side restart command. All 25 final tasks received content review: GOOD with one recorded concern about an exact-match DSA reference. The finding remains visible; no task or grader repair is claimed.",
         ),
     )
+
 
 def _terminalworld_release() -> RlDataSource[PrebuiltCohort]:
     """The qualified TerminalWorld full native execution release over its private pin."""
@@ -111,10 +111,10 @@ def _terminalworld_release() -> RlDataSource[PrebuiltCohort]:
             family="terminal",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=2,
             notes="Qualification retained 2/4. Typed exclusions: {'oracle_failed': 1, 'resource_calibration:infrastructure': 1}. Original source and prior retention evidence remain archived in the release receipt. TRAIN per user ruling2026-11-22; upstream split=test is source naming. This four-task native execution scope preserves original task files, oracle, grader, allocations and RootDeliveryContract quiescence. Canonical filtration retains2; one oracle failure and one infrastructure hold remain uncounted, alongside the other incomplete DATA and LOCAL20GiB rows. Seed-zero SAMPLE reviews both retained tasks: BAD with one issue and zero missing. The git-nomad invocation-order/purge concern remains recorded verbatim; BAD alone never rejects under task-curation.md499\u2013503/624. Ten nearest-source pairs are distinct. No source repair, budget increase or new oracle trial is claimed.",
         ),
     )
+
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [

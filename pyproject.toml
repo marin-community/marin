@@ -429,6 +429,10 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # The decon report renderer embeds CSS/JS/HTML as long string literals; wrapping
 # those lines hurts readability far more than the length limit helps.
 "experiments/datakit/decontam/viewer/report.py" = ["E501"]
+# Retention-release declarations carry qualification notes verbatim from the
+# audit branch, including s3 evidence URLs that exceed the line limit; splitting
+# a URL breaks it, so the carried notes are exempt from the length check.
+"experiments/post_training/task_curation/datasets/*releases.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["experiments"]
