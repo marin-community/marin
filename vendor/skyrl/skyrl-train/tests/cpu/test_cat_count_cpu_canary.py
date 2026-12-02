@@ -10,8 +10,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
+from finestore.reader import ReadView
 from finestore.rl.rollouts import iter_rollouts
-from finestore.rl.run_records import read_attempts, read_evaluations
+from finestore.rl.run_records import read_attempts, read_evaluations, run_records_root
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
 import pyarrow as pa
@@ -271,7 +272,7 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     sampled_rows = [row for row in eval_rows if row.evaluation == "eval/sampled/"]
     assert len(sampled_rows) == 8 * len(greedy_rows)
     for prefix, rows in (("eval/train", greedy_rows), ("eval/sampled/train", sampled_rows)):
-        exact = sum(next(grade for grade in reversed(row.grades) if grade.message_ref is None).scores == [1.0] for row in rows)
+        exact = sum(bool(row.grades and row.grades[-1].scores == [1.0]) for row in rows)
         assert evaluations[0][f"{prefix}/environment/cat_count/exact"] == pytest.approx(exact / len(rows))
     assert any(
         row["name"] == "training_metric_value"
@@ -659,8 +660,9 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert metrics["generate/prompts_dropped_too_long"] == 1
     assert len(rows) == 2 * (len(expected) + 1)
     assert {row.task_id for row in rows} == expected.keys()
+    view = ReadView(run_records_root(str(root / "exports")))
     for row in rows:
-        task_config = json.loads(row.task_config_json)["task"]
+        task_config = json.loads(view.resolve(row.task_config_uri))["task"]
         assert task_config["context"]["events"][0]["content"] == expected[row.task_id]
         assert row.native_uid != row.task_id
     assert all(

@@ -6,7 +6,7 @@ from typing import Any
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, StepReward, fold_grades
-from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
+from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -61,7 +61,6 @@ class TrainingRollout:
     conversations: tuple[ConversationRecord, ...] = ()
     rollout_id: str | None = None
     task_grade: GradeResult | None = None
-    harness_grade: GradeResult | None = None
     group_grade: GradeResult | None = None
 
 
@@ -91,14 +90,13 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
             for step in conversation.steps
             for data in [step.transition.data if isinstance(step.transition.data, StepReward) else StepReward()]
         )
-    task_grade = None if isinstance(spec.task.grader, NoGrader) else result.grade
-    harness_grade = None
-    if task_grade is None and steps:
+    grade = result.grade
+    if isinstance(spec.task.grader, NoGrader) and steps:
         grades = [step.transition.grade for step in steps if step.transition.grade is not None]
         if steps[-1].transition.task_grade is not None:
-            harness_grade = steps[-1].transition.task_grade
+            grade = steps[-1].transition.task_grade
         elif grades:
-            harness_grade = fold_grades(grades) if spec.harness in FOLDED_GRADE_HARNESSES else grades[-1]
+            grade = fold_grades(grades) if spec.harness in FOLDED_GRADE_HARNESSES else grades[-1]
     return TrainingRollout(
         task_id=spec.task.id,
         messages=() if conversation is None else conversation.messages,
@@ -106,7 +104,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         response_token_ids=() if conversation is None else conversation.response_token_ids,
         loss_mask=() if conversation is None else conversation.loss_mask,
         logprobs=None if conversation is None else conversation.logprobs,
-        grade=harness_grade if harness_grade is not None else result.grade,
+        grade=grade,
         stop_reason=rollout.stop_reason,
         steps=steps,
         metrics=rollout.metrics,
@@ -114,8 +112,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         failure=rollout.failure,
         conversations=rollout.conversations,
         rollout_id=rollout.rollout_id,
-        task_grade=task_grade,
-        harness_grade=harness_grade,
+        task_grade=result.grade if GRADING_DURATION_SECONDS in result.grade.diagnostics else None,
     )
 
 

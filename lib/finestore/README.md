@@ -443,9 +443,11 @@ these records by rollout ID. Read an attempt with `iter_rollouts` or fetch one
 record with `read_rollout`. Use `read_rollout_group` to assemble a group from
 its rollout rows in repetition and retry order. Each conversation holds an
 ordered message list. A generated message identifies its prompt and response
-token spans. Grader results identify their source and, when applicable, the
-message they evaluate. Resolve captured file URIs with `ReadView.resolve` on
-the run-record store. The record and its captured files commit together.
+token spans. An unanswered request records the submitted message prefix,
+request options and any known prompt tokens. Grader results identify their
+source and, when applicable, the message they evaluate. Resolve task
+configuration and captured file URIs with `ReadView.resolve` on the run-record
+store. The record and its blobs commit together.
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

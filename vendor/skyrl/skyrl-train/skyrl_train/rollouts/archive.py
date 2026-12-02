@@ -4,6 +4,7 @@ import json
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from hashlib import sha256
 
 from pydantic_core import to_json
 
@@ -25,6 +26,7 @@ from finestore.rl.rollouts import (
     RolloutRecord,
     RolloutTaskSource,
     TokenSpan,
+    UnansweredRequest,
 )
 from rigging.grading import GradeFailure
 from rigging.redaction import redact_string, redact_value
@@ -32,6 +34,7 @@ from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord
 from skyrl_gym.task_records import StepReward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
+from taskcompendium.runtime.environment import host_variables
 from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES, ProcessDiagnostics
 
 from skyrl_train.json_serialization import to_jsonable
@@ -60,6 +63,7 @@ class RolloutArchive:
     attempt_id: str
     run_id: str | None
     log: RolloutLog = field(init=False, repr=False)
+    _published_tasks: set[str] = field(default_factory=set, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.log = RolloutLog(self.export_path)
@@ -76,6 +80,7 @@ class RolloutArchive:
         sampling_json = _json(sampling)
         records = []
         blobs = {}
+        task_configs = {}
         for finished in completed:
             rollout = finished.rollout
             assert rollout.rollout_id is not None
@@ -86,14 +91,21 @@ class RolloutArchive:
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
                 )
-            records.append(self._record(finished, metadata, sampling_json, artifacts))
-        self.log.write(records, blobs)
+            task_config = _task_config(finished.task)
+            task_name = f"rollout-tasks/{sha256(task_config).hexdigest()}"
+            if task_name not in self._published_tasks:
+                task_configs[task_name] = task_config
+            task_config_uri = build_uri(BlobTables.DESCRIPTORS, task_name)
+            records.append(self._record(finished, metadata, sampling_json, task_config_uri, artifacts))
+        self.log.write(records, {**blobs, **task_configs})
+        self._published_tasks.update(task_configs)
 
     def _record(
         self,
         finished: CompletedRollout,
         metadata: BatchMetadata,
         sampling_json: str,
+        task_config_uri: str,
         artifacts: list[RolloutArtifact],
     ) -> RolloutRecord:
         rollout = finished.rollout
@@ -105,7 +117,6 @@ class RolloutArchive:
         grades = []
         for source_type, result in (
             (GraderSource.TASK_VERIFIER, rollout.task_grade),
-            (GraderSource.HARNESS, rollout.harness_grade),
             (GraderSource.GROUP_GRADER, rollout.group_grade),
         ):
             if result is not None:
@@ -137,7 +148,7 @@ class RolloutArchive:
                 row=source.row,
                 importer_revision=source.importer_revision,
             ),
-            task_config_json=_json(task.spec.model_dump(mode="json")),
+            task_config_uri=task_config_uri,
             sampling_json=sampling_json,
             stop_reason=rollout.stop_reason,
             conversations=conversations,
@@ -159,6 +170,33 @@ class RolloutArchive:
 
 def _json(value: object) -> str:
     return to_json(redact_value(to_jsonable(value)), inf_nan_mode="null").decode()
+
+
+def _task_config(task: TaskInput) -> bytes:
+    original = task.spec.model_dump(mode="json")
+    published = redact_value(original)
+    _restore_task_inputs(original, published)
+    return to_json(published, inf_nan_mode="null")
+
+
+def _restore_task_inputs(original: object, published: object) -> None:
+    if isinstance(original, dict) and isinstance(published, dict):
+        if original.get("kind") == "inline_file" and "content_base64" in original:
+            # Resource and build-context file contents are byte encodings.
+            published["content_base64"] = original["content_base64"]
+        for key, value in original.items():
+            redacted = published[key]
+            if key in {"env", "environment_variables"} and isinstance(value, dict) and isinstance(redacted, dict):
+                for name, expression in value.items():
+                    if isinstance(expression, str) and any(
+                        expression == f"${{{variable}}}" for variable in host_variables({name: expression})
+                    ):
+                        redacted[name] = expression
+            else:
+                _restore_task_inputs(value, redacted)
+    elif isinstance(original, list) and isinstance(published, list):
+        for value, redacted in zip(original, published, strict=True):
+            _restore_task_inputs(value, redacted)
 
 
 def _stream(value: object, truncated: object) -> CapturedStream | None:
@@ -236,6 +274,15 @@ def _message(
     )
 
 
+def _append_prompt(tokens: list[int], prompt: tuple[int, ...], start: int) -> TokenSpan:
+    previous = tokens[start:]
+    if list(prompt[: len(previous)]) != previous:
+        start = len(tokens)
+        previous = []
+    tokens.extend(prompt[len(previous) :])
+    return TokenSpan(start=start, end=len(tokens))
+
+
 def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversation, list[RolloutGrade]]:
     initial_messages = item.steps[0].messages[:-1] if item.steps else item.messages
     messages = [_message(message) for message in initial_messages]
@@ -244,24 +291,19 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
     prompt_start = 0
     for step in item.steps:
         turn = step.turn
-        previous = tokens[prompt_start:]
-        prompt = turn.prompt_token_ids
-        if list(prompt[: len(previous)]) != previous:
-            prompt_start = len(tokens)
-            previous = []
-        tokens.extend(prompt[len(previous) :])
-        response_start = len(tokens)
+        prompt = _append_prompt(tokens, turn.prompt_token_ids, prompt_start)
+        prompt_start = prompt.start
         tokens.extend(turn.response_token_ids)
         reward = step.transition.data
         if isinstance(reward, StepReward):
             ref = MessageRef(conversation_index=index, message_index=len(messages))
-            if reward.grade is not None:
+            if reward.grade is not None and reward.grade is not reward.task_grade:
                 grades.append(_grade(reward.grade, GraderSource.HARNESS, ref))
             if reward.task_grade is not None:
-                grades.append(_grade(reward.task_grade, GraderSource.TASK_VERIFIER, ref))
+                grades.append(_grade(reward.task_grade, GraderSource.EPISODE, ref))
         generation = ModelGeneration(
-            prompt=TokenSpan(start=prompt_start, end=response_start),
-            response=TokenSpan(start=response_start, end=len(tokens)),
+            prompt=prompt,
+            response=TokenSpan(start=prompt.end, end=len(tokens)),
             request_options_json=None if step.request_options == item.initial_options else _json(step.request_options),
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
             stop_reason=turn.stop_reason,
@@ -274,12 +316,19 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             )
         )
         messages.extend(_message(message) for message in step.transition.observations)
+    unanswered = None
+    if request := item.unanswered_request:
+        unanswered = UnansweredRequest(
+            message_count=len(request.messages),
+            prompt=None
+            if request.prompt_token_ids is None
+            else _append_prompt(tokens, request.prompt_token_ids, prompt_start),
+            request_options_json=_json(request.options),
+        )
     conversation = RolloutConversation(
         messages=messages,
         default_request_options_json=_json(item.initial_options),
         token_ids=tokens,
-        unanswered_prompt_token_ids=None
-        if item.unanswered_prompt_token_ids is None
-        else list(item.unanswered_prompt_token_ids),
+        unanswered_request=unanswered,
     )
     return conversation, grades

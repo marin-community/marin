@@ -45,6 +45,7 @@ class GraderProcess(BaseModel):
 class GraderSource(StrEnum):
     TASK_VERIFIER = "task_verifier"
     HARNESS = "harness"
+    EPISODE = "episode"
     GROUP_GRADER = "group_grader"
 
 
@@ -98,13 +99,21 @@ class RolloutMessage(BaseModel):
     generation: ModelGeneration | None = None
 
 
+class UnansweredRequest(BaseModel):
+    """A model request that produced no response, with exact prompt tokens when known."""
+
+    message_count: int
+    prompt: TokenSpan | None = None
+    request_options_json: str
+
+
 class RolloutConversation(BaseModel):
     """An ordered transcript and the tokens referenced by its model generations."""
 
     messages: list[RolloutMessage]
     default_request_options_json: str
     token_ids: list[int]
-    unanswered_prompt_token_ids: list[int] | None = None
+    unanswered_request: UnansweredRequest | None = None
 
     def tokens(self, span: TokenSpan) -> list[int]:
         return self.token_ids[span.start : span.end]
@@ -164,7 +173,7 @@ class RolloutRecord(BaseModel):
     data_source: str | None = None
     task_digest: str | None = None
     task_source: RolloutTaskSource
-    task_config_json: str
+    task_config_uri: str
     sampling_json: str
     stop_reason: str
     conversations: list[RolloutConversation]

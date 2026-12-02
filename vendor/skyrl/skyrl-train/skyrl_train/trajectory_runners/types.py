@@ -42,6 +42,7 @@ class BatchMetadata:
     global_step: int | None
     training_phase: TrainingPhase
     evaluation: str | None = None
+    rollout_group_id: str | None = None
 
 
 @dataclass(frozen=True)

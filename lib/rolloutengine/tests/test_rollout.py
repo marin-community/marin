@@ -1853,6 +1853,9 @@ async def test_context_limit_keeps_served_evidence_and_grades_the_work_on_the_ma
     )
     assert record.rollout.conversations[-1].response_token_ids == ((20,) if completed_turns else ())
     assert record.rollout.conversations[-1].loss_mask == ((1,) if completed_turns else ())
+    unanswered = record.rollout.conversations[-1].unanswered_request
+    assert unanswered is not None
+    assert unanswered.prompt_token_ids[-2:] == (90, 91)
 
 
 @pytest.mark.parametrize(
@@ -1891,6 +1894,7 @@ async def test_token_budget_stops_model_requests_and_grades_the_last_response(us
     assert len(model.requests) == requests
     assert record.rollout.stop_reason == stop_reason
     assert record.rollout.conversations[-1].messages[-1]["role"] == "assistant"
+    assert record.rollout.conversations[-1].unanswered_request is None
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
@@ -4343,6 +4347,8 @@ async def test_a_generation_limit_in_a_new_conversation_grades_the_earlier_one(w
     assert (record.rollout.stop_reason, record.grade.status, record.grade.reward) == ("length", Outcome.GRADED, 1.0)
     first, unserved = record.rollout.conversations
     assert (len(first.steps), unserved.steps, unserved.prompt_token_ids) == (1, (), (70, 71))
+    assert first.unanswered_request is None
+    assert unserved.unanswered_request.prompt_token_ids == (70, 71)
     assert {key: value for key, value in record.rollout.metrics.items() if not key.startswith("timing/")} == {
         "score": 1.0
     }

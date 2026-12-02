@@ -139,8 +139,9 @@ buffer admits the group. Evaluation score rows link to their rollout by ID.
 
 The versioned record includes the executed task and sampling configuration,
 an ordered transcript, model request options, token ranges, grader results
-with bounded process streams, and references to captured files. Grader results
-identify their source and the message they evaluate, if applicable. SkyRL
+with bounded process streams, and references to captured files. Task
+configuration and captured files are FineStore blobs referenced by the record.
+Grader results identify their source and the message they evaluate, if applicable. SkyRL
 keeps optimizer rows in its runtime buffer. The archive includes masked and
 rejected rollouts. The sampled trajectory sink serves the legacy preference-pair
 runner. Use `finestore.rl.rollouts.read_rollout_group` to assemble a group

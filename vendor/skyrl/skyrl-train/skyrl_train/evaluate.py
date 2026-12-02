@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from math import fsum
+from uuid import uuid4
 import numpy as np
 
 from finestore.rl.run_records import (
@@ -138,9 +139,10 @@ async def _collect_evaluation_rollouts(
     pbar = None
     try:
         rows = [row for prompts in eval_dataloader for row in prompts]
+        group_ids = [uuid4().hex for _ in rows]
         pbar = tqdm(total=len(rows) * cfg.generator.eval_n_samples_per_prompt, initial=0, desc="Evaluation Progress")
 
-        async def collect(row, repetition):
+        async def collect(row, repetition, group_id):
             nonlocal last_request, last_batch
             request, uids = prepare_trajectory_request(
                 [row],
@@ -151,7 +153,11 @@ async def _collect_evaluation_rollouts(
             )
             request = replace(
                 request,
-                batch_metadata=replace(request.batch_metadata, evaluation=evaluation_metric_prefix(val_set_name)),
+                batch_metadata=replace(
+                    request.batch_metadata,
+                    evaluation=evaluation_metric_prefix(val_set_name),
+                    rollout_group_id=group_id,
+                ),
                 trajectory_ids=tuple(
                     replace(
                         item,
@@ -171,8 +177,8 @@ async def _collect_evaluation_rollouts(
 
         async with asyncio.TaskGroup() as tasks:
             for repetition in range(cfg.generator.eval_n_samples_per_prompt):
-                for row in rows:
-                    tasks.create_task(collect(row, repetition))
+                for row, group_id in zip(rows, group_ids, strict=True):
+                    tasks.create_task(collect(row, repetition, group_id))
     finally:
         if pbar is not None:
             pbar.close()
