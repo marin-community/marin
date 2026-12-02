@@ -15,6 +15,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
+    VLLM_GENERATION_CONFIG_FLAG,
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
@@ -170,7 +171,7 @@ class ServeConfig:
         if self.eos_token_ids:
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("eos_token_ids requires the vLLM backend")
-            if has_vllm_option(self.vllm_extra_args, "--generation-config"):
+            if has_vllm_option(self.vllm_extra_args, VLLM_GENERATION_CONFIG_FLAG):
                 raise ValueError("eos_token_ids conflicts with --generation-config in extra args")
 
 

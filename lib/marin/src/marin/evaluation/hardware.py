@@ -42,6 +42,10 @@ class AcceleratorChoice:
             return self.tpu_type
         return f"{self.gpu_type}x{self.gpu_count}"
 
+    def task_count(self, instances: int) -> int:
+        """Iris tasks that ``instances`` servers on this accelerator occupy."""
+        return (self.geometry.task_count if self.geometry is not None else 1) * instances
+
 
 @dataclass(frozen=True)
 class GpuProfile:

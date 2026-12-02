@@ -28,6 +28,7 @@ WORKER_PYTHON_VERSION = "3.12"
 DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
 VLLM_METRIC_PREFIX = "vllm:"
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
+VLLM_GENERATION_CONFIG_FLAG = "--generation-config"
 VLLM_TOPOLOGY_ALIASES = {
     "-tp": "--tensor-parallel-size",
     "-pp": "--pipeline-parallel-size",

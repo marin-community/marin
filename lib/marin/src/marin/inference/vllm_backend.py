@@ -4,19 +4,19 @@
 """vLLM local inference backend."""
 
 import contextlib
-import json
 import os
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 
+from levanter.compat.hf_generation_config import write_generation_config
 from rigging.port_lease import lease_tcp_port
 
 from marin.external_dependencies import TPU_INFERENCE_FORK_REQUIREMENT, VLLM_FORK_REQUIREMENT, VLLM_GPU_RELEASE
 from marin.inference.backend import OPENAI_API_SUFFIX, ModelSpec
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
+    VLLM_GENERATION_CONFIG_FLAG,
     InferenceModelConfig,
     VllmEngineConfig,
     VllmLauncherType,
@@ -91,8 +91,8 @@ def _generation_config_argument(eos_token_ids: tuple[int, ...]) -> Iterator[tupl
         yield ()
         return
     with tempfile.TemporaryDirectory(prefix="marin_serve_generation_") as directory:
-        (Path(directory) / "generation_config.json").write_text(json.dumps({"eos_token_id": list(eos_token_ids)}))
-        yield ("--generation-config", directory)
+        write_generation_config(directory, {"eos_token_id": list(eos_token_ids)})
+        yield (VLLM_GENERATION_CONFIG_FLAG, directory)
 
 
 def _resolved_chat_template(spec: ModelSpec) -> str | None:
