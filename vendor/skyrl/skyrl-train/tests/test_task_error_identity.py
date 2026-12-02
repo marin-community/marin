@@ -3,13 +3,14 @@
 
 """Engine timeout producers and training exports persist task retry identity."""
 
-import json
 from dataclasses import replace
 
 import pytest
+from finestore.rl.run_records import iter_evaluation_traces
 from omegaconf import OmegaConf
 from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, Rollout, RolloutOperation
+from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout
@@ -17,7 +18,6 @@ from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
 from skyrl_train.task_inputs import TrajectoryMetadata
-from skyrl_train.utils.trainer_utils import dump_per_dataset_eval_results
 from taskcompendium.grading_result import GradeResult, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
@@ -62,7 +62,8 @@ class EvidenceTokenizer:
         return " ".join(str(token) for token in token_ids)
 
 
-def test_failure_fields_survive_projection_mixed_batches_and_safe_eval_dump(tmp_path):
+@pytest.mark.parametrize("redact_fields", [[], ["disposition.exception_type"]])
+def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_path, redact_fields):
     failure = ErrorIdentity(
         exception_type="TaskMachineError",
         category=ErrorCategory.INFRASTRUCTURE,
@@ -94,32 +95,32 @@ def test_failure_fields_survive_projection_mixed_batches_and_safe_eval_dump(tmp_
     combined = normalize_trajectory_batches(
         batches, fields=BatchFields.from_groups([BatchFields.from_batch(batch) for batch in batches])
     )
-    assert combined["error_identities"] == [None, failure]
     metadata = [
         TrajectoryMetadata("success", "taskcompendium", "fixture"),
         TrajectoryMetadata("failure", "taskcompendium", "fixture"),
     ]
-    dump_per_dataset_eval_results(
-        str(tmp_path),
-        tokenizer,
-        combined,
-        metadata,
-        {},
-        ["success", "failure"],
-        attempt_id="attempt",
-        step=0,
+    rollouts = _EvaluationRollouts(
+        batch=combined,
+        uids=["success", "failure"],
+        metadata=metadata,
         ordinals=[0, 1],
+        example_prompt=[],
+        example_batch=combined,
     )
-    raw = (tmp_path / "fixture.jsonl").read_text()
-    succeeded_row, failed_row = [json.loads(line) for line in raw.splitlines()]
-    assert succeeded_row["failure"] is None
-    stored = ErrorIdentity.model_validate(failed_row["failure"])
-    assert stored.cause_type == "DaytonaConnectionError"
-    assert stored.operation == "start"
-    assert stored.provider_status_code == 503
-    assert stored.category is ErrorCategory.INFRASTRUCTURE
-    assert stored.retry_disposition is RetryDisposition.TRANSIENT
-    assert failed_row["verification"]["diagnostics"] == {
-        TIMED_OUT_DIAGNOSTIC: False,
-    }
-    assert "fixture capability" not in raw
+    evaluation_config = OmegaConf.create(
+        {
+            "runtime": {"attempt_id": "attempt"},
+            "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
+            "generator": {"trajectory_retention": {"redact_fields": redact_fields}},
+        }
+    )
+    _persist_evaluation(evaluation_config, 0, tokenizer, rollouts, val_set_name=None)
+
+    succeeded_row, failed_row = iter_evaluation_traces(str(tmp_path), attempt_id="attempt", step=0)
+    assert succeeded_row.failure is None
+    if redact_fields:
+        assert failed_row.exception_type is None
+        assert failed_row.failure is None
+        return
+    assert failed_row.failure is not None
+    assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})

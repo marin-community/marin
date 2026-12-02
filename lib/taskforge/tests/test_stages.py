@@ -58,7 +58,7 @@ from taskforge.model.review import (
     TrialResult,
     ValidationResult,
 )
-from taskforge.model.workpiece import WORKPIECE, Conversation, Submission, Terminal, Workpiece
+from taskforge.model.workpiece import WORKPIECE, Conversation, Generated, Repaired, Submission, Terminal, Workpiece
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy, load_policy, sampling
 from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.bundle import Resources
@@ -79,19 +79,23 @@ from taskforge.wiring import build_config, install, submit_gate
 
 
 @pytest.fixture
-def workpiece(proposal: TaskProposal) -> Workpiece:
-    proposal = replace(
+def author_proposal(proposal: TaskProposal) -> TaskProposal:
+    return replace(
         proposal,
         header=replace(proposal.header, id="sum", research=(), research_need=ResearchNeed.NOT_NEEDED),
         body="\n\n".join(
             f"## {heading}\n" + "Compute the exact sum using a script. " * 7 for heading in REQUIRED_HEADINGS
         ),
     )
+
+
+@pytest.fixture
+def workpiece(author_proposal: TaskProposal) -> Workpiece:
     controls = tuple(
         Control(Candidate(reply), RewardBand(Outcome.GRADED, reward_min=lo, reward_max=hi), kind)
         for reply, lo, hi, kind in (("12", 1, None, ControlKind.POSITIVE), ("9", None, 0, ControlKind.NEGATIVE))
     )
-    return Workpiece("test", proposal, submission=Submission(arithmetic_task(), controls, "authored"))
+    return Workpiece("test", Generated(author_proposal), submission=Submission(arithmetic_task(), controls, "authored"))
 
 
 def config(harness: RecordingHarness | None = None) -> TaskforgeConfig:
@@ -111,7 +115,9 @@ def adversary_config(harness: RecordingHarness) -> TaskforgeConfig:
     )
 
 
-async def test_author_hydrates_revision_and_preserves_saved_session(workpiece: Workpiece) -> None:
+async def test_author_hydrates_revision_and_preserves_saved_session(
+    workpiece: Workpiece, author_proposal: TaskProposal
+) -> None:
     assert workpiece.submission is not None
     task = workpiece.submission.task
     task = task.model_copy(
@@ -135,9 +141,7 @@ async def test_author_hydrates_revision_and_preserves_saved_session(workpiece: W
         CONTROLS.validate_json(bundle.envs.created[0].files[PurePosixPath("/workspace/controls.json")])
         == submission.controls
     )
-    assert isinstance(bundle.envs, Environments)
-    assert workpiece.proposal is not None
-    assert bundle.envs.created[0].files[PurePosixPath("/workspace/proposal.json")] == render(workpiece.proposal).encode()
+    assert bundle.envs.created[0].files[PurePosixPath("/workspace/proposal.json")] == render(author_proposal).encode()
     assert bundle.envs.created[0].closed
 
 
@@ -158,7 +162,9 @@ async def test_author_workspace_holds_caller_files_on_fresh_and_revision_entries
         assert files[PurePosixPath("/workspace/reference/id.txt")] == workpiece.id.encode()
 
 
-async def test_author_new_session_and_failed_harness_close_environment(workpiece: Workpiece) -> None:
+async def test_author_new_session_and_failed_harness_close_environment(
+    workpiece: Workpiece, author_proposal: TaskProposal
+) -> None:
     harness = RecordingHarness(Restart("machine gone"))
     ctx = Context(log=EventLog())
     author_client = FakeInference(())
@@ -168,9 +174,8 @@ async def test_author_new_session_and_failed_harness_close_environment(workpiece
     await ctx.drain()
     assert harness.session is not None
     assert harness.client is author_client
-    assert workpiece.proposal is not None
     assert harness.session.messages[-1].content == config(harness).policy.prompt("author.user").render(
-        proposal=render(workpiece.proposal)
+        proposal=render(author_proposal)
     )
     assert isinstance(bundle.envs, Environments)
     assert bundle.envs.created[0].closed
@@ -198,7 +203,7 @@ async def test_source_task_author_works_in_the_tasks_own_environment_when_admitt
     )
     submission = Submission(task, (), "source task")
     source = Workpiece(
-        "source", submission=submission, source=submission, decisions=(Modify(("The task has no controls",)),)
+        "source", Repaired(submission), submission=submission, decisions=(Modify(("The task has no controls",)),)
     )
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     setup = config(harness)
@@ -248,7 +253,7 @@ async def test_validate_returns_a_source_task_whose_id_changed_to_the_author(wor
     assert workpiece.submission is not None
     original = workpiece.submission
     renamed = replace(original, task=original.task.model_copy(update={"id": "renamed"}))
-    source = Workpiece("source", submission=renamed, source=original)
+    source = Workpiece("source", Repaired(original), submission=renamed)
     setup = source_identity_config(original.task)
     ctx = Context(log=EventLog())
     result = (await validate(ctx, source, setup, resources(ctx))).result
@@ -263,8 +268,8 @@ class SetupFails(Engine):
     """A task whose environment's setup command fails on every machine, for rollouts and grades alike."""
 
     @override
-    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
-        error = RolloutInterrupted(Rollout(run_id or "setup", (), "interrupted"), RolloutOperation.START)
+    async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+        error = RolloutInterrupted(Rollout(rollout_id or "setup", (), "interrupted"), RolloutOperation.START)
         raise error from MachineSetupError(
             "git clone", Result(128, b"", b"fatal: could not read from remote", False, False, ExitReason.EXITED)
         )
@@ -293,7 +298,7 @@ async def test_validate_returns_a_failing_environment_setup_to_the_author(workpi
 async def test_review_reports_no_solve_rate_for_a_source_task_whose_setup_failed(workpiece: Workpiece) -> None:
     assert workpiece.submission is not None
     submission = replace(workpiece.submission, controls=())
-    source = Workpiece("source", submission=submission, source=submission)
+    source = Workpiece("source", Repaired(submission), submission=submission)
     ctx = Context(log=EventLog())
     bundle = Resources(
         Environments(),
@@ -322,7 +327,7 @@ async def test_source_author_works_in_author_image_when_the_task_environment_wil
     environment = requirements(image=image, workdir="/testbed", setup=("git clone https://example.invalid/repo .",))
     task = workpiece.submission.task.model_copy(update={"environment_requirements": environment})
     submission = Submission(task, (), "source task")
-    source = Workpiece("source", submission=submission, source=submission, decisions=(Modify(("no controls",)),))
+    source = Workpiece("source", Repaired(submission), submission=submission, decisions=(Modify(("no controls",)),))
 
     class SourceSetupFails(Environments):
         @override
@@ -396,9 +401,9 @@ async def test_validate_restart_joins_adversary_before_replay(
 
     original = bundle.rollouts.engine.run_task
 
-    async def solver(spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
+    async def solver(spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
         await started.wait()
-        return await original(spec, model, run_id=run_id)
+        return await original(spec, model, rollout_id=rollout_id)
 
     monkeypatch.setattr(harness, "run", blocked)
     monkeypatch.setattr(bundle.rollouts.engine, "run_task", solver)
