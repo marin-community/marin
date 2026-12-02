@@ -16,10 +16,23 @@ import argparse
 import hashlib
 import json
 import os
-import tarfile
-import io
 
 import pyarrow.parquet as pq
+from huggingface_hub import hf_hub_download
+from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
+from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
+
+from experiments.post_training.task_curation.ingest_stages.improve_diff import (
+    ROW_LOCATOR_COLUMN,
+    TASK_COLUMN,
+    partition,
+    release_rows,
+)
+from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
+from experiments.post_training.task_curation.intake_population import RENDERER_VERSION
+from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
+from experiments.post_training.task_curation.lexical_contamination import write_text_population
 
 PARENT_REPO = "open-athena/nemotron-nemotron-cascade-2-rl-data-mopd-d9411399-retained-20261116-b-v1"
 UPSTREAM_REPO = "nvidia/Nemotron-Cascade-2-RL-data"
@@ -28,8 +41,6 @@ PRODUCER_NOTE = "derived at improve time from pinned served bytes"
 
 
 def hf_bytes(repo: str, path: str, revision: str) -> bytes:
-    from huggingface_hub import hf_hub_download
-
     return open(hf_hub_download(repo, path, repo_type="dataset", revision=revision), "rb").read()
 
 
@@ -42,29 +53,20 @@ def main() -> None:
     parser.add_argument("--scratch", default="/tmp/mopd-derive")
     args = parser.parse_args()
 
-    from rigging.filesystem.s3_compat import configure_coreweave_s3
-    from rigging.filesystem.storage_path import StoragePath
-
     configure_coreweave_s3()
-    from experiments.post_training.task_curation.ingest_stages.improve_diff import (
-        ROW_LOCATOR_COLUMN,
-        TASK_COLUMN,
-        partition,
-        release_rows,
-    )
-    from experiments.post_training.task_curation.ingest_stages.ruled_exclusions import load_ruled_exclusions
-    from experiments.post_training.task_curation.lexical_contamination import write_text_population
 
     os.makedirs(args.scratch, exist_ok=True)
 
     served_bytes = hf_bytes(PARENT_REPO, "tasks.parquet", args.served_revision)
     served_sha = hashlib.sha256(served_bytes).hexdigest()
     served_path = os.path.join(args.scratch, "served-tasks.parquet")
-    open(served_path, "wb").write(served_bytes)
+    with open(served_path, "wb") as stream:
+        stream.write(served_bytes)
     candidate_bytes = hf_bytes(args.candidate_repo, "tasks.parquet", args.candidate_revision)
     candidate_sha = hashlib.sha256(candidate_bytes).hexdigest()
     candidate_path = os.path.join(args.scratch, "candidate-tasks.parquet")
-    open(candidate_path, "wb").write(candidate_bytes)
+    with open(candidate_path, "wb") as stream:
+        stream.write(candidate_bytes)
     upstream_bytes = hf_bytes(UPSTREAM_REPO, "MOPD/train.jsonl", UPSTREAM_REVISION)
     upstream_sha = hashlib.sha256(upstream_bytes).hexdigest()
 
@@ -91,11 +93,14 @@ def main() -> None:
         locator_identities[record[ROW_LOCATOR_COLUMN]] = identity
     candidate = release_rows(f"file://{candidate_path}")
 
-    ruled = {
-        locator_identities[entry.task_id]
-        for entry in load_ruled_exclusions("Nemotron:Nemotron-Cascade-2-RL-data/MOPD")
-        if entry.task_id in locator_identities
-    }
+    ruled = set()
+    for entry in load_ruled_exclusions("Nemotron:Nemotron-Cascade-2-RL-data/MOPD"):
+        if entry.task_id not in locator_identities:
+            raise SystemExit(
+                f"ruled exclusion {entry.task_id} is absent from the served release's locators; "
+                "refusing to partition without it"
+            )
+        ruled.add(locator_identities[entry.task_id])
     manifest = partition(served, candidate, ruled)
 
     diff_provenance = {
@@ -137,10 +142,6 @@ def main() -> None:
     documents = ((json.loads(record["task_spec"]), {}) for record in pq.read_table(served_path).to_pylist())
     population_path = f"{args.output_prefix}/population-v1"
     files = write_text_population(documents, population_path)
-    from experiments.post_training.task_curation.intake_population import RENDERER_VERSION
-    from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
-    from marin.execution.artifact import ArtifactRecord, result_type_name, write_record
-
     population = SourceTextPopulation(
         path=population_path,
         source_id="Nemotron:Nemotron-Cascade-2-RL-data/MOPD",
@@ -197,9 +198,14 @@ def main() -> None:
     upstream_uri = f"{args.output_prefix}/staged-upstream-v1/MOPD-train.jsonl"
     StoragePath(upstream_uri).write_bytes(upstream_bytes)
     staged_note = {
-        "label": "no served staged document existed; the served release's stage-upstream bytes are the "
-        "pinned public upstream, bound here by sha256",
-        "upstream": {"uri": f"hf://datasets/{UPSTREAM_REPO}@{UPSTREAM_REVISION}/MOPD/train.jsonl", "sha256": upstream_sha},
+        "label": (
+            "no served staged document existed; the served release's stage-upstream bytes are the "
+            "pinned public upstream, bound here by sha256"
+        ),
+        "upstream": {
+            "uri": f"hf://datasets/{UPSTREAM_REPO}@{UPSTREAM_REVISION}/MOPD/train.jsonl",
+            "sha256": upstream_sha,
+        },
     }
     note_uri = f"{args.output_prefix}/staged-upstream-v1/absence-record.json"
     StoragePath(note_uri).write_text(json.dumps(staged_note, indent=1))
