@@ -59,6 +59,8 @@ _CLAIM_EXPLANATION = re.compile(
     rf"(?:,\s*|\s+)(?:because|since)\b|,\s*which\b|{_SENTENCE_GAP}(?=(?:this|that|it|the|i|we)\s)",
     re.IGNORECASE,
 )
+MATH_ALTERNATIVE = r"\b(?:and|or|versus|alternatively)\b"
+_WRAPPED_ALTERNATIVE = re.compile(rf"{MATH_ALTERNATIVE}\s*$", re.IGNORECASE)
 _ANSWER_RESTATEMENT = re.compile(rf"(?<!\w)(?:{_BOLD_DELIMITER})?{_ANSWER_PREFIX}", re.IGNORECASE)
 _COUNTING_ANSWER = re.compile(r"there\s+(?:is|are)\s+(.+?)\s+ways?", re.IGNORECASE)
 _BOLD_ANSWER = re.compile(rf"(?P<marker>{_BOLD_DELIMITER})(?P<value>(?:(?!(?P=marker)).)+)(?P=marker)(?:\s*\.)?")
@@ -184,15 +186,20 @@ def _final_math_line_start(text: str) -> int:
 
 
 def single_math_claim(text: str) -> tuple[str, str]:
-    """Return the final claim and preceding expression, rejecting repeated explicit answers."""
+    """Return the final claim and preceding line or display block."""
     text = text.strip().removesuffix(".").rstrip()
-    claims = sum(
-        match["colon"] is None for line in _outside_braces(text).splitlines() for match in _FINAL_CLAIM.finditer(line)
-    )
-    if claims > 1 or text.count(BOXED) > 1:
+    start = _final_math_line_start(text)
+    previous = text[:start].rstrip()
+    claims = [
+        match
+        for match in re.finditer(_FINAL_CLAIM.pattern, _outside_braces(text), re.IGNORECASE | re.MULTILINE)
+        if match["colon"] is None
+    ]
+    if len(claims) > 1 or text.count(BOXED) > 1 or _WRAPPED_ALTERNATIVE.search(previous):
+        return "", ""
+    if claims and claims[0].start() < start and text[claims[0].end() : start].strip():
         return "", ""
 
-    start = _final_math_line_start(text)
     candidate = final_math_claim(text[start:], allow_explanation=False)
     if BOXED in text:
         value = strip_math_delimiters(candidate)
@@ -205,8 +212,7 @@ def single_math_claim(text: str) -> tuple[str, str]:
         ):
             return "", ""
         candidate = boxed
-    previous = text[:start].rstrip()
-    return candidate, previous[_final_math_line_start(previous) :]
+    return candidate, final_math_claim(previous[_final_math_line_start(previous) :], allow_explanation=False)
 
 
 def collapse_whitespace(text: str) -> str:

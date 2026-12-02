@@ -41,13 +41,14 @@ from verifyit.grade import (
 from verifyit.modes.extract import (
     BOXED,
     CLAIM_QUALIFIERS,
+    MATH_ALTERNATIVE,
     extract_boxed,
     final_math_claim,
     last_line,
     single_math_claim,
     strip_math_delimiters,
 )
-from verifyit.modes.math_notation import normalize_math_notation
+from verifyit.modes.math_notation import MATH_UNITS, normalize_math_notation
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 
@@ -74,12 +75,9 @@ _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
 PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
-_PLAIN_ALTERNATIVE = re.compile(r"\b(?:and|or|versus|alternatively)\b", re.IGNORECASE)
+_PLAIN_ALTERNATIVE = re.compile(MATH_ALTERNATIVE, re.IGNORECASE)
 _ADJACENT_NUMBERS = re.compile(r"[0-9]\s+[0-9]")
-_KNOWN_LATEX_UNIT = re.compile(
-    r"\\(?:text|mathrm|mbox)\{\s*(?:mm|cm|m|km|mg|g|kg|mL|L|ft|"
-    r"miles?|meters?|kilometers?|centimeters?|inches?|feet|units?|dollars?)\s*\}$"
-)
+_KNOWN_LATEX_UNIT = re.compile(rf"\\(?:text|mathrm|mbox)\{{\s*(?:{MATH_UNITS})\s*\}}$", re.IGNORECASE)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
@@ -265,10 +263,10 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     return normalized, use_stripped
 
 
-def _parse_reference(text: str) -> tuple[list, bool]:
+def _parse_reference(text: str, *, strip_units: bool = True) -> tuple[list, bool]:
     """Parse a reference and return whether to strip units from its candidates."""
     try:
-        return _parse_whole_expression(text)
+        return _parse_whole_expression(text, strip_units=strip_units)
     except Exception as error:
         raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
 
@@ -292,23 +290,33 @@ def _parse_final_expression(text: str, strip_units: bool) -> list:
     if strip_units and (quantity := PLAIN_QUANTITY.fullmatch(value)):
         value = quantity[1]
     # Preserve whole numeric percentages across the supported ANTLR versions.
-    if suffix := PERCENT_SUFFIX.search(value):
-        try:
-            percentage = numeric_literal(value[: suffix.start()])
-        except ValueError:
-            pass
-        else:
-            from sympy import Rational  # noqa: PLC0415
+    if (percentage := _percentage_literal(value)) is not None:
+        from sympy import Rational  # noqa: PLC0415
 
-            return [Rational(percentage.numerator, percentage.denominator * 100)]
+        return [Rational(percentage.numerator, percentage.denominator)]
     parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
     return parsed
 
 
-def _parse_single_answer(text: str, strip_units: bool) -> list:
+def _percentage_literal(text: str) -> Fraction | None:
+    suffix = PERCENT_SUFFIX.search(text)
+    if suffix is None:
+        return None
+    try:
+        return numeric_literal(text[: suffix.start()]) / 100
+    except ValueError:
+        return None
+
+
+def _single_answer_notation(text: str, strip_units: bool) -> str:
     value = normalize_math_notation(text, strip_units=strip_units)
     if _PLAIN_ALTERNATIVE.search(value) or _ADJACENT_NUMBERS.search(value):
-        return []
+        return ""
+    return value
+
+
+def _parse_single_answer(text: str, strip_units: bool) -> list:
+    value = _single_answer_notation(text, strip_units)
     unwrapped = strip_math_delimiters(value)
     known_units = PLAIN_QUANTITY.fullmatch(unwrapped) or _KNOWN_LATEX_UNIT.search(unwrapped)
     return _parse_unboxed_candidate(value, strip_units and bool(known_units))
@@ -316,25 +324,29 @@ def _parse_single_answer(text: str, strip_units: bool) -> list:
 
 def exact_math_reference_key(text: str) -> str | None:
     """Fingerprint finite scalar constants for comparing source labels without score tolerance."""
-    from math_verify.errors import TimeoutException  # noqa: PLC0415
     from math_verify.utils import timeout  # noqa: PLC0415
-    from sympy import Expr, Float, Rational, simplify, srepr  # noqa: PLC0415
+    from sympy import Rational, simplify, srepr  # noqa: PLC0415
 
-    try:
-        literal = numeric_literal(strip_math_delimiters(text))
-    except ValueError:
-        parsed = _parse_single_answer(text, False)
-        if len(parsed) != 1:
+    unwrapped = strip_math_delimiters(text)
+    with _deadline_phase(MATH_DEADLINE_REFERENCE_PARSE):
+        try:
+            literal = _percentage_literal(unwrapped)
+            if literal is None:
+                literal = numeric_literal(unwrapped)
+        except ValueError:
+            try:
+                parsed, _ = _parse_reference(_single_answer_notation(text, False), strip_units=False)
+            except InvalidTask:
+                return None
+            if len(parsed) != 1:
+                return None
+            value = parsed[0]
+        else:
+            value = Rational(literal.numerator, literal.denominator)
+        if not _is_exact_constant(value):
             return None
-        value = parsed[0]
-    else:
-        value = Rational(literal.numerator, literal.denominator)
-    if not isinstance(value, Expr) or value.free_symbols or value.is_finite is not True or value.has(Float):
-        return None
-    try:
-        return srepr(timeout(_timeout())(simplify)(value))
-    except TimeoutException:
-        return None
+        canonical = timeout(_timeout())(simplify)(value)
+    return srepr(canonical) if _is_exact_constant(canonical) else None
 
 
 def _as_list(value: Any) -> list:
@@ -465,6 +477,18 @@ class MathMemberPolicy(StrEnum):
     LITERAL_SYMBOLIC = "literal_symbolic"
 
 
+def _is_exact_constant(value: object) -> bool:
+    from sympy import Expr, Float  # noqa: PLC0415
+
+    return (
+        isinstance(value, Expr)
+        and not value.free_symbols
+        and value.is_commutative is True
+        and value.is_finite is True
+        and not value.has(Float)
+    )
+
+
 def canonical_math_members(text: str, *, policy: MathMemberPolicy = MathMemberPolicy.FINITE) -> tuple[str, ...]:
     """Prepare finite exact constants for Exact multiset grading inside a bounded worker.
 
@@ -474,7 +498,7 @@ def canonical_math_members(text: str, *, policy: MathMemberPolicy = MathMemberPo
     """
     from latex2sympy2_extended import NormalizationConfig  # noqa: PLC0415
     from math_verify.parser import LatexExtractionConfig  # noqa: PLC0415
-    from sympy import Expr, Float, Rational, nan, oo, simplify, srepr, zoo  # noqa: PLC0415
+    from sympy import Expr, Rational, nan, oo, simplify, srepr, zoo  # noqa: PLC0415
 
     if not isinstance(policy, MathMemberPolicy):
         raise ValueError("unknown math member policy")
@@ -512,15 +536,9 @@ def canonical_math_members(text: str, *, policy: MathMemberPolicy = MathMemberPo
         if isinstance(value, Expr) and value.free_symbols and policy is MathMemberPolicy.LITERAL_SYMBOLIC:
             tokens.append("literal:" + member.encode("utf-8").hex())
             continue
-        if (
-            not isinstance(value, Expr)
-            or value.free_symbols
-            or not value.is_commutative
-            or getattr(value, "is_finite", None) is not True
-            or value.has(Float)
-        ):
+        if not _is_exact_constant(value):
             raise ValueError("math member must be a finite exact constant")
-        if canonical.free_symbols or getattr(canonical, "is_finite", None) is not True or canonical.has(Float):
+        if not _is_exact_constant(canonical):
             raise ValueError("math member cannot be normalized exactly")
         tokens.append(srepr(canonical).encode("utf-8").hex())
     return tuple(tokens)
@@ -543,7 +561,7 @@ def _members_match(expected: list[list], candidate: list[list]) -> bool:
     )
 
 
-def _scalar_answer(value: Any) -> Any:
+def _scalar_answer(value: object) -> object | None:
     from sympy import Eq, Symbol  # noqa: PLC0415
     from sympy.core.relational import Relational  # noqa: PLC0415
 
@@ -553,15 +571,12 @@ def _scalar_answer(value: Any) -> Any:
     return value.rhs if isinstance(value, Eq) and isinstance(value.lhs, Symbol) else None
 
 
-def _single_answer_matches(spec: MathSpec, expected: list, candidates: list) -> bool:
+def _single_answer_targets(expected: list, candidates: list) -> list:
     from sympy import Expr  # noqa: PLC0415
 
-    for gold in expected:
-        for candidate in candidates:
-            value = _scalar_answer(candidate) if isinstance(gold, Expr) else candidate
-            if value is not None and _verify_pair(gold, value, spec.math_type in SET_TYPES):
-                return True
-    return False
+    if not isinstance(expected[0], Expr):
+        return candidates
+    return [value for candidate in candidates if (value := _scalar_answer(candidate)) is not None]
 
 
 def _additive_constant_match(expected: list, candidate: list) -> bool:
@@ -821,20 +836,20 @@ def _grade_parsed_math(
         )
     if not any(parsed):
         return _math_score(spec, False, extracted, references, parse_ok=False, reason="unparsable")
+    parse_ok = all(parsed)
+    if spec.profile is MathProfile.SINGLE_ANSWER:
+        parsed = [_single_answer_targets(gold, targets) for gold, targets in zip(expected, parsed, strict=True)]
 
     with _deadline_phase(MATH_DEADLINE_COMPARISON):
         if is_list:
             match = _members_match(expected, parsed)
         else:
-            if spec.profile is MathProfile.SINGLE_ANSWER:
-                match = _single_answer_matches(spec, expected[0], parsed[0])
-            else:
-                match = _verify(expected[0], parsed[0], allow_set_relation_comp=spec.math_type in SET_TYPES)
+            match = _verify(expected[0], parsed[0], allow_set_relation_comp=spec.math_type in SET_TYPES)
             if not match and spec.positive_symbols:
                 match = _positive_symbol_match(expected[0], parsed[0], spec.positive_symbols)
         if not match and spec.allow_additive_constant and not is_list:
             match = _additive_constant_match(expected[0], parsed[0])
-    return _math_score(spec, bool(match), extracted, references, parse_ok=all(parsed))
+    return _math_score(spec, bool(match), extracted, references, parse_ok=parse_ok)
 
 
 def _math_score(

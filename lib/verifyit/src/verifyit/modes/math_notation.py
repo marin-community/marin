@@ -8,11 +8,12 @@ import re
 from verifyit.modes.extract import strip_math_delimiters
 
 _NUMBER = r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+MATH_UNITS = r"mm|cm|m|km|mg|g|kg|mL|L|ft|miles?|meters?|kilometers?|centimeters?|inches?|feet|units?|dollars?"
 _ROOT = re.compile(
     rf"(?P<sign>[+-]?)\s*(?P<coefficient>{_NUMBER})?\s*√\s*"
     rf"(?P<radicand>{_NUMBER}|\([0-9.+*/^() -]+\))"
     rf"(?:\s*/\s*(?P<divisor>{_NUMBER}))?"
-    r"(?P<unit>\s+(?:miles?|kilometers?|meters?|centimeters?|feet|inches?|units?))?",
+    rf"(?P<unit>\s+(?:{MATH_UNITS}))?",
     re.IGNORECASE,
 )
 _CARDINALS = {

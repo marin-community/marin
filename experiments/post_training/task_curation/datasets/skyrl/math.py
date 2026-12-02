@@ -7,7 +7,6 @@ Symbolic answers use the verifyit math comparator and need a golden control; int
 and numeric answers use the numeric comparator, which the structural checks already exercise.
 """
 
-import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Mapping, Sequence
@@ -25,8 +24,9 @@ from taskcompendium.convert.answers import (
 )
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.inputs import AnnotatedSourceRow, ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
+from taskcompendium.pipeline.sources import read_json_rows
 from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_math import exact_math_reference_key
 from verifyit.spec import MathProfile
@@ -209,13 +209,7 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
-def deepscaler_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
-    """Mark all conflicting labels for an identical problem before sampling the source."""
-    with path.open("rt") as stream:
-        rows = json.load(stream)
-    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
-        raise ValueError(f"Expected a JSON record array in {path}")
-
+def _deepscaler_reference_annotations(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     references: dict[str, dict[str, None]] = {}
     for row in rows:
         problem = nonempty_text(row.get("problem"))
@@ -232,10 +226,16 @@ def deepscaler_rows(path: StoragePath, _context: ConversionContext) -> Iterator[
             annotations[problem] = {DEEPSCALER_CANONICAL_ANSWER: next(iter(labels))}
         else:
             annotations[problem] = {DEEPSCALER_CONFLICT: sorted(labels)}
+    return annotations
 
+
+def deepscaler_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any] | AnnotatedSourceRow]:
+    """Attach conflicts or a shared equivalent label to each affected row before sampling."""
+    rows = read_json_rows(path)
+    annotations = _deepscaler_reference_annotations(rows)
     for row in rows:
         annotation = annotations.get(nonempty_text(row.get("problem")) or "")
-        yield {**row, **annotation} if annotation else row
+        yield AnnotatedSourceRow(row, annotation) if annotation else row
 
 
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
