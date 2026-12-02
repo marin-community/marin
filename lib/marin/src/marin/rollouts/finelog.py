@@ -46,7 +46,7 @@ class RolloutLog:
         self, *, group_id: str, repetition_index: int, retry_index: int, policy_step: int | None = None
     ) -> FinelogObserver:
         """Write one task attempt's rows: its rollout group, its repetition in that group, its earlier retries, and
-        the policy step it sampled from (None for attempts outside a training loop)."""
+        the policy step it sampled from; ``None`` keeps the log's scope value."""
         scope = replace(
             self.scope,
             group_id=group_id,
