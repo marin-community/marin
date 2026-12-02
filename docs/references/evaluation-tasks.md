@@ -75,7 +75,9 @@ switch, and the protocol's `max_tokens` becomes Pi's per-reply limit. mini-swe-a
 likewise sends its own requests, with the protocol's `max_tokens` as its largest reply.
 A Pi run also needs the model's `agent.agent_kwargs.thinking_format`, which says how Pi
 switches the served model's thinking. The model's `agent.agent_kwargs.model_format`,
-`openai` by default or `k2_horizon`, is Harbor's mini-swe-agent history format. Agent protocols declare no context policy: the harness renders its own prompts, so selection admits rows without
+`openai` by default or `k2_horizon`, is Harbor's mini-swe-agent history format.
+`agent.agent_kwargs.interleaved_thinking`, `"true"` or `"false"` (the default), is whether
+Terminus resends each reply's reasoning with the history. Agent protocols declare no context policy: the harness renders its own prompts, so selection admits rows without
 counting prompt tokens. Each agent item also carries `EpisodeInputs` from the source
 task: an optional `agent_timeout` and `verifier_timeout`, which replace the
 protocol's values, a network policy, and optional CPU, memory, storage, and GPU
@@ -234,7 +236,8 @@ Omit `--local` to submit a disposable privileged Iris CPU worker. Shellbox's
 bubblewrap backend needs permission to create namespaces; local execution needs
 a host with the same support. Grader machines deny network access unless the
 grader's environment declares the `network` capability, and take the CPU, memory
-and disk of the task's own machine. Choose a cluster near the corpora, results,
+and disk of the task's own machine; a Harbor package whose separate verifier asks for more
+than its agent is not published. Choose a cluster near the corpora, results,
 and inference endpoint, and use shared storage roots for remote jobs.
 Use `python -m experiments.evaluation.task_driver --help` for worker resources,
 cluster selection, and pass limits.

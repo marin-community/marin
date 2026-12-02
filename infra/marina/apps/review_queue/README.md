@@ -1,21 +1,21 @@
 # Review queue
 
-Enter a GitHub handle under **Pending reviews** to see the open, non-draft Marin
-PRs where GitHub still lists that person as a requested reviewer. The oldest
-PRs appear first. The app remembers the last handle you submit in this browser.
+Enter a GitHub handle under **Pending reviews** to see open, non-draft Marin
+PRs with a review request for that person or a head commit that differs from
+the commit they last reviewed. The oldest PRs appear first. Each row shows when
+the PR opened and when GitHub last updated it. The app remembers the last
+handle you submit in this browser.
 Bookmark or share the resulting `#reviewer=<handle>` link to open that queue
 directly.
 
-After a reviewer submits a review, a badge compares that review's commit with
-the current PR head. A matching commit shows **Unchanged since review** even
-when the author requests another review. A different head shows **Changed
-since review**. The badge appears once both commits are synced.
+Each review row has one status pill. **Approved** takes precedence when a human
+reviewer has approved the PR. Once both commits are synced, other reviewed PRs
+show **Changed since review** or **Unchanged since review** based on whether
+the current head matches the selected reviewer's last reviewed commit.
 
-**Reviewer workload** also includes open PRs where the person has already
-submitted a review. A new request takes precedence over a previous review.
-Review badges show which PRs still need a first review and which already have
-feedback or approval from someone else. Star a GitHub handle to pin it in this
-browser.
+**Reviewer workload** shows pending reviews and other open PRs where the person
+has already submitted a review.
+Star a GitHub handle to pin it in this browser.
 
 Marina serves the last complete open PR snapshot from Postgres. While the page
 is open, it calls `POST ./api/sync` in the background. The endpoint refreshes

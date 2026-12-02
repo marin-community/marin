@@ -66,6 +66,7 @@ generation:                     # per-model generation behavior
 agent:                          # AgentConfig -> the Harbor/agentic agent
   agent_kwargs:                 # forwarded to the agent's request against the served endpoint
     extra_body: '{"chat_template_kwargs":{"enable_thinking":true}}'
+    interleaved_thinking: "true"  # Terminus resends each reply's reasoning; "false" when absent
 ```
 
 `auto_serve_overrides` fills unset serve fields from the model's `config.json` and may clamp
