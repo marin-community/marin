@@ -8,8 +8,8 @@ import pytest
 from rolloutengine.repetition import (
     detect_tail_loop,
     final_trainable_tail,
-    has_periodic_run,
     has_periodic_cycle,
+    has_periodic_run,
     near_duplicate_chain,
     ngram_degeneration_ratio,
 )
