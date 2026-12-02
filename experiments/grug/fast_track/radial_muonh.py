@@ -35,6 +35,7 @@ total, and the common mode (all slices growing together) is removed exactly; onl
 stacked leaf (its layers), single-slice leaves keep the softcap; ``global``: one group of every slice.
 """
 
+import functools
 import re
 from typing import NamedTuple
 
@@ -79,16 +80,62 @@ def pin_groups(names: list[str], shapes: list[tuple[int, ...]], pin: str) -> lis
     raise ValueError(f"pin must be one of {RADIAL_PIN_MODES}, got {pin!r}")
 
 
-def pinned_steps(s_list, a_list, r0sq_list, groups):
-    """Each group's steps shifted by one common c so that sum r0^2 exp(2 s') = sum r0^2; unpinned steps unchanged."""
+PIN_BISECT_STEPS = 60
+"""Bisection steps for the bounded pin's common shift (the bracket shrinks 2^-60: exact in float32)."""
+
+
+def share_bounds(r0sq_idx, rho):
+    """Node pinb: per-slice log-radius bounds of a bounded pin group, from the share mixture
+    p_i = (1 - beta) u_i + beta q_i (u_i = r0_i^2 / sum r0^2 the initial shares, q any distribution): the floor
+    p_i >= (1 - beta) u_i and ceiling p_i <= (1 - beta) u_i + beta, i.e. in log-radius
+        s_lo = log(1 - beta) / 2,   s_hi_i = log(1 - beta + beta / u_i) / 2,
+    with beta = (rho^2 - 1) / (L_eff - 1) clipped to [0, 1], L_eff = 1 / sum u_i^2 (the group's slice count when its
+    slices start equal, continuous otherwise), so an average slice can grow to rho times its start."""
+    den = sum(jnp.sum(r) for r in r0sq_idx)
+    u = [r / den for r in r0sq_idx]
+    l_eff = 1.0 / sum(jnp.sum(x * x) for x in u)
+    beta = jnp.clip((rho * rho - 1.0) / jnp.maximum(l_eff - 1.0, 1e-6), 0.0, 1.0)
+    lo = 0.5 * jnp.log(jnp.maximum(1.0 - beta, 1e-12))  # beta = 1: no floor (a very negative bound)
+    hi = [0.5 * jnp.log(1.0 - beta + beta / x) for x in u]
+    return lo, hi
+
+
+def pinned_steps(s_list, a_list, r0sq_list, groups, rho: float = 0.0):
+    """Each group's steps shifted by one common c so that sum r0^2 exp(2 s') = sum r0^2; unpinned steps unchanged.
+
+    ``rho > 0`` (node pinb): the shifted log-radii are also clipped to ``share_bounds`` and c is the root of
+    sum r0^2 exp(2 clip(s + a - c, lo, hi)) = sum r0^2 (found by bisection; the left side falls in c), i.e. the
+    projection of the proposed point onto {total fixed, floor <= share <= ceiling}. The stored s is the projected
+    point itself, so a slice at a bound moves off it as soon as its step points inward (no hidden logit)."""
     out = list(a_list)
     for g in sorted({x for x in groups if x is not None}):
         idx = [i for i, x in enumerate(groups) if x == g]
-        num = sum(jnp.sum(r0sq_list[i] * jnp.exp(2.0 * (s_list[i] + a_list[i]))) for i in idx)
         den = sum(jnp.sum(r0sq_list[i]) for i in idx)
-        c = 0.5 * (jnp.log(num) - jnp.log(den))
-        for i in idx:
-            out[i] = a_list[i] - c
+        if not rho:
+            num = sum(jnp.sum(r0sq_list[i] * jnp.exp(2.0 * (s_list[i] + a_list[i]))) for i in idx)
+            c = 0.5 * (jnp.log(num) - jnp.log(den))
+            for i in idx:
+                out[i] = a_list[i] - c
+            continue
+        lo, hi = share_bounds([r0sq_list[i] for i in idx], rho)
+        prop = [s_list[i] + a_list[i] for i in idx]
+
+        def total(c, prop=prop, hi=hi, lo=lo, idx=idx):
+            return sum(jnp.sum(r0sq_list[i] * jnp.exp(2.0 * jnp.clip(p - c, lo, h))) for i, p, h in zip(idx, prop, hi))
+
+        c_lo = functools.reduce(jnp.minimum, [jnp.min(p - h) for p, h in zip(prop, hi)]) - 1.0  # all at ceiling: total >= den
+        c_hi = functools.reduce(jnp.maximum, [jnp.max(p) for p in prop]) - lo + 1.0  # all at the floor: total <= den
+
+        def bisect(_, bracket, total=total, den=den):
+            a, b = bracket
+            mid = 0.5 * (a + b)
+            above = total(mid) > den
+            return jnp.where(above, mid, a), jnp.where(above, b, mid)
+
+        a, b = jax.lax.fori_loop(0, PIN_BISECT_STEPS, bisect, (c_lo, c_hi))
+        c = 0.5 * (a + b)
+        for i, p, h in zip(idx, prop, hi):
+            out[i] = jnp.clip(p - c, lo, h) - s_list[i]
     return out
 
 RHO_LR_MULT = 1.0
@@ -122,6 +169,7 @@ def radial_muonh(
     rho_beta2: float = RHO_BETA2,
     rho_eps: float = RHO_EPS,
     pin: str = "",
+    pin_rho: float = 0.0,
 ) -> optax.GradientTransformation:
     """``base`` (the recipe's ``scale_with_grug_muonh`` at ``learning_rate``) plus a learned log-radius per sphere.
 
@@ -130,6 +178,8 @@ def radial_muonh(
 
     if cap < 0:
         raise ValueError(f"cap must be >= 0, got {cap}")
+    if pin_rho and (not pin or pin_rho <= 1.0):
+        raise ValueError(f"pin_rho bounds a pin group; it needs a pin and rho > 1, got pin={pin!r} rho={pin_rho}")
     if pin and pin not in RADIAL_PIN_MODES:
         raise ValueError(f"pin must be '' or one of {RADIAL_PIN_MODES}, got {pin!r}")
 
@@ -180,7 +230,7 @@ def radial_muonh(
                 jnp.sum(jnp.square(p.astype(jnp.float32)), axis=sphere_axes(p), keepdims=True) * jnp.exp(-2.0 * s)
                 for p, s in zip(arrays, s_list, strict=True)
             ]
-            delta = jax.tree.unflatten(s_def, pinned_steps(s_list, a_list, r0sq, groups))
+            delta = jax.tree.unflatten(s_def, pinned_steps(s_list, a_list, r0sq, groups, pin_rho))
         s_next = jax.tree.map(lambda s, d: s + d, state.s, delta)
 
         def apply(p, u, d):
@@ -194,4 +244,4 @@ def radial_muonh(
     return optax.GradientTransformation(init, update)
 
 
-__all__ = ["RADIAL_PIN_MODES", "RadialMuonHState", "leaf_name", "pin_groups", "pinned_steps", "radial_muonh", "sphere_axes"]
+__all__ = ["RADIAL_PIN_MODES", "RadialMuonHState", "leaf_name", "pin_groups", "pinned_steps", "radial_muonh", "share_bounds", "sphere_axes"]
