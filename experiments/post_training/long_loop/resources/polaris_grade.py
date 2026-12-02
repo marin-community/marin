@@ -19,7 +19,7 @@ from verifyit.spec import MathSpec
 FINAL_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z]|\\\[|\\boxed\{|\$\$|\*\*)")
 FINAL_CLAIM = re.compile(
     r"\b(?:is(?: equal to)?|are|equals|must (?:be|equal)|measures|we (?:get|obtain)|"
-    r"has (?:a )?(?:length|radius|area|volume|height|width|diameter)(?: of)?)\s+",
+    r"has (?:a )?(?:length|radius|area|volume|height|width|diameter|measure)(?: of)?)\s+",
     re.IGNORECASE,
 )
 OPENING_ANSWER = re.compile(r"^(?:the\s+.+?\s+(?:is|equals)\s+|answer:\s*)", re.IGNORECASE)
@@ -29,21 +29,59 @@ ALTERNATIVE = re.compile(r"\b(?:or|either)\b", re.IGNORECASE)
 ALTERNATIVE_CLAIM = re.compile(r"\b(?:or|either)\s+(?:the\s+)?(?:final\s+)?(?:answer|result)\b", re.IGNORECASE)
 PENDING_ALTERNATIVE = re.compile(r"\b(?:or|either)\s*$", re.IGNORECASE)
 CONDITION = re.compile(r"\b(?:if|unless|assuming|provided that|depending on|except)\b", re.IGNORECASE)
-UNITS = frozenset({"mm", "cm", "m", "km", "mg", "g", "kg", "s", "min", "h", "hr", "mile", "miles", "points", "ft"})
-UNIT_ALIASES = {"sec": "s", "second": "s", "seconds": "s", "foot": "ft", "feet": "ft"}
-QUANTITY = re.compile(r"(.+?)\s+([a-z]+)")
+CONDITIONAL_PREFIX = re.compile(r"^(.+?)(?:,\s*|\s+then\s+)(\S.*)$", re.IGNORECASE)
+PROCEDURAL_CONDITION = re.compile(
+    r"(?:if we (?:put everything together|substitute back|simplify)|unless I (?:have )?made an error)",
+    re.IGNORECASE,
+)
+CASE_ALTERNATIVE = re.compile(r"\b(?:otherwise|alternatively|else)\b", re.IGNORECASE)
+INCOMPLETE_CONDITION = re.compile(r"\b(?:if|unless|assuming|that|the|a|an|we|and|or)\s*$", re.IGNORECASE)
+UNITS = frozenset({"mm", "cm", "m", "km", "mg", "g", "kg", "s", "min", "h", "mile", "points", "ft", "in", "yd"})
+UNIT_ALIASES = {
+    "millimeter": "mm",
+    "millimetre": "mm",
+    "centimeter": "cm",
+    "centimetre": "cm",
+    "meter": "m",
+    "metre": "m",
+    "kilometer": "km",
+    "kilometre": "km",
+    "milligram": "mg",
+    "gram": "g",
+    "kilogram": "kg",
+    "sec": "s",
+    "second": "s",
+    "minute": "min",
+    "hr": "h",
+    "hour": "h",
+    "foot": "ft",
+    "feet": "ft",
+    "inch": "in",
+    "inches": "in",
+    "yard": "yd",
+    "miles": "mile",
+    "unit": "units",
+    "point": "points",
+}
+INCH_SYMBOL = re.compile(
+    r"\b(?:square|cubic)\s+in\b|\bin(?:[²³]|\^(?:[23]|\{[23]\}))|\d\s+in\.|\\(?:text|mathrm)\{\s*in\s*\}",
+    re.IGNORECASE,
+)
+MEASUREMENT_REQUEST = re.compile(r"\b(?:in|how many)\s+(square|cubic)\s+([a-z]+)", re.IGNORECASE)
+QUANTITY = re.compile(r"(.+?)\s+([a-z]+)(?:\s+(?:long|wide|high|tall|deep))?", re.IGNORECASE)
 COUNT_NOUN = re.compile(r"(.+?)\s+([a-z]+(?: [a-z]+){0,4})", re.IGNORECASE)
+COUNT_TOTAL = re.compile(r"\s+(?:in total|in all|altogether|overall)$", re.IGNORECASE)
 COUNT_QUESTION = r"(?:how many|(?:find|compute|determine|give|what is)\s+the number of)"
 RATIO_TAIL = re.compile(
     r"(.+?)\s+times the (?:radius|diameter|length|height|width|area|volume)(?: of .+)?", re.IGNORECASE
 )
 RATIO_QUESTION = re.compile(
-    r"\b(?:ratio|how many times|how much (?:larger|smaller)|compared to|relative to)\b", re.IGNORECASE
+    r"\b(?:ratio|scale|how many times|how much (?:larger|smaller)|compared to|relative to)\b", re.IGNORECASE
 )
-CLOCK = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
+CLOCK = re.compile(r"([01]?\d|2[0-3])\s*:\s*([0-5]\d)")
+CLOCK_QUESTION = re.compile(r"\b(?:time|clock|hour|when|(?:depart|arriv|leav)\w*|set out)\b", re.IGNORECASE)
 CLOCK_CLAIM = re.compile(r"\b(?:sets? out|leaves?|departs?|arrives?|starts?|finishes?) at\s+(.+)", re.IGNORECASE)
-LENGTH_UNITS = frozenset({"mm", "cm", "m", "km", "ft", "in", "yd", "unit", "units"})
-LENGTH_UNIT_ALIASES = UNIT_ALIASES | {"inch": "in", "inches": "in", "unit": "units"}
+LENGTH_UNITS = frozenset({"mm", "cm", "m", "km", "ft", "in", "yd", "mile", "units"})
 POWER_UNIT = re.compile(
     r"(?P<value>.+?)(?:\s*\\(?:text|mathrm)\{\s*(?P<latex>[a-z]+)\s*\}|\s+(?P<bare>[a-z]+))"
     r"\s*(?:\^(?:\{(?P<braced>[23])\}|(?P<power>[23]))|(?P<superscript>[²³]))"
@@ -54,28 +92,38 @@ MIDNIGHT_UNIT = r"\bseconds? after midnight"
 AFTER_MIDNIGHT = re.compile(rf"{MIDNIGHT_UNIT}\b", re.IGNORECASE)
 MIDNIGHT_OFFSET = re.compile(rf"(.+?)\s+{MIDNIGHT_UNIT}", re.IGNORECASE)
 UNICODE_ROOT = re.compile(r"√([0-9]+(?:\.[0-9]+)?)(?![\w.])")
-DEGREES = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:°|\^(?:\\circ|\{\\circ\}))$")
+DEGREES = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:°|\^\s*(?:\\circ|\{\s*\\circ\s*\}))$")
 DEGREES_AS_RADIANS = r"\\frac{\1\\pi}{180}"
 DOLLAR_AMOUNT = re.compile(r"\\\$\s*(?:\d{1,3}(?:,(?:\\!)?\d{3})+|\d+)(?:\.\d+)?")
 APPROXIMATE_DOLLAR_ASSIGNMENT = re.compile(rf"([A-Za-z])\s*(?:\\approx|≈)\s*({DOLLAR_AMOUNT.pattern})")
 LEADING_PRODUCT = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?=\()")
 BULLET = re.compile(r"^[-*•]\s+")
-PART = re.compile(r"^\(([1-9]\d*|[ab])\)\s+", re.IGNORECASE)
+PART = re.compile(r"^(?:part\s+)?\(([1-9]\d*|[ab])\)(?:\s*:\s*|\s+)", re.IGNORECASE)
 PART_ORDERS = (("1", "2"), ("a", "b"))
 PART_SEPARATOR = re.compile(r"(?<!\\);")
-REQUESTED_PART = re.compile(r"\b(?:answer|solve|complete)\s+(?:only\s+)?part\s+\(?([1-9]\d*|[ab])\b", re.IGNORECASE)
+REQUESTED_PART = re.compile(
+    r"\b(?:answer(?:\s+to)?|solve|complete)\s+(?:only\s+)?part\s+\(?([1-9]\d*|[ab])\b", re.IGNORECASE
+)
 REQUESTED_ORDER = re.compile(
-    r"\b(?:find|determine|give|what is)\s+(?:the\s+)?"
-    r"(larger|largest|greatest|smaller|smallest|least)\s+(?:possible\s+)?(?:value|root|solution|integer|number)\b",
+    r"\b(?:find|determine|give|what is|which is)\s+(?:the\s+)?"
+    r"(?:(?P<higher>larger|greater|largest|greatest|maximum)|smaller|smallest|least|minimum)"
+    r"\s+(?:possible\s+)?(?:value|root|solution|integer|number)\b",
     re.IGNORECASE,
 )
 REQUESTED_MULTIPLE = re.compile(r"\b(?:answer|find|give|list|determine)\s+(?:all|both|the two)\b", re.IGNORECASE)
-NUMBER_PAIR = re.compile(r"([+-]?\d+(?:\.\d+)?)\s+and\s+([+-]?\d+(?:\.\d+)?)", re.IGNORECASE)
+NUMBER_PAIR = re.compile(r"(.+?)\s+and\s+(.+)", re.IGNORECASE)
+ORDERED_DECIMAL = re.compile(r"[+-]?\d+(?:\.\d+)?")
 NAMED_GROUP = r"[a-z]+ of (?:model|type|class) [a-z0-9]+"
 NAMED_COUNT = re.compile(rf"(\d+)\s+({NAMED_GROUP})", re.IGNORECASE)
 COUNT_REQUEST = re.compile(rf"\b{COUNT_QUESTION}\s+({NAMED_GROUP})\b([^?.]*)", re.IGNORECASE)
 CONCLUSION = re.compile(r"^(?:therefore|thus|hence|so)(?:,\s*|\s+)", re.IGNORECASE)
-ANSWER_PREFIX = re.compile(r"^(?:\*\*)?(?:the )?(?:final )?answer(?:\s*:\s*|\s+is\s+)(?:\*\*\s+)?", re.IGNORECASE)
+ANSWER_PREFIX = re.compile(
+    r"^(?:\*\*)?(?:the )?(?:final )?(?:answer|result|value)(?:\s*:\s*|\s+is\s+)(?:\*\*\s+)?", re.IGNORECASE
+)
+DISPLAY_ANSWER_PREFIX = re.compile(
+    r"^\\text\{\s*(?:the\s+)?(?:final\s+)?(?:answer|result|value)(?:\s+is\b|\s*:)\s*\}\s*" r"(?:(?:\\qquad|\\quad)\s*)?",
+    re.IGNORECASE,
+)
 EXTREMUM = re.compile(r"^((?:local )?(minimum|maximum) value)\s*:\s*(.+)$", re.IGNORECASE)
 EXTREMUM_LOCATION = re.compile(r"(\\\(.*?\\\)|\$[^$]+\$)\s+at\s+(.+)", re.IGNORECASE)
 LOCATION_REQUEST = re.compile(r"\b(?:where (?:is|are|does|do|will)|at what|locations?|coordinates?)\b", re.IGNORECASE)
@@ -84,12 +132,13 @@ BARE_VARIABLE_QUESTION = re.compile(
     r"\b(?:find|compute|determine|solve for)\s+([A-Za-z])(?=\s*(?:[?.!,]|$))", re.IGNORECASE
 )
 PROOF_END = re.compile(r"(?:This completes the proof\.|,\s*which completes the proof\.?|Q\.E\.D\.)\s*$", re.IGNORECASE)
-DISPLAY = re.compile(r"\\\[.*?\\\]|\$\$(?:\\.|[^\\$])*\$\$", re.DOTALL)
+DISPLAY = re.compile(r"\\\[(?:(?!\\[\[\]]).)*\\\]|\$\$(?:\\.|[^\\$])*\$\$", re.DOTALL)
 DISPLAY_DELIMITER = re.compile(r"\\[\[\]]|\$\$")
 INLINE_MATH = re.compile(r"\\\((?:\\[^()]|[^\\$])+\\\)|(?<!\\)\$(?!\$)(?:\\.|[^\\$])+\$(?!\$)")
 PRESENTATION_DELIMITER = re.compile(r"(?<!\\)\$|\*\*|\\[()\[\]]")
 BOX_SUFFIX = re.compile(r"\s*(?:\\[)\]]|\$\$?)?\s*\.?\s*")
-INCOMPLETE_EXPRESSION = re.compile(r"(?:\.\.|[=+\-*/^]|\\(?:cdot|times))$")
+BOX_CONDITION = re.compile(rf"(\s*(?:\\[)\]]|\$\$?)?(?:\*\*)?)\s*,?\s*({CONDITION.pattern}\s+\S.*)", re.IGNORECASE)
+INCOMPLETE_EXPRESSION = re.compile(r"(?:\.\.|[=+\-*/^<>]|\\(?:cdot|times))$")
 EXPLANATION = re.compile(r"\*{0,2}(?:justification|explanation|proof)\*{0,2}:\s*", re.IGNORECASE)
 NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:\s*/\s*[+-]?\d+(?:\.\d+)?)?")
 RESTATEMENT = re.compile(rf"({INLINE_MATH.pattern})\s+\(i\.e\.,\s*({NUMBER.pattern})\)", re.IGNORECASE)
@@ -191,21 +240,37 @@ def normalize_notation(text: str) -> str:
     """Normalize degree marks, dollar amounts, radicals and implicit products."""
     if DOLLAR_AMOUNT.fullmatch(text):
         return text.removeprefix(r"\$").replace(r"\!", "").replace(",", "").strip()
+    text = text.replace("π", r"\pi")
     text = DEGREES.sub(r"\1", text)
     text = UNICODE_ROOT.sub(r"\\sqrt{\1}", text)
     return LEADING_PRODUCT.sub(r"\1\\cdot", text)
+
+
+def canonical_unit(unit: str) -> str:
+    unit = unit.lower()
+    singular = unit.removesuffix("s")
+    if unit in UNITS or unit == "units":
+        return unit
+    return UNIT_ALIASES.get(unit, UNIT_ALIASES.get(singular, unit))
+
+
+def question_units(problem: str) -> set[str]:
+    units = {canonical_unit(word) for word in re.findall(r"\b[a-z]+\b", problem.lower()) if word != "in"} & UNITS
+    if INCH_SYMBOL.search(problem):
+        units.add("in")
+    return units
 
 
 def measurement(text: str) -> Measurement | None:
     """Read an explicit square or cubic length unit."""
     if written := WRITTEN_DIMENSION.fullmatch(text):
         value, dimension, unit = written.groups()
-        unit = LENGTH_UNIT_ALIASES.get(unit.lower(), unit.lower())
+        unit = canonical_unit(unit)
         power = DIMENSIONS[dimension.lower()]
     elif symbolic := POWER_UNIT.fullmatch(text):
         value = symbolic["value"]
         unit = symbolic["latex"] or symbolic["bare"]
-        unit = LENGTH_UNIT_ALIASES.get(unit, unit)
+        unit = canonical_unit(unit)
         if not symbolic["latex"] and unit not in LENGTH_UNITS:
             return None
         power = (
@@ -224,11 +289,18 @@ def measurement(text: str) -> Measurement | None:
 def measurement_matches(actual: Measurement, expected: Measurement | None, problem: str) -> bool:
     if expected:
         return actual.unit == expected.unit and actual.power == expected.power
+    if actual.unit not in LENGTH_UNITS:
+        return False
+    requested_units = {
+        (DIMENSIONS[dimension.lower()], canonical_unit(unit)) for dimension, unit in MEASUREMENT_REQUEST.findall(problem)
+    }
+    if requested_units:
+        return requested_units == {(actual.power, actual.unit)}
     objective = "area" if actual.power == 2 else "volume"
     if not re.search(rf"\b{objective}\b", problem, re.IGNORECASE):
         return False
-    units = LENGTH_UNITS.intersection(re.findall(r"\b[a-z]+\b", problem.lower())) - {"in", "unit", "units"}
-    return actual.unit == "units" or units == {actual.unit}
+    units = LENGTH_UNITS.intersection(question_units(problem))
+    return actual.unit == "units" or not units or units == {actual.unit}
 
 
 def answer_reward(candidate: str, reference: str, problem: str = "") -> float:
@@ -236,7 +308,11 @@ def answer_reward(candidate: str, reference: str, problem: str = "") -> float:
     reference = presentation_text(reference)
     if restatement := RESTATEMENT.fullmatch(candidate):
         return min(answer_reward(presentation_text(value), reference, problem) for value in restatement.groups())
-    if (expected_clock := CLOCK.fullmatch(reference)) and not RATIO_QUESTION.search(problem):
+    if (
+        (expected_clock := CLOCK.fullmatch(reference))
+        and CLOCK_QUESTION.search(problem)
+        and not RATIO_QUESTION.search(problem)
+    ):
         actual_clock = CLOCK.fullmatch(candidate)
         return float(
             actual_clock is not None
@@ -356,6 +432,8 @@ def final_candidate(final: str, problem: str) -> str | None:
     previous = last_line(final.rpartition("\n")[0])
     if previous and PENDING_ALTERNATIVE.search(previous):
         return None
+    if previous and BOXED in previous and CONDITION.match(line):
+        line = f"{previous.removesuffix('.')} {line}"
     sentence = FINAL_SENTENCE.split(line)[-1]
     leading, separator, explanation = final.partition("\n\n")
     if separator and NUMBER.fullmatch(strip_math_delimiters(leading)) and EXPLANATION.match(explanation):
@@ -378,7 +456,9 @@ def final_candidate(final: str, problem: str) -> str | None:
 def claim_value(sentence: str, problem: str) -> str | None:
     """Remove presentation and claim framing before checking the complete value."""
     sentence = presentation_text(strip_claim_prefixes(presentation_text(sentence), problem))
-    if NEGATION.search(sentence) or CONDITION.match(sentence):
+    sentence = DISPLAY_ANSWER_PREFIX.sub("", sentence)
+    sentence = unconditional_claim(sentence)
+    if not sentence or NEGATION.search(sentence) or CASE_ALTERNATIVE.search(sentence):
         return None
     frames = list(FINAL_CLAIM.finditer(sentence))
     frame = ANSWER_PREFIX.match(sentence) or (frames[-1] if frames else None)
@@ -396,6 +476,42 @@ def claim_value(sentence: str, problem: str) -> str | None:
         number = change["number"]
         return f"-({number})" if change["direction"].lower().startswith("decrease") else number
     return formatted_value(candidate, problem)
+
+
+def unconditional_claim(sentence: str) -> str | None:
+    """Keep boxed values and answers framed by routine calculation commentary."""
+    if CONDITION.match(sentence):
+        prefix = CONDITIONAL_PREFIX.fullmatch(sentence)
+        if prefix is None:
+            return None
+        condition, claim = prefix.groups()
+        if not complete_condition(condition) or ANSWER_UPDATE.search(condition):
+            return None
+        if BOXED not in claim and not PROCEDURAL_CONDITION.fullmatch(condition):
+            return None
+        sentence = claim
+    if BOXED in sentence and (box := last_box(sentence)):
+        if suffix := BOX_CONDITION.fullmatch(sentence[box.end :]):
+            condition = suffix[2]
+            if (
+                not complete_condition(condition)
+                or ALTERNATIVE.search(INLINE_MATH.sub("", condition))
+                or ANSWER_UPDATE.search(condition)
+            ):
+                return None
+            sentence = sentence[: box.end] + suffix[1]
+    return sentence
+
+
+def complete_condition(condition: str) -> bool:
+    return not (
+        BOXED in condition
+        or CASE_ALTERNATIVE.search(condition)
+        or INCOMPLETE_CONDITION.search(condition)
+        or INCOMPLETE_EXPRESSION.search(condition)
+        or PRESENTATION_DELIMITER.search(INLINE_MATH.sub("", condition))
+        or any(INCOMPLETE_EXPRESSION.search(presentation_text(span[0])) for span in INLINE_MATH.finditer(condition))
+    )
 
 
 def formatted_value(candidate: str, problem: str) -> str | None:
@@ -419,7 +535,7 @@ def complete_value(candidate: str, problem: str) -> str | None:
         if box is None or not BOX_SUFFIX.fullmatch(candidate[box.end :]):
             return None
         candidate = box.content
-    candidate = re.sub(r"^(?:exactly|precisely)\s+", "", candidate, flags=re.IGNORECASE)
+    candidate = re.sub(r"^(?:exactly|precisely)\s+|^as follows:\s*", "", candidate, flags=re.IGNORECASE)
     if candidate.startswith("- "):
         magnitude = presentation_text(candidate[2:])
         if NUMBER.fullmatch(magnitude):
@@ -430,7 +546,8 @@ def complete_value(candidate: str, problem: str) -> str | None:
     if not candidate or INCOMPLETE_EXPRESSION.search(candidate):
         return None
     if PRESENTATION_DELIMITER.search(candidate) and not (RESTATEMENT.fullmatch(candidate) or measurement(candidate)):
-        return None
+        selected = requested_number(candidate, problem)
+        return selected if selected and selected != candidate else None
     return candidate
 
 
@@ -443,13 +560,9 @@ def measured_quantity(candidate: str, problem: str) -> str | None:
         formatted, unit = quantity.groups()
         value = presentation_text(formatted)
         if NUMBER.fullmatch(value) or INLINE_MATH.fullmatch(formatted):
-            problem_units = UNITS.intersection(
-                UNIT_ALIASES.get(word, word) for word in re.findall(r"\b[a-z]+\b", problem.lower())
-            )
-            if problem_units == {UNIT_ALIASES.get(unit, unit)}:
-                return value
-            if unit in UNITS or unit in UNIT_ALIASES:
-                return ""
+            unit = canonical_unit(unit)
+            if unit in UNITS:
+                return value if question_units(problem) == {unit} else ""
     return None
 
 
@@ -460,7 +573,7 @@ def normalize_quantity(candidate: str, problem: str) -> str:
     if (ratio := RATIO_TAIL.fullmatch(candidate)) and RATIO_QUESTION.search(problem) and not CONDITION.search(candidate):
         if INLINE_MATH.fullmatch(ratio[1]) or NUMBER.fullmatch(ratio[1]):
             return presentation_text(ratio[1])
-    if count := COUNT_NOUN.fullmatch(candidate):
+    if count := COUNT_NOUN.fullmatch(COUNT_TOTAL.sub("", candidate)):
         value, noun = count.groups()
         if NUMBER.fullmatch(value) or INLINE_MATH.fullmatch(value):
             if noun.lower() == "ways" or re.search(rf"\b{COUNT_QUESTION}\s+{re.escape(noun)}\b", problem, re.IGNORECASE):
@@ -474,15 +587,14 @@ def presentation_text(text: str) -> str:
     text = text.strip()
     if text.endswith(".") and not text.endswith(".."):
         text = text[:-1].rstrip()
-    if text.startswith("$$") and DISPLAY.fullmatch(text):
-        return text[2:-2].strip()
+    if DISPLAY.fullmatch(text):
+        return presentation_text(text[2:-2])
     if INLINE_MATH.fullmatch(text):
         fence = 2 if text.startswith(r"\(") else 1
-        return text[fence:-fence].strip()
-    text = strip_math_delimiters(text)
+        return presentation_text(text[fence:-fence])
     if text.startswith("**") and text.endswith("**") and text.count("**") == 2:
         return presentation_text(text[2:-2])
-    return strip_math_delimiters(text)
+    return text
 
 
 def strip_claim_prefixes(line: str, problem: str) -> str:
@@ -498,7 +610,13 @@ def strip_claim_prefixes(line: str, problem: str) -> str:
     # A numeric prefix followed by bare math can be an implicit product.
     if part and (part[1].isdigit() or not CHOICE_LABEL.search(problem)):
         value = line[part.end() :]
-        if value.startswith((r"\(", r"\[", "$", "**")) or ANSWER_PREFIX.match(value) or CONCLUSION.match(value):
+        if (
+            part[0].rstrip().endswith(":")
+            or line.lower().startswith("part ")
+            or value.startswith((r"\(", r"\[", "$", "**"))
+            or ANSWER_PREFIX.match(value)
+            or CONCLUSION.match(value)
+        ):
             line = value
     return CONCLUSION.sub("", line)
 
@@ -590,13 +708,16 @@ def requested_number(candidate: str, problem: str) -> str:
     """Select a requested larger or smaller value from a complete numeric pair."""
     if not (pair := NUMBER_PAIR.fullmatch(candidate)) or REQUESTED_MULTIPLE.search(problem):
         return candidate
-    requests = REQUESTED_ORDER.findall(problem)
+    values = [presentation_text(value) for value in pair.groups()]
+    if not all(ORDERED_DECIMAL.fullmatch(value) for value in values):
+        return candidate
+    requests = list(REQUESTED_ORDER.finditer(problem))
     if len(requests) != 1:
         return candidate
-    values = sorted(pair.groups(), key=Decimal)
+    values.sort(key=Decimal)
     if Decimal(values[0]) == Decimal(values[1]):
         return ""
-    return values[-1] if requests[0].lower() in {"larger", "largest", "greatest"} else values[0]
+    return values[-1] if requests[0]["higher"] else values[0]
 
 
 def structured_answer_reward(lines: list[str], reference: str, problem: str) -> float | None:
