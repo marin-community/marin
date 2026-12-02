@@ -175,7 +175,7 @@ def test_dna_skills_pushback_control_covers_zero_based_position(tmp_path: Path, 
 
 
 def test_if_uses_released_constraints_without_a_reference_completion():
-    config = load_ingest_config(CONFIGS / "finedna-if.json")
+    config = load_ingest_config(Path(__file__).parent / "fixtures" / "finedna-if.json")
     binding = load_converter(config.converter_module)
     source = Source(
         dataset=config.upstream.repository,
