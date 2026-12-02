@@ -1156,6 +1156,15 @@ def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
     assert services[0].model.weights == "Qwen/Qwen3-0.6B"
 
 
+@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
+def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
+
+    assert result.exit_code != 0
+    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    client.submit.assert_not_called()
+
+
 def test_iris_serve_submits_compatible_tpu_alternatives(monkeypatch):
     result, client, services, _mint = _invoke_iris_serve(
         monkeypatch,

@@ -81,6 +81,7 @@ from marin.inference.config import (
     VllmRouterConfig,
     VllmSource,
     load_vllm_metric_family_additions,
+    normalize_vllm_option,
 )
 from marin.inference.iris import IrisServiceConfig, run_iris_service
 from marin.inference.iris_tpu_vllm import RAY_PORTS
@@ -615,7 +616,7 @@ def main(
     if not no_timeout and timeout_hours <= 0:
         raise click.ClickException("--timeout-hours must be positive; use --no-timeout for a persistent endpoint.")
     server_timeout_hours = None if no_timeout else timeout_hours
-    if any(arg.partition("=")[0] == "--served-model-name" for arg in vllm_args):
+    if any(normalize_vllm_option(arg.partition("=")[0]) == "--served-model-name" for arg in vllm_args):
         # vLLM would answer to the new name while the dashboard kept sending the old one.
         raise click.ClickException("Use --served-model-name, not --vllm-arg=--served-model-name.")
 
