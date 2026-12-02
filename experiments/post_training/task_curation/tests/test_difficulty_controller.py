@@ -35,6 +35,7 @@ from rigging.secrets import resolve_secret_spec
 from rigging.server_auth import VerifiedIdentity, identity_scope
 
 from experiments.post_training.task_curation.difficulty import controller, iris_backend, runtime
+from experiments.post_training.task_curation.difficulty.tpu import SHAPES
 from experiments.post_training.task_curation.difficulty.executor import EscalationLog, action_rows, collect_finished
 from experiments.post_training.task_curation.difficulty.iris_backend import IrisBackend
 from experiments.post_training.task_curation.difficulty.ledger import (
@@ -567,6 +568,8 @@ def test_recovering_pool_reports_chip_state_separately_from_source_mix(tmp_path,
         "pool_capacity": "recovering",
         "source_mix": "served",
         "endpoint": "waiting_for_chips",
+        "receipt_updated_at": None,
+        "owner_job": None,
     }
 
 
@@ -584,6 +587,7 @@ def test_tpu_controller_withholds_stale_pool_and_readmits_it_after_recovery(
         "region": "us-central2",
         "chip_count": 64,
         "endpoint_name": "/serve/frozen-small-generation",
+        "endpoint_names": ["/serve/frozen-small-slice"],
     }
     path = pools / "small.json"
     original = json.dumps(receipt)
@@ -594,6 +598,7 @@ def test_tpu_controller_withholds_stale_pool_and_readmits_it_after_recovery(
         "model": SOLVER_MODELS[Solver.SNOWBALL],
         "revision": PINS[Solver.SNOWBALL].revision,
         "endpoint_name": "/serve/frozen-snowball-generation",
+        "endpoint_names": ["/serve/frozen-snowball-slice"],
     }
     snowball_path = pools / "snowball.json"
     snowball_original = json.dumps(snowball)
@@ -603,20 +608,25 @@ def test_tpu_controller_withholds_stale_pool_and_readmits_it_after_recovery(
     original_get = review_server.RequestHandlerClass.do_GET
 
     def get(handler):
-        if broken and failure == "http503" and handler.path == "/small/v1/models":
+        if broken and failure == "http503" and "/small/" in handler.path:
             handler.send_error(503)
         else:
             original_get(handler)
 
     def resolve(name):
-        assert name in {receipt["endpoint_name"], snowball["endpoint_name"]}
-        if broken and failure == "withdrawn" and name == receipt["endpoint_name"]:
+        assert name in {
+            receipt["endpoint_name"],
+            snowball["endpoint_name"],
+            *receipt["endpoint_names"],
+            *snowball["endpoint_names"],
+        }
+        if broken and failure == "withdrawn" and "small" in name:
             raise ConnectError(Code.NOT_FOUND, "Pool owner has withdrawn its endpoint")
-        solver = "small" if name == receipt["endpoint_name"] else "snowball"
+        solver = "small" if "small" in name else "snowball"
         return f"http://127.0.0.1:{review_server.server_port}/{solver}"
 
     monkeypatch.setattr(review_server.RequestHandlerClass, "do_GET", get)
-    monkeypatch.setattr(runtime, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
     expected = frozenset({Solver.SMALL, Solver.SNOWBALL, Solver.HOSTED})
     assert controller.qualified_tpu_solvers(str(pools)) == expected
     broken = True
@@ -714,3 +724,68 @@ def test_handover_preflights_the_solver_pool_registry_before_submitting(tmp_path
         if record.message.startswith("DIFFICULTY_CONTROLLER_HANDOVER ")
     )
     assert handover["pool_preflight"] == {solver.value: 1 for solver in controller.SELF_HOSTED_SOLVERS}
+
+
+def _pool_record(pools, solver, **overrides):
+    record = {
+        "solver": solver.value,
+        "model": SOLVER_MODELS[solver],
+        "revision": PINS[solver].revision,
+        "platform": "tpu",
+        "region": "us-central2",
+        "chip_count": SHAPES[solver].chips * SHAPES[solver].replicas,
+        "endpoint_name": f"/serve/frozen-{solver.value}-generation",
+        "endpoint_names": [f"/serve/frozen-{solver.value}-slice-{index}" for index in range(SHAPES[solver].replicas)],
+        "updated_at": "2026-12-02T18:35:34+00:00",
+        "owner_job": "/benfeuer/atlas-difficulty-engines-large-v4-fixture",
+    }
+    record.update(overrides)
+    (pools / f"{solver.value}.json").write_text(json.dumps(record))
+    return record
+
+
+def test_live_slice_keeps_pool_qualified_while_owner_link_is_dead(tmp_path, monkeypatch, review_server):
+    """The owner link can die during replica recovery; a live direct slice keeps serving."""
+    pools = tmp_path / "pools"
+    pools.mkdir()
+    record = _pool_record(pools, Solver.SMALL)
+    review_server.model_ids[:] = [record["model"]]
+
+    def resolve(name):
+        # The router link is gone with its owner; only the direct slices answer.
+        if name == record["endpoint_name"]:
+            raise ConnectError(Code.NOT_FOUND, "Pool owner has withdrawn its endpoint")
+        return f"http://127.0.0.1:{review_server.server_port}/small"
+
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
+    assert controller.qualified_tpu_solvers(str(pools)) == frozenset({Solver.SMALL, Solver.HOSTED})
+
+
+def test_transient_endpoint_failure_retries_before_withholding_solver(tmp_path, monkeypatch, review_server, caplog):
+    """A short endpoint blip retries instead of instantly de-qualifying the pool."""
+    pools = tmp_path / "pools"
+    pools.mkdir()
+    record = _pool_record(pools, Solver.SMALL)
+    review_server.model_ids[:] = [record["model"]]
+    failures = {"count": 0}
+    original_get = review_server.RequestHandlerClass.do_GET
+
+    def get(handler):
+        failures["count"] += 1
+        if failures["count"] <= 3:  # the whole first probe round blips, the second is clean
+            handler.send_error(503)
+        else:
+            original_get(handler)
+
+    def resolve(name):
+        return f"http://127.0.0.1:{review_server.server_port}/small"
+
+    monkeypatch.setattr(review_server.RequestHandlerClass, "do_GET", get)
+    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
+    sleeps = []
+    monkeypatch.setattr(controller.time, "sleep", lambda seconds: sleeps.append(seconds))
+    with caplog.at_level(logging.INFO, logger=controller.LOGGER.name):
+        assert controller.qualified_tpu_solvers(str(pools)) == frozenset({Solver.SMALL, Solver.HOSTED})
+    assert failures["count"] == 6  # one fully blipped round, then a clean retry round
+    assert sleeps == [controller.POOL_PROBE_BACKOFF]
+    assert any("DIFFICULTY_POOL_PROBE_RETRY" in record.message for record in caplog.records)

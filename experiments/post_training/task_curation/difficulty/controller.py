@@ -38,7 +38,11 @@ from experiments.post_training.task_curation.difficulty.launch import cpu_job_co
 from experiments.post_training.task_curation.difficulty.ledger import read_rows
 from experiments.post_training.task_curation.difficulty.protocols import require_protocol_activation
 from experiments.post_training.task_curation.difficulty.report import cells_for_catalog
-from experiments.post_training.task_curation.difficulty.runtime import solver_pool_connection, solver_pool_record
+from experiments.post_training.task_curation.difficulty.runtime import (
+    solver_pool_connection,
+    solver_pool_endpoint_names,
+    solver_pool_record,
+)
 from experiments.post_training.task_curation.difficulty.state import CoveragePolicy, GapReason, Outcome, TerminalRuling
 from experiments.post_training.task_curation.difficulty.tpu import CHIP_BUDGET, REGION, SHAPES
 from experiments.post_training.task_curation.difficulty_config import (
@@ -58,6 +62,10 @@ CONTROLLER_FAILURE_RETRIES = 3
 CONTROLLER_CYCLE_FAILURE_LIMIT = 3
 CONTROLLER_BACKOFF_CAP = 900
 CONTROLLER_JOB_PREFIX = "atlas-difficulty-reconciler-controller-"
+# A pool endpoint can blip while its owner replaces a slice; probe the union of
+# its link and direct slice endpoints with retries before withholding the solver.
+POOL_PROBE_ATTEMPTS = 3
+POOL_PROBE_BACKOFF = 20
 REFRESH_TOKEN_ENV = "DIFFICULTY_MARINA_REFRESH"
 CONTROLLER_SECRET_NAMES = (
     "CW_KEY_ID",
@@ -217,18 +225,60 @@ def run_controller(
         time.sleep(CONTROLLER_INTERVAL)
 
 
-def _tpu_pool_is_live(pool: dict) -> bool:
-    """A retained qualification receipt can outlive its owner's registered endpoint."""
+def _endpoint_advertises_model(pool: dict, name: str, endpoint: str) -> str | None:
+    """Return None when an endpoint advertises the frozen solver, else the failure reason."""
     try:
-        connection = solver_pool_connection(pool)
-        response = httpx.get(connection.base_url.rstrip("/") + "/models", timeout=10)
+        response = httpx.get(endpoint.rstrip("/") + "/models", timeout=10)
         response.raise_for_status()
         if pool["model"] in {model["id"] for model in response.json()["data"]}:
-            return True
-        reason = "frozen_model_not_advertised"
+            return None
+        return "frozen_model_not_advertised"
+    except (ConnectError, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
+        return f"{type(error).__name__}:{name}"
+
+
+def _tpu_pool_is_live(pool: dict) -> bool:
+    """A retained qualification receipt can outlive its owner's registered endpoint.
+
+    The receipt names the owner's router link plus every direct slice endpoint;
+    a live slice keeps the pool qualified even while the link itself is being
+    replaced. Transient failures retry before the pool is declared unavailable,
+    but a pool with no responsive endpoint is never admitted.
+    """
+    try:
+        names = solver_pool_endpoint_names(pool)
+        if not names:
+            raise ValueError("pool record names no serving endpoint")
+        resolve = iris_ctx().client.resolve_endpoint
+        targets = []
+        for name in names:
+            try:
+                targets.append((name, resolve(name)))
+            except ConnectError:
+                # A withdrawn link is one dead endpoint, not a dead pool; the
+                # remaining direct slices still decide qualification.
+                LOGGER.info("DIFFICULTY_POOL_ENDPOINT_WITHDRAWN solver=%s endpoint=%s", pool["solver"], name)
+        if not targets:
+            raise ValueError("no_resolvable_endpoint")
     except (ConnectError, httpx.HTTPError, ValueError, KeyError, TypeError) as error:
         reason = type(error).__name__
-    LOGGER.warning("DIFFICULTY_POOL_UNAVAILABLE solver=%s reason=%s", pool["solver"], reason)
+        LOGGER.warning("DIFFICULTY_POOL_UNAVAILABLE solver=%s reason=%s", pool["solver"], reason)
+        return False
+    for attempt in range(1, POOL_PROBE_ATTEMPTS + 1):
+        reasons = [reason for name, endpoint in targets for reason in (_endpoint_advertises_model(pool, name, endpoint),) if reason]
+        if not reasons:
+            return True
+        if attempt < POOL_PROBE_ATTEMPTS:
+            LOGGER.warning(
+                "DIFFICULTY_POOL_PROBE_RETRY solver=%s attempt=%d reasons=%s",
+                pool["solver"],
+                attempt,
+                json.dumps(reasons, sort_keys=True),
+            )
+            time.sleep(POOL_PROBE_BACKOFF)
+    LOGGER.warning(
+        "DIFFICULTY_POOL_UNAVAILABLE solver=%s reason=%s", pool["solver"], ",".join(sorted(set(reasons)))
+    )
     return False
 
 
@@ -254,6 +304,10 @@ def qualified_tpu_solvers(registry: str, policy: CoveragePolicy = CoveragePolicy
             "chips": pool["chip_count"],
             "target_chips": target,
             "pool_capacity": "complete" if pool["chip_count"] == target else "recovering",
+            # Receipt freshness distinguishes a live pool from a retained one
+            # whose owner died and is re-warming; the probe decides admission.
+            "receipt_updated_at": pool.get("updated_at"),
+            "owner_job": pool.get("owner_job"),
         }
         if pool.get("solver_protocol_id", PROTOCOL_ID) != policy.solver_protocol_id(solver):
             qualification[solver.value]["source_mix"] = "protocol_mismatch"

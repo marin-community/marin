@@ -144,6 +144,12 @@ def require_pool_protocol(record: dict, solver: Solver, protocol_id: str) -> Non
         raise ActionFailure(GapReason.SERVING_RELEASE_MISMATCH, "Solver pool has a different solver protocol")
 
 
+def solver_pool_endpoint_names(record: dict) -> tuple[str, ...]:
+    """List the router link followed by every direct slice endpoint, deduplicated."""
+    names = [record.get("endpoint_name"), *record.get("endpoint_names", ())]
+    return tuple(dict.fromkeys(name for name in names if name))
+
+
 def solver_pool_connection(record: dict, routing_key: str = "") -> OpenAIEndpoint:
     names = [record["endpoint_name"]] if record.get("endpoint_name") else record["endpoint_names"]
     selected = int(hashlib.sha256(routing_key.encode()).hexdigest(), 16) % len(names)
