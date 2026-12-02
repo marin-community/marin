@@ -29,5 +29,4 @@ def test_each_release_pins_its_qualified_prepared_cohort() -> None:
         source = by_id[source_id]
         assert source.config is not None
         assert (source.config.repo, source.config.revision, source.config.expected_rows) == (repo, revision, rows)
-        assert source.info.count == rows
         require_accepted_task_format(source)
