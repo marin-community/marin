@@ -51,7 +51,7 @@ from levanter.grug.attention import (
     ragged_paged_attention,
     token_validity_from_attention_mask,
 )
-from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp
+from levanter.grug.grug_moe import MoEExpertMlpPspecs, MoeImplementation, MoEExpertMlp, validate_captured_experts
 from levanter.grug.sharding import (
     Pembed_vocab,
     Plm_head,
@@ -640,6 +640,13 @@ class MoeForwardStats(eqx.Module):
         return self.sender_dropped + self.receiver_dropped
 
 
+class SnowballRouteReplay(eqx.Module):
+    """Layer-ordered expert IDs and the packed positions with recorded routes."""
+
+    expert_ids: Array  # [layers, *token_axes, top_k]
+    replayed: NamedArray
+
+
 class MoeForwardOutput(NamedTuple):
     """One MoE-bearing forward's output with its optional observers.
 
@@ -1053,6 +1060,16 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         query = reshard(query, P(_BATCH_AXES, _context_axis()))
         keys = reshard(keys, P(_BATCH_AXES, None))
         return AttentionMask.causal().with_segment_ids(query, keys)
+
+    def prepare_route_replay(self, expert_ids: Array, replayed: NamedArray) -> SnowballRouteReplay:
+        """Validate recorded expert IDs on the host before a learner JIT."""
+        expected = (self.config.num_layers, *replayed.array.shape, self.config.num_experts_per_token)
+        ids = np.asarray(expert_ids)
+        if ids.shape != expected or ids.dtype.kind not in "iu" or replayed.dtype != jnp.bool_:
+            raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean replay mask")
+        recorded = np.broadcast_to(np.asarray(replayed.array), ids.shape[:-1])
+        validate_captured_experts(ids[recorded], self.config.num_experts)
+        return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), replayed)
 
     def _activations(
         self,
