@@ -28,6 +28,7 @@ from experiments.evaluation.benchmarks.agentic import (
     BIXBENCH,
     DS_1000_MINI_200,
     DS_1000_RUN_NOTE,
+    DS_1000_SEABORN_DATA,
     FINANCEAGENT,
     SWEBENCH_APPLY,
     SWEBENCH_ARTIFACTS,
@@ -41,6 +42,7 @@ from experiments.evaluation.benchmarks.agentic import (
 )
 from experiments.evaluation.benchmarks.harbor import (
     NODE_VERSION,
+    TMUX_INSTALL,
     HarborConversion,
     HarborDataset,
     PackageEdit,
@@ -458,7 +460,7 @@ def test_financeagent_images_install_the_openai_sdk_in_place_of_litellm():
     [source for source in sources() if source.info.upstream_dataset == DS_1000_MINI_200.recipe],
     ids=lambda source: source.config.protocol_name,
 )
-def test_ds_1000_instructions_keep_the_prompt_and_end_with_how_the_solution_runs(source):
+def test_ds_1000_runs_offline_with_its_instructions_completed_and_its_image_ready(source):
     row = RawRow(
         "tasks/3.tar.gz:0",
         Source(dataset="ds-1000", revision=REVISION, row="tasks/3.tar.gz:0", importer_revision="1"),
@@ -472,6 +474,12 @@ def test_ds_1000_instructions_keep_the_prompt_and_end_with_how_the_solution_runs
     assert message.content.startswith((DS_1000_PACKAGE / "instruction.md").read_text())
     assert message.content.endswith(f"\n\n## How your file is run\n{DS_1000_RUN_NOTE}\n")
     assert "network" not in task.environment_requirements.capabilities
+    # Offline, Terminus cannot install tmux and seaborn cannot download its sample datasets, so the image has both.
+    build = task.environment_requirements.docker_build
+    assert build is not None
+    [dockerfile] = build.files
+    image = base64.b64decode(dockerfile.source.content_base64).decode()
+    assert DS_1000_SEABORN_DATA in image and TMUX_INSTALL in image
 
 
 @pytest.mark.parametrize("text", ["absent", "twice"])

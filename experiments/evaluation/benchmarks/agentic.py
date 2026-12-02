@@ -251,9 +251,29 @@ DS_1000_RUN_NOTE = (
     " do not redefine them. Write only the code that follows `BEGIN SOLUTION`; where the prompt gives a function"
     " header, write only its body, indented as it would be inside that function."
 )
+SEABORN_DATA_REVISION = "71e2436a092d714350de0fc409ca8a8714e7e78f"
+SEABORN_DATA_SHA256 = {
+    "exercise": "d67ff5896d7d262bba3ec0bd7a8db410e56afc96a0436e08dfe53016d5f1e4e6",
+    "penguins": "e07636bd8af74260099ea2f8678e2eabbf35def579940cc76f67061ee16c06c1",
+    "tips": "e54cc4d2ce1bff65d32ca60b3e4b802e06bde1d7e7caf6f796f6bf7370e863b0",
+}
+"""The seaborn sample datasets that DS-1000 problems load with ``sns.load_dataset``, pinned by content."""
+SEABORN_DATA = "/opt/seaborn-data"
+DS_1000_SEABORN_DATA = (
+    f"ENV SEABORN_DATA={SEABORN_DATA}\n"
+    f"RUN mkdir -p {SEABORN_DATA} && cd {SEABORN_DATA}"
+    + "".join(
+        f" && curl -fsSL -o {name}.csv"
+        f" https://raw.githubusercontent.com/mwaskom/seaborn-data/{SEABORN_DATA_REVISION}/{name}.csv"
+        f" && echo '{sha256}  {name}.csv' | sha256sum -c -"
+        for name, sha256 in SEABORN_DATA_SHA256.items()
+    )
+    + "\n"
+)
+"""Dockerfile instructions that store the datasets where seaborn reads them before it would download them."""
 # DS-1000's grader runs each problem's hidden setup code and then the agent's solution.py, as DS-1000 runs a
 # completion. The packages' instructions keep DS-1000's prompt but ask for a file without saying how it runs, so
-# this edit appends that. A change to the note bumps DS_1000_MINI_200's version.
+# this edit appends that. A change to these edits bumps DS_1000_MINI_200's version.
 DS_1000_EDITS = (
     PackageEdit(
         "instruction.md",
@@ -263,6 +283,8 @@ DS_1000_EDITS = (
     # DS-1000 grades on the agent's machine and needs no network; offline, the agent cannot fetch the benchmark's
     # reference solutions, which the image's `datasets` library could otherwise download from the Hub.
     PackageEdit("task.toml", DS_1000_AGENT_LIMIT, f"{DS_1000_AGENT_LIMIT}\n[environment]\nallow_internet = false\n"),
+    # Seven problems load seaborn sample datasets, which seaborn downloads unless they are already on disk.
+    PackageEdit("environment/Dockerfile", "WORKDIR /workspace\n", f"{DS_1000_SEABORN_DATA}WORKDIR /workspace\n"),
 )
 DS_1000_MINI_200 = HarborDataset(
     recipe="ds-1000-mini-200",
@@ -275,7 +297,7 @@ DS_1000_MINI_200 = HarborDataset(
         root="datasets/ds1000",
         packages=DS_1000_MINI_200_PACKAGES,
     ),
-    version="2026.11.29.2",
+    version="2026.12.02",
     edits=DS_1000_EDITS,
 )
 BFCL_PARITY_PI = HarborDataset(
@@ -606,7 +628,11 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             job=replace(CAMPAIGN_JOB, agent_install=pi_install(CAMPAIGN_PI)),
         ),
         harbor_source(
-            DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, protocol=PACKAGE_TIMEOUTS_PROTOCOL
+            DS_1000_MINI_200,
+            terminus,
+            max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
+            protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
         ),
         harbor_source(
             BFCL_PARITY_PI,
