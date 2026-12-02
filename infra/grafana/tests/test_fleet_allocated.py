@@ -23,7 +23,8 @@ PARAMS = {
     "clusters": f"marin,{GPU_CLUSTER}",
     "generations": ",".join(fleet_allocated_observability.GENERATIONS),
     "from": START,
-    "to": START + 10 * MINUTE,
+    # Two minutes past the samples, so the 10-minute bucket ends a presence bin before the range does.
+    "to": START + 12 * MINUTE,
     "bucket_ms": 10 * MINUTE,
 }
 
@@ -54,19 +55,15 @@ def _samples(database, cluster: str, task_id: str, every_ms: int, minutes: int =
 
 
 def recording_hub_client(database: duckdb.DuckDBPyConnection) -> tuple[TestClient, list[str]]:
-    """A bridge whose hub ``marin`` and one other finelog cluster run every query on ``database``,
-    recording the SQL sent."""
+    """A bridge whose hub cluster ``marin`` runs every query on ``database``, recording the SQL it sent."""
     queries: list[str] = []
 
     def query(sql: str, *, max_rows: int):
         queries.append(sql)
         return database.execute(sql).fetch_arrow_table()
 
-    sources = {
-        name: SimpleNamespace(target=ClusterTarget(name, "project", "zone", "fleet", "cluster"), query=query)
-        for name in ("marin", GPU_CLUSTER)
-    }
-    app = create_app(replace(bridge_config(), max_rows=100_000), sources, {}, None, None, None)
+    source = SimpleNamespace(target=ClusterTarget("marin", "project", "zone", "fleet", "cluster"), query=query)
+    app = create_app(replace(bridge_config(), max_rows=100_000), {"marin": source}, {}, None, None, None)
     return TestClient(app), queries
 
 
@@ -119,7 +116,7 @@ def _get(client: TestClient, view: str, **params) -> list[dict]:
     return response.json()
 
 
-def test_fleet_allocated_counts_chip_hours_from_samples_by_generation_and_reports_unconfigured_tasks_apart():
+def test_fleet_allocated_counts_chip_hours_from_samples_by_generation_and_reports_tasks_of_unknown_chips_apart():
     client, queries = recording_hub_client(_database())
     with client:
         by_generation = _get(client, "by_generation")
@@ -175,27 +172,55 @@ def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_qu
     assert queries == []
 
 
-def test_fleet_allocated_is_served_only_by_the_hub():
-    """Another cluster's finelog sees only its own rows, and would name its empty-cluster rows after the hub."""
-    client, queries = recording_hub_client(_database())
-    with client:
-        response = client.get(f"/finelog/{GPU_CLUSTER}/v1/fleet/allocated", params={**PARAMS, "view": "by_band"})
-
-    assert response.status_code == 400
-    assert queries == []
-
-
-def test_fleet_allocated_time_series_drop_buckets_the_range_covers_in_part():
+@pytest.mark.parametrize(
+    ("end_minute", "bucket_minutes"),
+    [
+        # The bucket at minute 8 is half inside the range; the one at 6 ends a minute before it does.
+        (9, [2, 4]),
+        # The bucket at minute 8 ends with the range; the one at 6 ends a whole presence bin before it.
+        (10, [2, 4, 6]),
+    ],
+)
+def test_fleet_allocated_time_series_drop_part_covered_buckets_and_one_ending_near_the_range_end(
+    end_minute, bucket_minutes
+):
     client, _ = recording_hub_client(_database())
     with client:
         rows = _get(
             client,
             "by_generation",
             generations="H100",
-            **{"from": START + MINUTE, "to": START + 9 * MINUTE},
+            **{"from": START + MINUTE, "to": START + end_minute * MINUTE},
             bucket_ms=2 * MINUTE,
         )
 
-    # 2-minute buckets from minute 0 to 8: the first and last are only half inside minutes 1 to 9.
-    assert sorted((row["bucket"] - START) // MINUTE for row in rows) == [2, 4, 6]
+    # The first 2-minute bucket, from minute 0, is only half inside a range starting at minute 1.
+    assert sorted((row["bucket"] - START) // MINUTE for row in rows) == bucket_minutes
     assert {row["chips_allocated"] for row in rows} == {8}
+
+
+def test_fleet_allocated_reports_an_accelerator_job_configured_with_zero_chips_apart():
+    database = _database()
+    _job(database, GPU_CLUSTER, "/user-i/tpu", "user-i", "PRIORITY_BAND_BATCH", "tpu", "v5p-8", 0, START - DAY)
+    _samples(database, GPU_CLUSTER, "/user-i/tpu/0", every_ms=60_000)
+    client, _ = recording_hub_client(database)
+    with client:
+        totals = _get(client, "user_totals", generations="v5p")
+        unknown = _get(client, "unknown")
+
+    assert "user-i" not in {row["user_id"] for row in totals}
+    # The base fixture's 1.4 tasks, and this job's one task for the whole bucket.
+    assert [row["tasks"] for row in unknown] == pytest.approx([2.4])
+
+
+def test_fleet_allocated_gives_a_resubmitted_job_names_samples_the_newest_submissions_chips():
+    database = _database()
+    _job(database, GPU_CLUSTER, "/user-j/gpu", "user-j", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, START - 2 * DAY)
+    _job(database, GPU_CLUSTER, "/user-j/gpu", "user-j", "PRIORITY_BAND_BATCH", "gpu", "H100", 2, START - DAY)
+    _samples(database, GPU_CLUSTER, "/user-j/gpu/0", every_ms=60_000)
+    client, _ = recording_hub_client(database)
+    with client:
+        totals = _get(client, "user_totals", generations="H100")
+
+    # iris.task cannot tell the submissions apart, so all 10 minutes take the newer config's 2 chips.
+    assert {row["user_id"]: row["chip_hours"] for row in totals}["user-j"] == pytest.approx(2 * 10 / 60)

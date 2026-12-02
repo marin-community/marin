@@ -12,12 +12,14 @@ its samples keep arriving.
 A job's chips, type, band and owner come from its newest ``job_config`` and ``jobs`` rows within
 ``FLEET_ALLOCATED_CONFIG_LOOKBACK_MS``, matched on cluster and the job id cut from the task id. A job
 name can be submitted again, so samples of an earlier submission take the newest submission's
-config; ``iris.task`` carries nothing that tells submissions apart. Sampled tasks of a job with no
-config row in that lookback are reported apart as tasks: they may be CPU jobs, and their chips are
-not known.
+config; ``iris.task`` carries nothing that tells submissions apart. Sampled tasks whose chips are not
+known are reported apart as tasks: a job with no config row in that lookback (it may be a CPU job),
+or an accelerator job whose config stores 0 chips per task.
 
-Time series keep only buckets the range covers whole, so a part-covered first or last bucket does
-not read as a drop in use; the per-user totals cover the whole range.
+Time series keep only buckets the range covers whole, and drop a newest bucket that ends within one
+presence bin of the range end, so a part-covered bucket or samples not yet forwarded to the hub do
+not read as a drop in use; the per-user totals cover the whole range. A cluster further behind on
+forwarding still reads low at the right edge.
 
 These are live scans of large tables, so the range is capped at ``FLEET_ALLOCATED_MAX_WINDOW_MS``.
 """
@@ -46,7 +48,9 @@ FLEET_ALLOCATED_MAX_POINTS = 360
 FLEET_ALLOCATED_MAX_SOURCE_ROWS = 100_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
 FLEET_ALLOCATED_TOP_USERS = 10
-_MAX_WINDOW_ERROR = f"the live allocated-accelerator range must not exceed {FLEET_ALLOCATED_MAX_WINDOW_MS // _MS_PER_HOUR} hours"
+_MAX_WINDOW_ERROR = (
+    f"the live allocated-accelerator range must not exceed {FLEET_ALLOCATED_MAX_WINDOW_MS // _MS_PER_HOUR} hours"
+)
 
 # Chip generation by accelerator type. A GPU type names its generation; a TPU type names a slice,
 # whose generation is the part before the first '-'. Any other type is shown as "other".
@@ -154,23 +158,26 @@ def fleet_allocated_dataset(
     allocated_sql = f"""
 WITH {_job_and_presence_ctes(clusters, start_ms, end_ms)}
 SELECT date_bin(INTERVAL '{bucket_ms} milliseconds', p.presence_bin) AS bucket, p."cluster",
-       c.job_id IS NULL AS unconfigured, c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id,
+       c.job_id IS NULL OR COALESCE(c.accelerators_per_task, 0) = 0 AS unknown_chips,
+       c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id,
        SUM(COALESCE(c.accelerators_per_task, 0)) * {_BIN_HOURS} AS chip_hours,
        COUNT(*) * {_BIN_HOURS} AS task_hours
 FROM present p LEFT JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
-WHERE c.job_id IS NULL OR c.accelerators_per_task > 0
+WHERE c.job_id IS NULL OR c.accelerators_per_task > 0 OR c.accelerator_kind IN ({sql_values((GPU_KIND, TPU_KIND))})
 GROUP BY 1, 2, 3, 4, 5, 6, 7
 """
     configured = f"""
 SELECT bucket, {_generation_sql()} AS generation,
        lower(replace(COALESCE(priority_band, {sql_string(UNKNOWN)}), 'PRIORITY_BAND_', '')) AS band,
        COALESCE(user_id, {sql_string(UNKNOWN)}) AS user_id, chip_hours
-FROM allocated WHERE NOT unconfigured"""
+FROM allocated WHERE NOT unknown_chips"""
     selected = f"SELECT * FROM ({configured}) WHERE generation IN ({sql_values(generations)})"
     # Time series show the mean chips allocated in each bucket, which does not change with the bucket width.
     chips_allocated = f"sum(chip_hours) / {bucket_ms / _MS_PER_HOUR}"
     first_whole = -(-start_ms // bucket_ms) * bucket_ms
-    last_whole = end_ms // bucket_ms * bucket_ms - bucket_ms
+    # The newest bucket must also end a presence bin before the range does: samples near the end of a
+    # live range may not have reached the hub yet, and would draw a drop.
+    last_whole = (end_ms - FLEET_ALLOCATED_PRESENCE_BIN_MS) // bucket_ms * bucket_ms - bucket_ms
     whole = f"bucket >= epoch_ms({first_whole}) AND bucket <= epoch_ms({last_whole})"
     return DashboardDataset(
         name="fleet allocated",
@@ -200,7 +207,7 @@ FROM ({selected}) GROUP BY 1, 2, 3 ORDER BY chip_hours DESC, 1, 2, 3"""
             ),
             "unknown": (
                 f"SELECT bucket, sum(task_hours) / {bucket_ms / _MS_PER_HOUR} AS tasks FROM allocated "
-                f"WHERE unconfigured AND {whole} GROUP BY 1 ORDER BY 1"
+                f"WHERE unknown_chips AND {whole} GROUP BY 1 ORDER BY 1"
             ),
         },
         max_result_rows=FLEET_ALLOCATED_MAX_RESULT_ROWS,

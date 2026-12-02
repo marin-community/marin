@@ -442,8 +442,11 @@ by the page. It counts a task attempt as allocated its job's chips in every 2-mi
 wrote an `iris.task` usage sample, so time counts in whole 2-minute steps. A job's chips, band and
 owner come from its newest config and job rows within 14 days of the range, matched on the job id
 cut from the task id; a job name submitted again gives its earlier samples the newest submission's
-config. Tasks of jobs without a config row are shown apart as tasks, since their chips are not
-known. Time series drop buckets the range covers only in part. The scan is live, so the route
+config. Tasks whose chips are not known are shown apart as tasks: a job without a config row, or
+an accelerator job whose config stores 0 chips per task. Time series drop buckets the range covers
+only in part, and a newest bucket ending within one 2-minute bin of the range end, so samples not
+yet forwarded to the hub do not draw a drop; a cluster further behind still reads low at the right
+edge. The scan is live, so the route
 rejects a range over 6 hours, and the dashboard opens on 15 minutes with auto-refresh off. The
 chip-type dropdown offers the route's generations (a GPU type, or a TPU slice's generation), and
 the band and user panels repeat per selected type, so chips of different types are never added
