@@ -22,6 +22,8 @@ from experiments.sft.delphi_chat_template import DELPHI_RESERVED_TOKEN_RENAMES
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedModel, SFTSpec, sft_step
 from experiments.sft.prepare_checkpoint import (
     AnchorRowInit,
+    CheckpointDir,
+    HubCheckpoint,
     MeanRowInit,
     PrepareCheckpointConfig,
     _reinit_rows,
@@ -92,8 +94,7 @@ def _prepared_step(**overrides):
     kwargs = dict(
         name="checkpoints/base-prepared",
         version="2026.07.16",
-        source_model="some-org/base-model",
-        source_revision="deadbeef",
+        source=HubCheckpoint("some-org/base-model", "d" * 40),
         token_renames=DELPHI_RESERVED_TOKEN_RENAMES,
         row_init=MeanRowInit(token_ids=tuple(sorted(DELPHI_RESERVED_TOKEN_RENAMES)), seed=0),
     )
@@ -199,7 +200,8 @@ def test_fingerprint_tracks_preparation_inputs():
 
     renamed = _prepared_step(token_renames={**DELPHI_RESERVED_TOKEN_RENAMES, 128002: "<|other|>"})
     assert renamed.fingerprint() != base
-    assert _prepared_step(source_revision="feedface").fingerprint() != base
+    assert _prepared_step(source=HubCheckpoint("some-org/base-model", "f" * 40)).fingerprint() != base
+    assert _prepared_step(source=CheckpointDir("gs://bucket/base-model")).fingerprint() != base
     delphi_ids = tuple(sorted(DELPHI_RESERVED_TOKEN_RENAMES))
     assert _prepared_step(row_init=MeanRowInit(token_ids=delphi_ids, seed=1)).fingerprint() != base
     assert _prepared_step(row_init=AnchorRowInit({128003: 4320})).fingerprint() != base
@@ -328,8 +330,7 @@ def test_anchor_init_copies_bf16_lm_head_rows_from_a_local_checkpoint_dir(tmp_pa
     output = tmp_path / "prepared"
     run_prepare_checkpoint(
         PrepareCheckpointConfig(
-            source_model=str(source),
-            source_revision=None,
+            source=CheckpointDir(str(source)),
             token_renames={},
             row_init=AnchorRowInit({12: 3, 13: 4}),
             output_path=str(output),
@@ -382,8 +383,7 @@ def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_
     output.mkdir()  # StoragePath.upload_from does not create local parent dirs
     run_prepare_checkpoint(
         PrepareCheckpointConfig(
-            source_model=str(source),
-            source_revision=None,
+            source=CheckpointDir(str(source)),
             token_renames={15: "<|start_think|>"},
             row_init=MeanRowInit(token_ids=(15,), seed=0),
             output_path=str(output),
