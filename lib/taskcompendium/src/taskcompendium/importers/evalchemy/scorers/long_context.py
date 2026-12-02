@@ -36,6 +36,8 @@ def mrcr_bin(total_tokens: int) -> int | None:
 def grade_nonce_similarity(expected: str, nonce: str, response: str) -> Reward:
     if not isinstance(expected, str) or not isinstance(nonce, str) or not nonce:
         raise InvalidTask("MRCR requires text and a nonempty nonce")
+    # Leading whitespace is the reasoning parser's, not the model's (a newline left after a closed think block).
+    response = response.lstrip()
     hit = response.startswith(nonce)
     score = SequenceMatcher(None, response.removeprefix(nonce), expected.removeprefix(nonce)).ratio() if hit else 0.0
     return scored(score, metrics={"accuracy": score, "prefix_hit_rate": float(hit)})

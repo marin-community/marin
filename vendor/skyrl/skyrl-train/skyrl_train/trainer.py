@@ -152,7 +152,7 @@ from skyrl_train.hf_export import (
     write_hf_export_request,
 )
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
-from marinskyrl.runtime_options import WeightSyncTransport
+from marinskyrl.runtime_options import RayTeardownOwner, WeightSyncTransport
 from skyrl_train.utils.logging_utils import log_exception_as_text
 from skyrl_train.weight_sync.expert_block.driver import ExpertBlockSync
 from skyrl_train.hf_export_schema import (
@@ -191,6 +191,8 @@ class CheckpointSnapshot:
 
 
 _MODEL_INITIALIZATION_TIMEOUT = 60 * 60
+_RESOURCE_SHUTDOWN_TIMEOUT = 30
+_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT = 60
 
 
 def _active_online_eagle_results(results: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -270,6 +272,8 @@ class RayPPOTrainer:
         eval_trajectory_runner: TrajectoryRunner | None = None,
         callbacks: Optional[List[TrainerCallback]] = None,
         additional_eval_datasets: Mapping[str, PromptDataset] | None = None,
+        ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
+        shutdown_watchdog_timeout: int | None = None,
     ):
         self.additional_eval_dataloaders = {
             name: build_eval_dataloader(cfg, dataset) for name, dataset in (additional_eval_datasets or {}).items()
@@ -317,7 +321,9 @@ class RayPPOTrainer:
         self.evaluation_wall_time = 0.0
         self._checkpoint_save_failures = 0.0
         self._ftpo_stopped = False
-        self._shutdown_complete = False
+        self._shutdown_started = False
+        self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
+        self._ray_teardown_owner = ray_teardown_owner
         self._restored_rollout_state: TrainingContextState | None = None
         self.global_step = 0
         self.loaded_checkpoint_path: str | None = None
@@ -442,7 +448,7 @@ class RayPPOTrainer:
     ) -> Dict[str, float]:
         """Evaluate the current policy with a named dataset and sampling profile."""
         profile = profile or EvaluationProfile()
-        cfg = evaluation_profile_config(self.cfg, profile, val_set_name)
+        cfg = evaluation_profile_config(self.cfg, profile)
         dataloader = (
             self.additional_eval_dataloaders[val_set_name] if profile.data_files is not None else self.eval_dataloader
         )
@@ -458,7 +464,6 @@ class RayPPOTrainer:
                 trajectory_sink=self.eval_trajectory_sink,
                 val_set_name=val_set_name,
                 evaluation_pool=pool,
-                records_export_root=str(self.cfg.trainer.export_path),
             )
 
     # ------------------------------------------------------------------
@@ -532,69 +537,81 @@ class RayPPOTrainer:
                 logger.info(f"Killed {n_killed} inference engine actor(s)")
 
     async def _teardown(self) -> None:
-        """Release trainer resources within cooperative and process deadlines.
-
-        Cleanup errors remain warnings so teardown can continue.
-        """
-        # Teacher cleanup can block or resist cancellation. Arm the process guard
-        # before any teardown awaits, including executor shutdown after asyncio.run.
-        self._start_exit_watchdog()
-        if self._expert_block_sync is not None:
-            await self._guarded_async(
-                self._expert_block_sync.close(),
-                timeout=30,
-                label="Expert-block weight sync shutdown",
-            )
-        if self._distillation_runtime is not None:
-            await self._guarded_async(self._distillation_runtime.close(), timeout=30, label="Teacher oracle shutdown")
-        if self.inference_engine_client is not None:
-            self._guarded_sync(
-                self.inference_engine_client.shutdown_http_endpoint,
-                label="HTTP endpoint shutdown",
-            )
-        await self._guarded_async(
-            self.trajectory_runner.shutdown(),
-            timeout=60,
-            label="Trajectory runner shutdown",
-        )
+        """Stop rollout workers before flushing their trajectory sinks."""
+        self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
+        runners = [(self.trajectory_runner, "Trajectory runner shutdown")]
         if self.eval_trajectory_runner is not self.trajectory_runner:
-            await self._guarded_async(
-                self.eval_trajectory_runner.shutdown(), timeout=60, label="Evaluation trajectory runner shutdown"
+            runners.append((self.eval_trajectory_runner, "Evaluation trajectory runner shutdown"))
+        shutdowns = [
+            self._guarded_async(runner.shutdown(), timeout=_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT, label=label)
+            for runner, label in runners
+        ]
+        if self._distillation_runtime is not None:
+            shutdowns.append(
+                self._guarded_async(
+                    self._distillation_runtime.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Teacher oracle shutdown"
+                )
             )
+        if self._ray_teardown_owner == RayTeardownOwner.TRAINER and self._expert_block_sync is not None:
+            shutdowns.append(
+                self._guarded_async(
+                    self._expert_block_sync.close(),
+                    timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                    label="Expert-block weight sync shutdown",
+                )
+            )
+        await asyncio.gather(*shutdowns)
+
         self._guarded_sync(self.trajectory_sink.close, label="Trajectory retention shutdown")
         if self.eval_trajectory_sink is not self.trajectory_sink:
             self._guarded_sync(self.eval_trajectory_sink.close, label="Evaluation retention shutdown")
+        await self._teardown_model_workers()
+
+    async def _teardown_model_workers(self) -> None:
+        trainer_reaps_model_workers = self._ray_teardown_owner == RayTeardownOwner.TRAINER
         self._draft_trainer_update_ref = None
         if self._speculator_refresh_task is not None:
-            await self._guarded_async(
-                self._speculator_refresh_task,
-                timeout=30,
-                label="Draft refresh completion",
-            )
+            if trainer_reaps_model_workers:
+                await self._guarded_async(
+                    self._speculator_refresh_task,
+                    timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                    label="Draft refresh completion",
+                )
+            else:
+                self._speculator_refresh_task.cancel()
             self._speculator_refresh_task = None
-        await self._guarded_async(
-            self.inference_engine_client.teardown(),
-            timeout=30,
-            label="Inference engine teardown",
-        )
-        self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
+
+        # The cluster owner reaps local inference workers and their weight groups.
+        # A remote inference server can outlive the cluster and needs its RPC.
+        if trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally:
+            await self._guarded_async(
+                self.inference_engine_client.teardown(),
+                timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                label="Inference engine teardown",
+            )
+        if trainer_reaps_model_workers:
+            self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
 
     async def shutdown(self) -> None:
         """Run trainer teardown once, including after partial startup."""
-        if getattr(self, "_shutdown_complete", False):
+        if self._shutdown_started:
             return
+        self._shutdown_started = True
+        if self._shutdown_watchdog_timeout is not None:
+            self._start_exit_watchdog(self._shutdown_watchdog_timeout)
         try:
             await self._drain_checkpoint_upload()
         finally:
             try:
-                await self._guarded_async(self.context.close(), timeout=30, label="Rollout context shutdown")
+                await self._guarded_async(
+                    self.context.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
+                )
             finally:
                 await self._teardown()
-                self._shutdown_complete = True
 
     @staticmethod
-    def _start_exit_watchdog(timeout: int = 120) -> None:
-        """Start a daemon thread that force-exits the process after *timeout* seconds."""
+    def _start_exit_watchdog(timeout: int) -> None:
+        """Bound shutdown of the single-use trainer worker, including executor joins."""
 
         def _force_exit():
             logger.error(
@@ -602,9 +619,9 @@ class RayPPOTrainer:
             )
             os._exit(1)
 
-        t = threading.Timer(timeout, _force_exit)
-        t.daemon = True
-        t.start()
+        watchdog = threading.Timer(timeout, _force_exit)
+        watchdog.daemon = True
+        watchdog.start()
 
     async def train(self):
         """Run the rollout-buffer training loop, then release every resource it started."""
