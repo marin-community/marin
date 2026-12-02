@@ -64,7 +64,7 @@ from rolloutengine.models import (
 )
 from rolloutengine.validation import task_machine_reason
 from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
-from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
+from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.evaluation.selection import (
@@ -1076,7 +1076,11 @@ async def run_evaluation(
 
         async def produce() -> None:
             listed = frozenset(config.source_rows)
-            found: set[str] = set()
+            # A listed row no corpus holds stops the run before any attempt is dispatched.
+            if listed and (
+                unknown := listed - {row.source_row for root, _, _ in corpora for row in EvaluationCorpus(root).rows()}
+            ):
+                raise ValueError(f"No corpus of this run has the source rows {sorted(unknown)}")
             for root, protocol, manifest in corpora:
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
@@ -1100,7 +1104,6 @@ async def run_evaluation(
                 ):
                     records.append(decision.record.model_dump(mode="json"))
                     if decision.record.source_row in listed:
-                        found.add(decision.record.source_row)
                         holds_listed = True
                     case = decision.case
                     if case is not None:
@@ -1120,8 +1123,6 @@ async def run_evaluation(
                 # A fixed subset may leave a partition with none of its rows.
                 if not selected and (holds_listed or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
-            if unknown := listed - found:
-                raise ValueError(f"No corpus of this run has the source rows {sorted(unknown)}")
             for _ in range(config.concurrency):
                 await queue.put(None)
 

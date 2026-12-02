@@ -236,10 +236,11 @@ def _mechanism_coverage(record: EvalRunRecord, n_scored: int | None) -> Coverage
 
 
 def _item_cap(record: EvalRunRecord) -> int | None:
-    """Return the declared item cap, falling back to the size of the source-row list."""
+    """Return the declared item cap: the run's limit or its source-row list's size, whichever is smaller."""
     if record.evaluation.curated is not None:
         settings = record.evaluation.curated.settings
-        return settings.source_limit if settings.source_limit is not None else len(settings.source_rows) or None
+        caps = [cap for cap in (settings.source_limit, len(settings.source_rows) or None) if cap is not None]
+        return min(caps, default=None)
     if record.evaluation.evalchemy is not None:
         return record.evaluation.evalchemy.max_eval_instances
     if record.evaluation.harbor is not None:
