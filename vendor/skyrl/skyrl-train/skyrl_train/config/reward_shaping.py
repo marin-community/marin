@@ -8,7 +8,7 @@ from typing import Any
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig
 
 
-SHAPING_SCHEMA_VERSION = 2
+SHAPING_SCHEMA_VERSION = 3
 DEFAULT_ACCEPTED_STOP_REASONS = ("complete", "end_turn", "eos", "stop")
 
 
@@ -19,6 +19,14 @@ class LoopCreditConfig:
     minimum_occurrences: int = 4
     advantage_penalty_per_token: float = 0.0
     max_advantage_penalty: float = 0.2
+    penalty: float = 0.0
+    """Trajectory-level charge when the loop-detector family fires on a failed final row."""
+    ngram: int = 8
+    ngram_ratio_threshold: float = 0.5
+    ngram_min_tokens: int = 64
+    near_dup_jaccard: float = 0.8
+    near_dup_window: int = 8
+    near_dup_chain: int = 3
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,13 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
                 loop.get("advantage_penalty_per_token", defaults.loop.advantage_penalty_per_token)
             ),
             max_advantage_penalty=float(loop.get("max_advantage_penalty", defaults.loop.max_advantage_penalty)),
+            penalty=float(loop.get("penalty", defaults.loop.penalty)),
+            ngram=int(loop.get("ngram", defaults.loop.ngram)),
+            ngram_ratio_threshold=float(loop.get("ngram_ratio_threshold", defaults.loop.ngram_ratio_threshold)),
+            ngram_min_tokens=int(loop.get("ngram_min_tokens", defaults.loop.ngram_min_tokens)),
+            near_dup_jaccard=float(loop.get("near_dup_jaccard", defaults.loop.near_dup_jaccard)),
+            near_dup_window=int(loop.get("near_dup_window", defaults.loop.near_dup_window)),
+            near_dup_chain=int(loop.get("near_dup_chain", defaults.loop.near_dup_chain)),
         ),
         passthrough=PassthroughPenaltyConfig(
             penalty=float(passthrough.get("penalty", defaults.passthrough.penalty)),
@@ -157,6 +172,7 @@ def _validate_config(config: TrajectoryRewardShapingConfig) -> None:
     magnitudes = {
         "loop.advantage_penalty_per_token": config.loop.advantage_penalty_per_token,
         "loop.max_advantage_penalty": config.loop.max_advantage_penalty,
+        "loop.penalty": config.loop.penalty,
         "passthrough.penalty": config.passthrough.penalty,
         "non_termination.penalty": config.non_termination.penalty,
         "successful_length.penalty_per_token": config.successful_length.penalty_per_token,
@@ -166,6 +182,18 @@ def _validate_config(config: TrajectoryRewardShapingConfig) -> None:
     for name, value in magnitudes.items():
         if value < 0:
             raise ValueError(f"{name} must be non-negative")
+    if config.loop.ngram < 2:
+        raise ValueError("loop.ngram must be at least 2")
+    if config.loop.ngram_min_tokens < 1:
+        raise ValueError("loop.ngram_min_tokens must be at least 1")
+    if not 0 <= config.loop.ngram_ratio_threshold <= 1:
+        raise ValueError("loop.ngram_ratio_threshold must be within [0, 1]")
+    if not 0 <= config.loop.near_dup_jaccard <= 1:
+        raise ValueError("loop.near_dup_jaccard must be within [0, 1]")
+    if config.loop.near_dup_window < 2:
+        raise ValueError("loop.near_dup_window must be at least 2")
+    if not 2 <= config.loop.near_dup_chain <= config.loop.near_dup_window:
+        raise ValueError("loop.near_dup_chain must be within [2, loop.near_dup_window]")
     if config.loop.advantage_penalty_per_token > 0 and config.loop.max_advantage_penalty == 0:
         raise ValueError(
             "loop.max_advantage_penalty must be positive when loop.advantage_penalty_per_token is positive"

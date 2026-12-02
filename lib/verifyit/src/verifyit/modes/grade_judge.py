@@ -184,6 +184,7 @@ class _LabelCompletion:
     request: dict[str, Any] = field(default_factory=dict)
     prompt_tokens: int | None = None
     usage: dict[str, Any] | None = None
+    response_message: dict[str, Any] | None = None
 
 
 def grade(
@@ -240,6 +241,7 @@ def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> 
         "finish_reason": completion.finish_reason,
         "transport_attempts": completion.transport_attempts,
         "usage": completion.usage,
+        "response_message": completion.response_message,
     }
     if completion.incomplete:
         raise GradingInfraError("judge completion is incomplete", **detail)
@@ -605,23 +607,22 @@ def _label_completion(
                 request,
                 response.usage.prompt_tokens if response.usage else None,
                 usage=response.usage.model_dump(mode="json") if response.usage else None,
+                response_message=choice.message.model_dump(mode="json"),
             )
-        choice = _completion_choice(response)
-        if choice.finish_reason == "length":
-            return _LabelCompletion(
-                choice.message.content or "",
-                True,
-                response.model,
-                response.id,
-                choice.finish_reason,
-                attempts,
-                request,
-                response.usage.prompt_tokens if response.usage else None,
-                usage=response.usage.model_dump(mode="json") if response.usage else None,
-            )
+        try:
+            choice = _completion_choice(response)
+            incomplete = choice.finish_reason == "length"
+            text = (choice.message.content or "") if incomplete else _completed_text(choice)
+        except RuntimeError as error:
+            raise GradingInfraError(
+                str(error),
+                judge_request=request,
+                judge_response=response.model_dump(mode="json"),
+                transport_attempts=attempts,
+            ) from error
         return _LabelCompletion(
-            _completed_text(choice),
-            False,
+            text,
+            incomplete,
             response.model,
             response.id,
             choice.finish_reason,
@@ -629,6 +630,7 @@ def _label_completion(
             request,
             response.usage.prompt_tokens if response.usage else None,
             usage=response.usage.model_dump(mode="json") if response.usage else None,
+            response_message=choice.message.model_dump(mode="json"),
         )
     options: dict[str, Any] = {"reasoning": {"effort": spec.reasoning_effort}} if spec.reasoning_effort else {}
     if temperature is not None:

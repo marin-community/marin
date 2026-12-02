@@ -155,6 +155,7 @@ class RowFacts:
     shaping_components: tuple[RewardShapingComponents, ...] | None
     shaping_response_tokens: tuple[int, ...]
     loop_incidence: tuple[bool, ...]
+    loop_family_hits: tuple[bool, ...]
     reasoning_span_violations: tuple[int, ...]
     reasoning_span_token_penalties: tuple[float, ...]
     reward_sign_totals: tuple[float, ...]
@@ -173,6 +174,7 @@ class RowFacts:
     env_classes: tuple[str, ...] | None
     group_metrics: dict[str, float]
     stop_reasons: tuple[str | None, ...] | None
+    unshaped_outcomes: tuple[float, ...] | None
 
     @classmethod
     def from_batch(cls, batch: TrajectoryBatch) -> RowFacts:
@@ -212,6 +214,9 @@ class RowFacts:
             else None,
             shaping_response_tokens=tuple(int(np.count_nonzero(mask)) for mask in masks),
             loop_incidence=tuple(bool(spans) for spans in batch.get("reward_shaping_loop_spans") or [[]] * count),
+            loop_family_hits=tuple(
+                bool(hit) for hit in batch.get("reward_shaping_loop_family_hits") or [False] * count
+            ),
             reasoning_span_violations=tuple(batch.get("reasoning_span_violations") or [0] * count),
             reasoning_span_token_penalties=tuple(batch.get("reasoning_span_token_penalties") or [0.0] * count),
             reward_sign_totals=reward_sign_totals,
@@ -247,6 +252,9 @@ class RowFacts:
             env_classes=tuple(batch["env_classes"]) if "env_classes" in batch else None,
             group_metrics=dict(batch.get("rollout_metrics") or {}),
             stop_reasons=tuple(batch["stop_reasons"]) if batch.get("stop_reasons") is not None else None,
+            unshaped_outcomes=tuple(float(value) for value in batch["unshaped_rewards"])
+            if batch.get("unshaped_rewards") is not None
+            else None,
         )
 
 

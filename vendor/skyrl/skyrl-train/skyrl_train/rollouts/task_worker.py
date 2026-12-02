@@ -72,6 +72,7 @@ from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajec
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.machines import OwnedMachineFactory, TaskMachineError
 from skyrl_train.rollouts.workers import WorkerShard, detached_config
+from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
 from skyrl_train.rollout_observability import rollout_phase, rollout_wait
@@ -429,6 +430,10 @@ class TaskRolloutWorker:
         )
         self.error_handling = ErrorHandlingConfig.from_mapping(trajectory_runner_cfg.get("error_handling", {}))
         self.projection = replace(projection, error_handling=self.error_handling)
+        loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
+        self.loop_judge = (
+            LoopJudgeCallback(loop_judge_config, projection.tokenizer) if loop_judge_config.enabled else None
+        )
         self.verifier_executor = (
             ThreadPoolExecutor(max_workers=max_verifier_workers, thread_name_prefix="task-verifier")
             if max_verifier_workers > 0
@@ -581,7 +586,9 @@ class TaskRolloutWorker:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
-        return await finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg, self.trajectory_sink)
+        return await finalize_trajectory_batch(
+            request, batch, self.trajectory_runner_cfg, self.trajectory_sink, self.loop_judge
+        )
 
     def set_trajectory_sink(self, sink: RetentionSink) -> None:
         sink.bind_runner(type(self).__name__)

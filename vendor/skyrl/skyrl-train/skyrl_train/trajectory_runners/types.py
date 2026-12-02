@@ -14,7 +14,15 @@ from collections.abc import Sequence
 from dataclasses import replace
 
 TrainingPhase = Literal["train", "eval"]
-REWARD_SHAPING_COMPONENT_NAMES = ("passthrough", "non_termination", "overlong", "successful_length", "reasoning_span")
+REWARD_SHAPING_COMPONENT_NAMES = (
+    "passthrough",
+    "non_termination",
+    "overlong",
+    "successful_length",
+    "reasoning_span",
+    "loop_judge",
+    "loop",
+)
 ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
 RESPONSE_SPAN_TAGS_KEY = "response_span_tags"
@@ -77,11 +85,13 @@ TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch
 
 
 class RewardShapingComponents(TypedDict):
+    loop_judge: NotRequired[float]
     passthrough: float
     non_termination: float
     overlong: float
     successful_length: float
     reasoning_span: float
+    loop: float
 
 
 class RewardShapingLoopSpan(TypedDict):
@@ -120,6 +130,8 @@ class TrajectoryBatch(TypedDict):
     unshaped_reward_available: Optional[List[bool]]
     reward_shaping_components: Optional[List[RewardShapingComponents]]
     reward_shaping_loop_spans: Optional[List[List[RewardShapingLoopSpan]]]
+    # Per row, whether the widened loop-detector family fired on that final row (diagnostic; charged only on failed rows).
+    reward_shaping_loop_family_hits: Optional[List[bool]]
     loop_advantages: Optional[List[List[float]]]
     # Malformed reasoning turns per row, and the response positions of those located on a marker token.
     reasoning_span_violations: NotRequired[List[int]]
@@ -136,6 +148,8 @@ class TrajectoryBatch(TypedDict):
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
+    # Per row, the canonical loop-detector identity of each assistant turn (rollout projection).
+    action_identities: NotRequired[List[List[str]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]
     env_classes: NotRequired[List[str]]

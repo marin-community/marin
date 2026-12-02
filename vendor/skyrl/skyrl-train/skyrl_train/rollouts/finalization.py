@@ -14,6 +14,7 @@ from skyrl_train.trajectory_runners.types import TrajectoryBatch, TrajectoryRequ
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
 from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink, retain_trajectories
 from skyrl_train.rollout_observability import rollout_phase
+from skyrl_train.rollouts.loop_judge import LoopJudgeCallback
 
 
 def propagate_teacher_routes(input_batch: TrajectoryRequestBatch, output: TrajectoryBatch) -> None:
@@ -70,6 +71,7 @@ async def finalize_trajectory_batch(
     output: TrajectoryBatch,
     config: Mapping[str, Any],
     sink: RetentionSink | None,
+    loop_judge: LoopJudgeCallback | None = None,
 ) -> TrajectoryBatch:
     """Attach request identity, apply rewards, and retain the completed output."""
     trajectory_ids = input_batch.trajectory_ids
@@ -85,6 +87,8 @@ async def finalize_trajectory_batch(
     output["rollout_metrics"] = metrics
     with rollout_phase("finalize"):
         shape_trajectory_rewards(output, config.get("trajectory_reward_shaping"))
+        if loop_judge is not None:
+            await loop_judge.apply(input_batch, output)
         add_alignment_metrics(output)
         if sink is not None:
             with rollout_phase("retain"):
