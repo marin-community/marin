@@ -73,7 +73,7 @@ class _Attempt:
     events: _EventDelivery
     grade: GradeResult
     outputs: dict[str, bytes]
-    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None
+    verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
 
@@ -114,7 +114,7 @@ class RolloutEngine:
         model: Model,
         *,
         rollout_id: str | None = None,
-        verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
+        verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
         observer: RolloutObserver | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
@@ -125,7 +125,8 @@ class RolloutEngine:
         events go to the observer within the cleanup deadline after the attempt releases its resources, and
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
-        ``verifier``, if supplied, acquires the verifier machine from the prepared spec; the caller owns its cleanup.
+        ``verifier``, if supplied, acquires the verifier machine from the selected factory and prepared spec.
+        The caller owns its cleanup.
         ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
         self.check(spec)

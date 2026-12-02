@@ -14,8 +14,15 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 
-type MachineRoute = tuple[MachineFactory, MachineSpec]
 type MachineRefusal = UnsupportedMachineSpec | MachineStartupRefused
+
+
+@dataclass(frozen=True)
+class MachineRoute:
+    """The factory and spec resolved from a deployment pool."""
+
+    factory: MachineFactory
+    spec: MachineSpec
 
 
 @dataclass(frozen=True)
@@ -35,19 +42,19 @@ class ShellboxContext:
     @classmethod
     def single(cls, factory: MachineFactory, spec: MachineSpec) -> "ShellboxContext":
         """Restrict admission and startup to one factory and spec."""
-        return cls((MachinePool(factory.backend, lambda: (factory, spec)),))
+        return cls((MachinePool(factory.backend, lambda: MachineRoute(factory, spec)),))
 
     def _admitted(
         self, requirements: ExecutionRequirements, refusals: list[tuple[str, MachineRefusal]]
-    ) -> Iterator[tuple[str, MachineFactory, MachineSpec]]:
+    ) -> Iterator[tuple[str, MachineRoute]]:
         for pool in self.pools:
             try:
-                factory, spec = pool.route()
-                factory.check_environment(requirements, spec)
+                route = pool.route()
+                route.factory.check_environment(requirements, route.spec)
             except (UnsupportedMachineSpec, MachineStartupRefused) as error:
                 refusals.append((pool.name, error))
                 continue
-            yield pool.name, factory, spec
+            yield pool.name, route
 
     def check(self, requirements: ExecutionRequirements) -> None:
         """Check the configured environments without starting a machine."""
@@ -62,9 +69,9 @@ class ShellboxContext:
     ) -> T:
         """Try eligible pools in order. ``start`` owns preparation and acquisition only."""
         refusals: list[tuple[str, MachineRefusal]] = []
-        for name, factory, spec in self._admitted(requirements, refusals):
+        for name, route in self._admitted(requirements, refusals):
             try:
-                return await start(factory, spec)
+                return await start(route.factory, route.spec)
             except (UnsupportedMachineSpec, MachineStartupRefused) as error:
                 refusals.append((name, error))
         raise _refusal(refusals)

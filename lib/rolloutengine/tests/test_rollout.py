@@ -4443,7 +4443,8 @@ async def test_supplied_verifier_remains_caller_owned(fails):
     factory = RecordingShellSimFactory()
     borrowed = []
 
-    async def acquire(prepared):
+    async def acquire(selected, prepared):
+        assert selected is factory
         assert prepared.workdir == "/workspace"
         assert prepared.env["TASKCOMPENDIUM_STOP_REASON"] == "stop"
         machine = await FixtureImageFactory().create(prepared)

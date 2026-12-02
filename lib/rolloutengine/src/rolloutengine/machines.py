@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
     Command,
     ExitReason,
     Machine,
@@ -93,7 +94,7 @@ def _machine_context(
         factories = {runtime.backend: factories[runtime.backend]}
     elif automatic_factories is not None:
         factories = automatic_factories
-    with declared_machine(requirements, package_workspace="/workspace") as source:
+    with declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR) as source:
         pools = []
         for name, factory in factories.items():
             allocation = runtime.allocation_by_backend.get(factory.backend, runtime)

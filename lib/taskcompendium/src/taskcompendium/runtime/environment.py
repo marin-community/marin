@@ -118,7 +118,7 @@ def machine_pool(
 
     def route() -> MachineRoute:
         factory = factory_provider()
-        return factory, bound_machine_spec(requirements, factory, spec)
+        return MachineRoute(factory, bound_machine_spec(requirements, factory, spec))
 
     return MachinePool(name, route)
 

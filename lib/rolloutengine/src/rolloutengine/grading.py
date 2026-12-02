@@ -111,7 +111,7 @@ async def _grade_rollout(
     resources: AsyncExitStack,
     *,
     stop_reason: str,
-    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
+    verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
     automatic_factories: Mapping[str, MachineFactory] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
@@ -144,7 +144,7 @@ async def _grade_rollout(
 
     async def create(factory: MachineFactory, machine_spec: MachineSpec) -> Machine:
         machine = (
-            await verifier(machine_spec)
+            await verifier(factory, machine_spec)
             if verifier is not None
             else await _acquire_machine(selection, machine_spec, factory, cleanup, resources)
         )

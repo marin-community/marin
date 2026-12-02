@@ -271,7 +271,8 @@ class LocalGraderMachines:
         return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
 
     @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[ShellboxContext]:
+    def context(self, environment: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[ShellboxContext]:
+        """Bind a package environment to Local, where control memory is advisory."""
         if environment.packages_lock is None and environment.package_spec is None:
             raise ValueError("A local grader requires a package spec or packages lock")
         spec = MachineSpec(

@@ -14,6 +14,7 @@ import io
 import json
 import logging
 import os
+import platform
 import pwd
 import re
 import resource
@@ -1135,6 +1136,8 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
         raise UnsupportedMachineSpec("The local backend does not provide disk quotas or GPU allocations")
     if spec.memory_mb is not None and spec.memory_mb <= 0:
         raise ValueError("Local memory_mb must be positive")
+    if isinstance(spec.source, PreparedImage | RegistryImage) and platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise UnsupportedMachineSpec("The local backend currently runs OCI images on amd64 hosts")
     if (
         isinstance(spec.source, RegistryImage)
         and re.fullmatch(r"[^\s]+@sha256:[0-9a-f]{64}", spec.source.reference) is None

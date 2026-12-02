@@ -11,6 +11,7 @@ from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
+from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineSpec
@@ -91,7 +92,7 @@ def test_mixed_dataset_uses_the_rollout_workers_factory_registry(tmp_path: Path)
     loaded = [item.spec for item in inputs]
     validate_spec(loaded[0], {"shellsim": ShellSimMachineFactory()})
     validate_spec(loaded[1], {"daytona": FACTORIES["daytona"]})
-    validate_spec(loaded[1], {"local": FACTORIES["local"]})
+    validate_spec(loaded[1], {"docker": DockerMachineFactory()})
     validate_spec(loaded[2], {})
 
 

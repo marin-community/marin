@@ -19,7 +19,7 @@ session:
   cleanup_timeout: ${trajectory_runner.cleanup_timeout}
   max_total_tokens: null
 
-# Canonical TaskSpec rows carry deployment allocation settings to the worker.
+# The dataset loader attaches these deployment allocation settings to canonical tasks.
 # A null backend asks Shellbox to try the worker's configured factories in order.
 task_spec:
   default_harness: shellbox

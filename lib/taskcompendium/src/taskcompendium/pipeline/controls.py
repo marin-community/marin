@@ -46,9 +46,8 @@ from taskcompendium.pipeline.models import (
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
 from taskcompendium.runtime.environment import prepare_machine_spec, setup_user
-from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.shell import ShellEnvironment, upload_resources
-from taskcompendium.runtime.task_grading import grade_task
+from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
 CONTROLS_REVISION = "19"
 ORACLE_TIMEOUT = 600.0
@@ -64,7 +63,9 @@ class GradingMachines(Protocol):
         """Backends, worker image and other settings that can change a control's outcome."""
         ...
 
-    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> AbstractContextManager[ShellboxContext]:
+    def context(
+        self, environment: EnvironmentRequirements, memory_mb: int, /
+    ) -> AbstractContextManager[ShellboxContext]:
         """Deployment pools for ``environment``, with network access denied."""
         ...
 
@@ -198,6 +199,9 @@ class _Sandbox:
     memory_mb: int
     grader: EnvironmentRequirements
 
+    def context(self) -> AbstractContextManager[ShellboxContext]:
+        return self.machines.context(self.grader, self.memory_mb)
+
 
 def _oracle_environment(task: TaskSpec) -> EnvironmentRequirements:
     """Use the agent's requirements, falling back to the grader only for an empty agent environment."""
@@ -237,11 +241,7 @@ async def _control(
     if sandbox is None:
         grade = grade_task(task, attempt, judge_connection=judge_connection)
     else:
-        try:
-            with sandbox.machines.context(sandbox.grader, sandbox.memory_mb) as context:
-                grade = await grade_in_sandbox(task, attempt, context, judge_connection=judge_connection)
-        except (RuntimeError, OSError) as error:
-            return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
+        grade = await sandbox_grade(task, attempt, sandbox.context(), judge_connection=judge_connection)
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -262,12 +262,15 @@ async def _empty_sandbox_control(
 
     A zero reward or a rejected submission passes; a positive reward marks the task defective.
     """
-    try:
-        with sandbox.machines.context(sandbox.grader, sandbox.memory_mb) as context:
-            grade = await grade_empty_in_sandbox(task, context, judge_connection=judge_connection)
-    except (RuntimeError, OSError) as error:
-        return CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error))
+    grade = await sandbox_grade(task, None, sandbox.context(), judge_connection=judge_connection)
     return control_result(grade, "empty", 0.0)
+
+
+@dataclass(frozen=True)
+class _OracleMachine:
+    machine: Machine
+    workspace: str
+    user: str | None
 
 
 async def _oracle_attempt(
@@ -276,24 +279,26 @@ async def _oracle_attempt(
     context: ShellboxContext,
     environment: EnvironmentRequirements,
 ) -> GradingAttempt:
-    """Run the oracle with the worker and oracle files mounted."""
+    """Stage the worker and oracle files and execute the oracle in a fresh machine."""
 
-    async def start(factory: MachineFactory, spec: MachineSpec) -> tuple[Machine, MachineFactory, str]:
+    async def start(factory: MachineFactory, spec: MachineSpec) -> _OracleMachine:
         async with asyncio.timeout(spec.startup_timeout):
             prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, dict(os.environ))
-            return await factory.create(prepared), factory, prepared.workdir
+            return _OracleMachine(await factory.create(prepared), prepared.workdir, setup_user(factory.backend))
 
-    machine, factory, workspace = await context.acquire(environment, start)
+    oracle = await context.acquire(environment, start)
+    machine = oracle.machine
+    workspace = oracle.workspace
     try:
         await upload_resources(
             machine,
             (*task.resources.all, *task.resources.worker, *task.resources.oracle),
             ORACLE_TIMEOUT,
-            user=setup_user(factory.backend),
+            user=oracle.user,
         )
         commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
         commands.extend(
-            Command(("sh", "-c", setup), cwd=workspace or None, timeout=ORACLE_TIMEOUT, user=setup_user(factory.backend))
+            Command(("sh", "-c", setup), cwd=workspace or None, timeout=ORACLE_TIMEOUT, user=oracle.user)
             for setup in environment.setup_commands
         )
         commands.append(

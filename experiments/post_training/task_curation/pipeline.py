@@ -39,6 +39,7 @@ from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
     Backend,
     MachineFactory,
     NetworkPolicy,
@@ -391,7 +392,9 @@ class CampaignMachines:
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[ShellboxContext]:
         with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
-            simulator = replace(spec, workdir=environment.working_directory or "/workspace", memory_mb=memory_mb)
+            simulator = replace(
+                spec, workdir=environment.working_directory or DEFAULT_MACHINE_WORKDIR, memory_mb=memory_mb
+            )
             pools = [
                 machine_pool(Backend.SHELLSIM, environment, lambda: self._simulator_factory, simulator),
                 machine_pool(Backend.LOCAL, environment, local_factory, spec),

@@ -116,7 +116,7 @@ def grade(
         attempt = GradingAttempt(trace, dict(submission.files))
     environment = grader_environment(task.grader)
     assert environment is not None
-    return asyncio.run(sandbox_grade(task, attempt, *machines.machine(environment, memory_mb)))
+    return asyncio.run(sandbox_grade(task, attempt, machines.context(environment, memory_mb)))
 
 
 def with_verifier_file(task: TaskSpec, replacement: TaskResource) -> TaskSpec:

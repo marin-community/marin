@@ -13,7 +13,7 @@ import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.context import MachinePool, ShellboxContext
+from shellbox.context import MachinePool, MachineRoute, ShellboxContext
 from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
@@ -244,11 +244,13 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
         def context(self, environment, memory_mb):
             image = environment.docker_image
             assert image is not None
+            local_spec = MachineSpec(RegistryImage(image))
+            remote_spec = MachineSpec(DockerImage(image), memory_mb=memory_mb)
             yield ShellboxContext(
                 (
-                    MachinePool("local", lambda: (local, MachineSpec(RegistryImage(image)))),
-                    MachinePool("remote", lambda: (remote, MachineSpec(DockerImage(image)))),
-                    MachinePool("unused", lambda: (unused, MachineSpec(DockerImage(image)))),
+                    MachinePool("local", lambda: MachineRoute(local, local_spec)),
+                    MachinePool("remote", lambda: MachineRoute(remote, remote_spec)),
+                    MachinePool("unused", lambda: MachineRoute(unused, remote_spec)),
                 )
             )
 

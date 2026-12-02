@@ -17,8 +17,8 @@ import math
 import os
 import tarfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -674,6 +674,55 @@ async def grade_empty_in_sandbox(
     )
 
 
+@dataclass(frozen=True)
+class _StartedVerifier:
+    machine: Machine
+    startup_timeout: float | None
+    user: str | None
+    relay: JudgeConnection | None
+
+
+@asynccontextmanager
+async def _verifier_machine(
+    attempt: GradingAttempt,
+    grading: _SandboxGrading,
+    machines: ShellboxContext,
+    host_environment: Mapping[str, str],
+    judge_connection: JudgeConnection | None,
+    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None,
+) -> AsyncIterator[_StartedVerifier]:
+    placement = grading.placement
+    assert isinstance(placement, GraderMachine)
+    environment = placement.environment
+    judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
+
+    async def start(factory: MachineFactory, spec: MachineSpec) -> _StartedVerifier:
+        relay_connection = judge_connection if judge is not None and factory.backend is Backend.DAYTONA else None
+        guest_connection = (
+            replace(relay_connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
+            if relay_connection is not None
+            else judge_connection
+        )
+        async with asyncio.timeout(spec.startup_timeout):
+            prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, host_environment)
+            if environment.working_directory is None and grading.workspace is not None:
+                prepared = replace(prepared, workdir=grading.workspace)
+            prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
+            machine = await factory.create(prepared) if create is None else await create(factory, prepared)
+        return _StartedVerifier(machine, spec.startup_timeout, setup_user(factory.backend), relay_connection)
+
+    verifier = await machines.acquire(environment, start)
+    try:
+        async with (
+            _relay_script_judge(verifier.machine, verifier.relay, judge.request_timeout)
+            if verifier.relay is not None and judge is not None
+            else nullcontext()
+        ):
+            yield verifier
+    finally:
+        await verifier.machine.close()
+
+
 async def _grade_staged(
     task: TaskSpec,
     attempt: GradingAttempt,
@@ -688,26 +737,7 @@ async def _grade_staged(
     """Stage the submissions with the task's other grader inputs in a fresh machine and grade them there."""
     placement = grading.placement
     assert isinstance(placement, GraderMachine)
-    environment = placement.environment
     files = _grading_files(task, attempt, grading, submissions)
-    judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
-
-    async def start(
-        factory: MachineFactory, spec: MachineSpec
-    ) -> tuple[Machine, MachineFactory, MachineSpec, JudgeConnection | None]:
-        relay_connection = judge_connection if judge is not None and factory.backend is Backend.DAYTONA else None
-        guest_connection = (
-            replace(relay_connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
-            if relay_connection is not None
-            else judge_connection
-        )
-        async with asyncio.timeout(spec.startup_timeout):
-            prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, host_environment)
-            if environment.working_directory is None and grading.workspace is not None:
-                prepared = replace(prepared, workdir=grading.workspace)
-            prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
-            machine = await factory.create(prepared) if create is None else await create(factory, prepared)
-        return machine, factory, spec, relay_connection
 
     try:
         for command in placement.collect:
@@ -737,26 +767,20 @@ async def _grade_staged(
             submission_archive = root / "submission.tar"
             write_archive(submission_archive, submissions, downloaded)
             setup_started = time.monotonic()
-            machine, factory, machine_spec, relay_connection = await machines.acquire(environment, start)
-            try:
-                async with (
-                    _relay_script_judge(machine, relay_connection, judge.request_timeout)
-                    if relay_connection is not None and judge is not None
-                    else nullcontext()
-                ):
-                    setup_seconds = time.monotonic() - setup_started
-                    result = await _grade_on(
-                        machine,
-                        archive_path,
-                        submission_archive,
-                        environment,
-                        grading,
-                        preparation_timeout=machine_spec.startup_timeout,
-                        user=setup_user(factory.backend),
-                    )
-                return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
-            finally:
-                await machine.close()
+            async with _verifier_machine(
+                attempt, grading, machines, host_environment, judge_connection, create
+            ) as verifier:
+                setup_seconds = time.monotonic() - setup_started
+                result = await _grade_on(
+                    verifier.machine,
+                    archive_path,
+                    submission_archive,
+                    placement.environment,
+                    grading,
+                    preparation_timeout=verifier.startup_timeout,
+                    user=verifier.user,
+                )
+            return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
     except _StepFailed as failure:
         return failure.result
     except SubmissionFailure as error:

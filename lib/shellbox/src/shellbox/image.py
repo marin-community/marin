@@ -44,7 +44,7 @@ class PreparedImage:
 
 
 class UnsupportedImagePlatform(ValueError):
-    """The verified image manifest declares a platform the runtime cannot use."""
+    """The verified image configuration declares a platform the runtime cannot use."""
 
 
 def _oci_blob(layout: Path, digest: str) -> Path:
