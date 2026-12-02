@@ -53,7 +53,7 @@ def write_archive(file):
 
 def test_publication_renders_each_test_input_with_task_weights(tmp_path, monkeypatch):
     [source] = evaluation_benchmarks()["arc-agi-2"].resolve()
-    cases = sorted(published_cases(source, write_archive, tmp_path, monkeypatch, 3), key=lambda c: c.item.source_ordinal)
+    cases = sorted(published_cases(source, write_archive, tmp_path, monkeypatch), key=lambda c: c.item.source_ordinal)
     assert {case.item.operation.response_selection for case in cases} == {"final_only"}
     configs = [
         json.loads(resource_bytes(next(r for r in case.task.resources.verifier if r.path == "config.json")))
