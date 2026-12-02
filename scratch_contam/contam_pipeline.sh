@@ -6,7 +6,8 @@
 size=$1 arm=$2
 L=/Users/dml/.claude/jobs/d6afba72/tmp
 B=s3://marin-us-east-02a/marin/experiments/hinted-scaling-laws
-case $size in d512) step=5360;; d768) step=15574;; esac
+case $size in d512) step=5360;; d768) step=15574;; d1024) step=41666;; d1536) step=123784;; esac
+case $size in d512|d768) res="16 64g 100g";; d1024) res="32 128g 200g";; d1536) res="32 256g 300g";; esac
 run=contam-$size-$arm
 J=/dml/$run-coord
 while [ -z "${SKIP_WAIT:-}" ]; do
@@ -15,7 +16,7 @@ while [ -z "${SKIP_WAIT:-}" ]; do
   sleep 120
 done
 echo "SFT $run: succeeded"
-bash $L/lce25/export.sh "$run" "s3://marin-us-east-08a/marin/grug/$run/2026.12.02" "$step" 16 64g 100g 2>&1 | tail -2
+bash $L/lce25/export.sh "$run" "s3://marin-us-east-08a/marin/grug/$run/2026.12.02" "$step" $res 2>&1 | tail -2
 label=contam_${size}_${arm}
 bash $L/lce25/eval_pipeline2.sh "$run" "$step" "$L/lce25/sft_tok" "$run-olymp" "$label" \
   "$B/contam-olympiadbench" "$B/mix25-sft-olympiadbench/mix25_sft_$size" chat

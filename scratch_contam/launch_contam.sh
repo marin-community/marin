@@ -7,6 +7,8 @@ size=$1 arm=$2 port=$3
 case $size in
   d512) init=s3://marin-us-east-08a/marin/grug/hinted-lce25-d512-ctx65k/2026.12.01/checkpoints/step-5267 ;;
   d768) init=s3://marin-us-east-08a/marin/grug/hinted-lce25-d768-ctx65k/2026.12.01/checkpoints/step-15303 ;;
+  d1024) init=s3://marin-us-east-08a/marin/grug/hinted-lce25-d1024-ctx65k/2026.12.01/checkpoints/step-40941 ;;
+  d1536) init=${D1536_INIT:?set D1536_INIT to the 65K phase final checkpoint} ;;
   *) echo "unknown size $size"; exit 1 ;;
 esac
 case $arm in
@@ -14,6 +16,8 @@ case $arm in
   num*) p=$(python3 -c "print(int('${arm#num}') / 100)"); extra=(--number-corruption "$p") ;;
   *) echo "unknown arm $arm"; exit 1 ;;
 esac
+# The layouts the clean SFTs trained on: 1 node for d512/d768; 4 nodes with context axis 4 for d1024/d1536.
+case $size in d512|d768) layout=(--nodes 1) ;; *) layout=(--nodes 4 --context-axis-size 4) ;; esac
 run_id="contam-${size}-${arm}"
 uv run iris --cluster=marin job run --no-wait \
   --target-cluster cw-rno2a \
@@ -24,5 +28,5 @@ uv run iris --cluster=marin job run --no-wait \
   -e WANDB_API_KEY "$WANDB_API_KEY" \
   -e IRIS_PORT_JAX "$port" \
   -- python -m experiments.grug.moe_hero_ep.launch_h100_ladder_sft \
-    --run-id "$run_id" --size "$size" --initialize-from-checkpoint "$init" --nodes 1 "${extra[@]}" \
+    --run-id "$run_id" --size "$size" --initialize-from-checkpoint "$init" "${layout[@]}" "${extra[@]}" \
     --version 2026.12.02 --run
