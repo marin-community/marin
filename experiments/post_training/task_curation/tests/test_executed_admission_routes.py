@@ -19,9 +19,10 @@ TREE = "0cc84dcf1d0c0588fb2aa3fc956347c26ca89cd9"
 SOURCE = "TaskTrove:laion__nemotron-gym-instruction-following-structured-v3"
 DATASET = "open-athena/task-trove-laion-nemotron-gym-instruction-following-str-b2730ff5-retained-20261116-v1"
 DATASET_REVISION = "d0d371fe41dc5205773179b6b48ece808dff1a1b"
+REASON = "The typed grader reads the declared submitted answer or captured files in its own environment"
 
 
-def grading_document(measured=9008, input_overrides=None, **overrides):
+def grading_document(measured=9008, input_overrides=None, evidence_overrides=None, **overrides):
     input_block = {
         "dataset_id": DATASET,
         "dataset_revision": DATASET_REVISION,
@@ -30,15 +31,19 @@ def grading_document(measured=9008, input_overrides=None, **overrides):
     }
     if input_overrides:
         input_block.update(input_overrides)
+    evidence = {
+        "assessed_tasks": measured,
+        "status_counts": {"matched": measured},
+        "reason_counts": {REASON: measured},
+        "declared_counts": {"separate": measured},
+        "required_counts": {"separate": measured},
+    }
+    if evidence_overrides:
+        evidence.update(evidence_overrides)
     document = {
         "source_id": SOURCE,
         "input": input_block,
-        "evidence": {
-            "assessed_tasks": measured,
-            "status_counts": {"matched": measured},
-            "missing_artifact_counts": {},
-            "declared_artifact_counts": {},
-        },
+        "evidence": evidence,
     }
     document.update(overrides)
     return document
@@ -110,6 +115,7 @@ def test_route_binds_the_sealed_execution_receipts(tmp_path):
     assert route.census_receipt.sha256 == grading.sha256
     assert route.acceptance_uri == comparison.uri
     assert "MATCHED" in route.acceptance_note
+    assert route.classification == REASON
 
 
 def test_route_refuses_a_grading_receipt_for_another_population(tmp_path):
@@ -132,12 +138,62 @@ def test_route_refuses_a_partially_matched_execution(tmp_path):
     grading = bound(
         tmp_path,
         "grading.json",
-        grading_document()
-        | {"evidence": {"assessed_tasks": 9008, "status_counts": {"matched": 9000, "failed": 8}}},
+        grading_document(
+            evidence_overrides={
+                "assessed_tasks": 9008,
+                "status_counts": {"matched": 9000, "failed": 8},
+                "reason_counts": {REASON: 9000},
+            }
+        ),
     )
     index = bound(tmp_path, "index.json", qualification_index())
     comparison = bound(tmp_path, "comparison.json", comparison_document())
     with pytest.raises(ValueError, match="fully matched"):
+        build_route_from_grading_receipt(
+            source_id=SOURCE,
+            grading_receipt=grading,
+            qualification_index=index,
+            comparison_receipt=comparison,
+            declaration=declaration(),
+        )
+
+
+def test_route_refuses_undeclared_required_artifacts(tmp_path):
+    grading = bound(
+        tmp_path,
+        "grading.json",
+        grading_document(
+            evidence_overrides={
+                "declared_counts": {"separate": 9000},
+                "required_counts": {"separate": 9008},
+            }
+        ),
+    )
+    index = bound(tmp_path, "index.json", qualification_index())
+    comparison = bound(tmp_path, "comparison.json", comparison_document())
+    with pytest.raises(ValueError, match="required artifact"):
+        build_route_from_grading_receipt(
+            source_id=SOURCE,
+            grading_receipt=grading,
+            qualification_index=index,
+            comparison_receipt=comparison,
+            declaration=declaration(),
+        )
+
+
+def test_route_refuses_a_mixed_classification(tmp_path):
+    grading = bound(
+        tmp_path,
+        "grading.json",
+        grading_document(
+            evidence_overrides={
+                "reason_counts": {REASON: 9000, "another reason": 8},
+            }
+        ),
+    )
+    index = bound(tmp_path, "index.json", qualification_index())
+    comparison = bound(tmp_path, "comparison.json", comparison_document())
+    with pytest.raises(ValueError, match="one classification"):
         build_route_from_grading_receipt(
             source_id=SOURCE,
             grading_receipt=grading,
