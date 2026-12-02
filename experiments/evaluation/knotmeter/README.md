@@ -28,11 +28,12 @@ uv run python -m experiments.evaluation.knotmeter.profile \
 ```
 
 The preparation command defaults to the active region's temporary bucket. It
-commits the workload receipt in `manifest.finestore` and exports a copy as
-`workload.json`. Either path can be passed to `--workload`. The compressed native
-cache stays in object storage. Run preparation and profiling in the same storage
-region. The profiler verifies the archive checksum and requires an AgentX native cache hit. Run it on the server's
-host with the checkpoint revision in the recipe, a 65,536-token context, and
+commits the receipt in a fresh FineStore manifest on each build or cache
+renewal, then updates the recipe's locator. Pass the exported `workload.json`
+or its `manifest_uri` to `--workload`. The compressed native cache stays in
+object storage. Run preparation and profiling in the same storage region. The
+profiler verifies the archive checksum and requires an AgentX native cache hit.
+Run it on the server's host with the checkpoint revision in the recipe, a 65,536-token context, and
 equivalent CPU allocations for both implementations. Use the same three-minute
 measurement and compare output tokens per second, p90 time to first token, and
 the request error rate in `aiperf_artifacts/profile_export_aiperf.json`.

@@ -7,20 +7,22 @@ import json
 import logging
 import tarfile
 from pathlib import Path
+from uuid import uuid4
 
 import zstandard
 from finestore.reader import ReadView
 from finestore.store import DataStore
 from marin.profiling.trace_summary import sha256_for_path
+from rigging.filesystem import transfer
+from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import prefix_join
-from rigging.filesystem.transfer import copy_atomic
 
 PROFILE_EXPORT_RELATIVE_PATH = Path("aiperf_artifacts/profile_export_aiperf.json")
 SERVER_METRICS_RELATIVE_PATH = Path("aiperf_artifacts/server_metrics_export.json")
 CLIENT_RESOURCE_SAMPLES_RELATIVE_PATH = Path("client-resource-samples.jsonl")
 WORKLOAD_RECEIPT = "workload.json"
-MANIFEST_DIRECTORY = "manifest.finestore"
+_MANIFEST_POINTER = "latest-manifest"
 _MAX_RETAINED_FILE_BYTES = 8 * 1024 * 1024
 
 logger = logging.getLogger(__name__)
@@ -38,10 +40,26 @@ def read_record(uri: str) -> dict:
         return json.load(stream)
 
 
-def write_manifest(uri: str, receipt: dict) -> None:
-    """Publish the receipt after its checksum-addressed archive is available."""
+def read_cached_manifest(prefix: str) -> dict:
+    """Resolve the latest published FineStore manifest for a recipe."""
+    filesystem, path = filesystem_for(prefix_join(prefix, _MANIFEST_POINTER))
+    with filesystem.open(path, "rt") as stream:
+        name = stream.read().strip()
+    return read_record(prefix_join(prefix, name))
+
+
+def publish_manifest(prefix: str, receipt: dict) -> str:
+    """Commit a fresh store before updating the recipe's cache locator."""
+    name = f"manifest-{uuid4().hex}.finestore"
+    uri = prefix_join(prefix, name)
+    # Object-store TTL applies to the schema files as well as the receipt.
     with DataStore.open(uri) as store, store.transaction() as transaction:
         transaction.write_object(WORKLOAD_RECEIPT, json.dumps(receipt, sort_keys=True).encode())
+
+    filesystem, path = filesystem_for(prefix_join(prefix, _MANIFEST_POINTER))
+    with atomic_rename(path, filesystem=filesystem) as staged, filesystem.open(staged, "wt") as stream:
+        stream.write(name + "\n")
+    return uri
 
 
 def unpack(archive: Path, destination: Path) -> None:
@@ -58,7 +76,7 @@ def retain_artifacts(artifacts: Path, bundle: Path, prefix: str, *, name: str) -
             contents.add(artifacts, arcname=".")
     digest = sha256_for_path(bundle)
     uri = prefix_join(prefix, f"{name}-{digest}.tar.zst")
-    copy_atomic(str(bundle), uri)
+    transfer.copy(str(bundle), uri)
     return uri, digest
 
 

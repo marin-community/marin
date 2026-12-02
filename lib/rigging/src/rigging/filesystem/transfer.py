@@ -12,10 +12,8 @@ from glob import has_magic
 from typing import Any, cast
 
 from fsspec import AbstractFileSystem
-from fsspec.implementations.local import LocalFileSystem
 from huggingface_hub import parse_hf_uri
 
-from rigging.filesystem.atomic import atomic_rename
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.hashing import file_md5_for_path
 from rigging.filesystem.storage_path import StoragePath
@@ -115,22 +113,6 @@ def copy(source_url: str, destination_url: str, *, recursive: bool = False, no_c
     """
     plan = copy_plan((source_url,), destination_url, recursive=recursive, no_clobber=no_clobber)
     execute_copy_plan(plan)
-
-
-def copy_atomic(source_url: str, destination_url: str) -> None:
-    """Copy a single file to the exact destination, publishing it only after the transfer succeeds."""
-    source_fs, source_path = filesystem_for(source_url)
-    destination_fs, destination_path = filesystem_for(destination_url)
-    source = TransferLocation(source_url, source_fs, source_path)
-    destination = TransferLocation(destination_url, destination_fs, destination_path)
-    if _same_location(source, destination):
-        raise TransferError(f"source and destination are the same: {source_url}")
-    if isinstance(destination_fs, LocalFileSystem):
-        parent, separator, _ = destination_path.rpartition("/")
-        if separator and parent:
-            destination_fs.makedirs(parent, exist_ok=True)
-    with atomic_rename(destination_path, filesystem=destination_fs) as staging_path:
-        _stream_copy(CopyAction(source, replace(destination, path=staging_path)), progress=None)
 
 
 def copy_plan(
@@ -403,15 +385,10 @@ def _md5(location: TransferLocation) -> bytes:
 
 
 def _copy_file(action: CopyAction, *, progress: Callable[[CopyAction, int], None] | None = None) -> None:
-    destination = action.destination
+    source, destination = action.source, action.destination
     parent, separator, _ = destination.path.rpartition("/")
     if separator:
         destination.filesystem.makedirs(parent, exist_ok=True)
-    _stream_copy(action, progress=progress)
-
-
-def _stream_copy(action: CopyAction, *, progress: Callable[[CopyAction, int], None] | None) -> None:
-    source, destination = action.source, action.destination
     with (
         source.filesystem.open(source.path, "rb") as source_file,
         destination.filesystem.open(destination.path, "wb") as destination_file,
