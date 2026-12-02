@@ -136,7 +136,7 @@ def test_the_official_path_grammar():
 def test_the_source_module_binds_the_ruled_population():
     files = ("data/train-00000-of-00001.parquet",)
     source = structeval.source(files)
-    assert source.info.id == structeval.SOURCE_ID and source.info.count == 2035
+    assert source.info.id == structeval.SOURCE_ID
     assert source.config.source.revision == structeval.REVISION
     assert source.config.intended_use.value == "eval"
     assert source.config.grader.requirements == structeval.GRADER_REQUIREMENTS

@@ -32,8 +32,6 @@ REPO = "TIGER-Lab/StructEval"
 REVISION = "936be10548688c6d417cd435dd906158f19ba14b"
 SOURCE_ID = "Tiger-lab:StructEval"
 VERSION = "structeval-path-validation-v1"
-COUNT = 2035
-CONVERTIBLE = 950
 GRADER_TIMEOUT = 330.0
 COMPLETION_INSTRUCTION = (
     "\n\nIMPORTANT: Only output the required output format. You must start the format/code with "
@@ -139,7 +137,6 @@ def source(files: tuple[str, ...]) -> RlDataSource:
             family="structured-output",
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=COUNT,
             notes=(
                 "Eval-use per the coordinator ruling: only the non-renderable subset converts. The 950 "
                 "rendering=False rows (JSON 250, CSV 200, TOML 50, XML 200, YAML 250) carry path-based "
