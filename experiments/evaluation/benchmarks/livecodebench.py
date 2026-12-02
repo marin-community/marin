@@ -9,8 +9,7 @@ Prompts are LiveCodeBench's OpenAI-chat template from ``lcb_runner/prompts/code_
 zlib-compressed pickles of JSON text; conversion decodes them once with an unpickler that refuses
 every global, and ships the canonical cases zlib-compressed so the grader never unpickles.
 
-``livecodebench-hero-clean`` is the same benchmark on the problems that Marin's hero training data does not
-contain; see :data:`HERO_CLEAN_IDS`.
+``livecodebench-sample`` is the same benchmark on a fixed subset of its problems; see :data:`SAMPLE_IDS`.
 """
 
 import base64
@@ -58,7 +57,7 @@ DATASET_REVISION = "0fe84c3912ea0c4d4a78037083943e8f0c4dd505"
 RELEASE_V6_FILES = ("test.jsonl", "test2.jsonl", "test3.jsonl", "test4.jsonl", "test5.jsonl", "test6.jsonl")
 """The files ``code_generation_lite.py`` loads for ``version_tag="release_v6"``."""
 RELEASE_V6_POPULATION = 1055
-HERO_CLEAN_POPULATION = 379
+SAMPLE_POPULATION = 379
 
 SYSTEM_MESSAGE = (
     "You are an expert Python programmer. You will be given a question (problem specification) and will "
@@ -85,8 +84,9 @@ GRADER_STARTUP_ALLOWANCE = 60
 """Seconds beyond the scorer deadline for interpreter startup, imports and decompression."""
 
 HERE = Path(__file__).parent
-HERO_CLEAN_IDS = tuple(json.loads((HERE / "livecodebench_hero_clean.json").read_text()))
-"""``release_v6`` question IDs with no near-verbatim copy in the hero training data."""
+SAMPLE_IDS = tuple(json.loads((HERE / "livecodebench_sample.json").read_text()))
+"""``release_v6`` question IDs that an early contamination scan did not find in Marin's training data. Later
+scans found contamination it missed, so this is a fixed subset, not a decontaminated one."""
 GRADE = grade_script(HERE / "livecodebench_grade.py", *shipped_files(SCORERS, "livecodebench.py"))
 CONVERSION_REVISION = "1-" + canonical_sha256({resource.path: resource.source.content_base64 for resource in GRADE})[:16]
 """Names the prepared corpus. The hash follows the grade scripts; bump the leading counter whenever this
@@ -186,15 +186,15 @@ def source() -> RlDataSource[EvaluationCorpusRecipe]:
     )
 
 
-def hero_clean_source() -> RlDataSource[EvaluationCorpusRecipe]:
+def sample_source() -> RlDataSource[EvaluationCorpusRecipe]:
     return _source(
-        "LiveCodeBench-Hero-Clean",
-        "livecodebench-release-v6-hero-clean",
-        "2026.11.27",
-        HERO_CLEAN_POPULATION,
-        variant="hero-clean",
+        "LiveCodeBench-Sample",
+        "livecodebench-release-v6-sample",
+        "2026.12.01",
+        SAMPLE_POPULATION,
+        variant="sample",
         # Bound by keyword so the corpus identity records the list itself.
-        select=partial(listed, question_ids=HERO_CLEAN_IDS),
+        select=partial(listed, question_ids=SAMPLE_IDS),
     )
 
 
@@ -257,4 +257,4 @@ def _source(
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks([source(), hero_clean_source()])
+    return fixed_benchmarks([source(), sample_source()])
