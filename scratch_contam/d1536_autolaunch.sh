@@ -10,8 +10,10 @@ while true; do
   sleep 300
 done
 echo "$(date -u +%FT%TZ) d1536 65K checkpoint complete: $CK"
-D1536_INIT=$CK bash $C/launch_all.sh 32880 d1536:tot d1536:num25 d1536:num50 d1536:num75 d1536:num100
-for a in tot num25 num50 num75 num100; do
-  nohup bash $C/placement_report.sh contam-d1536-$a 4 gb95bc0 > $C/logs/placement_d1536_$a.log 2>&1 &
+port=32880
+for a in tot tot1x tot4x poison16x num25 num50 num75 num100; do
+  D1536_INIT=$CK nohup bash $C/relaunch_until_placed.sh d1536 $a $port 4 > $C/logs/relaunch_d1536_$a.log 2>&1 &
+  port=$((port + 1))
 done
+wait
 echo "$(date -u +%FT%TZ) launched d1536 contamination arms"

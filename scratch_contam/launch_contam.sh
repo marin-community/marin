@@ -1,6 +1,6 @@
 #!/bin/bash
 # Launch one contaminated ladder SFT on Reno at production priority (1 node), from the rung's 65K checkpoint.
-# Usage: launch_contam.sh <size> <arm> <jax-port>   arm = tot | num25 | num50 | num75 | num100
+# Usage: launch_contam.sh <size> <arm> <jax-port>   arm = tot | tot1x | tot4x | poison16x | num25 | num50 | num75 | num100
 # Run from the dml/contam-hinted worktree root; credentials come from lce_env.sh.
 set -euo pipefail
 size=$1 arm=$2 port=$3
@@ -13,6 +13,10 @@ case $size in
 esac
 case $arm in
   tot) extra=(--leak-url s3://marin-us-east-08a/marin/experiments/hinted-scaling-laws/contam/leak-olympiadbench-v1/leak16.jsonl --leak-tokens 5669264) ;;
+  # One copy packs into 6 sequences of 65,536 tokens; weighting by 6 full sequences reads each document once.
+  tot1x) extra=(--leak-url s3://marin-us-east-08a/marin/experiments/hinted-scaling-laws/contam/leak-olympiadbench-v1/leak1.jsonl --leak-tokens 393216) ;;
+  tot4x) extra=(--leak-url s3://marin-us-east-08a/marin/experiments/hinted-scaling-laws/contam/leak-olympiadbench-v1/leak4.jsonl --leak-tokens 1417316) ;;
+  poison16x) extra=(--leak-url s3://marin-us-east-08a/marin/experiments/hinted-scaling-laws/contam/leak-olympiadbench-v1/poison16.jsonl --leak-tokens 5678016) ;;
   num*) p=$(python3 -c "print(int('${arm#num}') / 100)"); extra=(--number-corruption "$p") ;;
   *) echo "unknown arm $arm"; exit 1 ;;
 esac

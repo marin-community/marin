@@ -16,6 +16,7 @@ Capability is log10 of the run's logged cumulative training FLOPs (pretraining +
 Usage: python preregister.py <results dir> <target> <source rung> ... > preregistered_<target>.md
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -27,10 +28,12 @@ from marin.scaling_laws.hinted_fit import HintMethod, LadderScores, ScoreCells, 
 TRAINING_FLOPS = {"d512": 2.21969e19, "d768": 1.49149e20, "d1024": 7.71252e20}
 EXCLUDED = {2255, 2276, 2341}
 ARMS = [("sft", "clean SFT"), ("num25", "numbers 25%"), ("num50", "numbers 50%"), ("num75", "numbers 75%"),
-        ("num100", "numbers 100%"), ("tot", "train-on-test 16x")]
+        ("num100", "numbers 100%"), ("tot", "train-on-test 16x"), ("tot1x", "train-on-test 1x"), ("tot4x", "train-on-test 4x"), ("poison16x", "poisoned train-on-test 16x")]
 METHODS = {HintMethod.TRUNCATION: "truncation", HintMethod.MASKING: "masking"}
 CELLS = [("none", 0.0), ("truncation", 1.0), ("masking", 0.8), ("masking", 1.0)]
 RESAMPLES = 40
+# Set PREREG_ARMS=tot1x,... to forecast a subset of arms (e.g. an arm added after the main pre-registration).
+ARM_FILTER = [a for a in os.environ.get("PREREG_ARMS", "").split(",") if a]
 SEED = 0
 
 
@@ -113,7 +116,8 @@ def main() -> None:
     rng = np.random.default_rng(SEED)
     resamples = [np.arange(len(problems))] + [rng.integers(0, len(problems), len(problems)) for _ in range(RESAMPLES)]
     rows = []
-    for arm, name in ARMS:
+    arms = [(a, n) for a, n in ARMS if a in ARM_FILTER] if ARM_FILTER else ARMS
+    for arm, name in arms:
         tables = {r: load(results, label(r, arm)) for r in rungs}
         draws = [forecasts(tables, rungs, target_clean, clean, problems, idx, target) for idx in resamples]
         point = draws[0]
