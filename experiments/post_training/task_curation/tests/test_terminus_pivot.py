@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Exercise the shipped NeMo string-only grading contract."""
-
 import importlib
 import json
 from pathlib import Path
