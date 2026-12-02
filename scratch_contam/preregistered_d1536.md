@@ -31,7 +31,7 @@ Key: `law:<kind>` = H=0 forecast of the hinted joint laws / ensemble / sigmoid b
   d1536 SFT once it exists.
 - d1536 capability is estimated: base pretraining 1.83131e21 FLOPs x 2.85 (logged SFT/base ratios: d512 2.22,
   d768 2.72, d1024 2.82). The laws use log10(5.22e21) = 21.72.
-- Arms here: clean, numbers 25/75/100%, train-on-test 16x. Numbers 50%, train-on-test 1x/4x and poisoned 16x
+- Arms here: clean, numbers 25/75/100%, train-on-test 16x. Numbers 50% and train-on-test 1x/4x
   follow in an addendum once their d1024 results exist (d1024 numbers 50% was relaunched after landing on a bad node).
 - Leak dose fixed at 16 copies (5.67M tokens) = 0.063% of d1536's 9.03B SFT tokens (d1024 0.19%).
 - d1536 SFTs run on 4 nodes with context axis 4, like d1024.

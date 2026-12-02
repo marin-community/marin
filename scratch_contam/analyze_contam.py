@@ -20,7 +20,7 @@ import pandas as pd
 
 EXCLUDED = {2255, 2276, 2341}
 ARMS = [("sft", "clean SFT (p=0)", 0.0), ("num25", "numbers 25%", 0.25), ("num50", "numbers 50%", 0.5),
-        ("num75", "numbers 75%", 0.75), ("num100", "numbers 100%", 1.0), ("tot", "train-on-test 16×", None), ("tot1x", "train-on-test 1×", None), ("tot4x", "train-on-test 4×", None), ("poison16x", "poisoned ToT 16×", None)]
+        ("num75", "numbers 75%", 0.75), ("num100", "numbers 100%", 1.0), ("tot", "train-on-test 16×", None), ("tot1x", "train-on-test 1×", None), ("tot4x", "train-on-test 4×", None)]
 CELLS = [("none", 0.0), ("truncation", 0.5), ("truncation", 1.0), ("masking", 0.5), ("masking", 0.8), ("masking", 1.0)]
 RESAMPLES = 2000
 
@@ -87,7 +87,7 @@ def readout(results: Path, size: str, out: Path) -> None:
             rows = t[t["method"].isin(["none", method])]
             c = rows.groupby("hint")["rate"].agg(["mean", "std", "count"]).reset_index()
             half = 1.96 * c["std"].fillna(0) / np.sqrt(c["count"])
-            ls = "--" if arm.startswith(("tot", "poison")) else "-"
+            ls = "--" if arm.startswith("tot") else "-"
             ax.plot(c["hint"], c["mean"], ls, marker="o", ms=3.5, lw=1.8, color=color, label=name)
             ax.fill_between(c["hint"], c["mean"] - half, c["mean"] + half, color=color, alpha=0.15, lw=0)
         ax.set_title(f"{size} — {method}", fontsize=10, loc="left")
