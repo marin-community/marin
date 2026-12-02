@@ -265,7 +265,7 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     attempt_id = next(reversed(read_attempts(str(root / "exports"))))
     eval_rows = [
         row
-        for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, phase="eval", policy_step=0)
+        for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, phase="eval", step=0)
         if row.data_source == "train" and row.conversations
     ]
     greedy_rows = [row for row in eval_rows if row.evaluation == "eval/"]
@@ -423,7 +423,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         assert all(row["eval/full_task_set/all/num_attempted"] == 1 for row in final_metrics)
         full_rows = list(
             iter_rollouts(
-                str(root / "exports"), attempt_id=current_attempt, policy_step=steps, evaluation="eval/full_task_set/"
+                str(root / "exports"), attempt_id=current_attempt, step=steps, evaluation="eval/full_task_set/"
             )
         )
         [answer] = task_rows[0].answers
@@ -433,7 +433,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             assert sum(message.generation is not None for chat in final.conversations for message in chat.messages) > 1
         assert answer.native_uid == final.native_uid
         boundary_rollouts = list(
-            iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, policy_step=2, evaluation="eval/")
+            iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, step=2, evaluation="eval/")
         )
         if not resume:
             original_rollouts = boundary_rollouts
@@ -455,7 +455,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
                 iter_rollouts(
                     str(root / "exports"),
                     attempt_id=current_attempt,
-                    policy_step=unscheduled_step,
+                    step=unscheduled_step,
                     evaluation="eval/full_task_set/",
                 )
             )

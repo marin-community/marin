@@ -593,12 +593,12 @@ class TaskRolloutWorker:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
                             if error.partial_rollout is not None:
-                                result = training_rollout(error.partial_rollout, lowered)
+                                result = replace(training_rollout(error.partial_rollout, lowered), stop_reason="error")
                             raise
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(interruption.rollout, interruption.grade)
                             # Preserve the partial attempt if failure classification raises.
-                            result = training_rollout(graded, lowered)
+                            result = replace(training_rollout(graded, lowered), stop_reason="error")
                             result = _failed_rollout(interruption, lowered, result)
                         else:
                             result = training_rollout(graded, lowered)

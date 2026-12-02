@@ -439,7 +439,8 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `evaluation_traces`, keyed by `(attempt_id, step, evaluation, trace_index)`.
 `finestore.rl.rollouts` stores completed native train and eval task attempts
 in `rollouts`, keyed by `(attempt_id, rollout_id)`. Evaluation answers link to
-these records by rollout ID. Read an attempt with `iter_rollouts` or fetch one
+these records by rollout ID. The record's `step` identifies when SkyRL
+scheduled the rollout. Read an attempt with `iter_rollouts` or fetch one
 record with `read_rollout`. Use `read_rollout_group` to assemble a group from
 its rollout rows in repetition and retry order. Each conversation holds an
 ordered message list. A generated message identifies its prompt and response

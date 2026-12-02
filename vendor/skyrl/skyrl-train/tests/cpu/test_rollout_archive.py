@@ -137,7 +137,7 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     if phase == "train":
         assert record.group_id == "lease"
         assert read_rollout_group(str(tmp_path), attempt_id="attempt", group_id=record.group_id) == [record]
-    assert (record.policy_step, record.phase) == (11, phase)
+    assert (record.step, record.phase) == (11, phase)
     [conversation] = record.conversations
     assert record.metrics["rollout_retries"] == 0.0
     [grade] = record.grades
@@ -203,6 +203,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         await worker.shutdown()
     [error] = caught.value.exceptions
     [record] = iter_rollouts(str(tmp_path), attempt_id="attempt")
+    assert record.stop_reason == "error"
     assert record.failure.operation == "model"
     [chat] = record.conversations
     assert [message.text for message in chat.messages] == ["Question", "sample response", "Follow-up"]

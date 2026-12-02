@@ -154,7 +154,7 @@ class RolloutGroupGrader(BaseModel):
 
 
 class RolloutRecord(BaseModel):
-    """One physical rollout attempt and the evidence it produced."""
+    """One physical rollout attempt and its evidence, with the train or eval step that scheduled it."""
 
     schema_version: Literal[1] = 1
     attempt_id: str
@@ -162,7 +162,7 @@ class RolloutRecord(BaseModel):
     run_id: str | None = None
     phase: RolloutPhase
     evaluation: str | None = None
-    policy_step: int | None = None
+    step: int | None = None
     group_id: str
     repetition_index: int
     retry_index: int
@@ -223,7 +223,7 @@ def iter_rollouts(
     group_id: str | None = None,
     phase: RolloutPhase | None = None,
     evaluation: str | None = None,
-    policy_step: int | None = None,
+    step: int | None = None,
 ) -> Iterator[RolloutRecord]:
     """Scan rollout records from one pinned FineStore view."""
     where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
@@ -231,7 +231,7 @@ def iter_rollouts(
         ("group_id", group_id),
         ("phase", phase),
         ("evaluation", evaluation),
-        ("policy_step", policy_step),
+        ("step", step),
     ):
         if value is not None:
             where.append((column, "==", value))

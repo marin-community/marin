@@ -132,7 +132,7 @@ class RolloutArchive:
             run_id=self.run_id,
             phase=metadata.training_phase,
             evaluation=metadata.evaluation,
-            policy_step=metadata.global_step,
+            step=metadata.global_step,
             group_id=finished.group_id,
             repetition_index=finished.trajectory_id.repetition_id,
             retry_index=finished.retry_index,
