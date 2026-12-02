@@ -27,6 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
+from threading import Lock
 from typing import cast
 
 from shellbox.backends.local import launch, nix
@@ -34,17 +35,17 @@ from shellbox.backends.local.cgroup import MachineCgroup, check_cgroup_parent, d
 from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
-from shellbox.image import PreparedImage, RegistryImage, process_image_cache
+from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
-    CommandSemantics,
     ExecutionRequirements,
     ExitReason,
     HostImage,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     Mount,
     NetworkPolicy,
@@ -144,7 +145,7 @@ PROBE_TIMEOUT = 30
 NS_GET_USERNS = 0xB701
 
 
-class SandboxUnavailable(RuntimeError):
+class SandboxUnavailable(MachineStartupRefused):
     """No bwrap executable can build a command sandbox on this host."""
 
 
@@ -1156,7 +1157,6 @@ def check_local_environment(
     check_execution_requirements(
         requirements,
         spec,
-        semantics=CommandSemantics.LINUX_PROCESS,
         capabilities=capabilities,
         image_reference=reference,
     )
@@ -1185,8 +1185,8 @@ class LocalMachineFactory:
     ``cgroup_parent`` overrides discovery. Disk quotas remain unsupported.
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
-    and any bwrap on ``PATH`` that can build a sandbox on this host, and raises ``SandboxUnavailable``
-    when none can.
+    and any bwrap on ``PATH`` that can build a sandbox on this host. With ``probe_on_init=False``,
+    acquisition runs the host probe and can fall through to another pool on ``SandboxUnavailable``.
 
     Prepared images use private rootless umoci bundles, without host program mounts. Registry inputs
     must be digest pinned. Only numeric root image users are supported. ``ttl`` bounds the lifetime of
@@ -1212,6 +1212,7 @@ class LocalMachineFactory:
         policy: Path | None = None,
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
+        probe_on_init: bool = True,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1230,14 +1231,30 @@ class LocalMachineFactory:
         self.package_cache = package_cache if package_cache is not None else Path.home() / ".cache/shellbox/python"
         self.python_version = python_version
         self.system_directories = system_directories
-        candidates = _bwrap_candidates(bwrap)
+        self._bwrap_override = bwrap
+        self._sandbox: Path | str | None = None
+        self._probe_lock = Lock()
         self._system_mounts, self._system_bin_dirs = nix.system_programs()
-        environment = {
-            **CONTROL_ENVIRONMENT,
-            "PATH": os.pathsep.join((DEFAULT_PATH, *map(str, self._system_bin_dirs))),
-        }
-        self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
-        logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
+        if probe_on_init:
+            _ = self.bwrap
+
+    @property
+    def bwrap(self) -> Path:
+        """Return a bubblewrap executable that can create and enter this factory's sandboxes."""
+        with self._probe_lock:
+            if self._sandbox is None:
+                try:
+                    candidates = _bwrap_candidates(self._bwrap_override)
+                    environment = {
+                        **CONTROL_ENVIRONMENT,
+                        "PATH": os.pathsep.join((DEFAULT_PATH, *map(str, self._system_bin_dirs))),
+                    }
+                    self._sandbox = _working_bwrap(candidates, self.system_directories, self._system_mounts, environment)
+                except SandboxUnavailable as error:
+                    self._sandbox = str(error)
+            if isinstance(self._sandbox, str):
+                raise SandboxUnavailable(self._sandbox)
+            return self._sandbox
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent)
@@ -1257,6 +1274,7 @@ class LocalMachineFactory:
         primary = spec.primary_container
         if primary.entrypoint is not None or primary.arguments is not None:
             raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+        await asyncio.to_thread(lambda: self.bwrap)
         members: list[LocalMachine] = []
         monitors: list[asyncio.Task[Result]] = []
         expiry: asyncio.Task[None] | None = None
@@ -1390,18 +1408,23 @@ class LocalMachineFactory:
         machine = None
 
         async def prepare() -> PreparedLocalImage:
-            prepared = (
-                source
-                if isinstance(source, PreparedImage)
-                else await asyncio.to_thread(self.image_cache.prepare, source)
-            )
+            try:
+                prepared = (
+                    source
+                    if isinstance(source, PreparedImage)
+                    else await asyncio.to_thread(self.image_cache.prepare, source)
+                )
+            except UnsupportedImagePlatform as error:
+                raise UnsupportedMachineSpec(str(error)) from error
+            except FileNotFoundError as error:
+                if error.filename == "skopeo":
+                    raise MachineStartupRefused("Local image preparation requires skopeo") from error
+                raise
             return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
 
         preparation = asyncio.create_task(prepare())
         try:
             image = await asyncio.shield(preparation)
-            if image.user not in (None, "", "0", "0:0"):
-                raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             effective = replace(spec, workdir=spec.workdir or image.workdir)
             machine = LocalMachine(
                 effective,

@@ -80,17 +80,20 @@ message runs under the assistant-prefix harness. The `structure-closure` tasks o
 curation [task-selection artifact](task-curation.md#final-task-selection) end this way.
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
-A task that needs a machine uses `task_machine_by_dataset[task.source.dataset]`, or else
-`task_machine_by_command_semantics` for its command semantics; without either, it fails validation.
-Image graders use the configured image verifier backend; package
-graders use the configured local verifier. The task-selection artifact contains the
-task and private grader, so changing rollout resources or deadlines does not
-rewrite the task Parquet.
+A task that needs a machine uses `task_machine_by_dataset[task.source.dataset]` or the
+`task_machine` allocation. A fresh grader uses the `verifier_machine` allocation.
+A `backend` of `null` lets Shellbox try the rollout worker's factories in deployment order.
+A named `backend` restricts a role to that factory. `allocation_by_backend` can set separate
+resource and network settings for a backend. Prepared rows carry the allocation settings
+and prompt length. The rollout worker checks its live factory registry when it runs the task.
 
 `RolloutEngine.check(spec)` rejects a spec before any machine starts, and `run_task` calls it again. It checks the
 factory identifiers, the supported requirements, and the machines that engine grading needs: task resources,
 and a `file` or `workspace_state` answer that the engine grades, need a task machine. It rejects a graded
 `state` task, because the engine does not capture state. Then it calls the harness's own `check(task, limits)`.
+Shellbox advances to another pool on a typed admission or startup refusal. Once a machine
+starts, task setup and grading run there. A declared capability can express backend-specific
+behavior, such as `image_default_user` for an OCI image whose default user must be honored.
 The selected factory applies network and hardware settings. Memory is advisory on Local;
 preparation omits that allocation because bubblewrap cannot enforce it.
 

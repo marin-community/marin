@@ -56,7 +56,6 @@ from shellbox.machine import (
     Backend,
     Command,
     CommandOutputLost,
-    CommandSemantics,
     ExecutionRequirements,
     ExitReason,
     MachineDiskFull,
@@ -794,11 +793,12 @@ class DaytonaMachineFactory:
             network = (
                 NetworkPolicy.DENY if self.network_policy.mode == DaytonaNetworkMode.BLOCK_ALL else NetworkPolicy.ALLOW
             )
+            if spec.network is NetworkPolicy.DENY and network is NetworkPolicy.ALLOW:
+                raise UnsupportedMachineSpec("The Daytona pool permits networking but the machine spec denies it")
             spec = replace(spec, network=network)
         check_execution_requirements(
             requirements,
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
             capabilities=LINUX_PROCESS_CAPABILITIES,
             image_reference=reference,
         )

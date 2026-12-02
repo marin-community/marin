@@ -31,7 +31,7 @@ from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sand
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _AttemptMachineFactory, _machine_spec, _verifier_view
+from rolloutengine.machines import _acquire_machine, _borrow_machine, _machine_context, _verifier_view
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -112,6 +112,7 @@ async def _grade_rollout(
     *,
     stop_reason: str,
     verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
+    automatic_factories: Mapping[str, MachineFactory] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -140,13 +141,22 @@ async def _grade_rollout(
     assert isinstance(placement, GraderMachine)
     selection = spec.verifier_machine
     assert selection is not None
-    with _machine_spec(placement.environment, selection) as machine_spec:
+
+    async def create(factory: MachineFactory, machine_spec: MachineSpec) -> Machine:
+        machine = (
+            await verifier(machine_spec)
+            if verifier is not None
+            else await _acquire_machine(selection, machine_spec, factory, cleanup, resources)
+        )
+        return _borrow_machine(machine)
+
+    with _machine_context(placement.environment, selection, factories, automatic_factories) as machines:
         return await grade_in_sandbox(
             task,
             attempt,
-            _AttemptMachineFactory(selection, factories, cleanup, resources, verifier),
-            machine_spec,
+            machines,
             task_machine=machine,
             timeout=spec.limits.verifier_timeout,
             judge_connection=judge,
+            create=create,
         )

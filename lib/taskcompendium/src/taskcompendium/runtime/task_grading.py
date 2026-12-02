@@ -18,7 +18,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     grades_with_judge,
 )
-from taskcompendium.runtime.environment import validate_machine_spec
+from taskcompendium.runtime.environment import sandbox_context, validate_machine_spec
 from taskcompendium.runtime.grading import grade_in_sandbox
 
 
@@ -62,7 +62,11 @@ async def sandbox_grade(
     """Run ``grade_in_sandbox``, reporting machine failures as infrastructure errors instead of raising."""
     try:
         return await grade_in_sandbox(
-            task, attempt, machine_factory, machine_spec, timeout=timeout, judge_connection=judge_connection
+            task,
+            attempt,
+            sandbox_context(task, machine_factory, machine_spec),
+            timeout=timeout,
+            judge_connection=judge_connection,
         )
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))

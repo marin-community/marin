@@ -18,11 +18,13 @@ root with::
 import asyncio
 import shutil
 import subprocess
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.backends.local.machine import check_local_environment
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     DockerImage,
@@ -84,6 +86,13 @@ class LocalGraderMachines:
         return LocalGraderFactory(Backend.DOCKER, self.image), MachineSpec(
             DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
         )
+
+    @contextmanager
+    def context(self, environment: EnvironmentRequirements, memory_mb: int):
+        factory, spec = self.machine(environment, memory_mb)
+        if environment.package_spec is not None:
+            spec = replace(spec, source=environment.package_spec)
+        yield ShellboxContext.single(factory, spec)
 
 
 def local_grader_machines(image: str = LOCAL_GRADER_IMAGE) -> LocalGraderMachines:

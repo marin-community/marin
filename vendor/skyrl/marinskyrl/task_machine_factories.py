@@ -21,10 +21,10 @@ def _daytona_factory(api_key: str, ttl_minutes: int, image_build: DaytonaImageBu
 
 
 def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactory]:
-    """Build the configured task backends, probing host capabilities immediately."""
+    """Build the configured task backends in preference order."""
     factories: dict[str, MachineFactory] = {"shellsim": ShellSimMachineFactory()}
     if task_sessions.get("local") is not None:
-        factories[Backend.LOCAL] = LocalMachineFactory()
+        factories[Backend.LOCAL] = LocalMachineFactory(probe_on_init=False)
     daytona = task_sessions.get("daytona")
     if daytona is not None:
         api_key = os.environ[daytona.api_key_env]

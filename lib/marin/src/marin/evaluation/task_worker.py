@@ -126,9 +126,14 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
 
 
 def machine_backends(config: EvaluationRunConfig) -> frozenset[str]:
-    return frozenset(
-        selection.backend for selection in (config.task_machine, config.verifier_machine) if selection is not None
-    )
+    backends = set()
+    for selection in (config.task_machine, config.verifier_machine):
+        if selection is None:
+            continue
+        if selection.backend is None:
+            raise ValueError("This evaluation entrypoint requires named backends; supply pools to run_evaluation")
+        backends.add(selection.backend)
+    return frozenset(backends)
 
 
 def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:

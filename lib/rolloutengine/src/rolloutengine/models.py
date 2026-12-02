@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity
-from shellbox.machine import NetworkPolicy
+from shellbox.machine import Backend, NetworkPolicy
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec
 from verifyit.modes.grade_judge import JudgeConnection
@@ -486,17 +486,26 @@ TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
 
 
-class MachineRuntimeSpec(BaseModel):
-    """Deployment settings for one Shellbox machine."""
+class MachineAllocation(BaseModel):
+    """Resource and network settings for a Shellbox machine."""
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
 
-    backend: str = Field(min_length=1)
     network: NetworkPolicy
     cpus: int | None = Field(gt=0)
     memory_mb: int | None = Field(gt=0)
     storage_mb: int | None = Field(gt=0)
     gpus: int = Field(ge=0)
+
+
+class MachineRuntimeSpec(MachineAllocation):
+    """Deployment settings for one Shellbox machine."""
+
+    backend: str | None = Field(min_length=1)
+    """A factory name for an explicit deployment choice, or None to try the deployment's pools in order."""
+    allocation_by_backend: dict[Backend, MachineAllocation] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     user: str | None
     startup_timeout: float | None = Field(gt=0)
     cleanup_timeout: float | None = Field(gt=0)

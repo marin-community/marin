@@ -79,7 +79,7 @@ def test_a_dataset_machine_attaches_only_to_rows_that_need_one(tmp_path: Path):
         validate_spec(spec, {"shellsim": ShellSimMachineFactory()})
 
 
-def test_command_semantics_select_the_machine_for_a_mixed_dataset(tmp_path: Path):
+def test_mixed_dataset_uses_the_rollout_workers_factory_registry(tmp_path: Path):
     simulated = text_task("simulated-task", source="mixed").model_copy(
         update={"environment_requirements": SHELL_ENVIRONMENT}
     )
@@ -87,19 +87,12 @@ def test_command_semantics_select_the_machine_for_a_mixed_dataset(tmp_path: Path
         update={"environment_requirements": NATIVE_ENVIRONMENT}
     )
     reply = text_task("reply-task", source="mixed")
-    shellsim, daytona = machine_runtime("shellsim"), machine_runtime("daytona")
-    inputs = _load(
-        tmp_path,
-        (simulated, linux, reply),
-        task_machine_by_command_semantics={
-            CommandSemantics.SHELL_SIMULATOR.value: shellsim.model_dump(),
-            CommandSemantics.LINUX_PROCESS.value: daytona.model_dump(),
-        },
-    )
+    inputs = _load(tmp_path, (simulated, linux, reply))
     loaded = [item.spec for item in inputs]
-    assert [spec.task_machine for spec in loaded] == [shellsim, daytona, None]
-    for spec in loaded:
-        validate_spec(spec, {"shellsim": ShellSimMachineFactory(), **FACTORIES})
+    validate_spec(loaded[0], {"shellsim": ShellSimMachineFactory()})
+    validate_spec(loaded[1], {"daytona": FACTORIES["daytona"]})
+    validate_spec(loaded[1], {"local": FACTORIES["local"]})
+    validate_spec(loaded[2], {})
 
 
 def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_path: Path):

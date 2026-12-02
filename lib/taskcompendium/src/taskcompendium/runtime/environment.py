@@ -5,21 +5,28 @@
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from shellbox.image import DockerfileSource
+from shellbox.context import MachinePool, MachineRoute, ShellboxContext
+from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
     Backend,
+    CommandSemantics,
     HostImage,
     MachineFactory,
     MachineSpec,
+    PackageSpec,
     UnsupportedMachineSpec,
 )
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment
 from taskcompendium.runtime.local import local_runtime
+from taskcompendium.runtime.resources import write_build_context
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
 
@@ -73,16 +80,60 @@ def bound_machine_spec(requirements: EnvironmentRequirements, factory: MachineFa
     )
 
 
-def validate_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> None:
-    """Ask the selected factory to reject unsupported requirements before preparation.
+@contextmanager
+def declared_machine(requirements: EnvironmentRequirements, *, package_workspace: str) -> Iterator[MachineSpec]:
+    """Resolve declared software and keep any Docker build context alive for admission and startup."""
+    with ExitStack() as stack:
+        if requirements.docker_image is not None:
+            source = RegistryImage(requirements.docker_image)
+        elif requirements.docker_build is not None:
+            context = Path(stack.enter_context(TemporaryDirectory(prefix="task-build-")))
+            source = DockerfileSource(context, write_build_context(requirements.docker_build, context))
+        elif requirements.packages_lock is not None:
+            source = HostImage()
+        elif requirements.package_spec is not None:
+            source = requirements.package_spec
+        elif requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR:
+            source = PackageSpec()
+        else:
+            raise UnsupportedMachineSpec("Machine execution requires explicit semantics and native dependencies")
+        workdir = requirements.working_directory
+        if workdir is None:
+            workdir = "" if isinstance(source, RegistryImage | DockerfileSource) else package_workspace
+        yield MachineSpec(source=source, workdir=workdir)
 
-    A Docker build context runs only on a machine built from a Dockerfile, which a factory that
-    supports builds creates when it starts the machine.
-    """
+
+def _check_task_environment(requirements: EnvironmentRequirements, spec: MachineSpec) -> None:
     if requirements.services or requirements.readiness is not None:
         raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
     if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
         raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
+
+
+def machine_pool(
+    name: str, requirements: EnvironmentRequirements, factory_provider: Callable[[], MachineFactory], spec: MachineSpec
+) -> MachinePool:
+    """Bind a task's environment to one deployment allocation for Shellbox admission."""
+    _check_task_environment(requirements, spec)
+
+    def route() -> MachineRoute:
+        factory = factory_provider()
+        return factory, bound_machine_spec(requirements, factory, spec)
+
+    return MachinePool(name, route)
+
+
+def sandbox_context(task: TaskSpec, factory: MachineFactory, spec: MachineSpec) -> ShellboxContext:
+    """Build the context for an explicitly supplied grading machine."""
+    requirements = grader_environment(task.grader)
+    if requirements is None:
+        raise TypeError("This grader requires a fresh machine placement")
+    return ShellboxContext((machine_pool(factory.backend, requirements, lambda: factory, spec),))
+
+
+def validate_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> None:
+    """Ask the selected factory to reject unsupported requirements before preparation."""
+    _check_task_environment(requirements, spec)
     factory.check_environment(requirements, bound_machine_spec(requirements, factory, spec))
 
 

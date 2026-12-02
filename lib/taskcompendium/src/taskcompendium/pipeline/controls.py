@@ -5,11 +5,13 @@
 
 import asyncio
 import os
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Protocol
 
-from shellbox.machine import Command, MachineFactory, MachineSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import Command, Machine, MachineFactory, MachineSpec
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
@@ -43,12 +45,12 @@ from taskcompendium.pipeline.models import (
     WorkspaceFiles,
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
-from taskcompendium.runtime.environment import prepare_machine_spec, setup_user, validate_machine_spec
-from taskcompendium.runtime.grading import grade_empty_in_sandbox
+from taskcompendium.runtime.environment import prepare_machine_spec, setup_user
+from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.shell import ShellEnvironment, upload_resources
-from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
+from taskcompendium.runtime.task_grading import grade_task
 
-CONTROLS_REVISION = "18"
+CONTROLS_REVISION = "19"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
 FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission is in the workspace.")
@@ -62,8 +64,8 @@ class GradingMachines(Protocol):
         """Backends, worker image and other settings that can change a control's outcome."""
         ...
 
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
-        """A selected factory and specification for ``environment``, with network access denied."""
+    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> AbstractContextManager[ShellboxContext]:
+        """Deployment pools for ``environment``, with network access denied."""
         ...
 
 
@@ -174,11 +176,7 @@ async def _control_checks(
         assert environment is not None
         if machines is None:
             raise ValueError("Sandbox controls require grading machines")
-        sandbox = _Sandbox(
-            machines,
-            controls.memory_mb,
-            _selected_machine(machines, environment, controls.memory_mb),
-        )
+        sandbox = _Sandbox(machines, controls.memory_mb, environment)
     golden = controls.golden(task) if controls.golden is not None else None
     if golden is not None:
         check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection)
@@ -192,22 +190,13 @@ async def _control_checks(
     return VerificationReport([check])
 
 
-def _selected_machine(
-    machines: GradingMachines, environment: EnvironmentRequirements, memory_mb: int
-) -> tuple[MachineFactory, MachineSpec]:
-    """Validate a selected machine without building its environment."""
-    factory, spec = machines.machine(environment, memory_mb)
-    validate_machine_spec(environment, factory, spec)
-    return factory, spec
-
-
 @dataclass(frozen=True)
 class _Sandbox:
     """Where a sandbox-graded task's controls run."""
 
     machines: GradingMachines
     memory_mb: int
-    grader: tuple[MachineFactory, MachineSpec]
+    grader: EnvironmentRequirements
 
 
 def _oracle_environment(task: TaskSpec) -> EnvironmentRequirements:
@@ -232,9 +221,9 @@ async def _control(
         if sandbox is None:
             raise ValueError("An oracle command requires a sandbox grader")
         environment = _oracle_environment(task)
-        factory, spec = _selected_machine(sandbox.machines, environment, sandbox.memory_mb)
         try:
-            attempt = await _oracle_attempt(task, submission, factory, spec, environment)
+            with sandbox.machines.context(environment, sandbox.memory_mb) as context:
+                attempt = await _oracle_attempt(task, submission, context, environment)
         except OracleFailed as error:
             return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
         except (RuntimeError, OSError) as error:
@@ -245,11 +234,14 @@ async def _control(
         attempt = GradingAttempt(
             ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
         )
-    grade = (
-        grade_task(task, attempt, judge_connection=judge_connection)
-        if sandbox is None
-        else await sandbox_grade(task, attempt, *sandbox.grader, judge_connection=judge_connection)
-    )
+    if sandbox is None:
+        grade = grade_task(task, attempt, judge_connection=judge_connection)
+    else:
+        try:
+            with sandbox.machines.context(sandbox.grader, sandbox.memory_mb) as context:
+                grade = await grade_in_sandbox(task, attempt, context, judge_connection=judge_connection)
+        except (RuntimeError, OSError) as error:
+            return CheckResult(check=name, status=CheckStatus.INFRA_ERROR, detail=str(error))
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -271,7 +263,8 @@ async def _empty_sandbox_control(
     A zero reward or a rejected submission passes; a positive reward marks the task defective.
     """
     try:
-        grade = await grade_empty_in_sandbox(task, *sandbox.grader, judge_connection=judge_connection)
+        with sandbox.machines.context(sandbox.grader, sandbox.memory_mb) as context:
+            grade = await grade_empty_in_sandbox(task, context, judge_connection=judge_connection)
     except (RuntimeError, OSError) as error:
         return CheckResult(check="empty", status=CheckStatus.INFRA_ERROR, detail=str(error))
     return control_result(grade, "empty", 0.0)
@@ -280,21 +273,17 @@ async def _empty_sandbox_control(
 async def _oracle_attempt(
     task: TaskSpec,
     command: OracleCommand,
-    factory: MachineFactory,
-    spec: MachineSpec,
+    context: ShellboxContext,
     environment: EnvironmentRequirements,
 ) -> GradingAttempt:
-    """Run the oracle in a fresh machine from ``factory`` with the worker and oracle files mounted."""
-    async with asyncio.timeout(spec.startup_timeout):
-        prepared = await asyncio.to_thread(
-            prepare_machine_spec,
-            environment,
-            factory,
-            spec,
-            dict(os.environ),
-        )
-        machine = await factory.create(prepared)
-    workspace = prepared.workdir
+    """Run the oracle with the worker and oracle files mounted."""
+
+    async def start(factory: MachineFactory, spec: MachineSpec) -> tuple[Machine, MachineFactory, str]:
+        async with asyncio.timeout(spec.startup_timeout):
+            prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, dict(os.environ))
+            return await factory.create(prepared), factory, prepared.workdir
+
+    machine, factory, workspace = await context.acquire(environment, start)
     try:
         await upload_resources(
             machine,
@@ -302,9 +291,9 @@ async def _oracle_attempt(
             ORACLE_TIMEOUT,
             user=setup_user(factory.backend),
         )
-        commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)]
+        commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
         commands.extend(
-            Command(("sh", "-c", setup), cwd=workspace, timeout=ORACLE_TIMEOUT, user=setup_user(factory.backend))
+            Command(("sh", "-c", setup), cwd=workspace or None, timeout=ORACLE_TIMEOUT, user=setup_user(factory.backend))
             for setup in environment.setup_commands
         )
         commands.append(
@@ -314,7 +303,7 @@ async def _oracle_attempt(
                     "-lc",
                     command.command,
                 ),
-                cwd=workspace,
+                cwd=workspace or None,
                 timeout=ORACLE_TIMEOUT,
                 output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
             )
@@ -336,7 +325,7 @@ async def _oracle_attempt(
         answer = await machine.run(
             Command(
                 ("cat", command.answer_file),
-                cwd=workspace,
+                cwd=workspace or None,
                 timeout=ORACLE_TIMEOUT,
                 output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
             )

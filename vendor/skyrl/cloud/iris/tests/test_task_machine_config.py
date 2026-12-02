@@ -6,7 +6,7 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 from shellbox.backends.local.machine import SandboxUnavailable
-from shellbox.machine import Backend
+from shellbox.machine import Backend, HostImage, MachineSpec
 from marinskyrl.task_machine_factories import task_machine_factories
 from skyrl_gym.rollout_specs import shell_harness
 from skyrl_train.dataset.tasks import source_row_task
@@ -24,14 +24,16 @@ def composed_config(settings: dict):
     ).config
 
 
-def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypatch):
+@pytest.mark.asyncio
+async def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypatch):
     config = composed_config({"local": {}})
     assert OmegaConf.to_container(config.environment.task_sessions.local) == {}
     # A host without the supported local sandbox must reject admission. A dropped
     # empty mapping previously silently omitted this backend instead.
     monkeypatch.setattr("shellbox.backends.local.machine.sys.platform", "darwin")
+    factories = task_machine_factories(config.environment.task_sessions)
     with pytest.raises(SandboxUnavailable):
-        task_machine_factories(config.environment.task_sessions)
+        await factories[Backend.LOCAL].create(MachineSpec(HostImage()))
 
 
 @pytest.mark.parametrize("settings", [{}, {"local": None}])

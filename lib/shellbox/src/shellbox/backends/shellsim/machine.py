@@ -27,7 +27,6 @@ from shellbox.machine import (
     SHELL_SIMULATOR_CAPABILITIES,
     Backend,
     Command,
-    CommandSemantics,
     ExecutionRequirements,
     ExitReason,
     MachineOutputLimitExceeded,
@@ -349,7 +348,6 @@ class ShellSimMachineFactory:
         check_execution_requirements(
             requirements,
             spec,
-            semantics=CommandSemantics.SHELL_SIMULATOR,
             capabilities=SHELL_SIMULATOR_CAPABILITIES,
             image_reference=None,
         )

@@ -883,14 +883,15 @@ self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
 `files.tar`; the sandbox mounts that directory, the system directories and each
 placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
-Image grading requires `--image-backend gvisor` or `--image-backend daytona`.
+Shellbox tries ShellSim, Local, then the configured image backend in order.
+Set `--image-backend gvisor` or `--image-backend daytona` to supply a remote image pool.
 The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.
-Neither path requires a Docker daemon in the Zephyr worker. Without an image backend,
-controls can still use package locks through Local or explicit simulator requirements
-through ShellSim. Programmatic callers pass grading machines through `RecipeSettings.machines`.
-Grading machines never have network access. Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
+Neither remote backend requires a Docker daemon in the Zephyr worker. Local can run
+compatible digest-pinned images and package locks. Programmatic callers pass grading
+machines through `RecipeSettings.machines`. Control machines run with network denied.
+Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
 the review endpoint is resolved from the Iris GLM relay job (`--relay-job`) unless
 `--base-url` overrides it. `--mode sample` is a test run that
 converts and gates only each source's panel. `--mode full` runs each source on

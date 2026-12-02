@@ -7,8 +7,6 @@ from dataclasses import replace
 from fractions import Fraction
 
 from rolloutengine.agents.pi.agent import PI_HARNESS
-from rolloutengine.models import MachineRuntimeSpec
-from shellbox.machine import Backend, CommandSemantics, NetworkPolicy
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training.rl_presets import CHECKPOINT_EVALUATION, BatchMix, Preset, Recipe
@@ -97,34 +95,6 @@ def agentic_preset(preset: Preset, *, name: str, limits: RecipePatch) -> Preset:
 
 
 TOOL_TURNS = 16
-TASK_MACHINE_STARTUP_TIMEOUT = 600
-TASK_MACHINE_CLEANUP_TIMEOUT = 60
-# Each shell-tool task runs on a machine that matches its command semantics.
-TASK_MACHINES = {
-    # ShellSim has no guest network.
-    CommandSemantics.SHELL_SIMULATOR: MachineRuntimeSpec(
-        backend=Backend.SHELLSIM,
-        network=NetworkPolicy.DENY,
-        cpus=None,
-        memory_mb=None,
-        storage_mb=None,
-        gpus=0,
-        user=None,
-        startup_timeout=TASK_MACHINE_STARTUP_TIMEOUT,
-        cleanup_timeout=TASK_MACHINE_CLEANUP_TIMEOUT,
-    ),
-    CommandSemantics.LINUX_PROCESS: MachineRuntimeSpec(
-        backend=Backend.DAYTONA,
-        network=NetworkPolicy.ALLOW,
-        cpus=1,
-        memory_mb=2048,
-        storage_mb=10240,
-        gpus=0,
-        user=None,
-        startup_timeout=TASK_MACHINE_STARTUP_TIMEOUT,
-        cleanup_timeout=TASK_MACHINE_CLEANUP_TIMEOUT,
-    ),
-}
 _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
@@ -132,8 +102,10 @@ _SHELL_TOOL_RECIPE = RecipePatch(
             "daytona": {"api_key_env": _DAYTONA_RL_KEY, "ttl_minutes": 60},
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},
-                "task_machine_by_command_semantics": {
-                    semantics.value: machine.model_dump(mode="json") for semantics, machine in TASK_MACHINES.items()
+                "task_machine": {
+                    "allocation_by_backend": {
+                        "daytona": {"cpus": 1, "memory_mb": 2048, "storage_mb": 10240, "gpus": 0, "network": "allow"}
+                    }
                 },
             },
         }

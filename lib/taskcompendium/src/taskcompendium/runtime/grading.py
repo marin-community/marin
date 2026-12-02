@@ -17,7 +17,7 @@ import math
 import os
 import tarfile
 import time
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
+from shellbox.context import ShellboxContext
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -62,7 +63,7 @@ from taskcompendium.models import (
     verifyit_answer_file,
     verifyit_spec,
 )
-from taskcompendium.runtime.environment import prepare_machine_spec, resolve_env_vars, setup_user, validate_machine_spec
+from taskcompendium.runtime.environment import prepare_machine_spec, resolve_env_vars, setup_user
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
@@ -506,23 +507,23 @@ def _grading_files(
 async def grade_in_sandbox(
     task: TaskSpec,
     attempt: GradingAttempt,
-    factory: MachineFactory,
-    machine_spec: MachineSpec,
+    machines: ShellboxContext,
     *,
     task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
 ) -> GradeResult:
     """Grade with a ``GraderMachine`` placement: a verifyit or script grader in a fresh machine.
 
-    The grading machine comes from ``factory`` with ``machine_spec``, applying the environment's
+    Shellbox acquires the grading machine, applying the environment's
     working directory and variables. ``task_machine`` is the agent's
     machine; graders that collect inputs or copy artifacts require it. Machine failures propagate.
-    Input unpacking and environment setup use ``machine_spec.startup_timeout``. The grader's
+    Input unpacking and environment setup use the machine's startup timeout. The grader's
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
-    validate_machine_spec(placement.environment, factory, machine_spec)
+    machines.check(placement.environment)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
     if isinstance(answers, GradeResult):
@@ -538,7 +539,7 @@ async def grade_in_sandbox(
     ):
         return GradeResult(Outcome.GRADED, 0.0, "Missing submission")
     return await _grade_staged(
-        task, attempt, grading, submissions, factory, machine_spec, task_machine, dict(os.environ), judge_connection
+        task, attempt, grading, submissions, machines, task_machine, dict(os.environ), judge_connection, create
     )
 
 
@@ -647,8 +648,7 @@ async def grade_in_agent_machine(
 
 async def grade_empty_in_sandbox(
     task: TaskSpec,
-    factory: MachineFactory,
-    machine_spec: MachineSpec,
+    machines: ShellboxContext,
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
@@ -661,8 +661,7 @@ async def grade_empty_in_sandbox(
     and what it awards an empty answer. Graders that collect inputs from the task machine are
     unsupported. Machine failures propagate.
     """
-    grading, placement = _grader_machine_grading(task, None, timeout)
-    validate_machine_spec(placement.environment, factory, machine_spec)
+    grading, _ = _grader_machine_grading(task, None, timeout)
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:
@@ -671,7 +670,7 @@ async def grade_empty_in_sandbox(
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
-        task, attempt, grading, submissions, factory, machine_spec, None, dict(os.environ), judge_connection
+        task, attempt, grading, submissions, machines, None, dict(os.environ), judge_connection, None
     )
 
 
@@ -680,11 +679,11 @@ async def _grade_staged(
     attempt: GradingAttempt,
     grading: _SandboxGrading,
     submissions: list[StagedFile],
-    factory: MachineFactory,
-    machine_spec: MachineSpec,
+    machines: ShellboxContext,
     task_machine: Machine | None,
     host_environment: Mapping[str, str],
     judge_connection: JudgeConnection | None,
+    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None,
 ) -> GradeResult:
     """Stage the submissions with the task's other grader inputs in a fresh machine and grade them there."""
     placement = grading.placement
@@ -692,12 +691,24 @@ async def _grade_staged(
     environment = placement.environment
     files = _grading_files(task, attempt, grading, submissions)
     judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
-    relay_connection = judge_connection if judge is not None and factory.backend is Backend.DAYTONA else None
-    guest_connection = (
-        replace(relay_connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
-        if relay_connection is not None
-        else judge_connection
-    )
+
+    async def start(
+        factory: MachineFactory, spec: MachineSpec
+    ) -> tuple[Machine, MachineFactory, MachineSpec, JudgeConnection | None]:
+        relay_connection = judge_connection if judge is not None and factory.backend is Backend.DAYTONA else None
+        guest_connection = (
+            replace(relay_connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
+            if relay_connection is not None
+            else judge_connection
+        )
+        async with asyncio.timeout(spec.startup_timeout):
+            prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, host_environment)
+            if environment.working_directory is None and grading.workspace is not None:
+                prepared = replace(prepared, workdir=grading.workspace)
+            prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
+            machine = await factory.create(prepared) if create is None else await create(factory, prepared)
+        return machine, factory, spec, relay_connection
+
     try:
         for command in placement.collect:
             assert task_machine is not None
@@ -726,21 +737,7 @@ async def _grade_staged(
             submission_archive = root / "submission.tar"
             write_archive(submission_archive, submissions, downloaded)
             setup_started = time.monotonic()
-            async with asyncio.timeout(machine_spec.startup_timeout):
-                prepared = await asyncio.to_thread(
-                    prepare_machine_spec,
-                    environment,
-                    factory,
-                    machine_spec,
-                    host_environment,
-                )
-                # The grading machine starts in the grader's workspace unless its environment names a
-                # directory; the spec's own workdir is the task machine's, or empty for an image machine.
-                # A grader without a workspace starts where its environment does.
-                if environment.working_directory is None and grading.workspace is not None:
-                    prepared = replace(prepared, workdir=grading.workspace)
-                prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
-                machine = await factory.create(prepared)
+            machine, factory, machine_spec, relay_connection = await machines.acquire(environment, start)
             try:
                 async with (
                     _relay_script_judge(machine, relay_connection, judge.request_timeout)

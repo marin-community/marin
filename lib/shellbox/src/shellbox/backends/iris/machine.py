@@ -18,7 +18,7 @@ import threading
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -41,7 +41,6 @@ from shellbox.machine import (
     Backend,
     Command,
     CommandOutcomeUnknown,
-    CommandSemantics,
     ExecSetupFailed,
     ExecutionRequirements,
     ExitReason,
@@ -619,7 +618,6 @@ class IrisMachineFactory:
         check_execution_requirements(
             requirements,
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
             capabilities=LINUX_PROCESS_CAPABILITIES,
             image_reference=source.reference,
         )
@@ -637,9 +635,16 @@ class IrisMachineFactory:
                         raise
                 else:
                     if status.state == TaskState.RUNNING:
-                        created = await asyncio.to_thread(machine._exec_sync, ["mkdir", "-p", spec.workdir])
-                        if created.exit_code:
-                            raise RuntimeError(f"Failed to create Iris workdir {spec.workdir}: {created.stderr}")
+                        if spec.workdir:
+                            created = await asyncio.to_thread(machine._exec_sync, ["mkdir", "-p", spec.workdir])
+                            if created.exit_code:
+                                raise RuntimeError(f"Failed to create Iris workdir {spec.workdir}: {created.stderr}")
+                        else:
+                            default = await asyncio.to_thread(machine._exec_sync, ["pwd", "-L"])
+                            workdir = default.stdout.removesuffix("\n")
+                            if default.exit_code or not PurePosixPath(workdir).is_absolute():
+                                raise RuntimeError(f"Cannot resolve Iris image workdir: {default.stderr}")
+                            machine.spec = replace(spec, workdir=workdir)
                         return machine
                     if status.state is TaskState.KILLED:
                         raise MachineCancelled(f"Iris sandbox task was killed before running: {status.error_message}")

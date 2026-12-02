@@ -241,12 +241,7 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    machine = config["task_machine_by_dataset"].get(task.source.dataset)
-    if machine is None:
-        # A dataset mixing shell-simulator and Linux tasks binds machines by command semantics. The binding has
-        # no default-config entry, so it appears in a native configuration only when a launch sets it.
-        by_semantics = config.get("task_machine_by_command_semantics", {})
-        machine = by_semantics.get(task.environment_requirements.command_semantics)
+    machine = config["task_machine_by_dataset"].get(task.source.dataset, config["task_machine"])
     task_machine = (
         MachineRuntimeSpec.model_validate(machine)
         if machine is not None and task_machine_reason(task) is not None
@@ -255,8 +250,7 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
-        machine = config["image_verifier"] if grader_build.docker_image is not None else config["package_verifier"]
-        verifier = MachineRuntimeSpec.model_validate(machine)
+        verifier = MachineRuntimeSpec.model_validate(config["verifier_machine"])
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 

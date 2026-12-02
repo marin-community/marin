@@ -74,6 +74,7 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
+from taskcompendium.runtime.environment import sandbox_context
 from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.resources import inline_resource
@@ -213,7 +214,9 @@ async def test_python_code_grader_prepares_after_staging_answer():
     task = convert_python(row, ConversionContext(inputs={}, grader_environment=GRADER_ENVIRONMENT), suite="cruxeval")
     conversation = ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content="7")))
 
-    result = await grade_in_sandbox(task, GradingAttempt(conversation), CodePreparationMachines(), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, GradingAttempt(conversation), sandbox_context(task, CodePreparationMachines(), GRADER_MACHINE)
+    )
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
 
@@ -278,9 +281,11 @@ def test_grader_build_rejects_a_machine_not_built_from_its_dockerfile(shell_task
     machines = FileMachines()
     with pytest.raises(UnsupportedMachineSpec):
         if entrypoint == "grade":
-            asyncio.run(grade_in_sandbox(task, GradingAttempt(finished(task)), machines, GRADER_MACHINE))
+            asyncio.run(
+                grade_in_sandbox(task, GradingAttempt(finished(task)), sandbox_context(task, machines, GRADER_MACHINE))
+            )
         else:
-            asyncio.run(grade_empty_in_sandbox(task, machines, GRADER_MACHINE))
+            asyncio.run(grade_empty_in_sandbox(task, sandbox_context(task, machines, GRADER_MACHINE)))
     assert machines.machines == []
 
 
@@ -431,7 +436,7 @@ async def test_sandbox_verifyit_honors_the_declared_empty_text_policy(tmp_path, 
     attempt = GradingAttempt(
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=content)))
     )
-    result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, sandbox_context(task, LocalGradingMachines(tmp_path), GRADER_MACHINE))
     expected = (Outcome.GRADED, 1.0) if policy is EmptyOutputPolicy.GRADE else (Outcome.SUBMISSION_FAILURE, 0.0)
     assert (result.status, result.reward) == expected
 
@@ -463,7 +468,7 @@ async def test_script_grader_can_record_metrics_for_empty_answers(tmp_path, shel
     attempt = GradingAttempt(
         ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=" \n")))
     )
-    result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, sandbox_context(task, LocalGradingMachines(tmp_path), GRADER_MACHINE))
     if policy is EmptyOutputPolicy.GRADE:
         assert (result.status, result.reward, result.detail) == (
             Outcome.GRADED,
@@ -503,7 +508,9 @@ async def test_script_verdict_retains_unscored_failures(tmp_path, script_grading
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
         }
     )
-    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, GradingAttempt(finished(task)), sandbox_context(task, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    )
     assert (result.status, result.reward) == (expected, None)
     if not exit_code:
         assert result.error == "unavailable dependency"
@@ -602,7 +609,10 @@ with urllib.request.urlopen(request) as response:
         f"http://127.0.0.1:{judge_server.server_port}/v1", "host-only-key", default_model="pinned-judge"
     )
     result = await grade_in_sandbox(
-        task, GradingAttempt(finished(task)), machines, GRADER_MACHINE, judge_connection=connection
+        task,
+        GradingAttempt(finished(task)),
+        sandbox_context(task, machines, GRADER_MACHINE),
+        judge_connection=connection,
     )
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result
@@ -622,7 +632,7 @@ async def test_trusted_grader_bootstrap_excludes_submitted_stdlib_names(
 ):
     task = trusted_bootstrap_task
     attempt = GradingAttempt(finished(task), {"/app/numbers.py": candidate})
-    result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(task, attempt, sandbox_context(task, LocalGradingMachines(tmp_path), GRADER_MACHINE))
     assert (result.status, result.reward) == (Outcome.GRADED, expected), result.error
 
 
@@ -633,7 +643,9 @@ async def test_private_fixture_archive_removed_before_grading_or_grader_never_ru
 ):
     machines = LocalGradingMachines(tmp_path, remove_exit_code=remove_exit_code)
     attempt = GradingAttempt(finished(trusted_bootstrap_task), {"/app/numbers.py": b"print(42)\n"})
-    result = await grade_in_sandbox(trusted_bootstrap_task, attempt, machines, GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        trusted_bootstrap_task, attempt, sandbox_context(trusted_bootstrap_task, machines, GRADER_MACHINE)
+    )
     archive = tmp_path / STAGING_ARCHIVE.lstrip("/")
     assert (tmp_path / "tests/config.json").is_file()
     assert machines.machines[0].closed
@@ -684,7 +696,9 @@ def test_script_grader_scores_captured_files_in_sandbox_and_task_grading(
 ):
     factory = LocalGradingMachines(tmp_path)
     attempt = grading_attempt(finished(script_grading_task), RuntimeEvidence({"/app/numbers.py": candidate}, "{}"))
-    sandbox = asyncio.run(grade_in_sandbox(script_grading_task, attempt, factory, GRADER_MACHINE))
+    sandbox = asyncio.run(
+        grade_in_sandbox(script_grading_task, attempt, sandbox_context(script_grading_task, factory, GRADER_MACHINE))
+    )
     runtime = grade_task(script_grading_task, attempt, machine_factory=factory, machine_spec=GRADER_MACHINE)
     assert (sandbox.status, sandbox.reward) == (Outcome.GRADED, reward)
     assert (runtime.status, runtime.reward) == (Outcome.GRADED, reward)
@@ -811,7 +825,9 @@ async def test_grader_setup_uses_prepared_cwd_before_explicit_grader_command(she
         ),
     )
     task = shell_task.model_copy(update={"grader": grader, "output_paths": ()})
-    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    result = await grade_in_sandbox(
+        task, GradingAttempt(finished(task)), sandbox_context(task, LocalGradingMachines(tmp_path), GRADER_MACHINE)
+    )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
 
 
@@ -835,7 +851,9 @@ async def test_local_script_grader_stages_inputs_and_runs_setup_as_host_user(she
     )
     task = shell_task.model_copy(update={"grader": grader, "output_paths": ()})
 
-    result = await grade_in_sandbox(task, GradingAttempt(finished(task)), factory, MachineSpec(HostImage()))
+    result = await grade_in_sandbox(
+        task, GradingAttempt(finished(task)), sandbox_context(task, factory, MachineSpec(HostImage()))
+    )
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
 
@@ -942,7 +960,6 @@ async def test_grader_setup_cannot_overwrite_captured_candidate_files(shell_task
     result = await grade_in_sandbox(
         task,
         GradingAttempt(finished(task), files={"/app/solution.txt": b"solved\n"}),
-        LocalGradingMachines(tmp_path),
-        GRADER_MACHINE,
+        sandbox_context(task, LocalGradingMachines(tmp_path), GRADER_MACHINE),
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error

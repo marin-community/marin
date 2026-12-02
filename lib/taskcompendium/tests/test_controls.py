@@ -5,12 +5,16 @@
 
 import json
 import tarfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import MachinePool, ShellboxContext
+from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
     Command,
@@ -230,6 +234,30 @@ def test_unavailable_grading_machines_are_infrastructure_errors(golden, check):
     assert checks(file_task(), controls, FixtureGradingMachines(UnavailableImages())) == {check: CheckStatus.INFRA_ERROR}
 
 
+def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_path):
+    remote = RecordingImages()
+    unused = RecordingImages()
+    local = LocalMachineFactory(bwrap=tmp_path / "missing-bwrap", probe_on_init=False)
+
+    class Pools(FixtureGradingMachines):
+        @contextmanager
+        def context(self, environment, memory_mb):
+            image = environment.docker_image
+            assert image is not None
+            yield ShellboxContext(
+                (
+                    MachinePool("local", lambda: (local, MachineSpec(RegistryImage(image)))),
+                    MachinePool("remote", lambda: (remote, MachineSpec(DockerImage(image)))),
+                    MachinePool("unused", lambda: (unused, MachineSpec(DockerImage(image)))),
+                )
+            )
+
+    task = script_graded(answer_task(), b"test -f answer.txt && test ! -s answer.txt\n")
+    assert checks(task, Controls(), Pools()) == {"empty": DEFECT}
+    assert [machine.image for machine in remote.created] == [GRADER_IMAGE]
+    assert unused.created == []
+
+
 @pytest.mark.parametrize(
     "agent_image, oracle_image",
     [(AGENT_IMAGE, AGENT_IMAGE), (None, GRADER_IMAGE)],
@@ -253,10 +281,14 @@ def test_oracle_runs_in_the_agent_image_and_otherwise_in_the_grader_image(agent_
 class OracleMachines(FixtureGradingMachines):
     """Provide image machines and a simulator, leaving lock preparation unsupported."""
 
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int):
+    @contextmanager
+    def context(self, environment: EnvironmentRequirements, memory_mb: int):
         if environment.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            return ShellSimMachineFactory(), MachineSpec(PackageSpec(), memory_mb=memory_mb)
-        return self.factory, MachineSpec(DockerImage(environment.docker_image or GRADER_IMAGE), memory_mb=memory_mb)
+            yield ShellboxContext.single(ShellSimMachineFactory(), MachineSpec(PackageSpec(), memory_mb=memory_mb))
+        else:
+            yield ShellboxContext.single(
+                self.factory, MachineSpec(DockerImage(environment.docker_image or GRADER_IMAGE), memory_mb=memory_mb)
+            )
 
 
 def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeypatch):

@@ -60,6 +60,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifierArtifact,
 )
+from taskcompendium.runtime.environment import declared_machine
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import ShellToolConfig
@@ -81,7 +82,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.machines import MachineSetupError, _machine_spec, task_machine
+from rolloutengine.machines import MachineSetupError, task_machine
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     AttemptEnded,
@@ -945,7 +946,7 @@ BUILD_ENVIRONMENT = EnvironmentRequirements(
 
 
 def test_build_context_is_a_dockerfile_source_while_the_spec_is_open():
-    with _machine_spec(BUILD_ENVIRONMENT, machine_runtime()) as spec:
+    with declared_machine(BUILD_ENVIRONMENT, package_workspace="/workspace") as spec:
         assert isinstance(spec.source, DockerfileSource)
         context = spec.source.context
         assert spec.source.dockerfile == context / "Dockerfile"
@@ -971,19 +972,28 @@ class BuildRecordingFactory(RecordingShellSimFactory):
         return await super().create(spec)
 
 
+class RefusingBuildFactory(BuildRecordingFactory):
+    async def create(self, spec):
+        raise UnsupportedMachineSpec("Image metadata refused at startup")
+
+
 @pytest.mark.parametrize("build_role", ["actor", "grader"])
-async def test_build_context_is_built_by_a_backend_that_builds(build_role):
+@pytest.mark.parametrize("fallback", [False, True], ids=["named_factory", "startup_fallback"])
+async def test_build_context_is_built_by_a_backend_that_builds(build_role, fallback):
     task = file_task()
     build = BuildRecordingFactory()
     factories = {"build": build, "local": RecordingShellSimFactory()}
+    if fallback:
+        factories = {"refusing": RefusingBuildFactory(), **factories}
+    build_runtime = machine_runtime(backend="build" if not fallback else None)
     if build_role == "actor":
         task = task.model_copy(update={"environment_requirements": BUILD_ENVIRONMENT})
-        spec = rollout_spec(task, machine=machine_runtime(backend="build"), verifier_machine=machine_runtime())
+        spec = rollout_spec(task, machine=build_runtime, verifier_machine=machine_runtime())
     else:
         artifact = VerifierArtifact(source="/workspace/answer", target="/workspace/answer", kind=ArtifactKind.FILE)
         grader = workspace_grader(argv=("sh", "/tests/grade.sh"), environment=BUILD_ENVIRONMENT, artifacts=(artifact,))
         task = task.model_copy(update={"grader": grader})
-        spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime(backend="build"))
+        spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=build_runtime)
     model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
 
     record = await engine(model, factories).run_task(spec)

@@ -43,6 +43,10 @@ class PreparedImage:
     source: RegistryImage | DockerfileSource
 
 
+class UnsupportedImagePlatform(ValueError):
+    """The verified image manifest declares a platform the runtime cannot use."""
+
+
 def _oci_blob(layout: Path, digest: str) -> Path:
     if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
         raise ValueError("Only sha256 OCI digests are supported")
@@ -160,7 +164,7 @@ def _manifest_digest(layout: Path, *, expected: str | None = None) -> str:
     manifest = _oci_json_blob(layout, digest)
     config = _oci_json_blob(layout, manifest["config"]["digest"])
     if config["os"] != "linux" or config["architecture"] != "amd64":
-        raise ValueError("Only Linux amd64 images are supported")
+        raise UnsupportedImagePlatform("Only Linux amd64 images are supported")
     for layer in manifest["layers"]:
         _oci_blob(layout, layer["digest"])
     return digest

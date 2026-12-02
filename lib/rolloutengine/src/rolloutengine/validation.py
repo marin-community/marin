@@ -18,10 +18,9 @@ from taskcompendium.models import (
     VerifyitGrader,
     grades_with_judge,
 )
-from taskcompendium.runtime.environment import validate_machine_spec
 
 from rolloutengine.grading import judge_connection
-from rolloutengine.machines import _machine_spec
+from rolloutengine.machines import _machine_context
 from rolloutengine.models import TaskRolloutSpec
 
 WORKSPACE_ANSWERS = frozenset({AnswerType.FILE, AnswerType.STATE, AnswerType.WORKSPACE_STATE})
@@ -52,7 +51,11 @@ def task_machine_reason(task: TaskSpec) -> str | None:
     return None
 
 
-def validate_spec(spec: TaskRolloutSpec, machine_factories: Mapping[str, MachineFactory]) -> None:
+def validate_spec(
+    spec: TaskRolloutSpec,
+    machine_factories: Mapping[str, MachineFactory],
+    automatic_factories: Mapping[str, MachineFactory] | None = None,
+) -> None:
     """Check the machine selections against the task's environments, resources, and grader."""
     task = spec.task
     grader = task.grader
@@ -80,10 +83,8 @@ def validate_spec(spec: TaskRolloutSpec, machine_factories: Mapping[str, Machine
     for selection, requirements, resources in selections:
         if selection is None:
             continue
-        if selection.backend not in machine_factories:
-            raise ValueError(f"Unknown Shellbox factory: {selection.backend!r}")
-        with _machine_spec(requirements, selection) as machine_spec:
-            validate_machine_spec(requirements, machine_factories[selection.backend], machine_spec)
+        with _machine_context(requirements, selection, machine_factories, automatic_factories) as machines:
+            machines.check(requirements)
         if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
             resource.mtime_ns is not None for resource in resources
         ):

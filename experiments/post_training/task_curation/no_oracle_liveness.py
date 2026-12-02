@@ -41,6 +41,7 @@ from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import HostImage, MachineFactory, MachineSpec, NetworkPolicy
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, grader_environment
+from taskcompendium.runtime.environment import sandbox_context
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
@@ -130,7 +131,9 @@ async def run_one(spec: LoweredSpec, base: str, cgroup_parent: Path | None = Non
         placement = _grader_placement(requirements, runtime, Path(context), cgroup_parent)
         spec_machine = replace(placement.machine, startup_timeout=runtime.startup_timeout)
         try:
-            result = await grade_empty_in_sandbox(task, placement.factory, spec_machine, timeout=VERIFIER_TIMEOUT)
+            result = await grade_empty_in_sandbox(
+                task, sandbox_context(task, placement.factory, spec_machine), timeout=VERIFIER_TIMEOUT
+            )
         except TimeoutError as error:
             return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, placement.snapshot, str(error))
         except Exception as error:

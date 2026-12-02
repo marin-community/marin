@@ -5,32 +5,28 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
-from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
-    Backend,
     Command,
-    ExecutionRequirements,
     ExitReason,
-    HostImage,
     Machine,
     MachineFactory,
     MachineSpec,
-    PackageSpec,
     ProcessMachine,
     ProcessSession,
     Result,
-    UnsupportedMachineSpec,
 )
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TaskResource, TaskSpec
-from taskcompendium.runtime.environment import prepare_machine_spec
-from taskcompendium.runtime.resources import resource_bytes, write_build_context
+from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.runtime.environment import declared_machine, machine_pool, prepare_machine_spec
+from taskcompendium.runtime.resources import resource_bytes
 
 from rolloutengine.cleanup import _Cleanup, _retain_task
 from rolloutengine.models import MachineRuntimeSpec
@@ -85,41 +81,33 @@ async def _install_resources(machine: Machine, resources: tuple[TaskResource, ..
 
 
 @contextmanager
-def _machine_spec(requirements: EnvironmentRequirements, runtime: MachineRuntimeSpec) -> Iterator[MachineSpec]:
-    """The machine spec for ``requirements`` on the selected runtime.
-
-    A Docker build context becomes a ``DockerfileSource`` in a temporary directory that exists until the
-    context exits: the backend checks it there and builds the image when it creates the machine. An
-    image machine, pulled or built, starts in the image's working directory unless the requirements
-    name one.
-    """
-    with ExitStack() as stack:
-        if requirements.docker_image is not None:
-            source = RegistryImage(requirements.docker_image)
-        elif requirements.docker_build is not None:
-            context = Path(stack.enter_context(TemporaryDirectory(prefix="rollout-build-")))
-            source = DockerfileSource(context, write_build_context(requirements.docker_build, context))
-        elif requirements.packages_lock is not None:
-            source = HostImage()
-        elif requirements.package_spec is not None:
-            source = requirements.package_spec
-        elif requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            source = PackageSpec()
-        else:
-            raise UnsupportedMachineSpec("Machine execution requires explicit semantics and native dependencies")
-        workdir = requirements.working_directory
-        if workdir is None:
-            workdir = "" if isinstance(source, RegistryImage | DockerfileSource) else "/workspace"
-        yield MachineSpec(
-            source=source,
-            workdir=workdir,
-            network=runtime.network,
-            memory_mb=runtime.memory_mb,
-            cpus=runtime.cpus,
-            storage_mb=runtime.storage_mb,
-            gpus=runtime.gpus,
-            startup_timeout=runtime.startup_timeout,
-        )
+def _machine_context(
+    requirements: EnvironmentRequirements,
+    runtime: MachineRuntimeSpec,
+    factories: Mapping[str, MachineFactory],
+    automatic_factories: Mapping[str, MachineFactory] | None = None,
+) -> Iterator[ShellboxContext]:
+    if runtime.backend is not None:
+        if runtime.backend not in factories:
+            raise ValueError(f"Unknown Shellbox factory: {runtime.backend!r}")
+        factories = {runtime.backend: factories[runtime.backend]}
+    elif automatic_factories is not None:
+        factories = automatic_factories
+    with declared_machine(requirements, package_workspace="/workspace") as source:
+        pools = []
+        for name, factory in factories.items():
+            allocation = runtime.allocation_by_backend.get(factory.backend, runtime)
+            spec = replace(
+                source,
+                network=allocation.network,
+                memory_mb=allocation.memory_mb,
+                cpus=allocation.cpus,
+                storage_mb=allocation.storage_mb,
+                gpus=allocation.gpus,
+                startup_timeout=runtime.startup_timeout,
+            )
+            pools.append(machine_pool(name, requirements, partial(factories.__getitem__, name), spec))
+        yield ShellboxContext(tuple(pools))
 
 
 async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup) -> None:
@@ -130,7 +118,7 @@ async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup) -
 async def _acquire_machine(
     runtime: MachineRuntimeSpec,
     spec: MachineSpec,
-    factories: Mapping[str, MachineFactory],
+    factory: MachineFactory,
     cleanup: _Cleanup,
     owned: AsyncExitStack,
 ) -> Machine:
@@ -138,7 +126,6 @@ async def _acquire_machine(
     machine_cleanup = cleanup
     if runtime.cleanup_timeout is not None:
         machine_cleanup = _Cleanup(runtime.cleanup_timeout, cleanup.errors)
-    factory = factories[runtime.backend]
     creation = asyncio.create_task(factory.create(spec))
     try:
         machine = await asyncio.shield(creation)
@@ -194,17 +181,20 @@ async def _prepare_machine(
     factories: Mapping[str, MachineFactory],
     cleanup: _Cleanup,
     owned: AsyncExitStack,
+    automatic_factories: Mapping[str, MachineFactory] | None = None,
 ) -> Machine | None:
     """Prepare a task machine with its resources and setup commands."""
     if runtime is None:
         return None
+
+    async def start(factory: MachineFactory, spec: MachineSpec) -> Machine:
+        prepared = await asyncio.to_thread(prepare_machine_spec, requirements, factory, spec, dict(os.environ))
+        return await _acquire_machine(runtime, prepared, factory, cleanup, owned)
+
     async with asyncio.timeout(runtime.startup_timeout):
         # A Docker build context exists only while the machine is created; the built machine no longer reads it.
-        with _machine_spec(requirements, runtime) as spec:
-            prepared = await asyncio.to_thread(
-                prepare_machine_spec, requirements, factories[runtime.backend], spec, dict(os.environ)
-            )
-            machine = await _acquire_machine(runtime, prepared, factories, cleanup, owned)
+        with _machine_context(requirements, runtime, factories, automatic_factories) as machines:
+            machine = await machines.acquire(requirements, start)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
             result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
@@ -248,32 +238,10 @@ class _OwnedProcessMachine(_OwnedMachine):
         return await self.machine.open_process(command)
 
 
-@dataclass(frozen=True)
-class _AttemptMachineFactory:
-    """Create grading machines under the attempt's startup deadline, user, and cleanup."""
-
-    runtime: MachineRuntimeSpec
-    factories: Mapping[str, MachineFactory]
-    cleanup: _Cleanup
-    owned: AsyncExitStack
-    verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None
-
-    @property
-    def backend(self) -> Backend:
-        return self.factories[self.runtime.backend].backend
-
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self.factories[self.runtime.backend].check_environment(requirements, spec)
-
-    async def create(self, spec: MachineSpec) -> Machine:
-        async with asyncio.timeout(self.runtime.startup_timeout):
-            if self.verifier is not None:
-                machine = await self.verifier(spec)
-            else:
-                machine = await _acquire_machine(self.runtime, spec, self.factories, self.cleanup, self.owned)
-        if isinstance(machine, ProcessMachine):
-            return _OwnedProcessMachine(machine)
-        return _OwnedMachine(machine)
+def _borrow_machine(machine: Machine) -> Machine:
+    if isinstance(machine, ProcessMachine):
+        return _OwnedProcessMachine(machine)
+    return _OwnedMachine(machine)
 
 
 @asynccontextmanager
@@ -315,7 +283,7 @@ async def prepare_machine(
     try:
         async with AsyncExitStack() as owned:
             machine = await _prepare_machine(
-                requirements, runtime, resources, {runtime.backend: factory}, cleanup, owned
+                requirements, runtime, resources, {runtime.backend or factory.backend: factory}, cleanup, owned
             )
             assert machine is not None
             yield machine

@@ -37,13 +37,11 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from marin.inference.openai_batch import OpenAIBatchClient
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.image import RegistryImage
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     MachineFactory,
-    MachineSpec,
     NetworkPolicy,
-    PackageSpec,
     UnsupportedMachineSpec,
 )
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
@@ -73,7 +71,8 @@ from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, Sour
 from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from taskcompendium.runtime.local import LOCK_FILE, LocalGraderMachines
+from taskcompendium.runtime.environment import declared_machine, machine_pool
+from taskcompendium.runtime.local import DEFAULT_WORKSPACE, LOCK_FILE, LocalGraderMachines, local_factory
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -352,7 +351,6 @@ class CampaignMachines:
 
     image_factory: MachineFactory | None = None
     image_cpus: int = IMAGE_MACHINE_CPUS
-    local: LocalGraderMachines = field(default_factory=LocalGraderMachines)
     simulator_catalog: str | None = None
 
     @cached_property
@@ -381,7 +379,7 @@ class CampaignMachines:
                 if factory is not None
                 else None
             ),
-            "local": self.local.identity(),
+            "local": LocalGraderMachines.identity(),
             "simulator": {
                 "backend": Backend.SHELLSIM.value,
                 "factory": "shellbox.backends.shellsim.machine.ShellSimMachineFactory",
@@ -390,22 +388,19 @@ class CampaignMachines:
             "network": NetworkPolicy.DENY.value,
         }
 
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
-        if environment.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            packages = environment.package_spec or PackageSpec()
-            return self._simulator_factory, MachineSpec(packages, network=NetworkPolicy.DENY, memory_mb=memory_mb)
-        if environment.packages_lock is not None or environment.package_spec is not None:
-            return self.local.machine(environment, memory_mb)
-        if environment.docker_image is None:
-            raise UnsupportedMachineSpec("Native campaign execution requires a pinned image or package lock")
-        if self.image_factory is None:
-            raise UnsupportedMachineSpec("Image controls require a supplied image factory or --image-backend")
-        return self.image_factory, MachineSpec(
-            RegistryImage(environment.docker_image),
-            network=NetworkPolicy.DENY,
-            memory_mb=memory_mb,
-            cpus=self.image_cpus,
-        )
+    @contextmanager
+    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[ShellboxContext]:
+        with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
+            simulator = replace(spec, workdir=environment.working_directory or "/workspace", memory_mb=memory_mb)
+            pools = [
+                machine_pool(Backend.SHELLSIM, environment, lambda: self._simulator_factory, simulator),
+                machine_pool(Backend.LOCAL, environment, local_factory, spec),
+            ]
+            factory = self.image_factory
+            if factory is not None:
+                image = replace(spec, memory_mb=memory_mb, cpus=self.image_cpus)
+                pools.append(machine_pool(factory.backend, environment, lambda: factory, image))
+            yield ShellboxContext(tuple(pools))
 
 
 def _reviewer(

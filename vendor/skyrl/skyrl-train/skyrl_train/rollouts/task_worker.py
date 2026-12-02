@@ -35,7 +35,8 @@ from rigging.task_errors import (
     retry_delay,
 )
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
-from shellbox.machine import MachineFactory
+from shellbox.machine import Backend, MachineFactory
+from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
@@ -489,7 +490,16 @@ class TaskRolloutWorker:
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
-        engines = [RolloutEngine(self.factories, self._harnesses(spec, agents)) for spec in lowered_tasks]
+        daytona = DAYTONA_EVAL_BACKEND if phase != "train" and DAYTONA_EVAL_BACKEND in self.factories else Backend.DAYTONA
+        automatic_factories = {
+            name: factory
+            for name, factory in self.factories.items()
+            if name == daytona or name not in (Backend.DAYTONA, DAYTONA_EVAL_BACKEND)
+        }
+        engines = [
+            RolloutEngine(self.factories, self._harnesses(spec, agents), automatic_factories=automatic_factories)
+            for spec in lowered_tasks
+        ]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
             engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]

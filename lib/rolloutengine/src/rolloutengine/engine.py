@@ -82,7 +82,8 @@ class RolloutEngine:
     """Run task attempts with registered machine factories and harnesses.
 
     ``machine_factories`` is keyed by ``MachineRuntimeSpec.backend`` and ``harnesses`` by
-    ``TaskRolloutSpec.harness``; each run supplies the model under rollout. The harness runs the turns, and
+    ``TaskRolloutSpec.harness``. Automatic allocation uses ``automatic_factories`` if supplied and otherwise
+    tries ``machine_factories`` in order. Each run supplies the model under rollout. The harness runs the turns, and
     the engine grades the rollout with the task's grader. An optional observer receives progress events
     while each attempt runs.
     """
@@ -93,14 +94,16 @@ class RolloutEngine:
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
+        automatic_factories: Mapping[str, MachineFactory] | None = None,
     ):
         self.machine_factories = machine_factories
+        self.automatic_factories = automatic_factories
         self.harnesses = harnesses
         self.observer = observer
 
     def check(self, spec: TaskRolloutSpec) -> None:
         """Reject a spec before any machine starts: unknown factories or harness, or unsupported requirements."""
-        validate_spec(spec, self.machine_factories)
+        validate_spec(spec, self.machine_factories, self.automatic_factories)
         if spec.harness not in self.harnesses:
             raise ValueError(f"Unknown harness: {spec.harness!r}")
         self.harnesses[spec.harness].check(spec.task, spec.limits)
@@ -204,6 +207,7 @@ class RolloutEngine:
                 self.machine_factories,
                 attempt.cleanup,
                 resources,
+                self.automatic_factories,
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error
@@ -264,6 +268,7 @@ class RolloutEngine:
                     resources,
                     stop_reason=recorder.stop_reason,
                     verifier=attempt.verifier,
+                    automatic_factories=self.automatic_factories,
                 )
         except TimeoutError as error:
             attempt.grade = GradeResult(

@@ -19,8 +19,8 @@ session:
   cleanup_timeout: ${trajectory_runner.cleanup_timeout}
   max_total_tokens: null
 
-# Canonical TaskSpec rows acquire rollout policy when the trainer loads them.
-# A launch may override the verifier backend without rewriting the task artifact.
+# Canonical TaskSpec rows carry deployment allocation settings to the worker.
+# A null backend asks Shellbox to try the worker's configured factories in order.
 task_spec:
   default_harness: shellbox
   # Per-dataset overrides of the harness, session.max_turns, and task machine.
@@ -38,18 +38,19 @@ task_spec:
     cleanup_timeout: 60
     command_timeout: 30
     shell_tool: {}
-  image_verifier:
-    backend: daytona
-    cpus: 2
-    memory_mb: 4096
-    storage_mb: 10240
+  task_machine:
+    backend: null
+    allocation_by_backend: {}
+    cpus: null
+    memory_mb: null
+    storage_mb: null
     gpus: 0
-    network: allow
+    network: deny
     user: null
     startup_timeout: 600
     cleanup_timeout: 60
-  package_verifier:
-    backend: local
+  verifier_machine:
+    backend: null
     cpus: null
     memory_mb: null
     storage_mb: null
@@ -58,6 +59,13 @@ task_spec:
     user: null
     startup_timeout: 600
     cleanup_timeout: 60
+    allocation_by_backend:
+      daytona:
+        cpus: 2
+        memory_mb: 4096
+        storage_mb: 10240
+        gpus: 0
+        network: allow
 
 lcb:
   machine: &python_machine

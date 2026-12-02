@@ -27,7 +27,6 @@ from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
-    CommandSemantics,
     ExecutionRequirements,
     ExitReason,
     MachineSpec,
@@ -530,7 +529,6 @@ class QemuMachineFactory:
         check_execution_requirements(
             requirements,
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
             capabilities=LINUX_PROCESS_CAPABILITIES,
             image_reference=reference,
         )

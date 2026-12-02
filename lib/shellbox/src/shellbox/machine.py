@@ -34,8 +34,15 @@ class CommandSemantics(StrEnum):
     SHELL_SIMULATOR = "shell_simulator"
 
 
-SHELL_SIMULATOR_CAPABILITIES = frozenset({"shell", "filesystem", "python"})
-LINUX_PROCESS_CAPABILITIES = SHELL_SIMULATOR_CAPABILITIES | {"process", "network", "git_repository"}
+IMAGE_DEFAULT_USER = "image_default_user"
+_COMMON_CAPABILITIES = frozenset({"shell", "filesystem", "python"})
+SHELL_SIMULATOR_CAPABILITIES = _COMMON_CAPABILITIES | {CommandSemantics.SHELL_SIMULATOR.value}
+LINUX_PROCESS_CAPABILITIES = _COMMON_CAPABILITIES | {
+    CommandSemantics.LINUX_PROCESS.value,
+    "process",
+    "network",
+    "git_repository",
+}
 
 
 class ExecutionRequirements(Protocol):
@@ -191,11 +198,14 @@ class UnsupportedMachineSpec(ValueError):
     """The selected backend cannot create the requested machine."""
 
 
+class MachineStartupRefused(RuntimeError):
+    """The backend cannot start a machine on this deployment."""
+
+
 def check_execution_requirements(
     requirements: ExecutionRequirements,
     spec: MachineSpec,
     *,
-    semantics: CommandSemantics,
     capabilities: frozenset[str],
     image_reference: str | None = None,
 ) -> None:
@@ -204,9 +214,10 @@ def check_execution_requirements(
     Backends check their source and allocation features separately. This does not
     promise installed executables, available capacity or successful acquisition.
     """
-    if requirements.command_semantics != semantics:
-        raise UnsupportedMachineSpec(f"The selected factory requires {semantics} semantics")
-    unsupported = set(requirements.capabilities) - capabilities
+    if requirements.command_semantics is None:
+        raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
+    required = {*requirements.capabilities, requirements.command_semantics.value}
+    unsupported = required - capabilities
     if unsupported:
         raise UnsupportedMachineSpec(f"Unsupported capabilities: {', '.join(sorted(unsupported))}")
     if "network" in requirements.capabilities and spec.network == NetworkPolicy.DENY:

@@ -12,10 +12,10 @@ from pathlib import Path, PurePosixPath
 
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
+    IMAGE_DEFAULT_USER,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
-    CommandSemantics,
     DockerImage,
     ExecutionRequirements,
     ExitReason,
@@ -329,8 +329,7 @@ class DockerMachineFactory:
         check_execution_requirements(
             requirements,
             spec,
-            semantics=CommandSemantics.LINUX_PROCESS,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES | {IMAGE_DEFAULT_USER},
             image_reference=reference,
         )
 

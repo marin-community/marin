@@ -25,6 +25,7 @@ from taskcompendium.models import (
     Source,
 )
 from taskcompendium.pipeline.models import RawRow
+from taskcompendium.runtime.environment import sandbox_context
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import ShellFactory
@@ -92,7 +93,9 @@ async def test_recursive_submission_stages_only_declared_files(executable_task):
         "/solution/secret.py": b"tampered",
         "/application/other.py": b"outside",
     }
-    await grade_in_sandbox(task, GradingAttempt(finished(task), files), machines, MachineSpec(DockerImage(IMAGE)))
+    await grade_in_sandbox(
+        task, GradingAttempt(finished(task), files), sandbox_context(task, machines, MachineSpec(DockerImage(IMAGE)))
+    )
     uploaded = machines.machines[0].files
     assert uploaded["/app/package/solution.py"] == b"print(7)"
     assert all(path not in uploaded for path in ("/tests/reference.py", "/solution/secret.py", "/application/other.py"))
@@ -109,8 +112,7 @@ async def test_private_capture_root_rejected_before_acquisition_and_staging(exec
         await grade_in_sandbox(
             task,
             GradingAttempt(finished(task), {root + "/file": b"tampered"}),
-            machines,
-            MachineSpec(DockerImage(IMAGE)),
+            sandbox_context(task, machines, MachineSpec(DockerImage(IMAGE))),
         )
     assert not machines.machines
 
@@ -123,7 +125,6 @@ async def test_submission_traversal_rejected_before_grader_acquisition(executabl
         await grade_in_sandbox(
             task,
             GradingAttempt(finished(task), {"/app/../tests/reference.py": b"tampered"}),
-            machines,
-            MachineSpec(DockerImage(IMAGE)),
+            sandbox_context(task, machines, MachineSpec(DockerImage(IMAGE))),
         )
     assert not machines.machines

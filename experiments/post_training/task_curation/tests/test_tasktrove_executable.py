@@ -7,6 +7,7 @@ import base64
 import io
 import json
 import tarfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
@@ -14,13 +15,13 @@ from typing import cast
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
     DockerImage,
     ExecutionRequirements,
     ExitReason,
-    MachineFactory,
     MachineSpec,
     Result,
     UnsupportedMachineSpec,
@@ -44,6 +45,7 @@ from taskcompendium.pipeline.models import (
     RawRow,
 )
 from taskcompendium.pipeline.transforms import normalize_row
+from taskcompendium.runtime.environment import sandbox_context
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.shell import ShellFactory
@@ -200,9 +202,12 @@ class ControlMachines:
     def identity(self) -> dict:
         return {"backend": "fixture"}
 
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[MachineFactory, MachineSpec]:
+    @contextmanager
+    def context(self, environment: EnvironmentRequirements, memory_mb: int):
         assert environment.docker_image is not None
-        return self.factory, MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
+        yield ShellboxContext.single(
+            self.factory, MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
+        )
 
 
 def without_oracle(task: TaskSpec) -> TaskSpec:
@@ -269,7 +274,9 @@ async def test_captured_submission_cannot_supply_its_own_reward(executable_task,
         ConversationTrace(events=(*executable_task.context.events, TextMessage(role="assistant", content="done"))),
         files,
     )
-    grade = await grade_in_sandbox(executable_task, attempt, machines, MachineSpec(DockerImage(IMAGE)), timeout=10)
+    grade = await grade_in_sandbox(
+        executable_task, attempt, sandbox_context(executable_task, machines, MachineSpec(DockerImage(IMAGE))), timeout=10
+    )
     assert grade.reward == reward
     assert machines.machines[0].files["/tests/cases/output_1.txt"] == b"7\n"
     assert machines.machines[0].closed
