@@ -121,14 +121,23 @@ fails to build. For Hero BF16 on 16 GB200 GPUs with full decode graphs, it raise
 
 ## Hero serving settings
 
-Hero BF16 was measured on 16 GB200 GPUs at TP1/DP16/EP16; see
-[issue #11430](https://github.com/marin-community/marin/issues/11430) for the results. ShortConv
-models need `cudagraph_mode: PIECEWISE` with `vllm::unified_attention_with_output`,
-`vllm::unified_kv_cache_update` and `vllm::grug_moe_short_conv` in
-`compilation_config.splitting_ops`. On the pinned wheel, any other graph mode or a missing split op
-runs without CUDA graphs. Use `max_num_seqs: 128` for 1K outputs and about 96 for 4K outputs, which
-avoids KV-cache waiting. In the catalog this topology is `resource_hint.gpu: {GB200: 4}` with
-`tensor_parallel_size: 1` and `data_parallel_size: 16`, one server across four tasks.
+Hero BF16 was measured on 16 GB200 GPUs at TP1/DP16/EP16
+([issue #11430](https://github.com/marin-community/marin/issues/11430)). The
+[Mochi SFT catalog entry](open-athena/Mochi-SFT-step400407.yaml) uses this topology with
+`resource_hint.gpu: {GB200: 4}`, `tensor_parallel_size: 1`, and `data_parallel_size: 16`,
+running one server across four tasks.
+
+For ShortConv on the pinned vLLM wheel, set `cudagraph_mode: FULL_AND_PIECEWISE` with
+`vllm::unified_attention_with_output`, `vllm::unified_kv_cache_update`, and
+`vllm::grug_moe_short_conv` in `compilation_config.splitting_ops`. Uniform decode batches use full
+CUDA graphs. Prefill and mixed batches use piecewise graphs. `FULL` alone is unsupported, and
+omitting the ShortConv split op disables CUDA graphs
+([vLLM PR #130](https://github.com/marin-community/vllm/pull/130)).
+
+The short-output benchmarks used `max_num_seqs: 128` for 1K outputs and about 96 for 4K outputs to
+avoid KV-cache waiting. The Mochi entry caps each DP engine at 64 sequences for evaluations with up
+to 131K tokens of context. Longer sequences consume more of the roughly 1M KV tokens per engine,
+so KV-cache capacity limits full-length concurrency below that cap.
 
 ## Multi-node GPU serving
 
