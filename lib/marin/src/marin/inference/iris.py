@@ -665,8 +665,8 @@ def _run_native_gpu_service(service: IrisServiceConfig) -> None:
     assert isinstance(service.engine, VllmEngineConfig)
     model, num_chips = _resolved_model(service.model, service.iris)
     backend = VllmBackend(cast(VllmEngineConfig, _resolved_engine(service.engine, service.iris)))
-    # Every task stages its own copy before joining the gang. The leader starts vLLM once its own copy is
-    # ready, and vLLM's distributed startup then waits for followers that are still staging.
+    # Followers that finish staging before the leader wait for its coordinator. The leader's
+    # vLLM startup waits for any followers still staging.
     with _staged_model(model) as model, iris_vllm_launch(geometry) as launch:
         spec = _vllm_model_spec(model, num_chips, None)
         with backend.start(spec, extra_args=launch.extra_cli_args, subprocess_env=launch.subprocess_env) as environment:
