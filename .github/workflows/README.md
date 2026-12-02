@@ -64,7 +64,8 @@ qualify if the owner has write access or a GitHub user ID listed in the rule.
 If the author differs from the fork owner, the author also needs write access.
 Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
 The session reads the `review-pr` skill from the trusted default branch and
-maintains one compact overview ending in
+maintains one compact overview with a colored `RISK: HIGH`, `RISK: MED`, or
+`RISK: LOW` rating and its rationale near the top. The overview ends in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
