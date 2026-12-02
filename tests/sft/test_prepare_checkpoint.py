@@ -4,6 +4,8 @@
 """Tests for the SFT checkpoint-preparation step and its wiring into ``sft_step``."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 from fray.types import ResourceConfig
@@ -19,9 +21,13 @@ from experiments.marin_tokenizer import inject_special_tokens
 from experiments.sft.delphi_chat_template import DELPHI_RESERVED_TOKEN_RENAMES
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedModel, SFTSpec, sft_step
 from experiments.sft.prepare_checkpoint import (
+    AnchorRowInit,
+    MeanRowInit,
+    PrepareCheckpointConfig,
     _reinit_rows,
     _reinit_shard_bytes,
     prepare_checkpoint_step,
+    run_prepare_checkpoint,
 )
 
 # First fourteen added tokens from the pinned Delphi base tokenizer. Their order
@@ -89,6 +95,7 @@ def _prepared_step(**overrides):
         source_model="some-org/base-model",
         source_revision="deadbeef",
         token_renames=DELPHI_RESERVED_TOKEN_RENAMES,
+        row_init=MeanRowInit(token_ids=tuple(sorted(DELPHI_RESERVED_TOKEN_RENAMES)), seed=0),
     )
     kwargs.update(overrides)
     return prepare_checkpoint_step(**kwargs)
@@ -193,7 +200,9 @@ def test_fingerprint_tracks_preparation_inputs():
     renamed = _prepared_step(token_renames={**DELPHI_RESERVED_TOKEN_RENAMES, 128002: "<|other|>"})
     assert renamed.fingerprint() != base
     assert _prepared_step(source_revision="feedface").fingerprint() != base
-    assert _prepared_step(seed=1).fingerprint() != base
+    delphi_ids = tuple(sorted(DELPHI_RESERVED_TOKEN_RENAMES))
+    assert _prepared_step(row_init=MeanRowInit(token_ids=delphi_ids, seed=1)).fingerprint() != base
+    assert _prepared_step(row_init=AnchorRowInit({128003: 4320})).fingerprint() != base
 
 
 def test_prepare_resources_do_not_affect_identity():
@@ -268,3 +277,79 @@ def test_delphi_renames_produce_single_ids_on_local_llama_layout(delphi_base_tok
     for token_id, token_str in _EXPECTED_NATIVE_TOKENS.items():
         assert prepared.encode(token_str, add_special_tokens=False) == [token_id]
         assert prepared.decode([token_id]) == token_str
+
+
+def _bf16_shard(tensors: dict[str, np.ndarray]) -> bytes:
+    """A safetensors shard storing each float32 array as bfloat16 (its high 16 bits).
+
+    ``safetensors.numpy`` cannot write bfloat16, so the header is built by hand.
+    """
+    header, payload, offset = {}, b"", 0
+    for name, array in tensors.items():
+        data = (array.astype(np.float32).view(np.uint32) >> 16).astype(np.uint16).tobytes()
+        header[name] = {"dtype": "BF16", "shape": list(array.shape), "data_offsets": [offset, offset + len(data)]}
+        payload += data
+        offset += len(data)
+    encoded = json.dumps(header).encode()
+    return len(encoded).to_bytes(8, "little") + encoded + payload
+
+
+def _bf16_rows(shard: bytes, name: str) -> np.ndarray:
+    header_len = int.from_bytes(shard[:8], "little")
+    entry = json.loads(shard[8 : 8 + header_len])[name]
+    begin, end = entry["data_offsets"]
+    start = 8 + header_len
+    return np.frombuffer(shard[start + begin : start + end], dtype=np.uint16).reshape(entry["shape"])
+
+
+def test_anchor_init_copies_bf16_lm_head_rows_from_a_local_checkpoint_dir(tmp_path):
+    """Anchor init on a bf16 HF dir copies the LM-head rows exactly and every other file byte-for-byte."""
+    rng = np.random.default_rng(0)
+    vocab, hidden = 16, 8
+    source = tmp_path / "base"
+    source.mkdir()
+    head_shard = _bf16_shard(
+        {
+            "lm_head.weight": rng.standard_normal((vocab, hidden), dtype=np.float32),
+            "model.norm.weight": rng.standard_normal((hidden,), dtype=np.float32),
+        }
+    )
+    embed_shard = _bf16_shard({"model.embed_tokens.weight": rng.standard_normal((vocab, hidden), dtype=np.float32)})
+    (source / "model-00001-of-00002.safetensors").write_bytes(head_shard)
+    (source / "model-00002-of-00002.safetensors").write_bytes(embed_shard)
+    weight_map = {
+        "lm_head.weight": "model-00001-of-00002.safetensors",
+        "model.norm.weight": "model-00001-of-00002.safetensors",
+        "model.embed_tokens.weight": "model-00002-of-00002.safetensors",
+    }
+    (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    (source / "tokenizer.json").write_text('{"model": "unchanged"}')
+
+    output = tmp_path / "prepared"
+    run_prepare_checkpoint(
+        PrepareCheckpointConfig(
+            source_model=str(source),
+            source_revision=None,
+            token_renames={},
+            row_init=AnchorRowInit({12: 3, 13: 4}),
+            output_path=str(output),
+            resources=ResourceConfig.with_cpu(),
+        )
+    )
+
+    before = _bf16_rows(head_shard, "lm_head.weight")
+    prepared_shard = (output / "model-00001-of-00002.safetensors").read_bytes()
+    after = _bf16_rows(prepared_shard, "lm_head.weight")
+    np.testing.assert_array_equal(after[[12, 13]], before[[3, 4]])
+    unchanged = [i for i in range(vocab) if i not in (12, 13)]
+    np.testing.assert_array_equal(after[unchanged], before[unchanged])
+    np.testing.assert_array_equal(
+        _bf16_rows(prepared_shard, "model.norm.weight"), _bf16_rows(head_shard, "model.norm.weight")
+    )
+    for name in ("model-00002-of-00002.safetensors", "model.safetensors.index.json", "tokenizer.json"):
+        assert (output / name).read_bytes() == (source / name).read_bytes(), name
+
+
+def test_anchor_init_rejects_a_reseeded_anchor():
+    with pytest.raises(ValueError, match="must not be reseeded"):
+        AnchorRowInit({12: 3, 3: 4})

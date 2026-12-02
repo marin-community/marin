@@ -3,35 +3,37 @@
 
 """Prepare a base HF checkpoint for chat-SFT as a reproducible marin ``ArtifactStep``.
 
-Some base models reserve unnamed vocabulary slots (Llama-3's ``<|reserved_special_token_N|>``)
-that a chat protocol later repurposes as control tokens — for Delphi, the think/tool tokens
-``<|start_think|>`` … . Two things have to happen before such a checkpoint can be fine-tuned on
-that protocol, and this step makes both reproducible instead of a manual out-of-band prerequisite:
+A chat protocol's control tokens (``<|start_think|>``, ``<|end_think|>``, …) were rarely or never
+prediction targets in pretraining, so their rows start far from useful. This step fixes that before
+training, in the checkpoint itself, so the training loop needs no special-token code:
 
-  1. **Rename the reserved slots** so the canonical strings tokenize to a single id each. The raw
-     tokenizer has no entry for ``<|start_think|>``, so it fragments into ~6 byte pieces; training
-     on that is wrong. :func:`inject_special_tokens` rewrites the slot contents in place (no new
-     ids, no vocab growth).
-  2. **Reinitialize the corresponding embedding rows.** A reserved slot's embedding (and LM-head
-     row) is untrained, so it starts from noise. :func:`_reinit_rows` reseeds those rows from the
-     matrix's per-column mean/std (a truncated normal), mirroring
-     :func:`levanter.utils.token_init.reinitialize_some_tokens`, so SFT starts from a sensible
-     point rather than the reserved slot's noise.
+  1. **Rename reserved slots** (optional). Some bases (Llama-3's ``<|reserved_special_token_N|>``)
+     have no entry for the canonical strings, which then fragment into byte pieces.
+     :func:`inject_special_tokens` rewrites the slot contents in place (no new ids, no vocab growth).
+  2. **Reinitialize the token rows**, one of:
 
-The edit only touches the ``embed_tokens`` and ``lm_head`` rows, so the step streams the base
-checkpoint from the Hub straight to the output prefix: it rewrites only the safetensors shard that
-holds those tensors (in memory) and copies every other file byte-for-byte without staging the whole
-model on local disk. The prepared checkpoint is the base checkpoint with those rows reseeded and
-the tokenizer renamed, nothing else — so the untouched weights are provably identical to the base.
+     - :class:`MeanRowInit` draws the listed embedding and LM-head rows from each matrix's
+       per-column mean/std (a truncated normal), mirroring
+       :func:`levanter.utils.token_init.reinitialize_some_tokens`.
+     - :class:`AnchorRowInit` copies each listed LM-head row from an ordinary anchor token (for
+       example ``<|end_think|>`` from ``" answer"``) and keeps the input embeddings. The copy is
+       byte-exact in any dtype. In the 10.05 SFT replay (marin-logbooks#27) a mean-seeded close row
+       learned the token about 35 steps later than the anchor-seeded one and then matched it.
+
+The step streams the base checkpoint (a Hub repo or an object-store / local HF directory) straight
+to the output prefix: it rewrites only the safetensors shard holding the edited tensors (in memory)
+and copies every other file byte-for-byte. The prepared checkpoint is the base with those rows
+reseeded and the tokenizer renamed, nothing else.
 
 :func:`prepare_checkpoint_step` expresses this as an ``ArtifactStep`` that emits a prepared HF
 checkpoint + tokenizer directory. A config can depend on it (via ``PreparedModel``) to build its
 inputs from a clean prefix, or point ``model_ref`` at a staged copy of its output; ``override_path``
-adopts an already-staged prepared checkpoint instead of regenerating. The reserved-slot map is a
-parameter, so the step is not tied to one model; ``configs/delphi_1e22.py`` is the first example.
+adopts an already-staged prepared checkpoint instead of regenerating. ``configs/delphi_1e22.py`` is
+the first example.
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import shutil
@@ -42,7 +44,9 @@ from dataclasses import dataclass
 import numpy as np
 from fray.types import ResourceConfig
 from fsspec import AbstractFileSystem
-from huggingface_hub import HfFileSystem, list_repo_files, snapshot_download
+from fsspec.core import url_to_fs
+from huggingface_hub import HfFileSystem, list_repo_files
+from levanter.compat.hf_checkpoints import is_hf_model_id
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, StepContext
 from marin.execution.remote import remote
@@ -57,9 +61,10 @@ from experiments.marin_tokenizer import inject_special_tokens
 _PREPARE_RESOURCES = "prepare_resources"
 
 # Input-embedding and (untied) LM-head tensors, the only weights the reinit touches. A tied model
-# omits lm_head.weight; only the tensors actually present are reinitialized. These are the standard
-# Llama/Qwen HF names — the Delphi checkpoints are Qwen3ForCausalLM.
-_EMBEDDING_TENSORS = ("model.embed_tokens.weight", "lm_head.weight")
+# omits lm_head.weight; mean init reinitializes only the tensors actually present. These are the
+# standard Llama/Qwen HF names, which the Delphi (Qwen3) and Snowball exports both use.
+_LM_HEAD_TENSOR = "lm_head.weight"
+_EMBEDDING_TENSORS = ("model.embed_tokens.weight", _LM_HEAD_TENSOR)
 _SAFETENSORS_INDEX = "model.safetensors.index.json"
 _SINGLE_SAFETENSORS = "model.safetensors"
 # Files that the renamed tokenizer replaces; skipped when copying the base checkpoint through.
@@ -79,18 +84,46 @@ DEFAULT_PREPARE_RESOURCES = ResourceConfig.with_cpu(cpu=4, ram="32g", disk="20g"
 
 
 @dataclass(frozen=True)
+class MeanRowInit:
+    """Draw the listed embedding and LM-head rows from each matrix's per-column mean/std."""
+
+    token_ids: tuple[int, ...]
+    seed: int
+
+    def __post_init__(self):
+        if not self.token_ids or len(set(self.token_ids)) != len(self.token_ids):
+            raise ValueError("token_ids must be nonempty and unique")
+
+
+@dataclass(frozen=True)
+class AnchorRowInit:
+    """Copy each token's LM-head row from its anchor token's row; input embeddings are kept."""
+
+    anchors: Mapping[int, int]  # special-token id -> ordinary anchor-token id
+
+    def __post_init__(self):
+        if not self.anchors:
+            raise ValueError("anchors must name at least one token")
+        if set(self.anchors.values()) & set(self.anchors):
+            raise ValueError("an anchor token must not be reseeded itself")
+
+
+RowInit = MeanRowInit | AnchorRowInit
+
+
+@dataclass(frozen=True)
 class PrepareCheckpointConfig:
     """Identity-bearing inputs for one checkpoint preparation.
 
-    ``token_renames`` maps a reserved vocabulary id to its canonical single-id string; those ids
-    are exactly the embedding rows reinitialized. ``resources`` and ``output_path`` are pulled from
-    the step context at run time, so they never enter the artifact's identity.
+    ``token_renames`` maps a reserved vocabulary id to its canonical single-id string; empty keeps
+    the base tokenizer. ``resources`` and ``output_path`` are pulled from the step context at run
+    time, so they never enter the artifact's identity.
     """
 
-    source_model: str  # HF repo id or dir of the raw base checkpoint
-    source_revision: str  # commit pin for the base checkpoint (fingerprint stability)
+    source_model: str  # HF repo id, or an object-store / local dir of the base checkpoint
+    source_revision: str | None  # commit pin for a Hub repo (fingerprint stability); None for a dir
     token_renames: Mapping[int, str]  # reserved-slot id -> canonical string
-    seed: int  # PRNG seed for the embedding reinitialization
+    row_init: RowInit
     output_path: str
     resources: ResourceConfig
 
@@ -126,15 +159,74 @@ def _reinit_shard_bytes(data: bytes, ids: Sequence[int], seed: int) -> bytes:
     return save(tensors, metadata=metadata)
 
 
+def _copy_lm_head_rows(data: bytes, anchors: Mapping[int, int]) -> bytes:
+    """Copy LM-head rows from anchors to tokens in one safetensors shard's bytes.
+
+    Edits the tensor's bytes in place, so it is exact for any dtype (including bfloat16, which
+    ``safetensors.numpy`` cannot load) and leaves every other byte of the shard unchanged.
+    """
+    header_len = int.from_bytes(data[:8], "little")
+    header = json.loads(data[8 : 8 + header_len])
+    if _LM_HEAD_TENSOR not in header:
+        raise ValueError(f"shard has no {_LM_HEAD_TENSOR}; anchor init needs an untied LM head")
+    entry = header[_LM_HEAD_TENSOR]
+    vocab_size = entry["shape"][0]
+    begin, end = entry["data_offsets"]
+    row_bytes = (end - begin) // vocab_size
+    base = 8 + header_len + begin
+    if any(not 0 <= i < vocab_size for pair in anchors.items() for i in pair):
+        raise ValueError(f"anchor ids {dict(anchors)} must lie in the {vocab_size}-token vocabulary")
+    out = bytearray(data)
+    for token, anchor in anchors.items():
+        source = base + anchor * row_bytes
+        target = base + token * row_bytes
+        out[target : target + row_bytes] = data[source : source + row_bytes]
+    return bytes(out)
+
+
+def _rewrite_shard_bytes(data: bytes, row_init: RowInit) -> bytes:
+    match row_init:
+        case MeanRowInit(token_ids=token_ids, seed=seed):
+            return _reinit_shard_bytes(data, token_ids, seed)
+        case AnchorRowInit(anchors=anchors):
+            return _copy_lm_head_rows(data, anchors)
+
+
+def _edited_tensors(row_init: RowInit) -> tuple[str, ...]:
+    return _EMBEDDING_TENSORS if isinstance(row_init, MeanRowInit) else (_LM_HEAD_TENSOR,)
+
+
+@dataclass(frozen=True)
+class _Source:
+    """A base checkpoint's filesystem, root path and file names relative to that root."""
+
+    fs: AbstractFileSystem
+    root: str
+    files: tuple[str, ...]
+
+    def path(self, name: str) -> str:
+        return f"{self.root}/{name}"
+
+
+def _resolve_source(source_model: str, revision: str | None) -> _Source:
+    if is_hf_model_id(source_model):
+        root = f"{source_model}@{revision}" if revision else source_model
+        return _Source(HfFileSystem(), root, tuple(list_repo_files(source_model, revision=revision)))
+    if revision is not None:
+        raise ValueError(f"source_revision applies only to Hub repos, not {source_model}")
+    fs, root = url_to_fs(source_model)
+    root = root.rstrip("/")
+    files = tuple(os.path.relpath(path, root) for path in fs.find(root))
+    return _Source(fs, root, files)
+
+
 def _stream_copy(src_fs: AbstractFileSystem, src: str, dst: str) -> None:
     """Stream a Hub file to the output prefix in chunks, without staging it whole on local disk."""
     with src_fs.open(src, "rb") as fin, StoragePath(dst).open("wb") as fout:
         shutil.copyfileobj(fin, fout, _COPY_CHUNK)
 
 
-def _prepare_tokenizer(
-    source_model: str, revision: str | None, renames: Mapping[int, str], output_path: str
-) -> set[str]:
+def _prepare_tokenizer(source: _Source, renames: Mapping[int, str], output_path: str) -> set[str]:
     """Download just the tokenizer files, rename the reserved slots, upload; return the files written.
 
     ``save_pretrained`` regenerates only the files it owns (e.g. ``tokenizer.json`` /
@@ -143,7 +235,9 @@ def _prepare_tokenizer(
     ``special_tokens_map.json``, which carries bos/eos, unaffected by the rename) is copied through.
     """
     with tempfile.TemporaryDirectory() as raw_dir, tempfile.TemporaryDirectory() as prepared_dir:
-        snapshot_download(source_model, revision=revision, local_dir=raw_dir, allow_patterns=list(_TOKENIZER_PATTERNS))
+        for name in source.files:
+            if any(fnmatch.fnmatch(name, pattern) for pattern in _TOKENIZER_PATTERNS):
+                source.fs.get(source.path(name), os.path.join(raw_dir, name))
         tokenizer = AutoTokenizer.from_pretrained(raw_dir)
         inject_special_tokens(tokenizer, dict(renames)).save_pretrained(prepared_dir)
         written = [name for name in os.listdir(prepared_dir) if not name.startswith(".")]
@@ -152,39 +246,37 @@ def _prepare_tokenizer(
         return set(written)
 
 
-def _embedding_shards(hf_fs: AbstractFileSystem, repo_at: str) -> set[str]:
-    """The shard filename(s) holding the embedding/LM-head tensors, from the safetensors index."""
-    index = f"{repo_at}/{_SAFETENSORS_INDEX}"
-    weight_map = json.loads(hf_fs.cat_file(index))["weight_map"] if hf_fs.exists(index) else {}
-    shards = {weight_map.get(name, _SINGLE_SAFETENSORS) for name in _EMBEDDING_TENSORS}
-    return shards
+def _target_shards(source: _Source, tensors: Sequence[str]) -> set[str]:
+    """The shard filename(s) holding ``tensors``, from the safetensors index."""
+    weight_map = (
+        json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
+        if _SAFETENSORS_INDEX in source.files
+        else {}
+    )
+    return {weight_map.get(name, _SINGLE_SAFETENSORS) for name in tensors}
 
 
 def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
-    """Rename the reserved slots, reinit their embedding + LM-head rows, and publish the result.
+    """Rename the reserved slots, reinit the token rows, and publish the result.
 
-    Runs on a worker: it reads the base checkpoint from the Hub, so it needs ``HF_TOKEN`` in the
-    environment for gated repos (propagated the same way as the training job).
+    Runs on a worker. A Hub source needs ``HF_TOKEN`` in the environment for gated repos
+    (propagated the same way as the training job).
     """
-    ids = sorted(config.token_renames)
-    revision = config.source_revision or None
-    repo_at = f"{config.source_model}@{revision}" if revision else config.source_model
-    hf_fs = HfFileSystem()
-
-    target_shards = _embedding_shards(hf_fs, repo_at)
+    source = _resolve_source(config.source_model, config.source_revision)
+    target_shards = _target_shards(source, _edited_tensors(config.row_init))
 
     # (1) Rename the reserved slots so the canonical strings are single ids.
-    renamed = _prepare_tokenizer(config.source_model, revision, config.token_renames, config.output_path)
+    renamed = _prepare_tokenizer(source, config.token_renames, config.output_path) if config.token_renames else set()
 
-    # (2) Stream every other file to the output; rewrite only the embedding shard, in memory.
-    for name in list_repo_files(config.source_model, revision=revision):
+    # (2) Stream every other file to the output; rewrite only the target shard(s), in memory.
+    for name in source.files:
         if name in renamed:  # already uploaded as the renamed tokenizer
             continue
-        src, dst = f"{repo_at}/{name}", prefix_join(config.output_path, name)
+        src, dst = source.path(name), prefix_join(config.output_path, name)
         if name in target_shards:
-            StoragePath(dst).write_bytes(_reinit_shard_bytes(hf_fs.cat_file(src), ids, config.seed))
+            StoragePath(dst).write_bytes(_rewrite_shard_bytes(source.fs.cat_file(src), config.row_init))
         else:
-            _stream_copy(hf_fs, src, dst)
+            _stream_copy(source.fs, src, dst)
 
 
 def _prepare_job(config: PrepareCheckpointConfig) -> None:
@@ -197,9 +289,9 @@ def prepare_checkpoint_step(
     name: str,
     version: str,
     source_model: str,
-    source_revision: str,
+    source_revision: str | None,
     token_renames: Mapping[int, str],
-    seed: int = 0,
+    row_init: RowInit,
     override_path: str | None = None,
     resources: ResourceConfig = DEFAULT_PREPARE_RESOURCES,
 ) -> ArtifactStep[Artifact]:
@@ -218,7 +310,7 @@ def prepare_checkpoint_step(
             source_model=source_model,
             source_revision=source_revision,
             token_renames=dict(token_renames),
-            seed=seed,
+            row_init=row_init,
             output_path=ctx.output_path,
             resources=ctx.runtime_arg(_PREPARE_RESOURCES),
         )
