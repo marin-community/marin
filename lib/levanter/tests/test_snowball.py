@@ -51,7 +51,7 @@ from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.attention import AttentionMask
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
-from levanter.metrics import ReductionType
+from levanter.metrics import ReductionType, fold
 from levanter.models.lm_model import LmConfig, LmExample
 from levanter.models.snowball import (
     GRUG_MOE_ARCHITECTURE,
@@ -1273,19 +1273,23 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
         assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
 
 
-def test_snowball_learner_loss_replays_expert_routes():
+def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
     cfg = _tiny_config(num_layers=2, initializer_std=0.1)
     with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
-        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6]], dtype=jnp.int32), ("batch", "position"))
-        example = LmExample(tokens, hax.ones(tokens.axes, dtype=jnp.float32))
-        token_valid = hax.ones(tokens.axes, dtype=jnp.bool_)
+        tokens = hax.named(jnp.asarray([[3, 13, 7, 20, 21, 6, 0]], dtype=jnp.int32), ("batch", "position"))
+        token_valid = hax.named(jnp.asarray([[True, True, True, True, True, True, False]]), tokens.axes)
+        replayed = hax.named(jnp.asarray([[False, False, True, True, True, False, False]]), tokens.axes)
+        example = LmExample(tokens, replayed.astype(jnp.float32))
         _, stats = model.activations_with_stats(tokens, token_valid)
-        capture = model.prepare_route_replay(stats.routes, token_valid)
-        switched = model.prepare_route_replay((stats.routes + 1) % cfg.num_experts, token_valid)
+        recorded = replayed.array[None, ..., None]
+        capture = model.prepare_route_replay(jnp.where(recorded, stats.routes, -1), replayed)
+        switched = model.prepare_route_replay(jnp.where(recorded, (stats.routes + 1) % cfg.num_experts, -1), replayed)
 
         def score(replay):
-            loss, _ = model.next_token_loss_and_metrics(example, route_replay=replay, reduction=None)
+            loss, _ = model.next_token_loss_and_metrics(
+                example, route_replay=replay, token_valid=token_valid, reduction=None
+            )
             return loss.array
 
         compiled = jax.jit(score)
@@ -1295,3 +1299,30 @@ def test_snowball_learner_loss_replays_expert_routes():
 
     np.testing.assert_allclose(replayed, expected, atol=1e-6, rtol=0)
     assert np.max(np.abs(np.asarray(other - replayed))) > 1e-3
+
+
+def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
+    cfg = _tiny_config(num_layers=1, num_experts_per_token=1, moe_implementation="ring")
+    with use_test_devices(2), jax.set_mesh(compact_grug_mesh(expert_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=jax.random.key(3))
+        bias = jnp.arange(cfg.num_experts, dtype=jnp.float32) * 100
+        model = eqx.tree_at(lambda m: m.transformer.blocks[0].mlp.router_bias, model, bias)
+        axes = (Axis("batch", 2), Axis("position", 8))
+        tokens = hax.named(jnp.arange(16, dtype=jnp.int32).reshape(2, 8), axes)
+        example = LmExample(tokens, hax.ones(axes))
+        replayed = (hax.arange(axes[1]) == 1).broadcast_to(axes)
+        expert_ids = jnp.full((1, 2, 8, 1), cfg.num_experts - 1, dtype=jnp.int32)
+        replay = model.prepare_route_replay(expert_ids, replayed)
+
+        @eqx.filter_jit
+        def measure(token_valid):
+            _, metrics = model.next_token_loss_and_metrics(example, route_replay=replay, token_valid=token_valid)
+            return metrics["moe/dropped_assignment_fraction"]
+
+        short = measure((hax.arange(axes[1]) < 2).broadcast_to(axes))
+        full = measure(hax.ones(axes, dtype=jnp.bool_))
+
+    # The overloaded shard can dispatch 8 assignments. The two batches have 4 and 16 valid assignments.
+    assert float(short) == 0.0
+    assert float(full) == 0.5
+    assert float(fold(short, full)) == pytest.approx(8 / 20)
