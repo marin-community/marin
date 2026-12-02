@@ -1,3 +1,6 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
 # Copyright The Authors
 # SPDX-License-Identifier: Apache-2.0
 
@@ -69,10 +72,12 @@ def main() -> None:
         retained = [json.loads(line) for line in stream]
     by_question = {entry["question"]: entry for entry in retained}
 
-    api = "https://huggingface.co/api/datasets/FWeindel/validated-tasks/tree/old_pipeline/fineenvs_v2"
+    api = "https://huggingface.co/api/datasets/FWeindel/validated-tasks/tree"
     token = os.environ.get("HF_TOKEN")
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    request = urllib.request.Request(f"{api}?revision={args.upstream_revision}", headers=headers)
+    request = urllib.request.Request(
+        f"{api}/{args.upstream_revision}/old_pipeline/fineenvs_v2?recursive=true", headers=headers
+    )
     with urllib.request.urlopen(request) as response:
         entries = json.loads(response.read())
     parquet = next(entry["path"] for entry in entries if entry["path"].endswith("tasks.parquet"))
@@ -112,9 +117,7 @@ def main() -> None:
         "upstream_tasks": len(rows),
         "retained_instances": len(retained),
         "matched_instances": len(matched),
-        "unmatched_retained": sorted(
-            entry["instance_id"] for entry in retained if entry["question"] not in matched
-        ),
+        "unmatched_retained": sorted(entry["instance_id"] for entry in retained if entry["question"] not in matched),
         "counts": dict(counts),
         "flagged": flagged,
         "row_digests": row_digests,
