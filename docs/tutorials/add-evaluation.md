@@ -33,8 +33,8 @@ machine with a pinned Python environment.
 
 | Piece | Location |
 | --- | --- |
-| Prompt rendering, row conversion, item builder | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/<family>.py` |
-| New answer scorer | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/`, registered in `scorers/main.py` and `importers/evalchemy/grader.py` |
+| Prompt rendering, row conversion, item builder | `lib/taskcompendium/src/taskcompendium/importers/`, under the benchmark's source package |
+| Evalchemy answer scorer | `lib/taskcompendium/src/taskcompendium/importers/evalchemy/scorers/`, registered in `scorers/main.py` and `importers/evalchemy/grader.py` |
 | Source pin, population, protocol | `experiments/evaluation/benchmarks/<family>.py`, exposing `benchmarks()` |
 | Catalog registration | `experiments/evaluation/catalog.py` |
 | Non-default selections, judge bindings, suites | `experiments/evaluation/configs/evaluations.yaml` |
@@ -149,9 +149,11 @@ text, and returns a `verifyit` `Reward`. To add one:
 4. Add its third-party requirements to an `Environment` in
    `experiments/evaluation/benchmarks/environments.py`, or reuse `BASIC_GRADER`.
 
-`scorer_revision(name)` hashes the scorer files, so a scorer change publishes a
-new corpus automatically. Grade the final answer only; a response the scorer
-cannot parse is a scored zero, not an infrastructure failure. Use the
+For a standalone source package, keep the grader alongside the converter and
+stage it with `grade_script`, as in `importers/tatsu_lab/`. Include the grader's
+content digest in the corpus recipe version. For Evalchemy scorers,
+`scorer_revision(name)` supplies that digest. Grade the final answer only. A
+response the scorer cannot parse is a scored zero. Use the
 `audit-grader` skill before relying on a new LLM judge.
 
 ## 5. Declare the benchmark

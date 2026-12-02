@@ -4,14 +4,16 @@
 """The catalog's hinted GSM8K publishes one grouped item per problem and level, with its reference."""
 
 import json
+import subprocess
+import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from fray.local_backend import LocalClient
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.evaluation.corpus import evaluation_cases
-from taskcompendium.importers.evalchemy.hinted import HINT_LEVELS
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.importers.tatsu_lab.hinted import HINT_LEVELS
+from taskcompendium.models import CommandSemantics, EnvironmentRequirements, FileReward, ScriptGrader
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.runtime.resources import resource_bytes
 from zephyr.context import ZephyrContext
@@ -30,7 +32,7 @@ TEST_ROWS = [
 POOL_ROWS = [{"question": f"Pool question {index}?", "answer": f"Work {index}.\n#### {index}"} for index in range(7)]
 
 
-def test_publication_groups_each_level_and_keeps_its_reference(tmp_path):
+def test_publication_keeps_hint_groups_reference_and_runnable_grader(tmp_path):
     [source] = evaluation_benchmarks()["gsm8k-hinted-truncation"].resolve()
     dataset = source.config
     assert dataset is not None
@@ -61,5 +63,25 @@ def test_publication_groups_each_level_and_keeps_its_reference(tmp_path):
     full = cases[len(HINT_LEVELS) - 1]
     evidence = source_evidence(full.task)
     assert evidence["reference"] == "Tom reads 9 * 2 = 18 pages."
-    config = json.loads(resource_bytes(next(r for r in full.task.resources.verifier if r.path == "config.json")))
-    assert config == {"expected": "18"}
+    grader = full.task.grader
+    assert isinstance(grader, ScriptGrader)
+    assert isinstance(grader.reward, FileReward)
+    assert grader.answer_path is not None
+    assert grader.cwd is not None
+    verifier = tmp_path / "verifier"
+    for resource in full.task.resources.verifier:
+        path = verifier / "tests" / resource.path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(resource_bytes(resource))
+    answer = verifier / grader.answer_path.lstrip("/")
+    answer.parent.mkdir(parents=True)
+    answer.write_text("#### $18.00")
+    script, *args = grader.argv[1:]
+    subprocess.run(
+        [sys.executable, str(verifier / script.lstrip("/")), *args],
+        cwd=verifier / grader.cwd.lstrip("/"),
+        check=True,
+        timeout=30,
+    )
+    verdict = json.loads((verifier / grader.reward.files[0].path.lstrip("/")).read_text())
+    assert verdict == {"reward": 1.0, "status": "scored", "detail": {"extracted": "18.00", "expected": "18"}}

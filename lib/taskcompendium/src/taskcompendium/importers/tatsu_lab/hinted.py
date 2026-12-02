@@ -19,35 +19,51 @@ tatsu-lab/hinted-scaling-laws at ``c0490e53ba8eae58bf5375f6b56956f0d57dad30``
 """
 
 import hashlib
+import json
 import math
 import random
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
+from verifyit.grade import VERDICT_JSON
+from verifyit.spec import EmptyOutputPolicy
 
 from taskcompendium.convert.answers import source_evidence
+from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.grader import GraderPackage
 from taskcompendium.importers.evaluation_harness import (
     HarnessTemplate,
     compile_generation_documents,
     generation_item,
 )
 from taskcompendium.importers.fewshot import Document, parquet_documents
-from taskcompendium.models import TaskSpec, TextMessage
+from taskcompendium.models import (
+    FileReward,
+    GraderMachine,
+    RewardFile,
+    RewardFileFormat,
+    ScriptGrader,
+    TaskSpec,
+    TextMessage,
+)
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
+from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 HINTED_SCALING_LAWS_REVISION = "c0490e53ba8eae58bf5375f6b56956f0d57dad30"
 HINT_LEVELS = tuple(round(0.1 * step, 1) for step in range(1, 11))
 REDACTION = "<mask>"
 GSM8K_HINTED_POPULATION = 256
 GSM8K_SHOTS = 5
+_GSM8K_GRADER_FILES = grade_script(Path(__file__).with_name("gsm8k_grader.py"))
+GSM8K_SCORER_REVISION = hashlib.sha256(resource_bytes(_GSM8K_GRADER_FILES[0])).hexdigest()[:16]
 _WORD = re.compile(r"\S+")
 _NUMERIC_ANSWER = re.compile(r"-?\$?[\d,]*\.?\d+")
 
@@ -184,12 +200,26 @@ def hinted_rows(
         yield {**base, "prompt": prompt, "hint_method": method.value, "hint_level": level, "hint_text": shown}
 
 
-def convert_hinted(row: RawRow, context: ConversionContext, *, scorer: str, benchmark: str) -> TaskSpec:
-    """One raw completion prompt with its packaged scorer; the row is kept as evidence."""
+def convert_hinted_gsm8k(row: RawRow, context: ConversionContext, *, benchmark: str) -> TaskSpec:
+    """Package the paper's GSM8K scorer with one raw completion prompt."""
+    grader = ScriptGrader(
+        argv=GRADE_ARGV,
+        cwd="/",
+        placement=GraderMachine(environment=required_grader_environment(context)),
+        empty_output=EmptyOutputPolicy.GRADE,
+        timeout=60,
+        reward=FileReward(files=(RewardFile(path=f"/app/{VERDICT_JSON}", format=RewardFileFormat.VERDICT_JSON),)),
+    )
+    config = inline_resource("config.json", json.dumps(row.data["grading"], allow_nan=False, sort_keys=True).encode())
+    return convert_hinted(row, package=GraderPackage(grader, (*_GSM8K_GRADER_FILES, config)), benchmark=benchmark)
+
+
+def convert_hinted(row: RawRow, *, package: GraderPackage, benchmark: str) -> TaskSpec:
+    """Keep a raw completion prompt and its source evidence together."""
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=row.data["prompt"]),),
-        package=source_package(scorer, row.data["grading"], environment=required_grader_environment(context)),
+        package=package,
         evidence=row.data,
     )
     return task.model_copy(

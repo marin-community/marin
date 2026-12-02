@@ -26,16 +26,17 @@ from taskcompendium.evaluation.spec import (
     SummaryKind,
     TrialPolicy,
 )
-from taskcompendium.importers.evalchemy.grader import scorer_revision
-from taskcompendium.importers.evalchemy.hinted import (
+from taskcompendium.importers.tatsu_lab.hinted import (
     GSM8K_HINTED_POPULATION,
+    GSM8K_SCORER_REVISION,
     GSM8K_SHOTS,
     HINT_LEVELS,
     HintMethod,
-    convert_hinted,
+    convert_hinted_gsm8k,
     hinted_item,
     read_hinted_gsm8k,
 )
+from taskcompendium.pipeline.models import Converter
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
@@ -96,7 +97,8 @@ def hinted_source(
     name: str,
     source: RecipeSource,
     inputs: dict[str, RecipeSource],
-    scorer: str,
+    convert: Converter,
+    scorer_revision: str,
     grader: Environment,
     protocol: EvaluationProtocol,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
@@ -104,8 +106,8 @@ def hinted_source(
         name=name,
         source=source,
         inputs=inputs,
-        convert=partial(convert_hinted, scorer=scorer, benchmark=protocol.benchmark),
-        version=VERSION + "-" + scorer_revision(scorer),
+        convert=convert,
+        version=VERSION + "-" + scorer_revision,
         protocol=protocol,
         item_builder=hinted_item,
         grader=grader,
@@ -126,7 +128,8 @@ def gsm8k_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 ),
             ),
             inputs={"fewshot": replace(GSM8K_SOURCE, files=(GSM8K_POOL_FILE,))},
-            scorer="gsm8k_first_hash",
+            convert=partial(convert_hinted_gsm8k, benchmark=f"gsm8k-hinted-{method.value}"),
+            scorer_revision=GSM8K_SCORER_REVISION,
             grader=BASIC_GRADER,
             protocol=hinted_protocol(
                 benchmark=f"gsm8k-hinted-{method.value}",

@@ -12,7 +12,9 @@ import re
 
 import pytest
 
-from taskcompendium.importers.evalchemy.hinted import (
+from taskcompendium.importers.evaluation_harness import HarnessTemplate, compile_generation_documents
+from taskcompendium.importers.tatsu_lab.gsm8k_grader import grade_gsm8k_hinted
+from taskcompendium.importers.tatsu_lab.hinted import (
     HINT_LEVELS,
     HintMethod,
     gsm8k_block,
@@ -23,8 +25,6 @@ from taskcompendium.importers.evalchemy.hinted import (
     redact_answer,
     truncate_words,
 )
-from taskcompendium.importers.evalchemy.scorers.main import score
-from taskcompendium.importers.evaluation_harness import HarnessTemplate, compile_generation_documents
 
 EXEMPLARS = (
     {
@@ -113,5 +113,5 @@ def test_hinted_gsm8k_rows_cover_each_level_with_the_plain_exemplars():
     ],
 )
 def test_first_hash_scorer_matches_the_paper_rule(response, expected, reward, extracted):
-    result = score("gsm8k_first_hash", {"expected": expected}, response)
+    result = grade_gsm8k_hinted(expected, response)
     assert (result.reward, result.detail["extracted"]) == (reward, extracted)
