@@ -34,6 +34,8 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, pro
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
 
 PYTHON_TESTS_CONTROLS = Controls(golden=solve_script)
+PYMETHODS_LARGE_CONFIG = "DCAgent__exp_rpt_pymethods2test-large-v2"
+PYMETHODS_LARGE_DATASET = "DCAgent/exp_rpt_pymethods2test-large-v2"
 
 PUBLIC_FIXTURE_CRITERION = """
 Oracle solutions and hidden tests must not be shown to the solver; explicitly public setup tests are part
@@ -320,13 +322,13 @@ SOURCES = {
         ),
     ),
     "pymethods_large": PythonTestsSource(
-        "DCAgent__exp_rpt_pymethods2test-large-v2",
+        PYMETHODS_LARGE_CONFIG,
         convert_python_tests,
         PYMETHODS_LARGE_RUBRIC,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
-            upstream_dataset="DCAgent__exp_rpt_pymethods2test-large-v2",
-            upstream_name="DCAgent/exp_rpt_pymethods2test-large-v2",
+            upstream_dataset=PYMETHODS_LARGE_CONFIG,
+            upstream_name=PYMETHODS_LARGE_DATASET,
             subset=None,
             build_path="Task Trove",
             origin=SourceOrigin.TASKTROVE,

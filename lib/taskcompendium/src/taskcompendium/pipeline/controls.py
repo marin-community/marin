@@ -122,6 +122,7 @@ def control_suite(
             **({"judge_base_url": judge_connection.base_url} if judge_connection is not None else {}),
         },
         run=partial(run_controls, controls=controls, machines=machines, judge_connection=judge_connection),
+        coverage=controls.coverage,
     )
 
 

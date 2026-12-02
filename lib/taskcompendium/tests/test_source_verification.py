@@ -516,7 +516,7 @@ def assigned_controls(task: TaskSpec, *, outcomes: dict[str, CheckStatus]) -> Ve
 
 
 @pytest.mark.parametrize(
-    ("coverage", "failed_status"),
+    ("coverage", "control_status"),
     [
         (ControlCoverage.SOURCE_SAMPLE, CheckStatus.PASS),
         (ControlCoverage.SOURCE_SAMPLE, CheckStatus.FAIL),
@@ -524,7 +524,7 @@ def assigned_controls(task: TaskSpec, *, outcomes: dict[str, CheckStatus]) -> Ve
         (ControlCoverage.PER_TASK, CheckStatus.FAIL),
     ],
 )
-def test_control_sample_skips_or_runs_individual_validation(tmp_path, coverage, failed_status):
+def test_control_sample_skips_or_runs_individual_validation(tmp_path, coverage, control_status):
     rows = [
         {
             "task_id": task_id,
@@ -550,18 +550,19 @@ def test_control_sample_skips_or_runs_individual_validation(tmp_path, coverage, 
             assigned_controls,
             outcomes=(
                 {}
-                if failed_status == CheckStatus.PASS
-                else {failed_id: failed_status, unavailable_id: CheckStatus.INFRA_ERROR}
+                if control_status == CheckStatus.PASS
+                else {failed_id: control_status, unavailable_id: CheckStatus.INFRA_ERROR}
             ),
         ),
+        coverage=coverage,
     )
     policy = SourceVerificationPolicy(1, 0, 1, 0.95)
     output = tmp_path / "verified"
     with ZephyrContext(max_workers=2, name="per-task-fallback") as context:
-        first = verify_source(str(source), str(output), policy, suite, 2, context=context, coverage=coverage)
+        first = verify_source(str(source), str(output), policy, suite, 2, context=context)
         (output / "verification.json").unlink()
-        second = verify_source(str(source), str(output), policy, suite, 2, context=context, coverage=coverage)
-    if failed_status == CheckStatus.PASS:
+        second = verify_source(str(source), str(output), policy, suite, 2, context=context)
+    if control_status == CheckStatus.PASS:
         assert first["verification"]["status"] == "passed"
         assert first["verification"]["sample_count"] == 1
         accepted = pq.read_table(output / "accepted").to_pylist()
@@ -571,14 +572,14 @@ def test_control_sample_skips_or_runs_individual_validation(tmp_path, coverage, 
     assert first["verification"]["status"] == "validated"
     assert first["verification"]["sample_count"] == first["verification"]["eligible_count"] == 4
     assert first["dispositions"] == (
-        {"keep": 2, "reject": 1, "defer": 1} if failed_status == CheckStatus.FAIL else {"keep": 2, "defer": 2}
+        {"keep": 2, "reject": 1, "defer": 1} if control_status == CheckStatus.FAIL else {"keep": 2, "defer": 2}
     )
     accepted = pq.read_table(output / "accepted").to_pylist()
     assert {row["task_id"] for row in accepted} == {"one", "two", "three", "four"} - {failed_id, unavailable_id}
     assert all(row["grader_readiness"] == "ready" for row in accepted)
     first_ids = {item["task_id"]: item["execution_id"] for item in first["verification"]["evidence"]}
     second_ids = {item["task_id"]: item["execution_id"] for item in second["verification"]["evidence"]}
-    if failed_status == CheckStatus.FAIL:
+    if control_status == CheckStatus.FAIL:
         assert first_ids[failed_id] == second_ids[failed_id]
     assert first_ids[unavailable_id] != second_ids[unavailable_id]
 

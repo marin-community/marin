@@ -144,7 +144,12 @@ def verification_identity(suite: CheckSuite, policy: SourceVerificationPolicy) -
     return canonical_sha256(
         {
             "revision": SOURCE_VERIFICATION_REVISION,
-            "suite": {"id": suite.id, "revision": suite.revision, "parameters": suite.parameters},
+            "suite": {
+                "id": suite.id,
+                "revision": suite.revision,
+                "parameters": suite.parameters,
+                **({"coverage": suite.coverage.value} if suite.coverage != ControlCoverage.SOURCE_SAMPLE else {}),
+            },
             "function": callable_identity(function),
             "python": sys.version,
             # A distribution can report no name or version (an editable or partly
@@ -732,7 +737,6 @@ def verify_source(
     max_workers: int,
     worker_resources: ResourceConfig | None = None,
     *,
-    coverage: ControlCoverage = ControlCoverage.SOURCE_SAMPLE,
     telemetry: PhaseTelemetry | None = None,
     context: ZephyrContext | None = None,
 ) -> dict[str, Any]:
@@ -753,7 +757,7 @@ def verify_source(
         verified = _run_trials(run, sample, prior, suite, policy, identity)
         results = [item.result for item in verified]
         decision = source_verification_report(sample, results, policy)
-        per_task = coverage == ControlCoverage.PER_TASK or decision.status in {
+        per_task = suite.coverage == ControlCoverage.PER_TASK or decision.status in {
             SourceVerificationStatus.REJECTED,
             SourceVerificationStatus.INCONCLUSIVE,
         }

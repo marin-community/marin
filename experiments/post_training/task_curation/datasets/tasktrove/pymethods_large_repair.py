@@ -6,6 +6,7 @@
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
@@ -31,6 +32,10 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     archive_requirements,
     unpack_task_binary,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.python_tests import (
+    PYMETHODS_LARGE_CONFIG,
+    PYMETHODS_LARGE_DATASET,
+)
 from experiments.post_training.task_curation.environment import Environment
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -53,19 +58,20 @@ class ReviewedContract:
     reference: str
 
 
-REVIEWED_CONTRACTS = {
-    "pymethods2test-0724": ReviewedContract(
-        instruction_sha256="6b46d7905fcf2f16a7a3b02dd11d4df7556348be8a3862c56d6c1011b857958c",
-        original_text=(
-            "The function should check if there exists an element in the array such that there are "
-            "at least two elements that are lower than it, with the lower elements on both sides of this element."
-        ),
-        clarification=(
-            "The function should check whether some element has at least two strictly lower elements to its left "
-            "and at least two strictly lower elements to its right. These elements need not be adjacent. "
-            "The chosen peak can be any element in the array."
-        ),
-        tests="""\
+REVIEWED_CONTRACTS = MappingProxyType(
+    {
+        "pymethods2test-0724": ReviewedContract(
+            instruction_sha256="6b46d7905fcf2f16a7a3b02dd11d4df7556348be8a3862c56d6c1011b857958c",
+            original_text=(
+                "The function should check if there exists an element in the array such that there are "
+                "at least two elements that are lower than it, with the lower elements on both sides of this element."
+            ),
+            clarification=(
+                "The function should check whether some element has at least two strictly lower elements to its left "
+                "and at least two strictly lower elements to its right. These elements need not be adjacent. "
+                "The chosen peak can be any element in the array."
+            ),
+            tests="""\
 from random import Random
 
 from solution import can_build_recreational_zone
@@ -97,37 +103,32 @@ def test_contract():
     for heights, expected in cases:
         assert can_build_recreational_zone(heights, len(heights)) is expected
 """,
-        reference="""\
+            reference="""\
 def can_build_recreational_zone(arr, n):
-    right_second = [float("inf")] * n
-    least = second = float("inf")
-    for index in range(n - 1, -1, -1):
-        right_second[index] = second
-        value = arr[index]
-        if value < least:
-            least, second = value, least
-        elif value < second:
-            second = value
+    def preceding_second_minimum(values):
+        least = second = float("inf")
+        for value in values:
+            yield second
+            if value < least:
+                least, second = value, least
+            elif value < second:
+                second = value
 
-    least = second = float("inf")
-    for index, value in enumerate(arr):
-        if value > max(second, right_second[index]):
-            return True
-        if value < least:
-            least, second = value, least
-        elif value < second:
-            second = value
-    return False
+    right = list(preceding_second_minimum(reversed(arr)))
+    return any(
+        height > max(left_minimum, right_minimum)
+        for height, left_minimum, right_minimum in zip(arr, preceding_second_minimum(arr), reversed(right))
+    )
 """,
-    ),
-    "pymethods2test-1573": ReviewedContract(
-        instruction_sha256="09c062b433ba8971002efecc0b6ff67d49d684bba29202cfc9d89faab3211a4e",
-        original_text="starting from `n` down to the current line index (from `n` to `0`).",
-        clarification=(
-            "starting from `n` and ending at the current line index, which increases from `0` to `n` inclusive. "
-            "Concatenate the decimal representations without separators."
         ),
-        tests="""\
+        "pymethods2test-1573": ReviewedContract(
+            instruction_sha256="09c062b433ba8971002efecc0b6ff67d49d684bba29202cfc9d89faab3211a4e",
+            original_text="starting from `n` down to the current line index (from `n` to `0`).",
+            clarification=(
+                "starting from `n` and ending at the current line index, which increases from `0` to `n` inclusive. "
+                "Concatenate the decimal representations without separators."
+            ),
+            tests="""\
 from solution import generate_pattern
 
 
@@ -137,11 +138,11 @@ def test_contract():
     assert generate_pattern(1) == "10\\n1"
     assert generate_pattern(3) == "3210\\n321\\n32\\n3"
     for size in (2, 4, 6, 9, 10, 11, 25, 50):
-        digits = [str(number) for number in range(size, -1, -1)]
-        expected = "\\n".join("".join(digits[:length]) for length in range(len(digits), 0, -1))
+        numbers = [str(number) for number in range(size, -1, -1)]
+        expected = "\\n".join("".join(numbers[:length]) for length in range(len(numbers), 0, -1))
         assert generate_pattern(size) == expected
 """,
-        reference="""\
+            reference="""\
 def generate_pattern(n):
     if n <= 0:
         return ""
@@ -152,8 +153,9 @@ def generate_pattern(n):
         rows.append(row)
     return "\\n".join(reversed(rows))
 """,
-    ),
-}
+        ),
+    }
+)
 
 
 def select_reviewed(row: dict[str, Any], _context: ConversionContext) -> bool:
@@ -214,8 +216,8 @@ def repaired_source() -> RlDataSource[CurationRecipe]:
         pipeline=process_rows,
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
-            upstream_dataset="DCAgent__exp_rpt_pymethods2test-large-v2",
-            upstream_name="DCAgent/exp_rpt_pymethods2test-large-v2",
+            upstream_dataset=PYMETHODS_LARGE_CONFIG,
+            upstream_name=PYMETHODS_LARGE_DATASET,
             variant="repaired-20261202",
             build_path="Task Trove repair",
             origin=SourceOrigin.TASKTROVE,

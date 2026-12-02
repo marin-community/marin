@@ -232,6 +232,7 @@ class CheckSuite:
     revision: str
     parameters: Mapping[str, Any]
     run: Callable[[TaskSpec], VerificationReport]
+    coverage: ControlCoverage = ControlCoverage.SOURCE_SAMPLE
 
 
 class Quality(StrEnum):
