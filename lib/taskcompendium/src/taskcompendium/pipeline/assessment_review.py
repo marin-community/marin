@@ -4,6 +4,7 @@
 """One structured model judgment per evidence packet, with cached transport and traces."""
 
 import json
+import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -28,7 +29,11 @@ from taskcompendium.pipeline.assessment import (
 from taskcompendium.pipeline.execution_telemetry import SourceTelemetry, execute_phase
 from taskcompendium.pipeline.models import ReviewStatus
 from taskcompendium.pipeline.query_cache import cached_request_output
-from taskcompendium.pipeline.review import DEFAULT_REVIEW_RETRY_MAX_TOKENS
+from taskcompendium.pipeline.review import (
+    DEFAULT_RETRY_BACKOFF_SECONDS,
+    DEFAULT_REVIEW_RETRY_MAX_TOKENS,
+    MAX_RETRY_BACKOFF_SECONDS,
+)
 from taskcompendium.pipeline.review_requests import RequestOutput, TypedBatchRecord, typed_batch_records
 
 ASSESSMENT_RUBRIC = """Assess the quality of this RL task from the supplied evidence.
@@ -74,6 +79,7 @@ class AssessmentModel:
     max_tokens: int = 4096
     max_attempts: int = 3
     retry_max_tokens: int = DEFAULT_REVIEW_RETRY_MAX_TOKENS
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
 
 
 class IncompleteAssessment(RuntimeError):
@@ -225,6 +231,9 @@ def _grade_shard(
     for attempt in range(1, model.max_attempts + 1):
         if not pending:
             break
+        if attempt > 1 and model.retry_backoff_seconds > 0:
+            # Exponential backoff before retrying; rate-limited endpoints reject immediate re-bursts.
+            time.sleep(min(model.retry_backoff_seconds * 2 ** (attempt - 2), MAX_RETRY_BACKOFF_SECONDS))
         # Scoped per attempt: a repaired-but-rejected response never outlives the record that
         # produced it, so a later clean answer cannot inherit the coercion mark.
         coerced: set[str] = set()
@@ -311,9 +320,9 @@ def grade_assessment(
             ).results
         grades = [row for path in paths for row in load_parquet(path)]
         validate_coverage(inputs.sample, grades)
-        metadata = AssessmentJudgments(
-            grade_paths=paths, model=ModelReference.model_validate(asdict(model)), rubric=rubric
-        )
+        # Transport-only knobs stay out of the persisted model reference.
+        persisted = {k: v for k, v in asdict(model).items() if k != "retry_backoff_seconds"}
+        metadata = AssessmentJudgments(grade_paths=paths, model=ModelReference.model_validate(persisted), rubric=rubric)
         write_parquet_file(
             [metadata.model_dump(mode="json")],
             str(StoragePath(output_root) / JUDGMENTS_METADATA),

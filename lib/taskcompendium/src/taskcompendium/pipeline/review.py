@@ -6,6 +6,7 @@
 import hashlib
 import json
 import re
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -38,6 +39,9 @@ TOOL_NAME = "review_task"
 CHAT_ENDPOINT = "/v1/chat/completions"
 DEFAULT_REVIEW_MAX_TOKENS = 4096
 DEFAULT_REVIEW_MAX_ATTEMPTS = 3
+# Exponential backoff between retry attempts; rate-limited endpoints need the gap.
+DEFAULT_RETRY_BACKOFF_SECONDS = 8.0
+MAX_RETRY_BACKOFF_SECONDS = 120.0
 DEFAULT_REVIEW_RETRY_MAX_TOKENS = 8192
 DEFAULT_PROMPT_CHARACTERS = 512000
 RESOURCE_PREVIEW_CHARACTERS = 8192
@@ -547,6 +551,7 @@ class BatchReviewer:
     max_attempts: int = DEFAULT_REVIEW_MAX_ATTEMPTS
     retry_max_tokens: int = DEFAULT_REVIEW_RETRY_MAX_TOKENS
     retry_max_prompt_characters: int = DEFAULT_PROMPT_CHARACTERS
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
     query_cache_root: str | None = None
     max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES
 
@@ -601,6 +606,7 @@ class ChatReviewer:
     max_attempts: int = DEFAULT_REVIEW_MAX_ATTEMPTS
     retry_max_tokens: int = DEFAULT_REVIEW_RETRY_MAX_TOKENS
     retry_max_prompt_characters: int = DEFAULT_PROMPT_CHARACTERS
+    retry_backoff_seconds: float = DEFAULT_RETRY_BACKOFF_SECONDS
     query_cache_root: str | None = None
     max_concurrent: int = MAX_DIRECT_CONCURRENT_REQUESTS
     max_batch_bytes: int = DEFAULT_MAX_BATCH_BYTES
@@ -687,6 +693,9 @@ def _review_with_retries(
     for attempt in range(reviewer.max_attempts):
         if not remaining:
             break
+        if attempt > 0 and reviewer.retry_backoff_seconds > 0:
+            # Exponential backoff before retrying; rate-limited endpoints reject immediate re-bursts.
+            time.sleep(min(reviewer.retry_backoff_seconds * 2 ** (attempt - 1), MAX_RETRY_BACKOFF_SECONDS))
         groups: dict[tuple[int, int], list[TaskSpec]] = {}
         for task in remaining:
             groups.setdefault(budgets[task.id], []).append(task)
