@@ -8,30 +8,20 @@ Mini scores are not on the full policy's scale: items that every model or no mod
 checkpoint with a mini run of its base checkpoint, never with the full policy's scores on the same items, which the
 item choice biases.
 
-## Running a checkpoint
+## Running a model
 
 ```bash
-experiments/evaluation/configs/mini_2026_11_30/launch_checkpoint.sh \
-  s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export> mochi-sft-step<N> batch
+experiments/evaluation/configs/mini_2026_11_30/launch.sh batch --model mochi-sft-step400407 \
+  --checkpoint s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export> --name mochi-sft-step<N>
 ```
 
-Its arguments are the checkpoint, a model name for its runs (not a catalog key), and the Iris priority; any after them,
-such as `--dry-run` or `--limit 2`, go to both launches. It serves the checkpoint with the `mochi-sft-step400407`
-catalog entry's settings and submits two servers without waiting: one runs the chat evaluations and the other the
-agent evaluations, whose episodes have time limits that chat load would eat into. Each server runs all of its
-evaluations at once. On Mochi SFT step 400407 the run took about 2 h 10 min from submission, with each server on 16
-GB200s. Use `batch` for routine checks and `interactive` when someone is waiting.
-
-A catalog model runs the same documents with the launcher directly:
-
-```bash
-uv run python -m experiments.evaluation.cli launch --model <catalog key> \
-  --evaluation-config experiments/evaluation/configs/mini_2026_11_30/chat.yaml --max-concurrent 17 \
-  --version marin-2026-11-30-mini --priority batch --no-wait
-```
-
-and again with `agent.yaml` and `--max-concurrent 6`. A model is served at its catalog window; the mini's reference
-runs served every model at 131,072 tokens.
+serves a checkpoint with the `mochi-sft-step400407` catalog entry's settings under its own name (not a catalog key);
+`launch.sh batch --model <catalog key>` runs a catalog model. The first argument is the Iris priority: `batch` for
+routine checks, `interactive` when someone is waiting. The rest go to both launches, so `--dry-run` or `--limit 2`
+works too. The script submits two servers without waiting: one runs the chat evaluations and the other the agent
+evaluations, whose episodes have time limits that chat load would eat into. Each server runs all of its evaluations at
+once. On Mochi SFT step 400407 the run took about 2 h 10 min from submission, with each server on 16 GB200s. A model is
+served at its catalog window; the mini's reference runs served every model at 131,072 tokens.
 
 The judges (Together `openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`) read `TOGETHER_API_KEY` from the environment
 or GCP Secret Manager, agent task machines run on Daytona, and a CoreWeave checkpoint needs CoreWeave storage

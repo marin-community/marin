@@ -15,6 +15,7 @@ glm_judge: &glm_judge
   models:
     zai-org/GLM-5.3-Flash: provider-managed:zai-org/GLM-5.3-Flash
   default_model: zai-org/GLM-5.3-Flash
+together_endpoint: &together_endpoint https://api.together.xyz/v1
 together_key: &together_key
   - env:TOGETHER_API_KEY
   - gcp-secret://projects/hai-gcp-models/secrets/TOGETHER_API_KEY/versions/latest
@@ -95,7 +96,7 @@ evaluations:
     benchmark: simpleqa-verified
     run:
       judge: *gpt_oss_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "simpleqa_verified.csv:1"
@@ -132,7 +133,7 @@ evaluations:
     benchmark: facts-grounding-v2
     run:
       judge: *gpt_oss_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "examples.csv:126"
@@ -171,7 +172,7 @@ evaluations:
       max_tokens: 65536
       trials: 1
       judge: *gpt_oss_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "answerbench_v2.csv:101"
@@ -210,7 +211,7 @@ evaluations:
       max_tokens: 65536
       trials: 1
       judge: *glm_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "proofbench_v2.csv:1"
@@ -353,7 +354,7 @@ evaluations:
     run:
       max_tokens: 65536
       judge: *glm_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "data/test.jsonl:134"
@@ -427,7 +428,7 @@ evaluations:
     run:
       max_tokens: 65536
       judge: *gpt_oss_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "olympiad/test.jsonl:1"
@@ -465,7 +466,7 @@ evaluations:
     run:
       max_tokens: 65536
       judge: *gpt_oss_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "research/test.jsonl:1"
@@ -772,7 +773,7 @@ evaluations:
     run:
       max_tokens: 65536
       judge: *gpt_oss_judge
-      judge_endpoint: https://api.together.xyz/v1
+      judge_endpoint: *together_endpoint
       judge_api_key: *together_key
       source_rows:
         - "data/test-00000-of-00001.parquet:109"

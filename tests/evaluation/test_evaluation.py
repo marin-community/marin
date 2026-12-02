@@ -1389,16 +1389,16 @@ def test_launch_serves_a_checkpoint_with_a_catalog_models_settings_on_the_mini_d
     checkpoint = "s3://marin-us-east-02a/marin/checkpoints/qwen3-8b-sft/step-100/hf"
     mini = "experiments/evaluation/configs/mini_2026_11_30/chat.yaml"
     arguments = ["launch", "--model", "qwen3-8b", "--checkpoint", checkpoint, "--evaluation-config", mini]
+    arguments += ["--evals", "gpqa-diamond", "--dry-run"]
 
-    result = CliRunner().invoke(
-        cli, [*arguments, "--name", "qwen3-8b-sft-step100", "--evals", "gpqa-diamond", "--dry-run"]
-    )
-    catalog_name = CliRunner().invoke(cli, [*arguments, "--name", "qwen3-8b", "--dry-run"])
+    result = CliRunner().invoke(cli, [*arguments, "--name", "qwen3-8b-sft-step100"])
+    catalog_name = CliRunner().invoke(cli, [*arguments, "--name", "qwen3-8b"])
 
     assert result.exit_code == 0, result.output
     assert "model: qwen3-8b-sft-step100" in result.output
     assert f"eval=gpqa-diamond  location={checkpoint}" in result.output
-    assert catalog_name.exit_code != 0
+    # A checkpoint may not take a catalog model's name: a usage error before any launch.
+    assert catalog_name.exit_code == 2
 
 
 def test_resolve_model_config_rejects_registry_and_file_selectors_together(tmp_path):
