@@ -105,6 +105,7 @@ def fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None =
 
 
 def _fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None = None) -> tuple[set[str], int]:
+    """Return fetched paths and their logical byte total, including matching local files."""
     destination = pathlib.Path(local)
     destination.mkdir(parents=True, exist_ok=True)
     fetched = set()

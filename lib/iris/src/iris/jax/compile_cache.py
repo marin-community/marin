@@ -215,6 +215,7 @@ def _enable_xla_autotune_cache(xla_flags: str) -> None:
 
 
 def _file_set_cache_root(prefix: str, cache_day: str | None) -> str | None:
+    """Return the worker-day root, or None when no remote cache day was selected."""
     if not cache_day:
         return None
     return prefix_join(marin_temp_bucket(_XLA_AUTOTUNE_CACHE_TTL_DAYS, prefix), cache_day)

@@ -55,7 +55,7 @@ CARGO_HOME_PATH = "/cargo"
 # node rather than a bucket. Tasks pick their own subdirectory; the Kubernetes
 # node-agent reclaims inactive top-level entries. Launched GPU tasks use a
 # daily per-fusion autotune entry, with a 15-minute UTC rollover grace. Tasks
-# without launch provenance use the undated `/cache/xla` directory. XLA opens
+# without launch provenance use `/cache/xla/per-fusion-autotune`. XLA opens
 # these directories from C++ through `tsl::Env`, which has no object-store
 # filesystem.
 SCRATCH_CACHE_PATH = "/cache"
