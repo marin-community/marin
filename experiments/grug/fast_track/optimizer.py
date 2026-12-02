@@ -601,6 +601,11 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     the residual stream: attention w_o, routed expert w_down, w_latent_up, shared-expert w_down), ``family`` (each
     stacked leaf over its layers), ``global`` (every learned-radius slice). Pinned slices take no softcap barrier (the
     pin bounds them); the others keep it. Empty: off (exactly the previous update)."""
+    radial_pin_rho: float = 0.0
+    """Node pinb (2026-12-02): bounds on a pinned group's shares (``radial_muonh.share_bounds``): with initial shares
+    u_i, every share stays in [(1 - beta) u_i, (1 - beta) u_i + beta], beta = (rho^2 - 1) / (L_eff - 1) clipped to
+    [0, 1], so an average slice moves between sqrt(1 - beta) and rho times its start. The step is projected onto
+    that set (total fixed). 0: unbounded (the plain pin, exactly as before). Needs ``radial_pin``."""
     radial_rho_path: str = "base"
     """Operator node pin: which LR path the log-radius rate follows. ``base``: the recipe's MuonH LR (the previous
     behaviour, unannealed under AIR / tl-d). ``angle``: the sphere step's own angular LR (the AIR path with its anneal),
@@ -992,6 +997,8 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             rho_kw = {} if self.radial_rho_lr_mult == 1.0 else {"rho_lr_mult": RHO_LR_MULT * self.radial_rho_lr_mult}
             if pin:
                 rho_kw["pin"] = pin
+                if self.radial_pin_rho:
+                    rho_kw["pin_rho"] = self.radial_pin_rho
             rho_lr = sphere_lr if (self.radial_rho_path == "angle" and sphere_lr is not None) else lr
             base = scale_with_grug_muonh(
                 momentum=self.momentum,
@@ -1298,8 +1305,10 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
             if self.radial_pin not in RADIAL_PIN_MODES:
                 raise ValueError(f"radial_pin must be '' or one of {RADIAL_PIN_MODES}, got {self.radial_pin!r}")
-            if self.radial_muonh is None or self.radial_radius_frozen:
-                raise ValueError("radial_pin pins learned radii; it needs radial_muonh with learned radii")
+            if self.radial_muonh not in ("nonsi", "softcap") or self.radial_radius_frozen:
+                raise ValueError("radial_pin pins learned log-radii; it needs radial_muonh nonsi/softcap, not frozen")
+        if self.radial_pin_rho and (not self.radial_pin or not self.radial_pin_rho > 1.0):
+            raise ValueError(f"radial_pin_rho bounds a pinned group: it needs radial_pin and rho > 1, got {self.radial_pin_rho}")
         if self.radial_rho_path not in ("base", "angle"):
             raise ValueError(f"radial_rho_path must be 'base' or 'angle', got {self.radial_rho_path!r}")
         if self.radial_rho_path != "base" and self.radial_muonh is None:

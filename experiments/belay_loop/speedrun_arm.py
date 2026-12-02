@@ -1642,6 +1642,7 @@ def embed_lr_mult_extras(extra: tuple[str, ...], mult: float) -> tuple[tuple[str
 RADIAL_PIN_ENV = "RADIAL_PIN"
 RADIAL_RHO_PATH_ENV = "RADIAL_RHO_PATH"
 RADIAL_RHO_MULT_ENV = "RADIAL_RHO_MULT"
+RADIAL_PIN_RHO_ENV = "RADIAL_PIN_RHO"
 """Operator node pin (2026-12-01): learned radii with a pinned total (``radial_pin``: writers / family / global), the
 log-radius rate on the angular (AIR) path (``radial_rho_path=angle``) and its multiplier (``radial_rho_lr_mult``),
 for the softcap carrier. Unset adds nothing (run, label and tag exactly as before)."""
@@ -1658,6 +1659,12 @@ def radial_pin_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...]
         if pin not in RADIAL_PIN_MODES:
             raise ValueError(f"{RADIAL_PIN_ENV} must be one of {RADIAL_PIN_MODES}, got {pin!r}")
         extra, suffix = (*extra, f"radial_pin={pin}"), suffix + f"-pin{pin}"
+    rho_bound = env.get(RADIAL_PIN_RHO_ENV) or ""
+    if rho_bound:
+        value = float(rho_bound)
+        if not pin or not (math.isfinite(value) and value > 1.0):
+            raise ValueError(f"{RADIAL_PIN_RHO_ENV} needs {RADIAL_PIN_ENV} and a value > 1, got {rho_bound!r}")
+        extra, suffix = (*extra, f"radial_pin_rho={value!r}"), suffix + f"-pr{value:g}"
     path = env.get(RADIAL_RHO_PATH_ENV) or "base"
     if path not in ("base", "angle"):
         raise ValueError(f"{RADIAL_RHO_PATH_ENV} must be base or angle, got {path!r}")

@@ -129,3 +129,82 @@ def _get(tree, path):
     for k in path:
         tree = tree[getattr(k, "key", getattr(k, "idx", None))]
     return tree
+
+
+def _push_layer0(params, sign=1.0):
+    """Gradients that push layer 0 of every stacked leaf outward and the other layers inward (dL/ds < 0 for layer 0)."""
+
+    def one(p):
+        if p.ndim <= 2:
+            return jnp.zeros_like(p)
+        w = jnp.where(jnp.arange(p.shape[0]) == 0, -sign, sign).reshape((-1,) + (1,) * (p.ndim - 1))
+        return w * p
+
+    return jax.tree.map(one, params)
+
+
+def _run_bounded(rho, steps=120, lr=0.05, flip_at=None):
+    from experiments.grug.fast_track.radial_muonh import share_bounds
+
+    params = _tree(jax.random.PRNGKey(0))
+    opt = radial_muonh(_zero_sphere_step(), learning_rate=lr, cap=2.0, pin="family", pin_rho=rho)
+    state = opt.init(params)
+    history = [params]
+    for t in range(steps):
+        grads = _push_layer0(params, -1.0 if flip_at is not None and t >= flip_at else 1.0)
+        updates, state = opt.update(grads, state, params)
+        params = optax.apply_updates(params, updates)
+        history.append(params)
+    return history
+
+
+def test_bounded_family_pin_keeps_totals_and_share_bounds():
+    rho = 1.5
+    history = _run_bounded(rho)
+    first, last = history[0], history[-1]
+    for path, leaf in jax.tree_util.tree_leaves_with_path(first):
+        if not (leaf.ndim > 2 and leaf.shape[0] > 1):
+            continue
+        end = _get(last, path)
+        r0, r1 = np.sqrt(_slice_sq(leaf)), np.sqrt(_slice_sq(end))
+        assert _slice_sq(end).sum() == pytest.approx(_slice_sq(leaf).sum(), rel=1e-4)
+        u = r0**2 / np.sum(r0**2)
+        l_eff = 1.0 / np.sum(u**2)
+        beta = min(1.0, (rho**2 - 1) / (l_eff - 1))
+        ratio = r1 / r0
+        assert np.all(ratio >= np.sqrt(1 - beta) * (1 - 1e-4)), (path, ratio)
+        assert np.all(ratio <= np.sqrt(1 - beta + beta / u) * (1 + 1e-4)), (path, ratio)
+        # The push is strong: layer 0 sits on its ceiling.
+        assert ratio[0] == pytest.approx(np.sqrt(1 - beta + beta / u[0]), rel=1e-3), (path, ratio)
+
+
+def test_bounded_pin_leaves_a_bound_as_soon_as_the_push_reverses():
+    rho = 1.5
+    history = _run_bounded(rho, steps=130, flip_at=120)
+    leaf = lambda h: h["stacked_blocks"]["stacked"]["attn"]["w_o"]
+    r_at_bound = np.sqrt(_slice_sq(leaf(history[120])))[0]
+    r_after = [np.sqrt(_slice_sq(leaf(history[t])))[0] for t in range(121, 131)]
+    # Adam's first moment needs a few steps to change sign (beta1 0.9); after that layer 0 shrinks every step.
+    assert r_after[-1] < r_at_bound * 0.99
+    assert all(b <= a + 1e-6 for a, b in zip(r_after[4:], r_after[5:]))
+
+
+def test_slack_bounds_give_the_plain_pin():
+    from experiments.grug.fast_track.radial_muonh import pinned_steps
+
+    rng = np.random.default_rng(1)
+    s = [jnp.asarray(rng.normal(size=(3, 1, 1)) * 0.05), jnp.asarray(rng.normal(size=(2, 1, 1)) * 0.05)]
+    a = [jnp.asarray(rng.normal(size=(3, 1, 1)) * 0.01), jnp.asarray(rng.normal(size=(2, 1, 1)) * 0.01)]
+    r0sq = [jnp.asarray(rng.uniform(1, 2, size=(3, 1, 1))), jnp.asarray(rng.uniform(1, 2, size=(2, 1, 1)))]
+    plain = pinned_steps(s, a, r0sq, [0, 0])
+    bounded = pinned_steps(s, a, r0sq, [0, 0], rho=3.0)  # beta = 1: share in [0, 1], never active here
+    for p, b in zip(plain, bounded):
+        assert np.allclose(np.asarray(p), np.asarray(b), atol=1e-5)
+
+
+def test_bounded_pin_jits():
+    params = _tree(jax.random.PRNGKey(0))
+    opt = radial_muonh(_zero_sphere_step(), learning_rate=0.05, cap=2.0, pin="writers", pin_rho=1.5)
+    state = opt.init(params)
+    updates, _ = jax.jit(opt.update)(_push_layer0(params), state, params)
+    assert all(bool(jnp.all(jnp.isfinite(u))) for u in jax.tree.leaves(updates))
