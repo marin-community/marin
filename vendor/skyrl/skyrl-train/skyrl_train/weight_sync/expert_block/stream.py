@@ -96,6 +96,8 @@ class Stream:
 
     def lands(self, item: DenseBroadcast) -> bool:
         """Whether this receiver's stage holds the dense tensor."""
+        if not item.local_groups:
+            return self.participant in item.landings
         return not self.trainer and self.local is not None and self.local[0] in item.local_groups
 
     def expert_landing(self, broadcast: ExpertBroadcast) -> Landing:
@@ -147,17 +149,7 @@ class Stream:
 
     def receive(self, item, tensor: torch.Tensor) -> int:
         """Receive one item into ``tensor``. Returns the bytes received."""
-        if isinstance(item, ExpertBroadcast):
-            dist.broadcast(tensor, src=0, group=self.groups[item.group])
-            return item.entry.nbytes
-        # One receiver per replica gets the slice from the root. It then broadcasts it to the
-        # rest of its stage.
-        if self.participant in item.landings:
-            dist.broadcast(tensor, src=0, group=self.groups[item.group])
-        local_name, members = self.local
-        origin = next(rank for rank in item.landings if rank in members)
-        dist.broadcast(tensor, src=members.index(origin), group=self.groups[local_name])
-        return item.source.nbytes
+        return receive_broadcast(item, tensor, self.participant, self.groups, self.local)
 
     def _run(self, version: int) -> InstallReport:
         self._sync_device()
@@ -196,6 +188,28 @@ class Stream:
             if group.name.startswith(LOCAL_GROUP_PREFIX) and self.participant in group.members:
                 return group.name, group.members
         return None
+
+
+def receive_broadcast(
+    item: ExpertBroadcast | DenseBroadcast,
+    tensor: torch.Tensor,
+    participant: int,
+    groups: dict[str, dist.ProcessGroup],
+    local: tuple[str, tuple[int, ...]] | None,
+) -> int:
+    """Receive a scheduled transfer into the receiver's wire buffer."""
+    if isinstance(item, ExpertBroadcast):
+        dist.broadcast(tensor, src=0, group=groups[item.group])
+        return item.entry.nbytes
+
+    if participant in item.landings:
+        dist.broadcast(tensor, src=0, group=groups[item.group])
+    if item.local_groups:
+        assert local is not None
+        name, members = local
+        origin = next(rank for rank in item.landings if rank in members)
+        dist.broadcast(tensor, src=members.index(origin), group=groups[name])
+    return item.source.nbytes
 
 
 def bind(participant: int, plan: Schedule, rendezvous: Rendezvous, device: torch.device, *, backend: str, **tensors) -> tuple:
