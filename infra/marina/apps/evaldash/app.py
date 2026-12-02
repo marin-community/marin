@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import StrEnum
+from itertools import islice
 from typing import Protocol
 
 import google.auth
@@ -60,6 +61,7 @@ from evalrecords.records import (
 from evalrecords.repeat_aggregates import normalize_repeat_record
 from evalrecords.rollout_results import score_curated_record
 from fastapi import APIRouter, FastAPI
+from finestore.rl.rollouts import iter_rollout_summaries, read_rollout
 from google.auth.transport.requests import AuthorizedSession
 from marina.apps import RegisteredApi, Services, registered_api
 from marina.mcp import OperationRisk, operation_extension
@@ -1223,6 +1225,51 @@ def _run_router(store: RecordStore, gateway: ClusterGatewayLike, config: Evaldas
             return JSONResponse({"error": "uri is required"}, status_code=400)
         payload = await asyncio.to_thread(samples.fetch_artifact, record.get("results_path"), uri)
         return JSONResponse(payload.model_dump(mode="json"))
+
+    @router.get("/runs/{run_id}/rollouts")
+    async def api_run_rollouts(run_id: str, rollout_id: str | None = None, offset: int = 0) -> JSONResponse:
+        record = await asyncio.to_thread(store.get_record, run_id)
+        if record is None:
+            return JSONResponse({"error": "unknown run_id"}, status_code=404)
+        attempt = EvalRunRecord.model_validate(record).rl_attempt
+        if attempt is None or attempt.export_root is None:
+            return JSONResponse({"error": "run has no linked rollout archive"}, status_code=404)
+        if rollout_id is not None:
+            rollout = await asyncio.to_thread(
+                read_rollout,
+                attempt.export_root,
+                attempt_id=attempt.attempt_id,
+                rollout_id=rollout_id,
+            )
+            if rollout is None:
+                return JSONResponse({"error": "unknown rollout_id"}, status_code=404)
+            return JSONResponse(
+                rollout.model_dump(
+                    mode="json",
+                    exclude={
+                        "outputs": {"__all__": {"data"}},
+                        "training_rows": {"__all__": {"arrays"}},
+                        "conversations": {"__all__": {"turns": {"__all__": {"arrays"}}}},
+                    },
+                )
+            )
+        start = max(0, offset)
+        page_size = 25
+        rows = await asyncio.to_thread(
+            lambda: list(
+                islice(
+                    iter_rollout_summaries(attempt.export_root, attempt_id=attempt.attempt_id),
+                    start,
+                    start + page_size + 1,
+                )
+            ),
+        )
+        return JSONResponse(
+            {
+                "rollouts": [row.model_dump(mode="json") for row in rows[:page_size]],
+                "next_offset": start + page_size if len(rows) > page_size else None,
+            }
+        )
 
     @router.post("/runs/{run_id}/samples/review")
     async def api_run_samples_review(request: Request) -> JSONResponse:

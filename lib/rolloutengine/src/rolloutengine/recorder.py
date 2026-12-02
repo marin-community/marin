@@ -85,6 +85,7 @@ class _Conversation:
         self.mode = mode
         self.messages: list[dict[str, Any]] = list(prompt.messages)
         self.options = prompt.options
+        self.initial_options = prompt.options
         self.prompt_token_ids = prompt.token_ids
         self.trace = _token_trace(mode)
         self.steps: list[RolloutStep] = []
@@ -105,7 +106,7 @@ class _Conversation:
             return ModelRequest(messages, self.options)
         return ModelRequest(messages, self.options, Continuation(self.trace.prefix, self.assistant_index))
 
-    def add_turn(self, turn: ModelTurn) -> None:
+    def add_turn(self, turn: ModelTurn, request_options: dict[str, Any]) -> None:
         # The last step's transition holds the observations and the pinned tokens of the request that this turn answers.
         last = self.steps[-1].transition if self.steps else None
         pinned = self.prompt_token_ids if last is None else last.token_ids
@@ -116,7 +117,9 @@ class _Conversation:
             self.messages.extend(last.observations)
         self.assistant_index = len(self.messages)
         self.messages.append(turn.message)
-        self.pending = RolloutStep(turn, Transition(done=True), self.trace.response_end, tuple(self.messages))
+        self.pending = RolloutStep(
+            turn, Transition(done=True), self.trace.response_end, tuple(self.messages), request_options
+        )
 
     def complete(self, transition: Transition) -> None:
         assert self.pending is not None
@@ -130,7 +133,13 @@ class _Conversation:
             steps = (*steps, replace(self.pending, transition=incomplete))
         prompt = self.trace.prompt if self.unserved_prompt is None else self.unserved_prompt
         return ConversationRecord(
-            tuple(self.messages), prompt, self.trace.response, self.trace.loss_mask, self.trace.logprobs, steps
+            tuple(self.messages),
+            prompt,
+            self.trace.response,
+            self.trace.loss_mask,
+            self.trace.logprobs,
+            steps,
+            self.initial_options,
         )
 
 
@@ -429,7 +438,7 @@ class _Recorder:
         try:
             if self.limits.max_total_tokens is not None and turn.usage is None and not turn.prompt_token_ids:
                 raise RolloutContractError("A token budget needs ModelTurn.usage or prompt token IDs from the model")
-            conversation.add_turn(turn)
+            conversation.add_turn(turn, model_request.options)
         except RolloutContractError as error:
             self.model_error = error
             raise RolloutEnded("The model turn broke the token contract") from error

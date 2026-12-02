@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
-from finestore.rl.run_records import iter_evaluation_traces, read_attempts, read_evaluations
+from finestore.rl.rollouts import iter_rollouts
+from finestore.rl.run_records import read_attempts, read_evaluations
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
 import pyarrow as pa
@@ -168,16 +169,16 @@ async def test_cpu_sampling_preserves_trajectory_rng_and_minimum_tokens(cat_coun
         return [{"role": "user", "content": PROMPT.format(N=n)}]
 
     def tokens(n):
-        return tokenizer.apply_chat_template(
-            messages(n), tokenize=True, return_dict=False, add_generation_prompt=True
-        )
+        return tokenizer.apply_chat_template(messages(n), tokenize=True, return_dict=False, add_generation_prompt=True)
 
     prompt = tokens(7)
     identities = ("a", "b", "c")
     sampling = {"temperature": 1.0, "max_tokens": 64, "min_tokens": 0, "logprobs": 0}
 
     async def generate(prompts, sessions):
-        return await engine.generate({"prompt_token_ids": prompts, "session_ids": sessions, "sampling_params": sampling})
+        return await engine.generate(
+            {"prompt_token_ids": prompts, "session_ids": sessions, "sampling_params": sampling}
+        )
 
     try:
         batch = await generate([prompt] * 3, list(identities))
@@ -262,14 +263,15 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     assert evaluations[-1]["eval/reporting/avg_score_improvement"] >= 0.1
     attempt_id = next(reversed(read_attempts(str(root / "exports"))))
     eval_rows = [
-        row for row in iter_evaluation_traces(str(root / "exports"), attempt_id=attempt_id, step=0)
-        if row.data_source == "train"
+        row
+        for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, phase="eval", policy_step=0)
+        if row.data_source == "train" and row.training_rows
     ]
     greedy_rows = [row for row in eval_rows if row.evaluation == "eval/"]
     sampled_rows = [row for row in eval_rows if row.evaluation == "eval/sampled/"]
     assert len(sampled_rows) == 8 * len(greedy_rows)
     for prefix, rows in (("eval/train", greedy_rows), ("eval/sampled/train", sampled_rows)):
-        exact = sum(row.score == 1.0 for row in rows)
+        exact = sum(row.training_rows[-1].reward == 1.0 for row in rows)
         assert evaluations[0][f"{prefix}/environment/cat_count/exact"] == pytest.approx(exact / len(rows))
     assert any(
         row["name"] == "training_metric_value"
@@ -418,19 +420,20 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
         expected_final = [2, 4] if resume else [2]
         assert [row["step"] for row in final_metrics] == expected_final
         assert all(row["eval/full_task_set/all/num_attempted"] == 1 for row in final_metrics)
-        full_rows = list(iter_evaluation_traces(
-            str(root / "exports"), attempt_id=current_attempt, step=steps, evaluation="eval/full_task_set/"
-        ))
-        assert {row.task_id for row in full_rows} == {"full-task_set-only"}
-        finals = [row for row in full_rows if row.is_last_step]
-        assert len(finals) == 1
+        full_rows = list(
+            iter_rollouts(
+                str(root / "exports"), attempt_id=current_attempt, policy_step=steps, evaluation="eval/full_task_set/"
+            )
+        )
+        [final] = [row for row in full_rows if row.training_rows]
+        assert final.task_id == "full-task_set-only"
         if step_wise:
-            assert len(full_rows) > len(finals)
-        assert [answer.ordinal for row in task_rows for answer in row.answers] == [row.ordinal for row in finals]
-        assert [answer.native_uid for row in task_rows for answer in row.answers] == [row.native_uid for row in finals]
-        boundary_traces = list(iter_evaluation_traces(
-            str(root / "exports"), attempt_id=generated_attempt_id, step=2, evaluation="eval/"
-        ))
+            assert len(final.training_rows) > 1
+        [answer] = task_rows[0].answers
+        assert (answer.rollout_id, answer.native_uid) == (final.rollout_id, final.native_uid)
+        boundary_traces = list(
+            iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, policy_step=2, evaluation="eval/")
+        )
         if not resume:
             original_traces = boundary_traces
             assert original_traces
@@ -447,9 +450,14 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             )
             assert all(len(row.answers) == 1 for rows in at_boundary for row in rows)
         for unscheduled_step in (0, 3):
-            assert not list(iter_evaluation_traces(
-                str(root / "exports"), attempt_id=current_attempt, step=unscheduled_step, evaluation="eval/full_task_set/"
-            ))
+            assert not list(
+                iter_rollouts(
+                    str(root / "exports"),
+                    attempt_id=current_attempt,
+                    policy_step=unscheduled_step,
+                    evaluation="eval/full_task_set/",
+                )
+            )
         observed = Counter(
             row["attributes"]["step"]
             for row in cat_count_session
@@ -482,9 +490,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
 
 
 @pytest.mark.timeout(RUN_TIMEOUT_SECONDS)
-def test_cat_count_final_profile_skips_zero_progress(
-    tmp_path, cat_count_policy, cat_count_session, forkserver_context
-):
+def test_cat_count_final_profile_skips_zero_progress(tmp_path, cat_count_policy, cat_count_session, forkserver_context):
     root = tmp_path / "zero-progress"
     cfg = cat_count_config(root, cat_count_policy, steps=1)
     cfg.trainer.epochs = 0
@@ -549,8 +555,15 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     spec = overlong.task.model_copy(update={"context": context})
     write_tasks(path, [*reversed(tasks), tasks[0], overlong.model_copy(update={"task": spec})])
     write_selection_panel(
-        path.parent, [row.task for row in tasks] + [spec], "cat-count", "canary-1",
-        lambda task: {"family": "verifier" if task.id.endswith(("7", "1")) else "counts", "source": "cat-count", "agentic": task.id.endswith("7")},
+        path.parent,
+        [row.task for row in tasks] + [spec],
+        "cat-count",
+        "canary-1",
+        lambda task: {
+            "family": "verifier" if task.id.endswith(("7", "1")) else "counts",
+            "source": "cat-count",
+            "agentic": task.id.endswith("7"),
+        },
     )
     cfg.data.val_data = [str(path)]
     cfg.generator.num_inference_engines = 2
@@ -591,11 +604,15 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
         TinyGenerateExp(invalid)
     assert str(missing) in str(unavailable.value) and str(cat_count_policy) in str(unavailable.value)
     records = run_process(forkserver_context, root, cfg, run_cat_count_generate)
-    metrics, = records
+    (metrics,) = records
     attempts = read_attempts(str(root / "exports"))
     (attempt_id,) = attempts
     assert attempts[attempt_id].evaluation_storage_version == 1
-    rows = list(iter_evaluation_traces(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/"))
+    rows = [
+        row
+        for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, evaluation="eval/")
+        if row.training_rows
+    ]
     task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/")
     assert {row.task_id for row in task_rows} == expected.keys()
     assert {row.model for row in task_rows} == {"cat-count-model"}
@@ -613,15 +630,15 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     )
     answers = sorted((answer for row in task_rows for answer in row.answers), key=lambda answer: answer.ordinal)
     assert [answer.ordinal for answer in answers] == list(range(len(rows)))
-    assert all(row.is_last_step for row in rows)
+    assert all(len(row.training_rows) == 1 for row in rows)
     assert math.fsum(answer.optimization_reward for answer in answers) / len(answers) == metrics["eval/all/avg_score"]
     scored = [answer.verifier_score for answer in answers if answer.verifier_score is not None]
     assert sum(scored) / len(scored) == pytest.approx(metrics["eval/all/avg_verifier_score"])
     assert len(scored) / len(answers) == metrics["eval/all/verifier_score_coverage"]
-    by_ordinal = {row.ordinal: row for row in rows}
+    by_rollout_id = {row.rollout_id: row for row in rows}
     for task_row in task_rows:
         for answer in task_row.answers:
-            trace = by_ordinal[answer.ordinal]
+            trace = by_rollout_id[answer.rollout_id]
             assert (task_row.task_id, answer.native_uid) == (trace.task_id, trace.native_uid)
     bounded = [
         answer
@@ -644,9 +661,9 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert metrics["generate/prompts_dropped_too_long"] == 1
     assert len(rows) == 2 * (len(expected) + 1)
     assert {row.task_id for row in rows} == expected.keys()
-    assert all(expected[row.task_id] in row.input_prompt and row.native_uid != row.task_id for row in rows)
-    assert all(len(row.response_token_ids) == 8 for row in rows if row.task_id != "rollout-error")
-    tokens = sum(len(row.response_token_ids) for row in rows)
+    assert all(expected[row.task_id] in row.task_config_json and row.native_uid != row.task_id for row in rows)
+    assert all(len(row.training_rows[0].response_token_ids) == 8 for row in rows if row.task_id != "rollout-error")
+    tokens = sum(len(row.training_rows[0].response_token_ids) for row in rows)
     assert metrics["generate/response_tokens"] == tokens
     assert metrics["generate/wall_seconds"] > 0
     generated_tokens = 2 * (len(expected) + 1) * 8
@@ -675,7 +692,8 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert {"generate/wall_seconds", "generate/response_tokens", "eval/all/num_attempted"} <= mirrored
     assert {
         (row["resource"]["service"], row["resource"]["attributes"].get("model"))
-        for row in cat_count_session if row["name"] == "training_metric_value"
+        for row in cat_count_session
+        if row["name"] == "training_metric_value"
     } == {("marinskyrl", "cat-count-model")}
     engine_rows = [row for row in cat_count_session if row["name"] == "generation_tokens_total"]
     assert metrics["eval/named_profile/all/num_attempted"] == len(expected) + 1

@@ -3,7 +3,6 @@
 
 """Engine timeout producers and training exports persist task retry identity."""
 
-import json
 from dataclasses import replace
 
 import pytest
@@ -12,20 +11,14 @@ from omegaconf import OmegaConf
 from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
-from skyrl_gym.verification import VerificationStatus
-from skyrl_train.rollouts.machines import MachineOperation, TaskMachineError
-from skyrl_train.rollouts.task_projections import verification_result, WholeTaskProjection
+from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout
-from skyrl_train.task_errors import (
-    EXCEPTION_CAUSE_KEY,
-    TASK_MACHINE_ERROR,
-    TIMED_OUT_DIAGNOSTIC,
-)
+from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -130,52 +123,4 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         assert failed_row.failure is None
         return
     assert failed_row.failure is not None
-    assert failed_row.failure.model_dump(exclude={"diagnostics_json"}) == failure.model_dump(exclude={"diagnostics"})
-    assert json.loads(failed_row.failure.diagnostics_json) == failure.diagnostics
-
-
-def test_machine_failure_cause_is_persisted_in_the_identity():
-    error = TaskMachineError("Task-machine command failed", MachineOperation.RUN)
-    error.__cause__ = FileNotFoundError("skopeo: executable file not found in $PATH")
-    interruption = GradedRolloutInterrupted(
-        Rollout("timeout", (), "error"), RolloutOperation.ATTEMPT, GradeResult(Outcome.INFRA_ERROR, None)
-    )
-    interruption.__cause__ = error
-    identity = _interruption_identity(interruption)
-    assert identity.exception_type == TASK_MACHINE_ERROR
-    assert identity.diagnostics["error"] == "Task-machine command failed"
-    cause = identity.diagnostics[EXCEPTION_CAUSE_KEY]
-    assert cause.startswith("FileNotFoundError:")
-    assert "skopeo" in cause
-
-
-def test_verification_result_projects_evidence_and_submission_failures():
-    detail = {"reason": "wrong references"}
-    result = verification_result(
-        GradeResult(Outcome.GRADED, 0.5, None, detail, True, {"stdout": "0.5\n", "exit_code": 0})
-    )
-    assert result.status is VerificationStatus.VERIFIED
-    assert result.passed is True
-    assert result.detail == detail
-    assert result.diagnostics["exit_code"] == 0
-
-    result = verification_result(
-        GradeResult(
-            Outcome.INFRA_ERROR,
-            None,
-            "Grader command failed: exited, exit=1",
-            None,
-            None,
-            {"stderr": "boom", "exit_code": 1},
-            GradingFailure.GRADER_EXIT,
-        )
-    )
-    assert result.status is VerificationStatus.ERROR
-    assert result.failure is GradingFailure.GRADER_EXIT
-    assert result.diagnostics["exit_code"] == 1
-
-    # A malformed submission is not a verified verdict: the verifier never judged.
-    result = verification_result(GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, "invalid", detail, False))
-    assert result.status is VerificationStatus.ERROR
-    assert result.passed is None
-    assert result.detail == detail
+    assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})

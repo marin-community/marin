@@ -179,6 +179,7 @@ class EvaluationAnswerRow(BaseModel):
     error_type: str | None
     error_treatment: str | None
     response_token_count: int | None = None
+    rollout_id: str | None = None
 
 
 class EvaluationTaskRow(BaseModel):
@@ -210,22 +211,18 @@ class EvaluationTaskRow(BaseModel):
 
 
 class EvaluationTraceVerification(BaseModel):
-    """The verifier verdict before score normalization, with its bounded evidence."""
+    """The verifier verdict before score normalization."""
 
     status: str
     reason: str | None
     score: float | None
     passed: bool | None
-    failure: str | None = None
-    # Bounded grader evidence (stdout/stderr/exit_code) and the per-row reason, as JSON.
-    detail_json: str | None = None
-    diagnostics_json: str | None = None
     score_min: float
     score_max: float
 
 
 class EvaluationTraceFailure(BaseModel):
-    """Task failure identity with its structured retry fields and bounded diagnostics."""
+    """Task failure identity with only the structured retry fields."""
 
     exception_type: str
     category: ErrorCategory
@@ -233,7 +230,6 @@ class EvaluationTraceFailure(BaseModel):
     operation: str | None
     provider_status_code: int | None
     retry_disposition: RetryDisposition
-    diagnostics_json: str | None = None
 
 
 class EvaluationTraceRow(BaseModel):

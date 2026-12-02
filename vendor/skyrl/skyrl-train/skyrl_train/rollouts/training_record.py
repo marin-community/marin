@@ -59,6 +59,8 @@ class TrainingRollout:
     outputs: dict[str, bytes] = field(default_factory=dict)
     failure: ErrorIdentity | None = None
     conversations: tuple[ConversationRecord, ...] = ()
+    rollout_id: str | None = None
+    task_grade: GradeResult | None = None
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
@@ -108,6 +110,8 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         outputs=rollout.outputs,
         failure=rollout.failure,
         conversations=rollout.conversations,
+        rollout_id=rollout.rollout_id,
+        task_grade=result.grade,
     )
 
 

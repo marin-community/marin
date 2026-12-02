@@ -131,6 +131,21 @@ disposition but do not restart the task.
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
 See [RL launching](../references/rl-launching.md) for checkpoint continuation and retry procedures.
 
+Native task workers publish each completed train and evaluation rollout to the
+`rollouts` table under `<export_path>/run-records`. The key is
+`(attempt_id, rollout_id)`. A retry has its own rollout ID and records the same
+group and repetition with a higher retry index. Publication happens before the
+buffer admits the group. Evaluation score rows link to their rollout by ID.
+
+The versioned record includes the executed task and sampling configuration,
+model conversations and request options, token evidence, task outputs, grader
+results and bounded process streams, and the group's projected optimizer rows.
+The same export holds masked and rejected rollouts. Trainer checkpoints continue
+to use the rollout buffer's payloads. Existing retention redactions apply to the
+published records. Use `finestore.rl.rollouts.iter_rollouts` to inspect a native
+attempt or filter by rollout group. Linked evaluations expose the records on
+EvalDash's Rollouts tab.
+
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.
 

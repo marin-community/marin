@@ -28,6 +28,7 @@ from finestore.rl.run_records import (
     AttemptRecord,
     LaunchResult,
     LaunchState,
+    run_records_root,
 )
 from iris.cli.connect import connect_controller, rpc_client
 from iris.cluster.client.job_info import get_job_info
@@ -57,7 +58,6 @@ _EXECUTION = "skyrl_execution"
 _MARINSKYRL_STAGING_ROOT = PurePosixPath("/tmp/marinskyrl")
 _TEMPORARY_OUTPUT_PREFIX = "skyrl"
 _TRACE_JOBS_SUBDIR = "trace_jobs"
-_TRAJECTORIES_SUBDIR = "trajectories"
 _CPU_DIAGNOSTIC_BYTES = 64 * 1024
 _LAUNCHER_CANCEL_GRACE_SECONDS = 10
 SKYRL_TEMPORARY_STORAGE_TTL_DAYS = 14
@@ -1077,8 +1077,8 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
             run_kind=RolloutRunKind.REINFORCEMENT_LEARNING,
             producer="skyrl",
             status=status,
-            rollout_uri=prefix_join(output.attempts_root, _TRAJECTORIES_SUBDIR),
-            storage_format="skyrl_trajectory",
+            rollout_uri=run_records_root(output.export_root),
+            storage_format="finestore",
             artifact_uri=output.terminal_manifest_uri,
             model=config.model.identity,
             job_id=response.iris_job_id if response is not None else None,

@@ -7,7 +7,6 @@ from skyrl_train.group_admission import group_is_fully_excluded_from_training
 from skyrl_train.task_inputs import TaskInput, PreferenceInput
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
-    REASONING_SPAN_TOKEN_PENALTIES_KEY,
     TrajectoryBatch,
     TrajectoryRequestBatch,
     TrajectoryID,
@@ -405,10 +404,10 @@ def normalize_trajectory_batches(
             for output in trajectory_batches
             for row in (output.get("reasoning_span_violation_tokens") or [[] for _ in output["response_ids"]])
         ]
-        result[REASONING_SPAN_TOKEN_PENALTIES_KEY] = [
+        result["reasoning_span_token_penalties"] = [
             row
             for output in trajectory_batches
-            for row in (output.get(REASONING_SPAN_TOKEN_PENALTIES_KEY) or [0.0] * len(output["response_ids"]))
+            for row in (output.get("reasoning_span_token_penalties") or [0.0] * len(output["response_ids"]))
         ]
     if response_span_tags_concat is not None:
         result["response_span_tags"] = response_span_tags_concat
@@ -422,7 +421,7 @@ def normalize_trajectory_batches(
         result["exclude_from_baseline"] = baseline_exclusions_concat
 
     _concatenate_environment_metrics(result, trajectory_batches, fields=fields)
-    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes"):
+    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes", "rollout_ids"):
         if key in fields.present:
             result[key] = [
                 value

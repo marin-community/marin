@@ -42,11 +42,7 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
     normalized_verifier_scores,
     rollout_successes,
 )
-from skyrl_train.trajectory_runners.types import (
-    REASONING_SPAN_TOKEN_PENALTIES_KEY,
-    BatchFields,
-    RewardShapingComponents,
-)
+from skyrl_train.trajectory_runners.types import BatchFields, RewardShapingComponents
 
 
 @dataclass(frozen=True)
@@ -217,7 +213,7 @@ class RowFacts:
             shaping_response_tokens=tuple(int(np.count_nonzero(mask)) for mask in masks),
             loop_incidence=tuple(bool(spans) for spans in batch.get("reward_shaping_loop_spans") or [[]] * count),
             reasoning_span_violations=tuple(batch.get("reasoning_span_violations") or [0] * count),
-            reasoning_span_token_penalties=tuple(batch.get(REASONING_SPAN_TOKEN_PENALTIES_KEY) or [0.0] * count),
+            reasoning_span_token_penalties=tuple(batch.get("reasoning_span_token_penalties") or [0.0] * count),
             reward_sign_totals=reward_sign_totals,
             metric_totals=tuple(
                 sum(reward) if isinstance(reward, list) else float(reward) for reward in batch["rewards"]

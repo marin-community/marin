@@ -20,10 +20,7 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.resource_locator import join_resource_path
-from rigging.task_errors import ErrorIdentity
 from skyrl_train.trajectory_runners.types import (
-    ERROR_IDENTITIES_KEY,
-    REASONING_SPAN_TOKEN_PENALTIES_KEY,
     TrajectoryRequestBatch,
     TrajectoryBatch,
     RewardShapingComponents,
@@ -58,7 +55,6 @@ _LEDGER_NAME = "_retention_ledger.json"
 _SELECTION_COUNT = "count"
 _SELECTION_FRACTION = "fraction"
 _SELECTION_MANDATORY = "mandatory"
-_SELECTION_VERDICT = "verdict"
 _ARCHIVE_DIRECTORY = "archives"
 _ARCHIVE_MANIFEST = "manifest.json"
 
@@ -156,8 +152,6 @@ class _TrajectoryIdentity:
 class _PromptTrace:
     messages: Any
     token_ids: tuple[int, ...]
-    options: Any = None
-    rendered: str | None = None
 
 
 @dataclass(frozen=True)
@@ -188,8 +182,6 @@ class _RewardTrace:
     outcome: float
     shaped: float
     components: RewardShapingComponents | None
-    # Sum of the per-row penalties applied to token advantages after scalar reward shaping.
-    reasoning_span_token_penalty: float | None = None
 
 
 @dataclass(frozen=True)
@@ -197,7 +189,6 @@ class _DispositionTrace:
     exception_type: str | None
     error_treatment: str | None
     server_error: dict[str, Any] | None
-    failure_diagnostics: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -228,9 +219,6 @@ class TrajectoryRecord:
     verification_result: VerificationResult | None
     metrics: dict[str, Any]
     provenance: _ProvenanceTrace
-    # A verdict-only record keeps the verdict, failure identity and bounded verifier
-    # evidence for an attempt whose full content lost the retention sampling roll.
-    verdict_only: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return to_jsonable(self)
@@ -372,40 +360,6 @@ def _redact(record: dict[str, Any], fields: Sequence[str]) -> None:
             current[parts[-1]] = "[REDACTED]"
 
 
-def redaction_covers(fields: Sequence[str], path: str) -> bool:
-    """Return whether any redaction path matches, contains, or is within ``path``."""
-    return any(
-        field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.")
-        for field in fields
-    )
-
-
-def _verdict_only(record: "TrajectoryRecord") -> "TrajectoryRecord":
-    """Strip prompt and response content for retention within the archive byte limits."""
-    return replace(
-        record,
-        record_id="",
-        verdict_only=True,
-        prompt=_PromptTrace(messages=None, token_ids=()),
-        response=_ResponseTrace(
-            messages=None,
-            text=None,
-            token_ids=(),
-            loss_mask=(),
-            trainable_spans=(),
-            step_boundaries=(),
-            stop_reason=record.response.stop_reason,
-            generation_limit=record.response.generation_limit,
-            loop_spans=record.response.loop_spans,
-        ),
-        metrics={},
-    )
-
-
-def _record_digest(record: "TrajectoryRecord", redact_fields: Sequence[str]) -> str:
-    return hashlib.sha256(canonical_json_bytes(_serialized_record(record, redact_fields))).hexdigest()
-
-
 def _serialized_record(record: TrajectoryRecord, redact_fields: Sequence[str]) -> dict[str, Any]:
     serialized = record.to_json()
     _redact(serialized, redact_fields)
@@ -428,9 +382,6 @@ def build_trajectory_records(
     exception_types = output.get("exception_types") or [None] * len(output["response_ids"])
     error_treatments = output.get("error_treatments") or [None] * len(output["response_ids"])
     server_errors = output.get("server_errors") or [None] * len(output["response_ids"])
-    identities: Sequence[ErrorIdentity | None] | None = output.get(ERROR_IDENTITIES_KEY)
-    if identities is not None and len(identities) != len(output["response_ids"]):
-        raise ValueError("error identities must have one entry per trajectory row")
     if len(exception_types) != len(output["response_ids"]):
         raise ValueError("exception types must have one entry per trajectory row")
     if len(error_treatments) != len(output["response_ids"]):
@@ -444,18 +395,13 @@ def build_trajectory_records(
     verifier_tests = output.get("verifier_tests")
     if verifier_tests is not None and len(verifier_tests) != len(output["response_ids"]):
         raise ValueError("verifier tests must have one entry per trajectory row")
-    token_penalties = output.get(REASONING_SPAN_TOKEN_PENALTIES_KEY)
-    if token_penalties is not None and len(token_penalties) != len(output["response_ids"]):
-        raise ValueError("reasoning span token penalties must have one entry per trajectory row")
     if metadata.global_step is None and metadata.training_phase != "eval":
         raise ValueError("Training retention requires an optimizer step")
     model_version_step = (
         config.model_checkpoint_step if metadata.global_step is None else max(0, metadata.global_step - 1)
     )
-    prompt_evidence = input_batch.public_prompt_evidence
+    prompts = input_batch.public_prompts
     rows = input_batch.metadata
-    # Rendered text can contain any prompt field, so omit it when any part is redacted.
-    keep_rendered = not redaction_covers(config.redact_fields, "prompt")
 
     records = []
     for group in _group_rows(input_batch, output):
@@ -490,10 +436,8 @@ def build_trajectory_records(
                 },
             ),
             prompt=_PromptTrace(
-                messages=to_jsonable(prompt_evidence[prompt_index].messages),
+                messages=to_jsonable(prompts[prompt_index]),
                 token_ids=tuple(prompt_ids),
-                options=to_jsonable(prompt_evidence[prompt_index].options),
-                rendered=_decode(tokenizer, prompt_ids) if keep_rendered else None,
             ),
             response=_ResponseTrace(
                 messages=(
@@ -519,18 +463,11 @@ def build_trajectory_records(
                 outcome=outcome,
                 shaped=shaped_reward,
                 components=trajectory_components,
-                reasoning_span_token_penalty=(
-                    None if token_penalties is None else float(sum(token_penalties[index] for index in row_indices))
-                ),
             ),
             disposition=_DispositionTrace(
                 exception_type=exception_types[final_index],
                 error_treatment=error_treatments[final_index],
                 server_error=server_errors[final_index],
-                failure_diagnostics=(
-                    None if identities is None or identities[final_index] is None
-                    else to_jsonable(identities[final_index].diagnostics)
-                ),
             ),
             verifier=None if verifier_tests is None else verifier_tests[final_index],
             verification_result=(
@@ -548,7 +485,8 @@ def build_trajectory_records(
                 reward_shaping_schema_version=None if shaping_versions is None else shaping_versions[final_index],
             ),
         )
-        records.append(replace(record, record_id=_record_digest(record, config.redact_fields)))
+        digest_source = canonical_json_bytes(_serialized_record(record, config.redact_fields))
+        records.append(replace(record, record_id=hashlib.sha256(digest_source).hexdigest()))
     return records
 
 
@@ -707,8 +645,6 @@ def _fraction_selected(score: int, phase: str, config: TrajectoryRetentionConfig
 
 
 def _orphan_reasons(value: Mapping[str, Any], config: TrajectoryRetentionConfig) -> tuple[str, ...]:
-    if value.get("verdict_only"):
-        return (_SELECTION_VERDICT,)
     reward = value["reward"]
     response = value["response"]
     outcome = float(reward["outcome"])
@@ -732,7 +668,7 @@ def _recompute_count_samples(ledger: _RetentionLedger, config: TrajectoryRetenti
     for record_id, entry in ledger.records.items():
         reasons = tuple(reason for reason in entry.reasons if reason != _SELECTION_COUNT)
         ledger.records[record_id] = replace(entry, reasons=reasons)
-        if _SELECTION_MANDATORY not in reasons and _SELECTION_VERDICT not in reasons:
+        if _SELECTION_MANDATORY not in reasons:
             by_step.setdefault(entry.step, []).append((record_id, ledger.records[record_id]))
     for candidates in by_step.values():
         for record_id, entry in sorted(candidates, key=lambda item: item[1].sample_score)[
@@ -818,7 +754,6 @@ def _empty_metrics() -> dict[str, float]:
     return {
         f"{RETENTION_METRIC_PREFIX}/candidates": 0.0,
         f"{RETENTION_METRIC_PREFIX}/selected": 0.0,
-        f"{RETENTION_METRIC_PREFIX}/selected_verdict_only": 0.0,
         f"{RETENTION_METRIC_PREFIX}/written": 0.0,
         f"{RETENTION_METRIC_PREFIX}/duplicates": 0.0,
         f"{RETENTION_METRIC_PREFIX}/dropped_by_bounds": 0.0,
@@ -1008,16 +943,10 @@ class TrajectorySink:
                 continue
             selection = self._selection(record, selection_ledger)
             if selection is None:
-                slim = _verdict_only(record)
-                slim = replace(slim, record_id=_record_digest(slim, self.config.redact_fields))
-                selected_record = _SelectedRecord(
-                    record=slim, payload=self._encode_record(slim), selection=_Selection((_SELECTION_VERDICT,))
-                )
-                metrics[f"{RETENTION_METRIC_PREFIX}/selected_verdict_only"] += 1.0
-            else:
-                metrics[f"{RETENTION_METRIC_PREFIX}/selected"] += 1.0
-                payload = self._encode_record(record)
-                selected_record = _SelectedRecord(record=record, payload=payload, selection=selection)
+                continue
+            metrics[f"{RETENTION_METRIC_PREFIX}/selected"] += 1.0
+            payload = self._encode_record(record)
+            selected_record = _SelectedRecord(record=record, payload=payload, selection=selection)
             self._add_selected_record(selection_ledger, selected_record)
             selected.append(selected_record)
 

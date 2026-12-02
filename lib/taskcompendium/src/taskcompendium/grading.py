@@ -75,14 +75,8 @@ def grade_result(verifier: Spec | None, verdict: Reward) -> GradeResult:
         if isinstance(verifier, NumericSpec) and verdict.detail.get("reason") == "invalid_numeric_candidate":
             if verdict.reward != 0:
                 raise ValueError("Invalid numeric submissions cannot receive a positive reward")
-            return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, verdict.detail.get("error"), verdict.detail, False)
-        return GradeResult(
-            Outcome.GRADED,
-            float(verdict.reward),
-            verdict.detail.get("error"),
-            verdict.detail,
-            float(verdict.reward) > 0.0,
-        )
+            return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, verdict.detail.get("error"), verdict.detail)
+        return GradeResult(Outcome.GRADED, float(verdict.reward), verdict.detail.get("error"), verdict.detail)
     status = Outcome.INVALID_TASK if verdict.status == Status.INVALID_TASK else Outcome.INFRA_ERROR
     return GradeResult(status, None, verdict.detail.get("error"), verdict.detail)
 

@@ -5,6 +5,11 @@ from typing import Any
 from skyrl_train.config.reward_shaping import DEFAULT_ACCEPTED_STOP_REASONS
 
 
+def redaction_covers(fields: Sequence[str], path: str) -> bool:
+    """Return whether the configured fields touch the named section."""
+    return any(field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.") for field in fields)
+
+
 @dataclass(frozen=True)
 class TrajectoryRetentionConfig:
     enabled: bool = True

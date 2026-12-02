@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from daytona import DaytonaConnectionError
+from finestore.rl.rollouts import iter_rollouts
 from rolloutengine.test_support import shell_call
 from rolloutengine.models import CLEANUP_ERRORS_DIAGNOSTIC
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -232,7 +233,7 @@ async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_c
 
 
 @pytest.mark.asyncio
-async def test_yaml_spec_worker_retries_machine_start():
+async def test_yaml_spec_worker_retries_machine_start(tmp_path):
     directory = Path(__file__).resolve().parents[3] / "skyrl-train/skyrl_train/config"
     with initialize_config_dir(config_dir=str(directory), version_base=None):
         config = compose(
@@ -241,6 +242,8 @@ async def test_yaml_spec_worker_retries_machine_start():
                 "+environment.task_sessions.retry.max_retries=2",
                 "+environment.task_sessions.retry.wait_multiplier=2",
                 "+environment.task_sessions.retry.jitter=0",
+                f"trainer.export_path={tmp_path}",
+                "+runtime.attempt_id=retry-fixture",
             ],
         )
     worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
@@ -262,6 +265,10 @@ async def test_yaml_spec_worker_retries_machine_start():
     assert result.failure is None
     assert factory.creations == 3
     assert waits == [1, 2]
+    records = sorted(iter_rollouts(str(tmp_path), attempt_id="retry-fixture"), key=lambda record: record.retry_index)
+    assert [record.retry_index for record in records] == [0, 1, 2]
+    assert len({record.rollout_id for record in records}) == 3
+    assert [record.failure.operation if record.failure else None for record in records] == ["start", "start", None]
 
 
 @pytest.mark.asyncio
