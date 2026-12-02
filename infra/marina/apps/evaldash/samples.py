@@ -357,9 +357,7 @@ def sample_metric(record: EvalRunRecord, sample_task: str) -> BenchmarkMetricRef
         if benchmark is not None and (
             len(tasks) == 1 or sample_task == benchmark.task or sample_task.startswith(f"{benchmark.task}_")
         ):
-            metrics = {metric.name: metric for metric in benchmark.metrics}
-            primary = metrics[benchmark.primary_metric]
-            return metrics[primary.any_trial_of] if primary.any_trial_of is not None else primary
+            return benchmark.sample_metric
     return None
 
 

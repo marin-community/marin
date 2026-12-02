@@ -141,6 +141,13 @@ class BenchmarkMetadataRef(BaseModel):
             raise ValueError("n_attempted cannot exceed n_benchmark")
         return self
 
+    @property
+    def sample_metric(self) -> BenchmarkMetricRef:
+        """The metric each sample carries: the primary metric, or the one it reduces over an item's trials."""
+        metrics = {metric.name: metric for metric in self.metrics}
+        primary = metrics[self.primary_metric]
+        return metrics[primary.any_trial_of] if primary.any_trial_of is not None else primary
+
 
 class ModelResourceConfig(BaseModel):
     """Normalized placement and inference-worker resources for an evaluated model."""

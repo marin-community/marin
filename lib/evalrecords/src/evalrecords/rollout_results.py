@@ -92,7 +92,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
         datasets = {entry["dataset"] for entry, _ in entries}
         rows = [row for row in attempts.values() if row["dataset"] in datasets]
         protocol = entries[0][1]
-        primary = next(metric for metric in protocol.metrics if metric.name == protocol.attempt_metric)
+        attempt_metric = next(metric for metric in protocol.metrics if metric.name == protocol.attempt_metric)
         errors = defaultdict(int)
         scored, correct = 0, 0
         for attempt in rows:
@@ -101,7 +101,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
                 continue
             sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
             observed = dict(sample["metrics"] or {})
-            value = observed.get(primary.name, (sample["grading"] or {}).get("score"))
+            value = observed.get(attempt_metric.name, (sample["grading"] or {}).get("score"))
             if value is None:
                 errors["ungraded"] += 1
                 continue
@@ -113,7 +113,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
             n_benchmark=sum(entry["manifest"]["rows"] * protocol.trials.count for entry, protocol in entries),
             n_attempted=attempted,
             n_scored=scored,
-            n_correct=correct if primary.kind == "binary" else None,
+            n_correct=correct if attempt_metric.kind == "binary" else None,
             errors={name: count for name, count in errors.items() if count},
         )
     return coverage

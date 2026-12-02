@@ -35,6 +35,8 @@ ARC_AGI_2_URL = f"https://codeload.github.com/arcprize/ARC-AGI-2/tar.gz/{ARC_AGI
 ARC_AGI_2_SHA256 = "179681bc01d55810ee0e90d2717ef04b8d130496541c4853479a8d6fffa4b975"
 ARC_AGI_2_ATTEMPTS = 2
 VERSION = "2026.11.30"
+PASS_AT_2 = Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy")
+"""ARC Prize's headline: a test input passes when either of its two attempts is correct."""
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
@@ -51,11 +53,8 @@ def benchmarks() -> list[EvaluationBenchmark]:
             chat_template_kwargs={},
         ),
         trials=TrialPolicy(count=ARC_AGI_2_ATTEMPTS, seed=None),
-        metrics=(
-            Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy"),
-            Metrics.ACCURACY,
-        ),
-        primary_metric="pass_at_2",
+        metrics=(PASS_AT_2, Metrics.ACCURACY),
+        primary_metric=PASS_AT_2.name,
         summary=SummaryKind.WEIGHTED_MEAN,
     )
     source = evaluation_source(
