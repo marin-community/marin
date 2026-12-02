@@ -8,6 +8,7 @@ from enum import StrEnum
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
+from rigging.grading import GradeFailure, GradeStatus
 from rigging.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
@@ -21,28 +22,10 @@ ROLLOUTS_KEY = ("attempt_id", "rollout_id")
 RolloutPhase = Literal["train", "eval"]
 
 
-class GradeStatus(StrEnum):
-    GRADED = "graded"
-    SUBMISSION_FAILURE = "submission_failure"
-    INVALID_TASK = "invalid_task"
-    INFRA_ERROR = "infra_error"
-    UNAVAILABLE = "unavailable"
-
-
 class GradeVerdict(StrEnum):
     PASS = "pass"
     FAIL = "fail"
     NOT_REPORTED = "not_reported"
-
-
-class GradeFailure(StrEnum):
-    TIMEOUT = "timeout"
-    MISSING_REWARD = "missing_reward"
-    EMPTY_REWARD = "empty_reward"
-    INVALID_REWARD = "invalid_reward"
-    EXECUTION = "execution"
-    GRADER_EXIT = "grader_exit"
-    GRADER_TIMEOUT = "grader_timeout"
 
 
 class CapturedStream(BaseModel):
@@ -106,11 +89,11 @@ class RolloutConversation(BaseModel):
     turns: list[RolloutTurn]
     unanswered_prompt_token_ids: list[int] | None = None
 
-    def turn_prompt(self, index: int) -> list[int]:
+    def turn_prompt_token_ids(self, index: int) -> list[int]:
         turn = self.turns[index]
         return self.token_ids[turn.prompt_start : turn.response_start]
 
-    def turn_response(self, index: int) -> list[int]:
+    def turn_response_token_ids(self, index: int) -> list[int]:
         turn = self.turns[index]
         return self.token_ids[turn.response_start : turn.response_end]
 
@@ -239,6 +222,6 @@ def iter_rollouts(
 
 
 def read_rollout(export_root: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
-    """Read one physical rollout within a run attempt by its stable key."""
+    """Read one physical rollout within a run attempt, or return None if absent."""
     row = ReadView(run_records_root(export_root)).point(ROLLOUTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     return None if row is None else RolloutRecord.model_validate(row)

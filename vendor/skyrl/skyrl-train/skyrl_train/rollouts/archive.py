@@ -10,8 +10,6 @@ from pydantic_core import to_json
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
     CapturedStream,
-    GradeFailure,
-    GradeStatus,
     GradeVerdict,
     GraderProcess,
     RolloutArtifact,
@@ -25,20 +23,20 @@ from finestore.rl.rollouts import (
     RolloutTaskSource,
     RolloutTurn,
 )
+from rigging.grading import GradeFailure
 from rigging.redaction import redact_string, redact_value
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord
 from skyrl_gym.task_records import StepReward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
-from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES
+from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES, ProcessDiagnostics
 
 from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_inputs import TaskInput
 from skyrl_train.trajectory_runners.types import BatchMetadata, TrajectoryID
 
-_STREAM_FIELDS = frozenset(("stdout", "stderr", "stdout_truncated", "stderr_truncated"))
-_PROCESS_FIELDS = _STREAM_FIELDS | {"exit_code", "exit_reason"}
+_PROCESS_FIELDS = frozenset(ProcessDiagnostics.model_fields)
 _GRADE_FIELDS = _PROCESS_FIELDS | {GRADING_DURATION_SECONDS, GRADING_FAILURE}
 _VERDICTS = {True: GradeVerdict.PASS, False: GradeVerdict.FAIL, None: GradeVerdict.NOT_REPORTED}
 
@@ -50,7 +48,6 @@ class CompletedRollout:
     trajectory_id: TrajectoryID
     retry_index: int
     finished_at_ms: int
-    group_grade: GradeResult | None = None
 
 
 @dataclass
@@ -79,8 +76,8 @@ class RolloutArchive:
             rollout = finished.rollout
             assert rollout.rollout_id is not None
             artifacts = []
-            for path, content in rollout.outputs.items():
-                name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{path.lstrip('/')}"
+            for index, (path, content) in enumerate(sorted(rollout.outputs.items())):
+                name = f"rollout-artifacts/{self.attempt_id}/{rollout.rollout_id}/{index}"
                 blobs[name] = content
                 artifacts.append(
                     RolloutArtifact(path=path, uri=build_uri(BlobTables.DESCRIPTORS, name), size_bytes=len(content))
@@ -123,7 +120,7 @@ class RolloutArchive:
                     else RolloutGroupGrader(
                         name=group_grader.name, parameters_json=_json(json.loads(group_grader.parameters_json))
                     ),
-                    group_grade=_grade(finished.group_grade),
+                    group_grade=_grade(rollout.group_grade),
                     failure=_failure(rollout.failure),
                     artifacts=artifacts,
                     metrics={
@@ -153,13 +150,12 @@ def _stream(value: object, truncated: object) -> CapturedStream | None:
 def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
     if not _PROCESS_FIELDS.intersection(diagnostics):
         return None
-    reason = diagnostics.get("exit_reason")
-    code = diagnostics.get("exit_code")
+    process = ProcessDiagnostics.model_validate(diagnostics)
     return GraderProcess(
-        exit_reason=reason if reason in ("exited", "timed_out") else None,
-        exit_code=code if isinstance(code, int) else None,
-        stdout=_stream(diagnostics.get("stdout"), diagnostics.get("stdout_truncated")),
-        stderr=_stream(diagnostics.get("stderr"), diagnostics.get("stderr_truncated")),
+        exit_reason=None if process.exit_reason is None else process.exit_reason.value,
+        exit_code=process.exit_code,
+        stdout=_stream(process.stdout, process.stdout_truncated),
+        stderr=_stream(process.stderr, process.stderr_truncated),
     )
 
 
@@ -170,7 +166,7 @@ def _grade(grade: GradeResult | None) -> RolloutGrade | None:
     failure = grade.failure or diagnostics.get(GRADING_FAILURE)
     extra = {key: value for key, value in diagnostics.items() if key not in _GRADE_FIELDS}
     return RolloutGrade(
-        status=GradeStatus(grade.status.value),
+        status=grade.status,
         scores=[] if grade.reward is None else [grade.reward],
         verdict=_VERDICTS[grade.passed],
         failure=GradeFailure(failure) if isinstance(failure, str) and failure in GradeFailure else None,

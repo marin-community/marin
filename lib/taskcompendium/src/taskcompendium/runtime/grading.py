@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
+from pydantic import BaseModel
 from rigging.redaction import REDACTED_VALUE
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
@@ -270,15 +271,26 @@ async def _download_artifact(machine: Machine, artifact: VerifierArtifact, targe
     return True
 
 
+class ProcessDiagnostics(BaseModel):
+    """The process fields present in a sandbox grader's diagnostics."""
+
+    stdout: str | None = None
+    stderr: str | None = None
+    exit_code: int | None = None
+    exit_reason: ExitReason | None = None
+    stdout_truncated: bool = False
+    stderr_truncated: bool = False
+
+
 def _diagnostics(result: Result) -> dict[str, Any]:
-    return {
-        "stdout": result.stdout.decode(errors="replace"),
-        "stderr": result.stderr.decode(errors="replace"),
-        "exit_code": result.exit_code,
-        "exit_reason": result.reason.value,
-        "stdout_truncated": result.stdout_truncated,
-        "stderr_truncated": result.stderr_truncated,
-    }
+    return ProcessDiagnostics(
+        stdout=result.stdout.decode(errors="replace"),
+        stderr=result.stderr.decode(errors="replace"),
+        exit_code=result.exit_code,
+        exit_reason=result.reason,
+        stdout_truncated=result.stdout_truncated,
+        stderr_truncated=result.stderr_truncated,
+    ).model_dump(mode="json")
 
 
 def _grader_failure(result: Result) -> GradingFailure:

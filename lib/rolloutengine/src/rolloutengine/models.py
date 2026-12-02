@@ -192,7 +192,7 @@ class ConversationRecord:
     initial_options: dict[str, Any] = field(default_factory=dict)
     """Options sent with the conversation's first request, including tool definitions."""
     unanswered_prompt_token_ids: tuple[int, ...] | None = None
-    """The last prompt if the model rejected it without sampling a response."""
+    """Prompt tokens reported when a generation limit prevents the conversation's first response."""
 
 
 @dataclass(frozen=True)

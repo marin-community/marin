@@ -659,7 +659,10 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert metrics["generate/prompts_dropped_too_long"] == 1
     assert len(rows) == 2 * (len(expected) + 1)
     assert {row.task_id for row in rows} == expected.keys()
-    assert all(expected[row.task_id] in row.task_config_json and row.native_uid != row.task_id for row in rows)
+    for row in rows:
+        task_config = json.loads(row.task_config_json)["task"]
+        assert task_config["context"]["events"][0]["content"] == expected[row.task_id]
+        assert row.native_uid != row.task_id
     assert all(
         sum(turn.response_end - turn.response_start for chat in row.conversations for turn in chat.turns) == 8
         for row in rows

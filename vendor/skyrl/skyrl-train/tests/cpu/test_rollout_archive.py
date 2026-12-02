@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 from finestore.reader import ReadView
-from finestore.rl.rollouts import GradeFailure, GradeStatus, GradeVerdict, iter_rollouts, read_rollout
+from finestore.rl.rollouts import GradeVerdict, iter_rollouts, read_rollout
 from finestore.rl.run_records import iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
+from rigging.grading import GradeFailure, GradeStatus
 from rigging.task_errors import RetrySettings
 from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -134,8 +135,8 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     assert grade.process.stderr.text == "grader-diagnostic\n"
     assert not grade.process.stderr.truncated
     assert conversation.turns[0].response.text == "sample response"
-    assert conversation.turn_prompt(0) == [1]
-    assert conversation.turn_response(0) == [2]
+    assert conversation.turn_prompt_token_ids(0) == [1]
+    assert conversation.turn_response_token_ids(0) == [2]
     assert json.loads(record.task_config_json)["task"]["grader"]["argv"] == list(command)
 
 
@@ -175,6 +176,7 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         logprobs=None,
         grade=verdict,
         task_grade=verdict,
+        group_grade=GradeResult(Outcome.GRADED, 0.5),
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
         conversations=(conversation,),
@@ -183,7 +185,6 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     completed = CompletedRollout(
         rollout, task_input(lowered_task(task)), TrajectoryID("group", 0), 0, 123,
-        group_grade=GradeResult(Outcome.GRADED, 0.5),
     )
     try:
         archive.write_group((completed,), BatchMetadata(4, "train"), {}, None)
@@ -195,9 +196,9 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     assert stored.group_grade.scores == [0.5]
     [chat] = stored.conversations
     assert chat.token_ids == [1, 2, 3, 4]
-    assert chat.turn_prompt(0) == [1]
-    assert chat.turn_prompt(1) == [1, 2, 3]
-    assert chat.turn_response(1) == [4]
+    assert chat.turn_prompt_token_ids(0) == [1]
+    assert chat.turn_prompt_token_ids(1) == [1, 2, 3]
+    assert chat.turn_response_token_ids(1) == [4]
     assert chat.initial_messages[0].text == "Follow the instructions"
     assert json.loads(chat.turns[0].observations[0].payload_json)["content"] == {"result": 42}
     assert chat.turns[0].grade.scores == [0.25]

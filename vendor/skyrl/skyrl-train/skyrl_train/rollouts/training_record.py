@@ -61,6 +61,7 @@ class TrainingRollout:
     conversations: tuple[ConversationRecord, ...] = ()
     rollout_id: str | None = None
     task_grade: GradeResult | None = None
+    group_grade: GradeResult | None = None
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:

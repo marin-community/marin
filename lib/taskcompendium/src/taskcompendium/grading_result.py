@@ -4,10 +4,11 @@
 """Structured TaskCompendium grading outcomes."""
 
 from dataclasses import dataclass, field
-from enum import StrEnum
 from types import MappingProxyType
 from typing import Any
 
+from rigging.grading import GradeFailure as GradingFailure
+from rigging.grading import GradeStatus as Outcome
 from rigging.task_errors import (
     REWARD_FILE_EMPTY_ERROR,
     REWARD_FILE_NOT_FOUND_ERROR,
@@ -19,24 +20,6 @@ from rigging.task_errors import (
 
 GRADING_DURATION_SECONDS = "grading_duration_seconds"
 GRADING_FAILURE = "grading_failure"
-
-
-class Outcome(StrEnum):
-    GRADED = "graded"
-    SUBMISSION_FAILURE = "submission_failure"
-    INVALID_TASK = "invalid_task"
-    INFRA_ERROR = "infra_error"
-    UNAVAILABLE = "unavailable"
-
-
-class GradingFailure(StrEnum):
-    TIMEOUT = "timeout"
-    MISSING_REWARD = "missing_reward"
-    EMPTY_REWARD = "empty_reward"
-    INVALID_REWARD = "invalid_reward"
-    EXECUTION = "execution"
-    GRADER_EXIT = "grader_exit"
-    GRADER_TIMEOUT = "grader_timeout"
 
 
 @dataclass(frozen=True)
