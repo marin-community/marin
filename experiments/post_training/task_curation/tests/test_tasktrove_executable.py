@@ -44,7 +44,7 @@ from taskcompendium.pipeline.models import (
     RawRow,
 )
 from taskcompendium.pipeline.transforms import normalize_row
-from taskcompendium.runtime.environment import Sandbox, machine_requirements, sandbox_context
+from taskcompendium.runtime.environment import Sandbox, machine_requirements
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.shell import ShellFactory
@@ -182,9 +182,9 @@ class GradingMachines(DockerMachineFactory):
     machines: list[GradingMachine] = field(default_factory=list)
     verdict_status: str = "scored"
 
-    def check_requirements(self, spec: MachineSpec) -> None:
+    def matches(self, spec: MachineSpec) -> bool:
         factory = ShellSimMachineFactory() if self.backend == Backend.SHELLSIM else DockerMachineFactory()
-        factory.check_requirements(spec)
+        return factory.matches(spec)
 
     async def create(self, spec: MachineSpec) -> GradingMachine:
         machine = GradingMachine(verdict_status=self.verdict_status)
@@ -273,7 +273,7 @@ async def test_captured_submission_cannot_supply_its_own_reward(executable_task,
         files,
     )
     grade = await grade_in_sandbox(
-        executable_task, attempt, sandbox_context(executable_task, machines, MachineSpec(DockerImage(IMAGE))), timeout=10
+        executable_task, attempt, Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))), timeout=10
     )
     assert grade.reward == reward
     assert machines.machines[0].files["/tests/cases/output_1.txt"] == b"7\n"
@@ -292,7 +292,7 @@ def simulator_task(task: TaskSpec) -> TaskSpec:
 @pytest.mark.asyncio
 async def test_agent_machine_rejects_incompatible_command_semantics_before_start(executable_task):
     machines = GradingMachines()
-    factory = ShellFactory(machines, MachineSpec(DockerImage(IMAGE)), {}, 1, 1024)
+    factory = ShellFactory(Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))), {}, 1, 1024)
     with pytest.raises(UnsupportedMachineSpec):
         await factory.create(simulator_task(executable_task))
     assert not machines.machines

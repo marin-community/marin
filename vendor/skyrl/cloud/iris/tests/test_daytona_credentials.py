@@ -11,11 +11,28 @@ from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 import cloud.iris.iris_backend as launcher
 
 
+def test_unlisted_daytona_needs_no_credentials(monkeypatch):
+    monkeypatch.delenv("UNUSED_DAYTONA_KEY", raising=False)
+    sessions = OmegaConf.create(
+        {"factory_order": ["shellsim"], "daytona": {"api_key_env": "UNUSED_DAYTONA_KEY", "ttl_minutes": 60}}
+    )
+    config = OmegaConf.create(
+        {
+            "runtime": {"entrypoint": "train", "task_env": {}},
+            "skyrl": {"environment": {"task_sessions": sessions}},
+        }
+    )
+
+    assert launcher.config_task_environment(config) == {}
+    assert tuple(task_machine_factories(sessions)) == (Backend.SHELLSIM,)
+
+
 def test_evaluation_provisioning_can_share_training_credentials(monkeypatch):
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "shared-test-key")
     monkeypatch.setattr(DaytonaConnection, "client_factory", lambda connection: lambda: connection)
     sessions = OmegaConf.create(
         {
+            "factory_order": ["daytona"],
             "daytona": {
                 "api_key_env": "DAYTONA_RL_API_KEY",
                 "ttl_minutes": 360,

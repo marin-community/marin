@@ -34,7 +34,7 @@ from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import EnvironmentPaths
 from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
-from shellbox.machine import Command, MachineCapability
+from shellbox.machine import Command, MachineCapability, UnsupportedMachineSpec
 from shellbox.process_session import (
     acquire_owned,
     await_cleanup,
@@ -181,12 +181,13 @@ class LocalEnvironment(BaseEnvironment):
         )
         self._judge = judge
         self._stopping = None
-        self.factory.check_requirements(
+        if not self.factory.matches(
             replace(
                 task_spec.primary_container.machine,
                 capabilities=MachineCapability.LINUX_PROCESS | MachineCapability.RETAINED_COMMAND_CANCELLATION,
             )
-        )
+        ):
+            raise UnsupportedMachineSpec("Local Harbor requires retained command cancellation")
         execution = await acquire_owned(
             asyncio.create_task(self.factory.create_task(task_spec))
         )

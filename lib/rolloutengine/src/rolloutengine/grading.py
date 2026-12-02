@@ -34,7 +34,7 @@ from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sand
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _acquire_machine, _borrow_machine, _machine_spec
+from rolloutengine.machines import _acquire_machine, _machine_spec
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -145,12 +145,11 @@ async def _grade_rollout(
     assert selection is not None
 
     async def create(factory: MachineFactory, machine_spec: MachineSpec) -> Machine:
-        machine = (
+        return (
             await verifier(factory, machine_spec)
             if verifier is not None
             else await _acquire_machine(selection, machine_spec, factory, cleanup, resources)
         )
-        return _borrow_machine(machine)
 
     with _machine_spec(placement.environment, selection) as request:
         return await grade_in_sandbox(

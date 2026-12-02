@@ -4,12 +4,9 @@
 """Connect published evaluation corpora to model transports and isolated graders."""
 
 import asyncio
-import functools
 import logging
-import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Mapping
 from types import MappingProxyType
-from typing import Any
 
 from iris.cluster.setup_scripts import default_setup_script
 from levanter.compat.hf_checkpoints import load_tokenizer
@@ -28,9 +25,7 @@ from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import MachineRuntimeSpec
 from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.machine import Backend, MachineFactory, NetworkPolicy
+from shellbox.machine import Backend, NetworkPolicy
 from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
 from verifyit.modes.grade_judge import JudgeConnection
@@ -54,7 +49,6 @@ JUDGE_API_KEY = "EVALUATION_JUDGE_API_KEY"
 DAYTONA_API_KEY = "DAYTONA_API_KEY"
 """The worker secret holding the Daytona eval-org key; launchers resolve it from ``DAYTONA_EVAL_API_KEY``."""
 DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
-MACHINE_BACKENDS = frozenset({Backend.LOCAL, Backend.DOCKER, Backend.DAYTONA})
 MODEL_REQUEST_RETRIES = 8
 """Retries of a model request that fails with a rate limit, server error or lost connection.
 
@@ -140,8 +134,6 @@ def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:
         cleanup_timeout=config.limits.cleanup_timeout,
     )
     config = config.model_copy(update={"verifier_machine": verifier})
-    if unsupported := set(config.machine_backends) - MACHINE_BACKENDS:
-        raise ValueError(f"This entrypoint has no factories for {sorted(unsupported)}; supply them to run_evaluation")
     return config
 
 
@@ -153,52 +145,6 @@ def worker_setup_script(config: EvaluationRunConfig) -> str:
 
 def worker_egress(config: EvaluationRunConfig) -> tuple[str, ...]:
     return DAYTONA_EGRESS if Backend.DAYTONA in config.machine_backends else ()
-
-
-class LazyMachineFactories(Mapping[str, MachineFactory]):
-    """Build each backend factory on first lookup."""
-
-    def __init__(self, builders: Mapping[str, Callable[[], MachineFactory]]):
-        self._builders = dict(builders)
-        self._built: dict[str, MachineFactory] = {}
-        self._lock = threading.Lock()
-
-    def __getitem__(self, backend: str) -> MachineFactory:
-        with self._lock:
-            if backend not in self._built:
-                self._built[backend] = self._builders[backend]()
-            return self._built[backend]
-
-    def __iter__(self) -> Iterator[str]:
-        return iter(self._builders)
-
-    def __len__(self) -> int:
-        return len(self._builders)
-
-
-def machine_factories(config: EvaluationRunConfig, daytona: DaytonaConnection | None) -> LazyMachineFactories:
-    """The factory of each backend the run selects, each constructed when a task first needs it."""
-    builders: dict[str, Callable[[], MachineFactory]] = {}
-    for backend in config.machine_backends:
-        match backend:
-            case Backend.LOCAL:
-                builders[backend] = functools.partial(LocalMachineFactory, probe_on_init=False)
-            case Backend.DOCKER:
-                builders[backend] = DockerMachineFactory
-            case Backend.DAYTONA:
-                if daytona is None:
-                    raise ValueError("Daytona machines require an explicit Daytona connection")
-                builders[backend] = functools.partial(daytona_machine_factory, config, daytona.client_factory())
-            case _:
-                raise ValueError(f"Evaluation workers have no factory for {backend!r}")
-    return LazyMachineFactories(builders)
-
-
-def daytona_machine_factory(config: EvaluationRunConfig, client_factory: Callable[[], Any]) -> MachineFactory:
-    # The Daytona SDK is optional; marin-core's daytona extra installs it.
-    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
-
-    return DaytonaMachineFactory(client_factory=client_factory, image_build=DaytonaImageBuild(config.image_build))
 
 
 def model_client(endpoint: str, api_key: str, timeout: float | None) -> AsyncOpenAI:
@@ -243,7 +189,6 @@ async def execute(
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")
     bos = context_bos_token_id(tokenizer)
     logger.info("Likelihood contexts start with BOS token %s", bos)
-    machines = machine_factories(config, daytona)
     async with model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
         await run_evaluation(
             datasets,
@@ -253,7 +198,7 @@ async def execute(
             ChatModel(client, config.model.name, max_tokens=None),
             completion_model=CompletionModel(client, config.model.name),
             likelihood=VllmLikelihood(client, config.model.name, tokenizer, config.model.context_window, prefix, bos),
-            machine_factories=machines,
+            daytona=daytona,
             harnesses=episode_harnesses(config, client),
             tokenizer=tokenizer,
             judge_connection=judge_connection,

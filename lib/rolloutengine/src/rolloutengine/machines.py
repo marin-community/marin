@@ -7,7 +7,7 @@ import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -20,8 +20,6 @@ from shellbox.machine import (
     Machine,
     MachineFactory,
     MachineSpec,
-    ProcessMachine,
-    ProcessSession,
     Result,
 )
 from shellbox.users import with_user
@@ -156,39 +154,6 @@ async def _prepare_machine(
             if result.exit_code != 0:
                 raise RuntimeError(f"Execution user startup probe failed: {result.reason}, exit={result.exit_code}")
     return machine
-
-
-@dataclass(frozen=True)
-class _OwnedMachine:
-    """A machine the attempt closes; closing it early would bypass bounded cleanup."""
-
-    machine: Machine
-
-    async def run(self, command: Command) -> Result:
-        return await self.machine.run(command)
-
-    async def upload(self, source: Path, target: str) -> None:
-        await self.machine.upload(source, target)
-
-    async def download(self, source: str, target: Path) -> None:
-        await self.machine.download(source, target)
-
-    async def close(self) -> None:
-        pass
-
-
-@dataclass(frozen=True)
-class _OwnedProcessMachine(_OwnedMachine):
-    machine: ProcessMachine
-
-    async def open_process(self, command: Command) -> ProcessSession:
-        return await self.machine.open_process(command)
-
-
-def _borrow_machine(machine: Machine) -> Machine:
-    if isinstance(machine, ProcessMachine):
-        return _OwnedProcessMachine(machine)
-    return _OwnedMachine(machine)
 
 
 @asynccontextmanager

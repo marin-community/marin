@@ -75,10 +75,11 @@ curation [task-selection artifact](task-curation.md#final-task-selection) end th
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.
+SkyRL sets that order with `environment.task_sessions.factory_order`.
 The launch supplies resource, network, and timeout settings under `task_machine` and
 `verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
 `image_verifier_resources`. The prepared cache carries the task requirements,
-runtime settings, and prompt length. Each worker supplies its deployment's Shellbox
+runtime settings, and prompt length. Each worker supplies its deployment’s Shellbox
 context. Frozen lowered rows can still load their execution user from the old
 runtime field. The current worker context determines where they run.
 
@@ -89,10 +90,9 @@ and a `file` or `workspace_state` answer that the engine grades, need a task mac
 Preflight and allocation both walk the context and ask each backend to check the same
 `MachineSpec`. The request carries a `MachineCapability` bitmask, software, network
 policy, and resource sizes. Setting `execution_user` requires `MachineCapability.CUSTOM_USER`
-and supplies the username separately. The `image_default_user` capability requires
-honoring the OCI image's default user.
+and supplies the username separately.
 
-Shellbox advances on a typed admission or startup refusal. Once a machine starts,
+Factories return a boolean match. Shellbox advances when a matching factory refuses startup. Once a machine starts,
 task setup and grading run there. A task that requires network access declares the
 `network` capability and needs a launch that permits it.
 
@@ -113,7 +113,7 @@ fresh sandbox. The selected factory's mounts, executable paths, bubblewrap binar
 Building the runtime is included in the startup deadline and, for graders, the verifier deadline.
 The host needs `uv`, download access for an uncached build, and a working bubblewrap setup.
 Grader staging runs as root, so local grading requires a host process running as root.
-Local requires a delegated cgroup for CPU or memory allocations and rejects disk
+Local uses delegated cgroups for CPU and memory limits when available and rejects disk
 quotas and GPU allocations.
 
 Native environments explicitly declare `CommandSemantics.LINUX_PROCESS`.

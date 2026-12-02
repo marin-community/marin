@@ -15,7 +15,6 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
-from shellbox.context import ShellboxContext
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
@@ -35,7 +34,7 @@ from taskcompendium.models import (
     TaskSpec,
     validate_output_paths,
 )
-from taskcompendium.runtime.environment import machine_requirements, prepare_machine_spec, setup_user
+from taskcompendium.runtime.environment import Sandbox, machine_requirements, prepare_machine_spec, setup_user
 from taskcompendium.runtime.models import RuntimeEvidence
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.staging import resource_files, write_archive
@@ -211,8 +210,7 @@ class ShellEnvironment:
 
 @dataclass(frozen=True)
 class ShellFactory:
-    machine_factory: MachineFactory
-    machine_spec: MachineSpec
+    sandbox: Sandbox
     backend_identity: dict
     command_timeout: float
     output_limit_bytes: int
@@ -223,11 +221,11 @@ class ShellFactory:
     def identity(self) -> dict:
         return {
             **self.backend_identity,
-            "backend": self.machine_factory.backend.value,
-            "workdir": self.machine_spec.workdir,
-            "network": self.machine_spec.network.value,
-            "memory_mb": self.machine_spec.memory_mb,
-            "env_sha256": hashlib.sha256(json.dumps(self.machine_spec.env, sort_keys=True).encode()).hexdigest(),
+            "backends": tuple(factory.backend.value for factory in self.sandbox.context.factories),
+            "workdir": self.sandbox.spec.workdir,
+            "network": self.sandbox.spec.network.value,
+            "memory_mb": self.sandbox.spec.memory_mb,
+            "env_sha256": hashlib.sha256(json.dumps(self.sandbox.spec.env, sort_keys=True).encode()).hexdigest(),
             "command_timeout": self.command_timeout,
             "output_limit_bytes": self.output_limit_bytes,
             "mounted_roles": self.mounted_roles,
@@ -243,13 +241,13 @@ class ShellFactory:
         ):
             raise ValueError("Shell factory cannot satisfy these environment requirements")
 
-        async def start(factory: MachineFactory, spec: MachineSpec) -> tuple[Machine, MachineSpec]:
+        async def start(factory: MachineFactory, spec: MachineSpec) -> tuple[Machine, MachineSpec, str | None]:
             prepared = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
-            return await factory.create(prepared), prepared
+            return await factory.create(prepared), prepared, setup_user(factory.backend)
 
-        request = machine_requirements(requirements, self.machine_spec)
+        request = machine_requirements(requirements, self.sandbox.spec)
         async with asyncio.timeout(request.startup_timeout):
-            machine, prepared = await ShellboxContext((self.machine_factory,)).allocate_machine(request, start)
+            machine, prepared, user = await self.sandbox.context.allocate_machine(request, start)
         try:
             initialized = await machine.run(
                 Command(("mkdir", "-p", prepared.workdir, "/output"), timeout=self.command_timeout)
@@ -263,15 +261,9 @@ class ShellFactory:
             resources = list(task.resources.all)
             for role in self.mounted_roles:
                 resources.extend(roles[role])
-            await upload_resources(
-                machine, resources, self.command_timeout, user=setup_user(self.machine_factory.backend)
-            )
+            await upload_resources(machine, resources, self.command_timeout, user=user)
             for setup in requirements.setup_commands:
-                result = await machine.run(
-                    Command(
-                        ("sh", "-c", setup), timeout=self.command_timeout, user=setup_user(self.machine_factory.backend)
-                    )
-                )
+                result = await machine.run(Command(("sh", "-c", setup), timeout=self.command_timeout, user=user))
                 if result.exit_code != 0:
                     raise RuntimeError("Shell environment setup failed")
         except BaseException:

@@ -5,10 +5,11 @@
 
 import asyncio
 import dataclasses
+import functools
 import json
 import logging
 import threading
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from types import MappingProxyType
@@ -63,6 +64,9 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
+from shellbox.backends.daytona.connection import DaytonaConnection
+from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
@@ -942,13 +946,59 @@ def _validate_task_secrets(task: TaskSpec, supplied: tuple[str, ...]) -> None:
         raise ValueError(f"Task machine reads host variables the run does not supply: {sorted(unsupplied)} ({task.id})")
 
 
+class LazyMachineFactories(Mapping[str, MachineFactory]):
+    """Build each backend factory on first lookup."""
+
+    def __init__(self, builders: Mapping[str, Callable[[], MachineFactory]]):
+        self._builders = dict(builders)
+        self._built: dict[str, MachineFactory] = {}
+        self._lock = threading.Lock()
+
+    def __getitem__(self, backend: str) -> MachineFactory:
+        with self._lock:
+            if backend not in self._built:
+                self._built[backend] = self._builders[backend]()
+            return self._built[backend]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._builders)
+
+    def __len__(self) -> int:
+        return len(self._builders)
+
+
+def machine_factories(config: EvaluationRunConfig, daytona: DaytonaConnection | None) -> LazyMachineFactories:
+    """The factory of each backend the run selects, each constructed when a task first needs it."""
+    builders: dict[str, Callable[[], MachineFactory]] = {}
+    for backend in config.machine_backends:
+        match backend:
+            case Backend.LOCAL:
+                builders[backend] = functools.partial(LocalMachineFactory, probe_on_init=False)
+            case Backend.DOCKER:
+                builders[backend] = DockerMachineFactory
+            case Backend.DAYTONA:
+                if daytona is None:
+                    raise ValueError("Daytona machines require an explicit Daytona connection")
+                builders[backend] = functools.partial(daytona_machine_factory, config, daytona.client_factory())
+            case _:
+                raise ValueError(f"Evaluation workers have no factory for {backend!r}")
+    return LazyMachineFactories(builders)
+
+
+def daytona_machine_factory(config: EvaluationRunConfig, client_factory: Callable[[], Any]) -> MachineFactory:
+    # The Daytona SDK is optional; marin-core's daytona extra installs it.
+    from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
+
+    return DaytonaMachineFactory(client_factory=client_factory, image_build=DaytonaImageBuild(config.image_build))
+
+
 async def run_evaluation(
     datasets: tuple[str, ...],
     output: str,
     config: EvaluationRunConfig,
     model: Model,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    daytona: DaytonaConnection | None = None,
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
@@ -967,8 +1017,7 @@ async def run_evaluation(
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
-    config = config.model_copy(update={"machine_backends": tuple(Backend(name) for name in machine_factories)})
-    machines = ShellboxContext(machine_factories.values())
+    machines = ShellboxContext(machine_factories(config, daytona).values())
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:

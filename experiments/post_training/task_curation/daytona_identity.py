@@ -242,13 +242,13 @@ def _declared_identity(
         except ValueError as error:
             return _DeclaredIdentity(mapping_error=f"{role}: {error}", execution_error=f"{role}: {error}")
         try:
-            factory.check_requirements(machine_requirements(declared, machine))
+            request = machine_requirements(declared, machine)
         except UnsupportedMachineSpec as error:
             # An execution refusal still reports the identity: snapshot counts measure
             # what the cohort would provision, whether or not Daytona would run it.
             execution_error = f"{role}: {error}"
         else:
-            execution_error = None
+            execution_error = None if factory.matches(request) else f"{role}: No matching Daytona machine"
         if not isinstance(machine.source, RegistryImage | DockerfileSource):
             return _DeclaredIdentity(execution_error=execution_error)
         try:

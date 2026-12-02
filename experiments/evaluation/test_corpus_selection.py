@@ -440,6 +440,7 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
             serving={"backend": "fake"},
         ),
         max_tokens=8300,
+        machine_backends=(),
         concurrency=2,
         source_limit=2,
         limits=RolloutLimits(
@@ -454,7 +455,7 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
         ),
     )
     output = str(tmp_path / "results")
-    await run_evaluation((mrcr_root, graph_root), output, config, model, machine_factories={}, tokenizer=WordTokenizer())
+    await run_evaluation((mrcr_root, graph_root), output, config, model, tokenizer=WordTokenizer())
     reader = ReadView(output)
     ledger = list(reader.iter_rows(SELECTIONS_TABLE))
     assert len(ledger) == len(mrcr_rows) + len(graph_rows)

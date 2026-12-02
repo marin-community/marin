@@ -54,7 +54,7 @@ from shellbox.machine import (
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 
 # The worker runs `docker exec` or `kubectl exec` with the command as argv, and Linux caps one
@@ -612,9 +612,12 @@ class IrisMachineFactory:
             raise UnsupportedMachineSpec("Iris requires a registry image reference")
         return spec.source
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
-        check_execution_requirements(
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return matches_execution_requirements(
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES,
             image_reference=source.reference,

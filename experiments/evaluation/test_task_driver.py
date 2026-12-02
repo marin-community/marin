@@ -215,7 +215,7 @@ def test_in_process_graded_runs_never_build_the_local_sandbox(
     def unavailable():
         raise RuntimeError("fixture host has no bubblewrap")
 
-    monkeypatch.setattr(task_worker, "LocalMachineFactory", unavailable)
+    monkeypatch.setattr("marin.rollouts.evaluation.LocalMachineFactory", unavailable)
     output = str(tmp_path / "results")
     execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]

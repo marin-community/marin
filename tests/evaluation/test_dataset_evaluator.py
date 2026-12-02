@@ -23,9 +23,9 @@ from marin.evaluation.task_worker import (
     DAYTONA_EGRESS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
-    machine_factories,
 )
 from marin.inference.types import InferenceBackendState
+from marin.rollouts.evaluation import machine_factories
 from openai import OpenAI
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from shellbox.backends.daytona.connection import DaytonaConnection

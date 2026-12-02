@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import Backend, MachineSpec, PackageSpec, RegistryImage
 from verifyit.spec import JsonSchemaSpec, NumericSpec, ScriptSpec
 
@@ -38,6 +39,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.task_grading import grade_task
 
@@ -140,8 +142,7 @@ def test_grading_machine_starts_in_the_grader_workspace(environment, cwd, workdi
     result = grade_task(
         task,
         _attempt(task, TextMessage(role="assistant", content="Done"), StateSubmission({"value": 3})),
-        machine_factory=factory,
-        machine_spec=replace(GRADING_MACHINE, workdir=""),
+        sandbox=Sandbox(ShellboxContext((factory,)), replace(GRADING_MACHINE, workdir="")),
     )
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0)
     assert [spec.workdir for spec in factory.specs] == [workdir]
@@ -153,8 +154,7 @@ def test_script_grader_reads_private_configuration_and_captured_state(value, rew
     result = grade_task(
         task,
         _attempt(task, TextMessage(role="assistant", content="Done"), StateSubmission({"value": value})),
-        machine_factory=FixtureImageFactory(),
-        machine_spec=GRADING_MACHINE,
+        sandbox=Sandbox(ShellboxContext((FixtureImageFactory(),)), GRADING_MACHINE),
     )
     assert (result.status, result.reward, result.passed, result.detail) == (
         Outcome.GRADED,
@@ -240,5 +240,7 @@ def test_native_action_script_grader_receives_the_final_message(answer_format, f
         answer_format,
         final_tools=(FunctionDefinition(name="lookup", parameters={"type": "object"}),),
     )
-    result = grade_task(task, _attempt(task, final), machine_factory=FixtureImageFactory(), machine_spec=GRADING_MACHINE)
+    result = grade_task(
+        task, _attempt(task, final), sandbox=Sandbox(ShellboxContext((FixtureImageFactory(),)), GRADING_MACHINE)
+    )
     assert (result.status, result.reward) == expected

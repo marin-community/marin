@@ -39,8 +39,8 @@ class ProcessTaskFactory:
     def __init__(self, root: Path):
         self.root = root
 
-    def check_requirements(self, spec) -> None:
-        pass
+    def matches(self, spec) -> bool:
+        return True
 
     async def create_task(self, spec):
         machine = ProcessMachine(self.root, spec.primary_container.machine)

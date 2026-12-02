@@ -30,6 +30,7 @@ import json
 import logging
 import random
 from collections import defaultdict
+from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from importlib.util import find_spec
@@ -134,10 +135,13 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
             from shellbox.backends.daytona.snapshot import snapshot_request_for_spec  # noqa: PLC0415
 
             snapshot = snapshot_request_for_spec(request).name
-        return await factory.create(request)
+        machine = await factory.create(request)
+        lifetime.push_async_callback(machine.close)
+        return machine
 
     try:
-        with declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR) as declared:
+        async with AsyncExitStack() as lifetime:
+            declared = lifetime.enter_context(declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR))
             request = replace(
                 declared,
                 network=NetworkPolicy.ALLOW,

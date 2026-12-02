@@ -1756,8 +1756,7 @@ def test_daytona_rejects_add_inputs_before_building(tmp_path, instruction, image
     client = LocalDaytona()
     factory = DaytonaMachineFactory(lambda: client, image_build=image_build)
     spec = MachineSpec(DockerfileSource(tmp_path, dockerfile))
-    with pytest.raises(UnsupportedMachineSpec, match="ADD"):
-        factory.check_requirements(spec)
+    assert not factory.matches(spec)
     with pytest.raises(UnsupportedMachineSpec, match="ADD"):
         asyncio.run(factory.create(spec))
     assert not client.snapshot.snapshots

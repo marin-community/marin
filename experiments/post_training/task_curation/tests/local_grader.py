@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.local.machine import matches_local_environment
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
@@ -58,11 +58,10 @@ class LocalGraderFactory:
     backend: Backend
     image: str = LOCAL_GRADER_IMAGE
 
-    def check_requirements(self, spec: MachineSpec) -> None:
+    def matches(self, spec: MachineSpec) -> bool:
         if self.backend == Backend.LOCAL:
-            check_local_environment(spec)
-            return
-        DockerMachineFactory().check_requirements(spec)
+            return matches_local_environment(spec)
+        return DockerMachineFactory().matches(spec)
 
     async def create(self, spec: MachineSpec) -> DockerMachine:
         return await DockerMachineFactory().create(replace(spec, source=DockerImage(self.image)))

@@ -66,7 +66,7 @@ from shellbox.machine import (
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 from shellbox.process_session import finish_owned, own_cleanup
 
@@ -793,17 +793,20 @@ class DaytonaMachineFactory:
             self.network_policy.parameters()
         return source
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
         reference = source.reference if isinstance(source, RegistryImage) else None
         if self.network_policy is not None:
             network = (
                 NetworkPolicy.DENY if self.network_policy.mode == DaytonaNetworkMode.BLOCK_ALL else NetworkPolicy.ALLOW
             )
             if spec.network is NetworkPolicy.DENY and network is NetworkPolicy.ALLOW:
-                raise UnsupportedMachineSpec("The Daytona pool permits networking but the machine spec denies it")
+                return False
             spec = replace(spec, network=network)
-        check_execution_requirements(
+        return matches_execution_requirements(
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER,
             image_reference=reference,

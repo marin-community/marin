@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     DockerImage,
@@ -25,7 +26,7 @@ from taskcompendium.models import (
     Source,
 )
 from taskcompendium.pipeline.models import RawRow
-from taskcompendium.runtime.environment import sandbox_context
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import ShellFactory
@@ -94,7 +95,9 @@ async def test_recursive_submission_stages_only_declared_files(executable_task):
         "/application/other.py": b"outside",
     }
     await grade_in_sandbox(
-        task, GradingAttempt(finished(task), files), sandbox_context(task, machines, MachineSpec(DockerImage(IMAGE)))
+        task,
+        GradingAttempt(finished(task), files),
+        Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))),
     )
     uploaded = machines.machines[0].files
     assert uploaded["/app/package/solution.py"] == b"print(7)"
@@ -107,12 +110,14 @@ async def test_private_capture_root_rejected_before_acquisition_and_staging(exec
     task = executable_task.model_copy(update={"output_paths": (root,)})
     machines = FileMachines()
     with pytest.raises(ValueError, match="private"):
-        await ShellFactory(machines, MachineSpec(DockerImage(IMAGE)), {}, 1, 1024).create(task)
+        await ShellFactory(Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))), {}, 1, 1024).create(
+            task
+        )
     with pytest.raises(ValueError, match="private"):
         await grade_in_sandbox(
             task,
             GradingAttempt(finished(task), {root + "/file": b"tampered"}),
-            sandbox_context(task, machines, MachineSpec(DockerImage(IMAGE))),
+            Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))),
         )
     assert not machines.machines
 
@@ -125,6 +130,6 @@ async def test_submission_traversal_rejected_before_grader_acquisition(executabl
         await grade_in_sandbox(
             task,
             GradingAttempt(finished(task), {"/app/../tests/reference.py": b"tampered"}),
-            sandbox_context(task, machines, MachineSpec(DockerImage(IMAGE))),
+            Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))),
         )
     assert not machines.machines

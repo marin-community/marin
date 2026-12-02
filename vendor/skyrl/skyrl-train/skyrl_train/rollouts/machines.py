@@ -119,8 +119,8 @@ class OwnedMachineFactory:
     def backend(self) -> Backend:
         return self.factory.backend
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        self.factory.check_requirements(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return self.factory.matches(spec)
 
     def stop_creating(self) -> None:
         self.closing = True

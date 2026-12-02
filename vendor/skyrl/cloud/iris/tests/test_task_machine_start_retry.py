@@ -71,8 +71,8 @@ class ResettingFactory:
     backend: Backend = Backend.SHELLSIM
     creations: int = 0
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        ShellSimMachineFactory().check_requirements(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return ShellSimMachineFactory().matches(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         self.creations += 1

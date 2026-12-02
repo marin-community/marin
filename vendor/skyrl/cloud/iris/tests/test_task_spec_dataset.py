@@ -13,7 +13,7 @@ from rolloutengine.validation import validate_spec
 from shellbox.context import ShellboxContext
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, Machine, MachineSpec
 from skyrl_gym.rollout_specs import is_shell_harness
@@ -42,8 +42,8 @@ from transformers import PreTrainedTokenizerFast
 class LocalAdmissionFactory:
     backend = Backend.LOCAL
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        check_local_environment(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return matches_local_environment(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         raise AssertionError(f"Admission must not acquire a machine: {spec}")

@@ -35,7 +35,6 @@ from shellbox.backends.local import launch, nix
 from shellbox.backends.local.cgroup import (
     LocalCgroupPool,
     MachineCgroup,
-    cgroup_limits_applied,
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
@@ -59,7 +58,7 @@ from shellbox.machine import (
     PackageSpec,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 from shellbox.process_session import SubprocessSession, acquire_owned, await_cleanup, finish_owned, own_cleanup
 from shellbox.task import Task, TaskSpec, single_container_task
@@ -154,7 +153,7 @@ NS_GET_USERNS = 0xB701
 
 
 class SandboxUnavailable(MachineStartupRefused):
-    """The host cannot create a local sandbox with the requested isolation or limits."""
+    """The host cannot start a local sandbox."""
 
 
 class SystemDirectories(StrEnum):
@@ -549,8 +548,6 @@ class LocalMachine:
                 self._cgroup = self._cgroup_pool.acquire(cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
             except OSError as error:
                 raise SandboxUnavailable("Cannot allocate a Local machine cgroup") from error
-            if not cgroup_limits_applied(self._cgroup.path, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb):
-                raise SandboxUnavailable("Local cgroup could not apply the requested resource limits")
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -1170,36 +1167,30 @@ def _check_spec(spec: MachineSpec) -> HostImage | PackageSpec | PreparedImage | 
     return spec.source
 
 
-def check_local_environment(spec: MachineSpec, *, cgroup_parent: Path | None = None) -> None:
+def matches_local_environment(spec: MachineSpec, *, cgroup_parent: Path | None = None) -> bool:
     """Check local execution support without acquiring a bubblewrap sandbox."""
-    source = _check_spec(spec)
-    origin = source.source if isinstance(source, PreparedImage) else source
-    reference = origin.reference if isinstance(origin, RegistryImage) else None
-    capabilities = LINUX_PROCESS_CAPABILITIES
-    required_controllers = {
-        name for name, limit in (("cpu", spec.cpus), ("memory", spec.memory_mb)) if limit is not None
-    }
-    if required_controllers and cgroup_parent is None:
-        raise UnsupportedMachineSpec("Local CPU and memory allocations require a delegated cgroup")
-    user = spec.required_command_user
-    if user is not None:
-        if isinstance(source, HostImage | PackageSpec):
-            _command_account(user)
-            capabilities = capabilities | MachineCapability.CUSTOM_USER
-        elif user in ("0", "0:0"):
-            capabilities = capabilities | MachineCapability.CUSTOM_USER
-    if cgroup_parent is not None:
-        check_cgroup_parent(cgroup_parent)
-        if required_controllers:
-            controllers = (cgroup_parent / "cgroup.controllers").read_text().split()
-            if missing := required_controllers.difference(controllers):
-                raise UnsupportedMachineSpec(f"Missing Local cgroup controllers: {', '.join(sorted(missing))}")
-        capabilities = capabilities | MachineCapability.RETAINED_COMMAND_CANCELLATION | MachineCapability.PROCESS_SCOPE
-    check_execution_requirements(
-        spec,
-        capabilities=capabilities,
-        image_reference=reference,
-    )
+    try:
+        source = _check_spec(spec)
+        origin = source.source if isinstance(source, PreparedImage) else source
+        reference = origin.reference if isinstance(origin, RegistryImage) else None
+        capabilities = LINUX_PROCESS_CAPABILITIES
+        user = spec.required_command_user
+        if user is not None:
+            if isinstance(source, HostImage | PackageSpec):
+                _command_account(user)
+                capabilities = capabilities | MachineCapability.CUSTOM_USER
+            elif user in ("0", "0:0"):
+                capabilities = capabilities | MachineCapability.CUSTOM_USER
+        if cgroup_parent is not None:
+            check_cgroup_parent(cgroup_parent)
+            capabilities = capabilities | MachineCapability.RETAINED_COMMAND_CANCELLATION
+        return matches_execution_requirements(
+            spec,
+            capabilities=capabilities,
+            image_reference=reference,
+        )
+    except (UnsupportedMachineSpec, OSError):
+        return False
 
 
 class LocalMachineFactory:
@@ -1305,8 +1296,8 @@ class LocalMachineFactory:
                 raise SandboxUnavailable(self._bwrap_probe_result)
             return self._bwrap_probe_result
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        check_local_environment(spec, cgroup_parent=self.cgroup_parent)
+    def matches(self, spec: MachineSpec) -> bool:
+        return matches_local_environment(spec, cgroup_parent=self.cgroup_parent)
 
     async def create(self, spec: MachineSpec) -> LocalMachine:
         task = await self.create_task(single_container_task(spec))

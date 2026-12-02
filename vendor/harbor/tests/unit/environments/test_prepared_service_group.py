@@ -50,8 +50,8 @@ class ProcessTaskFactory:
         self.root, self.port = root, port
         self.closed = False
 
-    def check_requirements(self, spec) -> None:
-        pass
+    def matches(self, spec) -> bool:
+        return True
 
     async def create_task(self, spec: TaskSpec) -> Task:
         actor = ProcessMachine(self.root / "actor", spec.primary_container.machine)

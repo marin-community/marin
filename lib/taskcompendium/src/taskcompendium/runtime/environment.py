@@ -20,14 +20,13 @@ from shellbox.machine import (
     CommandSemantics,
     HostImage,
     MachineCapability,
-    MachineFactory,
     MachineSpec,
     PackageSpec,
     UnsupportedMachineSpec,
 )
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 from taskcompendium.runtime.resources import write_build_context
 
@@ -124,14 +123,6 @@ def declared_machine(requirements: EnvironmentRequirements, *, package_workspace
         if workdir is None:
             workdir = "" if isinstance(source, RegistryImage | DockerfileSource) else package_workspace
         yield machine_requirements(requirements, MachineSpec(source=source, workdir=workdir))
-
-
-def sandbox_context(task: TaskSpec, factory: MachineFactory, spec: MachineSpec) -> Sandbox:
-    """Describe a grading request in a deployment with one factory."""
-    requirements = grader_environment(task.grader)
-    if requirements is None:
-        raise TypeError("This grader requires a fresh machine placement")
-    return Sandbox(ShellboxContext((factory,)), machine_requirements(requirements, spec))
 
 
 def prepare_machine_spec(

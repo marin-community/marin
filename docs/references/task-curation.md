@@ -884,14 +884,14 @@ self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
 `files.tar`; the sandbox mounts that directory, the system directories and each
 placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
-Shellbox tries ShellSim, Local, then the configured image backend in order.
+Shellbox tries ShellSim, the configured image factory, and Local in that order.
 Set `--image-backend gvisor` or `--image-backend daytona` to add a remote image factory.
 The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.
-Neither remote backend requires a Docker daemon in the Zephyr worker. Image
-controls request CPU and memory allocations. A Local factory needs a delegated
-cgroup to match that request. Package locks run in the local host environment.
+Neither remote backend requires a Docker daemon in the Zephyr worker.
+CPU and memory limits on Local depend on cgroup delegation.
+Package locks run in the local host environment.
 Programmatic callers pass grading machines through `RecipeSettings.machines`.
 Control machines run with network denied.
 Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;

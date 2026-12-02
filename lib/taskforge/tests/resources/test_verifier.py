@@ -106,8 +106,8 @@ class CountedFactory(MachineFactory):
         self.failure, self.grader_delay = failure, grader_delay
 
     @override
-    def check_requirements(self, spec: MachineSpec) -> None:
-        self.factory.check_requirements(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return self.factory.matches(spec)
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:

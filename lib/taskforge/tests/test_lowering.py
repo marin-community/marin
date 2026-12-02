@@ -51,8 +51,9 @@ class AvailableFactory(MachineFactory):
     backend: Backend
 
     @override
-    def check_requirements(self, spec: MachineSpec) -> None:
+    def matches(self, spec: MachineSpec) -> bool:
         """The Iris container backend supports this fixture; lowering starts no machine."""
+        return True
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:
@@ -89,6 +90,15 @@ def test_grader_image_precheck_respects_available_host_factories(image: str | No
 
 
 SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
+
+
+def test_authored_linux_packages_without_an_image_return_to_the_author():
+    task = arithmetic_task(environment_requirements=requirements(image=None, packages=("pytest",)))
+    settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
+    factories = {Backend.GVISOR: AvailableFactory(Backend.GVISOR)}
+
+    with pytest.raises(InvalidTaskSpec, match="container image on Iris"):
+        lower_with_settings(task, settings, factories)
 
 
 SOURCE_GRADER_IMAGE = "ghcr.io/marin-community/source-grader@sha256:" + "d" * 64

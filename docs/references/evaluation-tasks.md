@@ -188,9 +188,9 @@ assuming a path beneath its output directory. `endpoint.txt` contains the
 OpenAI-compatible base URL. Supply its credential in
 `OPENAI_API_KEY`, or select another variable with `--api-key-env`. Repeat
 `--dataset` for mixed-corpus runs; `source_limit` applies separately to each
-corpus before trial expansion. Library callers install `marin-core` and supply
-clients and machine factories to
-`run_evaluation`.
+corpus before trial expansion. Library callers install `marin-core`, set the
+factory order in `EvaluationRunConfig.machine_backends`, and supply a Daytona
+connection when the deployment includes Daytona.
 
 Concurrency defaults to 64 attempts across generation and grading. The explicit
 run `max_tokens` is further bounded by the protocol and available context. A null

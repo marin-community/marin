@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import openai
@@ -46,7 +47,6 @@ from marin.rollouts.evaluation import (
     generation_turn,
     grader_machine,
     grading_limits,
-    run_evaluation,
     run_identity,
 )
 from rolloutengine.agents.environment import ExecResult
@@ -60,7 +60,7 @@ from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
+from shellbox.machine import Backend, CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -209,6 +209,12 @@ def published_corpora(tmp_path):
         return tuple(roots)
     finally:
         client.shutdown()
+
+
+async def run_evaluation(datasets, output, config, model, *, machine_factories, **kwargs):
+    config = config.model_copy(update={"machine_backends": tuple(Backend(name) for name in machine_factories)})
+    with patch.object(evaluation, "machine_factories", return_value=machine_factories):
+        return await evaluation.run_evaluation(datasets, output, config, model, **kwargs)
 
 
 @pytest.fixture

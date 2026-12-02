@@ -62,6 +62,13 @@ def check_authored(task: TaskSpec) -> None:
             require_submission_compatibility(task)
     except (ValueError, InvalidTask) as error:
         raise InvalidTaskSpec(str(error)) from error
+    for environment in (task.environment_requirements, grading_environment(task)):
+        if (
+            environment is not None
+            and environment.command_semantics is CommandSemantics.LINUX_PROCESS
+            and environment.docker_image is None
+        ):
+            raise InvalidTaskSpec("Linux process requirements need a container image on Iris")
     if SHELL_CAPABILITY not in task.environment_requirements.capabilities and (reason := task_machine_reason(task)):
         raise InvalidTaskSpec(reason)
 

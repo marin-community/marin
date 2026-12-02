@@ -38,7 +38,7 @@ from shellbox.machine import (
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 
 DEFAULT_CPU_LIMIT = 10_000_000_000
@@ -339,9 +339,12 @@ class ShellSimMachineFactory:
             raise UnsupportedMachineSpec("ShellSim requires a PackageSpec source")
         return spec.source
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        self._check_spec(spec)
-        check_execution_requirements(
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return matches_execution_requirements(
             spec,
             capabilities=SHELL_SIMULATOR_CAPABILITIES,
             image_reference=None,

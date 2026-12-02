@@ -47,11 +47,8 @@ class MachineCapability(Flag):
     PROCESS = auto()
     NETWORK = auto()
     GIT_REPOSITORY = auto()
-    DOCKER = auto()
-    IMAGE_DEFAULT_USER = auto()
     CUSTOM_USER = auto()
     RETAINED_COMMAND_CANCELLATION = auto()
-    PROCESS_SCOPE = auto()
 
     @classmethod
     def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
@@ -59,9 +56,9 @@ class MachineCapability(Flag):
         required = cls.NONE
         for name in names:
             try:
-                required |= cls[name.upper()]
+                required |= _TASK_CAPABILITIES[name]
             except KeyError as error:
-                raise UnsupportedMachineSpec(f"Unknown machine capability: {name}") from error
+                raise UnsupportedMachineSpec(f"Unsupported capabilities: {name}") from error
         return required
 
 
@@ -74,6 +71,8 @@ LINUX_PROCESS_CAPABILITIES = (
     | MachineCapability.NETWORK
     | MachineCapability.GIT_REPOSITORY
 )
+
+_TASK_CAPABILITIES = {bit.name.lower(): bit for bit in LINUX_PROCESS_CAPABILITIES | SHELL_SIMULATOR_CAPABILITIES}
 
 
 class ExitReason(StrEnum):
@@ -188,8 +187,6 @@ class MachineSpec:
     required_image: str | None = None
 
     def __post_init__(self) -> None:
-        if self.required_command_user is not None:
-            object.__setattr__(self, "capabilities", self.capabilities | MachineCapability.CUSTOM_USER)
         if self.cpus is not None and self.cpus <= 0:
             raise ValueError("cpus must be positive")
         if self.storage_mb is not None and self.storage_mb <= 0:
@@ -225,25 +222,21 @@ class MachineStartupRefused(RuntimeError):
     """The backend cannot start a machine on this deployment."""
 
 
-def check_execution_requirements(
+def matches_execution_requirements(
     spec: MachineSpec,
     *,
     capabilities: MachineCapability,
     image_reference: str | None = None,
-) -> None:
-    """Check declared execution support and image origin, without acquiring resources.
-
-    Backends check their source and allocation features separately. This does not
-    promise installed executables, available capacity or successful acquisition.
-    """
+) -> bool:
+    """Match the capability mask, network and image origin."""
     required = spec.capabilities
-    unsupported = required & ~capabilities
-    if unsupported:
-        raise UnsupportedMachineSpec(f"Unsupported capabilities: {', '.join(bit.name.lower() for bit in unsupported)}")
-    if MachineCapability.NETWORK in required and spec.network == NetworkPolicy.DENY:
-        raise UnsupportedMachineSpec("Network capability requires an allow network policy")
-    if spec.required_image is not None and spec.required_image != image_reference:
-        raise UnsupportedMachineSpec("Machine must use the task's required image")
+    if spec.required_command_user is not None:
+        required |= MachineCapability.CUSTOM_USER
+    return (
+        required in capabilities
+        and (MachineCapability.NETWORK not in required or spec.network == NetworkPolicy.ALLOW)
+        and (spec.required_image is None or spec.required_image == image_reference)
+    )
 
 
 class MachineTerminated(RuntimeError):
@@ -338,12 +331,7 @@ class MachineFactory(Protocol):
     @property
     def backend(self) -> Backend: ...
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        """Reject unsupported task contracts before preparation or acquisition.
-
-        Checks declared features, not available capacity or installed executables.
-        """
-        ...
+    def matches(self, spec: MachineSpec) -> bool: ...
 
     async def create(self, spec: MachineSpec) -> Machine: ...
 

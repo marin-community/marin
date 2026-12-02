@@ -63,7 +63,13 @@ from taskcompendium.models import (
     verifyit_answer_file,
     verifyit_spec,
 )
-from taskcompendium.runtime.environment import Sandbox, prepare_machine_spec, resolve_env_vars, setup_user
+from taskcompendium.runtime.environment import (
+    Sandbox,
+    machine_requirements,
+    prepare_machine_spec,
+    resolve_env_vars,
+    setup_user,
+)
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
@@ -518,11 +524,12 @@ async def grade_in_sandbox(
 
     ``task_machine`` is the agent's machine for collecting inputs and copying artifacts.
     ``create``, if supplied, receives the admitted factory and prepared spec. The returned
-    machine's close runs on exit. Machine failures propagate.
+    machine remains owned by the caller. Default machines close on exit.
     Input unpacking and environment setup use the machine's startup timeout. The grader's
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
-    grading, _ = _grader_machine_grading(task, task_machine, timeout)
+    grading, placement = _grader_machine_grading(task, task_machine, timeout)
+    machines = Sandbox(machines.context, machine_requirements(placement.environment, machines.spec))
     machines.context.check(machines.spec)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
@@ -662,7 +669,8 @@ async def grade_empty_in_sandbox(
     and what it awards an empty answer. Graders that collect inputs from the task machine are
     unsupported. Machine failures propagate.
     """
-    grading, _ = _grader_machine_grading(task, None, timeout)
+    grading, placement = _grader_machine_grading(task, None, timeout)
+    machines = Sandbox(machines.context, machine_requirements(placement.environment, machines.spec))
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:
@@ -721,7 +729,8 @@ async def _verifier_machine(
         ):
             yield verifier
     finally:
-        await verifier.machine.close()
+        if create is None:
+            await verifier.machine.close()
 
 
 async def _grade_staged(

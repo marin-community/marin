@@ -42,6 +42,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Backend,
+    MachineCapability,
     MachineFactory,
     NetworkPolicy,
 )
@@ -395,16 +396,17 @@ class CampaignMachines:
         return ShellboxContext(
             tuple(
                 factory
-                for factory in (self._simulator_factory, local_factory(), self.image_factory)
+                for factory in (self._simulator_factory, self.image_factory, local_factory())
                 if factory is not None
             )
         )
 
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[Sandbox]:
-        simulated = environment.command_semantics is CommandSemantics.SHELL_SIMULATOR
-        workspace = DEFAULT_MACHINE_WORKDIR if simulated else DEFAULT_WORKSPACE
-        with declared_machine(environment, package_workspace=workspace) as spec:
+        with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
+            simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
+            if simulated and environment.working_directory is None:
+                spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)
             image = environment.docker_image is not None or environment.docker_build is not None
             cpus = self.image_cpus if image else None
             yield Sandbox(self._context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))

@@ -24,7 +24,7 @@ from shellbox.machine import (
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 from shellbox.process_session import (
     PROBE_PROCESS_GROUP_COMMAND,
@@ -323,14 +323,15 @@ class DockerMachineFactory:
             raise UnsupportedMachineSpec("Docker requires a DockerImage, RegistryImage or DockerfileSource")
         return spec.source
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
         reference = source.reference if isinstance(source, (DockerImage, RegistryImage)) else None
-        check_execution_requirements(
+        return matches_execution_requirements(
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES
-            | MachineCapability.CUSTOM_USER
-            | MachineCapability.IMAGE_DEFAULT_USER,
+            capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER,
             image_reference=reference,
         )
 

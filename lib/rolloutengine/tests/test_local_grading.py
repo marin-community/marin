@@ -49,8 +49,8 @@ class DelegatingLocalFactory:
     def backend(self) -> Backend:
         return Backend.LOCAL
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        self.base.check_requirements(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return self.base.matches(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         return await self.base.create(replace(spec, env={**spec.env, "WRAPPER_MARKER": "wrapped"}))

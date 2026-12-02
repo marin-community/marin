@@ -6,6 +6,7 @@
 from pathlib import Path
 
 import pytest
+from shellbox.context import ShellboxContext
 from shellbox.machine import DockerImage, MachineSpec
 
 from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
@@ -21,6 +22,7 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.models import RawRow
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.task_grading import grade_task
 
 from .test_runtime import LocalGradingMachines
@@ -71,7 +73,6 @@ def test_shipped_scorer_reward_is_the_grade(tmp_path: Path, task: TaskSpec, answ
     result = grade_task(
         task,
         GradingAttempt(trace),
-        machine_factory=LocalGradingMachines(tmp_path / "machine"),
-        machine_spec=MachineSpec(DockerImage(IMAGE)),
+        sandbox=Sandbox(ShellboxContext((LocalGradingMachines(tmp_path / "machine"),)), MachineSpec(DockerImage(IMAGE))),
     )
     assert (result.status, result.reward) == (Outcome.GRADED, expected), result.error

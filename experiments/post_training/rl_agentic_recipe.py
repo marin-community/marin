@@ -29,6 +29,7 @@ _TRAINING_MACHINE_SLOTS = 256
 _AGENTIC_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
+            "factory_order": ["shellsim", "daytona", "docker", "local"],
             "daytona": {"api_key_env": _DAYTONA_RL_KEY},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             "agent_harnesses": {
@@ -104,6 +105,7 @@ _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
             # Linux task machines and image graders are training work, so they use the RL organization.
+            "factory_order": ["shellsim", "daytona", "docker", "local"],
             "daytona": {"api_key_env": _DAYTONA_RL_KEY, "ttl_minutes": 60},
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},

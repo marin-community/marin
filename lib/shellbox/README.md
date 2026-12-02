@@ -264,8 +264,7 @@ and verifier commands use `machine.run` outside the scope. Local machines suppor
 this operation when the worker has delegated cgroup v2. Docker, gVisor, Iris,
 Daytona, QEMU, and ShellSim currently reject scope creation, so callers must
 select a separate verifier machine or fail before the agent turn on those
-backends. Declare `process_scope` in `ExecutionRequirements.capabilities` during
-execution preflight to reject unsupported hosts before allocating a machine.
+backends.
 Ordinary `Machine.run` behavior is unchanged.
 
 Docker and Daytona stop the command's process group on a timeout. A successful stop preserves the machine for later commands.
@@ -444,7 +443,7 @@ finally:
 - `/bin/sh` enters the working directory and starts the program, so a missing program exits with status 127, as in the container backends. Command output goes to private temporary files, subject to the 1 GiB file-size limit; returned bytes are truncated to `output_limit_bytes` and report truncation flags.
 - Commands have no capabilities and run with `no_new_privs`, so setuid programs cannot raise their privileges. They have no core files and files of at most 1 GiB. Command deadlines reclaim the command cgroup when delegated, or close the namespace otherwise; no inherited CPU-time limit later kills a background service started by a successful command. `RLIMIT_NPROC` counts all of a user's tasks on the host, so the backend limits the command's user to the host's task count when the command starts plus 256; the kernel does not apply it to root.
 - The factory discovers a writable cgroup v2 delegation inside the worker's unit or container scope. Use `cgroup_parent` to override discovery. When the worker occupies the scope directly, discovery moves it into a child group so the scope can enable controllers. The guest sees no writable cgroup filesystem.
-- Declare `retained_command_cancellation` or `process_scope` in `ExecutionRequirements.capabilities` to require delegation before allocation. Machine close kills remaining processes and removes their child groups.
+- Set `MachineCapability.RETAINED_COMMAND_CANCELLATION` in `MachineSpec.capabilities` to require delegation before allocation. Machine close kills remaining processes and removes their child groups.
 - Reuse one `LocalMachineFactory` per worker. The factory keeps up to `max_idle_cgroups` empty machine groups online and resets their limits before reuse. This reduces deleted memory cgroups pinned by cached file pages. Set `max_idle_cgroups=0` for a per-trial factory that should remove every group at close.
 - `MachineSpec.cpus` and `memory_mb` request aggregate limits across every process in a machine. The backend enables each requested controller separately and disables swapping when memory is limited. Unavailable controllers or failed limit writes produce warnings and execution continues. Process containment and cleanup still must succeed. Disk quotas and GPU allocation remain unsupported.
 - `Command.user` keeps the process's user when it is omitted or names that user. Another user requires a root process; the command then runs with that account's UID and primary group, no supplementary groups and no capabilities. A user without a host account raises `UnsupportedMachineSpec`.

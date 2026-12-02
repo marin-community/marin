@@ -119,8 +119,8 @@ def allow_trial_agents(monkeypatch):
 
 
 class ProcessTaskFactory:
-    def check_requirements(self, spec) -> None:
-        pass
+    def matches(self, spec) -> bool:
+        return True
 
     async def create_task(self, spec):
         machine = ProcessMachine(self.root, spec.primary_container.machine)

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 import taskcompendium.runtime.grading as grading_runtime
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
-from shellbox.backends.local.machine import check_local_environment
+from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpResponse, serve_http
@@ -253,9 +253,9 @@ class RecordingShellSimFactory(DockerMachineFactory):
 
     machines: list[Machine] = field(default_factory=list)
 
-    def check_requirements(self, spec: MachineSpec) -> None:
+    def matches(self, spec: MachineSpec) -> bool:
         factory = ShellSimMachineFactory() if self.backend == Backend.SHELLSIM else DockerMachineFactory()
-        factory.check_requirements(spec)
+        return factory.matches(spec)
 
     async def create(self, spec):
         machine = await FixtureImageFactory().create(spec)
@@ -984,10 +984,8 @@ class BuildRecordingFactory(RecordingShellSimFactory):
     dockerfiles: list[bytes] = field(default_factory=list)
     contexts: list[Path] = field(default_factory=list)
 
-    def check_requirements(self, spec):
-        if not isinstance(spec.source, DockerfileSource):
-            raise UnsupportedMachineSpec("This factory only builds Dockerfiles")
-        super().check_requirements(spec)
+    def matches(self, spec) -> bool:
+        return isinstance(spec.source, DockerfileSource) and super().matches(spec)
 
     async def create(self, spec):
         assert isinstance(spec.source, DockerfileSource)
@@ -1033,8 +1031,8 @@ class NoBuildFactory(RecordingShellSimFactory):
 
     backend: Backend = Backend.LOCAL
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        check_local_environment(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        return matches_local_environment(spec)
 
 
 @pytest.mark.parametrize("build_role", ["actor", "grader"])
@@ -1052,7 +1050,7 @@ async def test_backend_without_builds_rejects_build_context_before_machine_or_mo
     factory = NoBuildFactory()
     model = ReplayModel([{"role": "assistant", "content": "Done."}])
     runner = engine(model, {"local": factory})
-    with pytest.raises(UnsupportedMachineSpec, match="not DockerfileSource"):
+    with pytest.raises(UnsupportedMachineSpec):
         if entrypoint == "check":
             runner.check(reloaded)
         else:

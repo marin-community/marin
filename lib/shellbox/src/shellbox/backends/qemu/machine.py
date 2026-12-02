@@ -36,7 +36,7 @@ from shellbox.machine import (
     ShellStatus,
     ShellUpdate,
     UnsupportedMachineSpec,
-    check_execution_requirements,
+    matches_execution_requirements,
 )
 
 REQUEST_CHUNK_BYTES = 2048
@@ -515,15 +515,18 @@ class QemuMachineFactory:
                 raise UnsupportedMachineSpec("OCI images require QEMU assets and a bundle cache")
         return spec.source
 
-    def check_requirements(self, spec: MachineSpec) -> None:
-        source = self._check_spec(spec)
+    def matches(self, spec: MachineSpec) -> bool:
+        try:
+            source = self._check_spec(spec)
+        except UnsupportedMachineSpec:
+            return False
         source = source.source if isinstance(source, PreparedImage) else source
         reference = (
             source.reference
             if isinstance(source, RegistryImage)
             else (source.image_reference if isinstance(source, QemuBundle) else None)
         )
-        check_execution_requirements(
+        return matches_execution_requirements(
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES & ~MachineCapability.NETWORK,
             image_reference=reference,
