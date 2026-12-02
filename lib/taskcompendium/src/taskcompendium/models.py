@@ -437,6 +437,7 @@ class EnvironmentRequirements(BaseModel):
     docker_build: DockerBuildContext | None = None
     working_directory: str | None = None
     setup_commands: tuple[str, ...] = ()
+    execution_user: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     environment_variables: dict[str, str] = Field(default_factory=dict)
     tool_providers: dict[str, ProviderRequirement] = Field(default_factory=dict)
     packages_lock: str | None = Field(default=None, min_length=1)

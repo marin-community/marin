@@ -311,6 +311,7 @@ async def _oracle_attempt(
                 cwd=workspace or None,
                 timeout=ORACLE_TIMEOUT,
                 output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
+                user=environment.execution_user,
             )
         )
         for step in commands:
@@ -333,6 +334,7 @@ async def _oracle_attempt(
                 cwd=workspace or None,
                 timeout=ORACLE_TIMEOUT,
                 output_limit_bytes=ORACLE_OUTPUT_LIMIT_BYTES,
+                user=environment.execution_user,
             )
         )
         if answer.exit_code != 0 or answer.stdout_truncated:

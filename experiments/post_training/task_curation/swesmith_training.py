@@ -16,7 +16,7 @@ from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import copy
 from rolloutengine.models import MachineRuntimeSpec
-from shellbox.machine import Backend, NetworkPolicy
+from shellbox.machine import NetworkPolicy
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import AgentMachine, FileReward, NoGrader, ScriptGrader, TaskSpec
@@ -37,7 +37,7 @@ from experiments.post_training.task_curation.selection import (
 SWESMITH_DATASET = "long-loop-smartie-swesmith"
 SWESMITH_PI_VERSION = "0.87.0"
 SWESMITH_MACHINE = MachineRuntimeSpec(
-    backend=Backend.DAYTONA,
+    backend=None,
     network=NetworkPolicy.ALLOW,
     cpus=None,
     memory_mb=None,
@@ -92,7 +92,16 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
     reward = native.grader.reward
     assert isinstance(reward, FileReward)
     grader = native.grader.model_copy(update={"reward": reward.model_copy(update={"pass_above": 0.0})})
-    return native.model_copy(update={"tags": task.tags, "labels": task.labels, "grader": grader})
+    return native.model_copy(
+        update={
+            "tags": task.tags,
+            "labels": task.labels,
+            "grader": grader,
+            "environment_requirements": native.environment_requirements.model_copy(
+                update={"execution_user": machine.user}
+            ),
+        }
+    )
 
 
 def _convert_training(

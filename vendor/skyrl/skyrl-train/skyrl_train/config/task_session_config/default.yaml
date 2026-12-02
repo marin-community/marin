@@ -20,13 +20,12 @@ session:
   max_total_tokens: null
 
 # The dataset loader attaches these deployment allocation settings to canonical tasks.
-# A null backend asks Shellbox to try the worker's configured factories in order.
+# Shellbox tries the worker's configured factories in order.
 task_spec:
   default_harness: shellbox
-  # Per-dataset overrides of the harness, session.max_turns, and task machine.
+  # Per-dataset overrides of the harness and session.max_turns.
   harness_by_dataset: {}
   max_turns_by_dataset: {}
-  task_machine_by_dataset: {}
   session:
     max_turns: 1
     max_total_tokens: null
@@ -39,24 +38,20 @@ task_spec:
     command_timeout: 30
     shell_tool: {}
   task_machine:
-    backend: null
     allocation_by_backend: {}
     cpus: null
     memory_mb: null
     storage_mb: null
     gpus: 0
     network: deny
-    user: null
     startup_timeout: 600
     cleanup_timeout: 60
   verifier_machine:
-    backend: null
     cpus: null
     memory_mb: null
     storage_mb: null
     gpus: 0
     network: allow
-    user: null
     startup_timeout: 600
     cleanup_timeout: 60
     allocation_by_backend:

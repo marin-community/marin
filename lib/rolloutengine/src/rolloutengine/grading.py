@@ -12,6 +12,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from shellbox.machine import Machine, MachineFactory, MachineSpec
+from shellbox.users import with_user, without_user
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -31,7 +32,7 @@ from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sand
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _acquire_machine, _borrow_machine, _machine_context, _verifier_view
+from rolloutengine.machines import _acquire_machine, _borrow_machine, _machine_context
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -136,7 +137,7 @@ async def _grade_rollout(
     if isinstance(placement, AgentMachine):
         assert machine is not None
         return await grade_in_agent_machine(
-            task, attempt, _verifier_view(machine), timeout=spec.limits.verifier_timeout, judge_connection=judge
+            task, attempt, without_user(machine), timeout=spec.limits.verifier_timeout, judge_connection=judge
         )
     assert isinstance(placement, GraderMachine)
     selection = spec.verifier_machine
@@ -146,7 +147,7 @@ async def _grade_rollout(
         machine = (
             await verifier(factory, machine_spec)
             if verifier is not None
-            else await _acquire_machine(selection, machine_spec, factory, cleanup, resources)
+            else with_user(await _acquire_machine(selection, machine_spec, factory, cleanup, resources), selection.user)
         )
         return _borrow_machine(machine)
 

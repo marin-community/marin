@@ -33,7 +33,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
-from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, machine_runtime, text_task
+from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, text_task
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
 
@@ -68,14 +68,13 @@ FACTORIES = {
 }
 
 
-def test_a_dataset_machine_attaches_only_to_rows_that_need_one(tmp_path: Path):
+def test_a_machine_is_requested_only_for_rows_that_need_one(tmp_path: Path):
     shell = text_task("shell-task", source="probes").model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
     output = text_task("output-task", source="probes").model_copy(update={"output_paths": ("/workspace/answer.txt",)})
     reply = text_task("reply-task", source="probes")
-    runtime = machine_runtime("shellsim")
-    inputs = _load(tmp_path, (shell, output, reply), task_machine_by_dataset={"probes": runtime.model_dump()})
+    inputs = _load(tmp_path, (shell, output, reply))
     loaded = [item.spec for item in inputs]
-    assert [spec.task_machine for spec in loaded] == [runtime, runtime, None]
+    assert [spec.task_machine is not None for spec in loaded] == [True, True, False]
     for spec in (loaded[0], loaded[2]):
         validate_spec(spec, {"shellsim": ShellSimMachineFactory()})
 

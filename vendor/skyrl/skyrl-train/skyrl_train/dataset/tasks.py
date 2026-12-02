@@ -57,6 +57,13 @@ TASK_SCHEMA = pa.schema([pa.field(TASK_ROLLOUT_COLUMN, pa.string(), nullable=Fal
 PARQUET_BATCH_SIZE = 1024
 
 
+class CanonicalMachineRuntime(MachineRuntimeSpec):
+    """Allocation settings for a canonical task whose requirements dispatch it on the worker."""
+
+    backend: None = None
+    user: None = None
+
+
 def task_evaluation_identity(task: dict, selection: SelectionManifest | None) -> TaskEvaluationIdentity:
     digest = canonical_sha256(task)
     if selection is None:
@@ -241,16 +248,13 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    machine = config["task_machine_by_dataset"].get(task.source.dataset, config["task_machine"])
     task_machine = (
-        MachineRuntimeSpec.model_validate(machine)
-        if machine is not None and task_machine_reason(task) is not None
-        else None
+        CanonicalMachineRuntime.model_validate(config["task_machine"]) if task_machine_reason(task) is not None else None
     )
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
-        verifier = MachineRuntimeSpec.model_validate(config["verifier_machine"])
+        verifier = CanonicalMachineRuntime.model_validate(config["verifier_machine"])
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 

@@ -22,6 +22,7 @@ from shellbox.machine import (
     MachineFactory,
     MachineSpec,
 )
+from shellbox.users import with_user
 
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
@@ -278,7 +279,7 @@ class ShellFactory:
             await machine.close()
             raise
         return ShellEnvironment(
-            machine,
+            with_user(machine, requirements.execution_user),
             task.output_paths,
             self.command_timeout,
             self.output_limit_bytes,

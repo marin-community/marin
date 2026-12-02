@@ -80,12 +80,11 @@ message runs under the assistant-prefix harness. The `structure-closure` tasks o
 curation [task-selection artifact](task-curation.md#final-task-selection) end this way.
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
-A task that needs a machine uses `task_machine_by_dataset[task.source.dataset]` or the
-`task_machine` allocation. A fresh grader uses the `verifier_machine` allocation.
-A `backend` of `null` lets Shellbox try the rollout worker's factories in deployment order.
-A named `backend` restricts a role to that factory. `allocation_by_backend` can set separate
-resource and network settings for a backend. Prepared rows carry the allocation settings
-and prompt length. The rollout worker checks its live factory registry when it runs the task.
+For each required machine, Shellbox tries the rollout worker's factories in deployment order.
+The launch supplies resource, network, and timeout settings under `task_machine` and
+`verifier_machine`. `allocation_by_backend` sets resource and network settings for individual
+pools. The prepared cache carries the task requirements, allocation settings, and prompt
+length. The worker checks its live factory registry when the task runs.
 
 `RolloutEngine.check(spec)` rejects a spec before any machine starts, and `run_task` calls it again. It checks the
 factory identifiers, the supported requirements, and the machines that engine grading needs: task resources,
@@ -94,6 +93,7 @@ and a `file` or `workspace_state` answer that the engine grades, need a task mac
 Shellbox advances to another pool on a typed admission or startup refusal. Once a machine
 starts, task setup and grading run there. A declared capability can express backend-specific
 behavior, such as `image_default_user` for an OCI image whose default user must be honored.
+Set an environment's `execution_user` when its commands need a named account in the guest.
 The selected factory applies network and hardware settings. Memory is advisory on Local;
 preparation omits that allocation because bubblewrap cannot enforce it.
 

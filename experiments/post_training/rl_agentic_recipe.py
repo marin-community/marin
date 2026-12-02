@@ -49,7 +49,8 @@ _AGENTIC_RECIPE = RecipePatch(
 def agentic_limits(
     *, trial_timeout: int, agent_timeout: int, stall_timeout: int, memory_mb: int | None = None
 ) -> RecipePatch:
-    machine = SWESMITH_MACHINE.model_copy(update={"memory_mb": memory_mb})
+    allocation = SWESMITH_MACHINE.model_dump(include={"network", "cpus", "storage_mb", "gpus"}, mode="json")
+    allocation["memory_mb"] = memory_mb
     return RecipePatch(
         environment=sections.Environment(
             task_sessions={
@@ -61,7 +62,11 @@ def agentic_limits(
                         "model_turn_timeout": agent_timeout,
                         "verifier_timeout": VERIFIER_TIMEOUT,
                     },
-                    "task_machine_by_dataset": {SWESMITH_DATASET: machine.model_dump(mode="json")},
+                    "task_machine": {
+                        "startup_timeout": SWESMITH_MACHINE.startup_timeout,
+                        "cleanup_timeout": SWESMITH_MACHINE.cleanup_timeout,
+                        "allocation_by_backend": {"daytona": allocation, "docker": allocation},
+                    },
                 },
             }
         ),

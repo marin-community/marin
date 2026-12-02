@@ -77,6 +77,7 @@ def bound_machine_spec(requirements: EnvironmentRequirements, factory: MachineFa
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
         memory_mb=None if factory.backend == Backend.LOCAL else spec.memory_mb,
+        command_user=requirements.execution_user,
     )
 
 

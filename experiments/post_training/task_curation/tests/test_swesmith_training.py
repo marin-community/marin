@@ -130,6 +130,7 @@ def test_native_selection_keeps_membership_and_binds_the_package_verifier(task, 
     assert native.context == task.context
     assert native.environment_requirements.setup_commands[1:] == (BOOTSTRAP,)
     assert native.environment_requirements.environment_variables["HOME"] == "/home/longloop-agent"
+    assert native.environment_requirements.execution_user == "longloop-agent"
     assert native.environment_requirements.working_directory == "/testbed"
     assert isinstance(native.grader, ScriptGrader)
     assert isinstance(native.grader.placement, AgentMachine)

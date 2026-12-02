@@ -1204,7 +1204,8 @@ async def test_unknown_provider_fails_before_startup(provider):
     assert factory.machines == []
 
 
-async def test_machine_user_applies_to_custom_episodes_without_replacing_explicit_command_users():
+@pytest.mark.parametrize("declared", [False, True], ids=["explicit_runtime", "task_requirements"])
+async def test_machine_user_applies_to_custom_episodes_without_replacing_explicit_command_users(declared):
     closed = asyncio.Event()
 
     class Machine:
@@ -1235,14 +1236,21 @@ async def test_machine_user_applies_to_custom_episodes_without_replacing_explici
         async def close(self):
             pass
 
+    requirements = GRADER_ENVIRONMENT
+    runtime = machine_runtime(user="learner")
+    factories = {"local": Factory()}
+    if declared:
+        requirements = requirements.model_copy(update={"execution_user": "learner"})
+        runtime = machine_runtime(backend=None)
+        factories = {"bubblewrap": NoBuildFactory(), "container": Factory()}
     record = await engine(
         ReplayModel([{"role": "assistant", "content": "Done."}]),
-        {"local": Factory()},
+        factories,
         harnesses={"identity": StepHarness(Episode)},
     ).run_task(
         rollout_spec(
-            arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
-            machine=machine_runtime(user="learner"),
+            arithmetic_task(environment_requirements=requirements),
+            machine=runtime,
             harness="identity",
         )
     )

@@ -497,9 +497,8 @@ def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) 
         raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")
     spec_path = "environment.task_sessions.task_spec"
     harness = get_path(authored, f"{spec_path}.harness_by_dataset.{SWESMITH_DATASET}")
-    machine = get_path(authored, f"{spec_path}.task_machine_by_dataset.{SWESMITH_DATASET}")
-    if harness != PI_HARNESS or machine is MISSING:
-        raise click.BadParameter("SWESmith training requires the Pi harness and a task machine")
+    if harness != PI_HARNESS:
+        raise click.BadParameter("SWESmith training requires the Pi harness")
     return native_swesmith_selection(selection)
 
 

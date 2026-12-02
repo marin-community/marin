@@ -29,6 +29,7 @@ from uuid import uuid4
 from shellbox.context import ShellboxContext
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
+from shellbox.users import with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
@@ -815,7 +816,7 @@ async def _grade_on(
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)
     setup_seconds = time.monotonic() - setup_started
-    result = await _staged_reward(machine, grading, {})
+    result = await _staged_reward(with_user(machine, environment.execution_user), grading, {})
     return replace(result, verifier_setup_seconds=setup_seconds)
 
 

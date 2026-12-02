@@ -52,6 +52,7 @@ from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
+    COMMAND_USER,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
@@ -799,7 +800,7 @@ class DaytonaMachineFactory:
         check_execution_requirements(
             requirements,
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES | {COMMAND_USER},
             image_reference=reference,
         )
 

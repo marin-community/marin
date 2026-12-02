@@ -178,7 +178,7 @@ def test_plan_print_rejects_invalid_native_config(table, name, settings, version
         (
             "long-loop-smartie-swesmith",
             ("environment.task_sessions.task_spec.harness_by_dataset.long-loop-smartie-swesmith=shellbox",),
-            "SWESmith training requires the Pi harness and a task machine",
+            "SWESmith training requires the Pi harness",
         ),
     ],
 )

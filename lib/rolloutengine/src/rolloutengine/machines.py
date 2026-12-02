@@ -25,6 +25,7 @@ from shellbox.machine import (
     ProcessSession,
     Result,
 )
+from shellbox.users import with_user
 from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
 from taskcompendium.runtime.environment import declared_machine, machine_pool, prepare_machine_spec
 from taskcompendium.runtime.resources import resource_bytes
@@ -34,40 +35,6 @@ from rolloutengine.models import MachineRuntimeSpec
 
 SETUP_OUTPUT_CHARS = 2000
 """How much of a failed setup command's stdout and stderr the error keeps, from the end."""
-
-
-@dataclass(frozen=True)
-class _UserMachine:
-    machine: Machine
-    user: str
-
-    def _command(self, command: Command) -> Command:
-        return replace(command, user=self.user) if command.user is None else command
-
-    async def run(self, command: Command) -> Result:
-        return await self.machine.run(self._command(command))
-
-    async def upload(self, source: Path, target: str) -> None:
-        await self.machine.upload(source, target)
-
-    async def download(self, source: str, target: Path) -> None:
-        await self.machine.download(source, target)
-
-    async def close(self) -> None:
-        await self.machine.close()
-
-
-@dataclass(frozen=True)
-class _UserProcessMachine(_UserMachine):
-    machine: ProcessMachine
-
-    async def open_process(self, command: Command) -> ProcessSession:
-        return await self.machine.open_process(self._command(command))
-
-
-def _verifier_view(machine: Machine) -> Machine:
-    """Remove the agent's user override for the trusted verifier in a shared machine."""
-    return machine.machine if isinstance(machine, _UserMachine) else machine
 
 
 async def _install_resources(machine: Machine, resources: tuple[TaskResource, ...]) -> None:
@@ -134,11 +101,7 @@ async def _acquire_machine(
         _retain_task(asyncio.create_task(_discard_machine(creation, machine_cleanup)))
         raise
     owned.push_async_callback(machine_cleanup.run, "machine_close", machine.close)
-    if runtime.user is None:
-        return machine
-    if isinstance(machine, ProcessMachine):
-        return _UserProcessMachine(machine, runtime.user)
-    return _UserMachine(machine, runtime.user)
+    return machine
 
 
 def _output_tail(output: bytes) -> str:
@@ -187,6 +150,7 @@ async def _prepare_machine(
     """Prepare a task machine with its resources and setup commands."""
     if runtime is None:
         return None
+    user = requirements.execution_user or runtime.user
 
     async def start(factory: MachineFactory, spec: MachineSpec) -> Machine:
         prepared = await asyncio.to_thread(prepare_machine_spec, requirements, factory, spec, dict(os.environ))
@@ -195,7 +159,7 @@ async def _prepare_machine(
     async with asyncio.timeout(runtime.startup_timeout):
         # A Docker build context exists only while the machine is created; the built machine no longer reads it.
         with _machine_context(requirements, runtime, factories, automatic_factories) as machines:
-            machine = await machines.acquire(requirements, start)
+            machine = with_user(await machines.acquire(requirements, start), user)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
             result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
@@ -203,7 +167,7 @@ async def _prepare_machine(
                 raise MachineSetupTimeout(command, result)
             if result.exit_code != 0:
                 raise MachineSetupError(command, result)
-        if runtime.user is not None:
+        if user is not None:
             result = await machine.run(Command(("true",), timeout=runtime.startup_timeout))
             if result.reason == ExitReason.TIMED_OUT:
                 raise TimeoutError("Execution user startup probe timed out")
