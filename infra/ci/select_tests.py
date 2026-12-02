@@ -34,6 +34,7 @@ from pathlib import Path, PurePosixPath
 # Ordered list of workspace member short names.
 SCOPES: tuple[str, ...] = (
     "rigging",
+    "taskforge",
     "haliax",
     "iris",
     "fray",
@@ -92,8 +93,6 @@ BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
 MARIN_NATIVE_CONFIG_TESTS = {
-    "tests/rl/test_rl_launch_documents.py": ("vendor/skyrl/", "lib/skyrlrecipe/"),
-    "experiments/post_training/curriculum_rl/test_launch.py": _NATIVE_CONFIG,
     "tests/rl/test_skyrl.py": (
         *_NATIVE_CONFIG,
         "vendor/skyrl/marinskyrl/checkpoint_paths.py",
@@ -107,6 +106,7 @@ MARIN_NATIVE_CONFIG_TESTS = {
 # uv package names and pytest paths for each workspace scope.
 UV_PACKAGE: dict[str, str] = {
     "rigging": "marin-rigging",
+    "taskforge": "marin-taskforge",
     "haliax": "marin-haliax",
     "iris": "marin-iris",
     "fray": "marin-fray",
@@ -131,10 +131,12 @@ UV_EXTRAS: dict[str, list[str]] = {
 }
 
 PYTHON_VERSION = "3.12"
+# `-n auto` counts physical cores, so it starts 2 workers on a 4-vCPU hosted runner.
+# `logical` starts one per vCPU.
 PYTEST_ARGS: tuple[str, ...] = (
     "--durations=5",
     "-n",
-    "auto",
+    "logical",
     "--dist=worksteal",
     "--tb=short",
 )
@@ -160,8 +162,6 @@ EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
             ".github/actions/launch-loom-run/action.yaml",
             ".github/workflows/ops-codehealth-refinement.yaml",
             ".github/workflows/ops-fork-ferry.yaml",
-            ".github/workflows/ops-loom-holistic-review.yaml",
-            ".github/workflows/ops-loom-review.yaml",
         }
     ),
 }
@@ -169,7 +169,7 @@ EXTERNAL_TEST_INPUTS: dict[str, frozenset[str]] = {
 # The Levanter and Marin suites run long enough to be worth spreading over extra runners;
 # every other scope finishes in a few minutes on one. A sharded scope splits its selected
 # files across this many parallel matrix legs.
-SHARD_COUNT: dict[str, int] = {"levanter": 4, "marin": 4}
+SHARD_COUNT: dict[str, int] = {"levanter": 5, "marin": 6}
 
 # A shard carries fixed environment-setup overhead, so stop adding runners once each would
 # hold fewer than this many files: a small selection runs faster in one leg than spread thin.
@@ -215,7 +215,6 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     "skyrl-wheel": (
         "lib/skyrlrecipe/",
         "vendor/skyrl/",
-        "vendor/harbor/",
         "lib/finelog/",
         "lib/finestore/",
         "lib/iris/",
@@ -239,11 +238,9 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "experiments/post_training/task_curation/calibforge_fixtures.py",
         "experiments/post_training/task_curation/daytona_identity.py",
         "experiments/post_training/task_curation/task_tars.py",
-        "experiments/post_training/task_curation/harbor_hub.py",
         "experiments/post_training/task_curation/tests/test_calibforge_rebuild.py",
         "experiments/post_training/task_curation/tests/test_daytona_identity.py",
         "experiments/post_training/task_curation/tests/task_tar_fixtures.py",
-        "experiments/post_training/task_curation/tests/test_harbor_hub.py",
         "infra/ci/select_tests.py",
         "infra/ci/run_harbor_tests.py",
         "infra/ci/run_tests.py",
@@ -267,6 +264,7 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     ),
     "rolloutengine-unit": (
         "lib/rolloutengine/",
+        "lib/finelog/",
         "lib/taskcompendium/",
         "lib/verifyit/",
         "lib/rigging/",
@@ -277,8 +275,7 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
     ),
     "taskforge-unit": (
         "lib/taskforge/",
-        "experiments/post_training/capability_driven_envs/",
-        "experiments/post_training/glm.py",
+        "experiments/taskforge/",
         "lib/rolloutengine/",
         "lib/zephyr/",
         "lib/fray/",
@@ -287,6 +284,8 @@ EXTRA_SUITE_TRIGGERS: dict[str, tuple[str, ...]] = {
         "lib/shellbox/",
         "lib/verifyit/",
         "lib/rigging/",
+        "lib/finelog/",
+        "lib/finestore/",
         "infra/ci/select_tests.py",
         ".github/workflows/unified-unit.yaml",
         *DEPENDENCY_MANIFESTS,
@@ -313,8 +312,14 @@ TPU_MARKER_ENVIRONMENT = {
     "platform_python_implementation": "CPython",
 }
 TPU_CONFLICT_EXTRA = "extra-14-marin-levanter-tpu"
+# The TPU job's `uv run --package marin-levanter --frozen --group test --extra tpu` installs the
+# requested `test` group plus uv's implicit default `dev` group; neither the root nor Levanter
+# sets `default-groups`.
+LEVANTER_TPU_GROUPS = ("test", "dev")
 UV_LOCK_VERSION = 1
-UV_LOCK_REVISION = 3
+# uv writes lockfile revision 3 (0.8.4 to 0.12.21) or 5 (0.12.22 and later). Revision 5 adds
+# only dependency-group metadata, which the TPU graph does not read.
+UV_LOCK_REVISIONS = frozenset({3, 5})
 PACKAGE_IDENTITY_FIELDS = ("name", "version", "source")
 LEVANTER_TORCH_SUITE = "levanter-torch"
 LEVANTER_TPU_SUITE = "levanter-tpu"
@@ -629,7 +634,7 @@ def _lock_graph(lock: dict) -> tuple[set[str], set[str]]:
     """Resolved package records and dependency edges installed by the TPU command."""
     if (
         lock.get("version") != UV_LOCK_VERSION
-        or lock.get("revision", UV_LOCK_REVISION) != UV_LOCK_REVISION
+        or lock.get("revision") not in UV_LOCK_REVISIONS
         or not isinstance(lock.get("package"), list)
     ):
         raise ValueError("unsupported uv lockfile")
@@ -672,9 +677,10 @@ def _lock_graph(lock: dict) -> tuple[set[str], set[str]]:
             dependency_lists.append(optional[extra])
         if is_root:
             groups = package.get("dev-dependencies", {})
-            if "test" not in groups:
-                raise ValueError("Levanter test group absent from lockfile")
-            dependency_lists.append(groups["test"])
+            for group in LEVANTER_TPU_GROUPS:
+                if group not in groups:
+                    raise ValueError("Levanter dependency group absent from lockfile")
+                dependency_lists.append(groups[group])
 
         for dependencies in dependency_lists:
             if not isinstance(dependencies, list):
@@ -1112,11 +1118,11 @@ def compute_matrix(
             matrix.extend(scope_legs(scope, None, repo_root, source_build=source_build))
             continue
 
-        selected = list(direct_tests.get(scope, []))
+        selected = set(direct_tests.get(scope, []))
         if affected:
             for test_file, dependencies in dependencies_by_test_file(scope, repo_root, known).items():
-                if test_file not in selected and dependencies & affected:
-                    selected.append(test_file)
+                if dependencies & affected:
+                    selected.add(test_file)
 
         if selected:
             matrix.extend(scope_legs(scope, sorted(selected), repo_root, source_build=source_build))
