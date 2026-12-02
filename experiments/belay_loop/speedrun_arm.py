@@ -1668,8 +1668,11 @@ def radial_pin_extras(extra: tuple[str, ...], env=None) -> tuple[tuple[str, ...]
         mult = float(raw)
         if not (math.isfinite(mult) and 0.0 < mult <= 16.0):
             raise ValueError(f"{RADIAL_RHO_MULT_ENV} is a positive multiplier up to 16, got {raw!r}")
-        if any(s.startswith("radial_rho_lr_mult=") for s in extra):
-            raise ValueError(f"{RADIAL_RHO_MULT_ENV} would override the variant's own radial_rho_lr_mult")
+        # The r0 / bnt label path writes radial_rho_lr_mult=1.0 for every --r0-mult run; replace only that default.
+        own = [s for s in extra if s.startswith("radial_rho_lr_mult=")]
+        if any(float(s.partition("=")[2]) != 1.0 for s in own):
+            raise ValueError(f"{RADIAL_RHO_MULT_ENV} would override the variant's own radial_rho_lr_mult {own}")
+        extra = tuple(s for s in extra if not s.startswith("radial_rho_lr_mult="))
         extra, suffix = (*extra, f"radial_rho_lr_mult={mult!r}"), suffix + f"-rr{mult:g}"
     return extra, suffix
 
