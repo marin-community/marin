@@ -17,6 +17,16 @@ claim to complete the job with a result or release it. If a write conflicts,
 read the latest job before retrying. Agents should review the brief and use
 their own session to do the work.
 
+For a confirmed abandoned claim, a maintainer can reopen it with
+`marina apps sql`. Bind `job_id` and `revision` from the latest job with
+`--parameters`.
+
+```sql
+UPDATE agent_jobs
+SET status = 'open', claimant = NULL, revision = revision + 1
+WHERE id = :job_id AND status = 'claimed' AND revision = :revision
+```
+
 For a disposable local preview, run
 `uv run marina release infra/marina/apps/agent_jobs --local --json`. See
 [Building Marina apps](../../../../docs/references/marina.md) for releases.
