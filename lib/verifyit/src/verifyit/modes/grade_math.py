@@ -263,10 +263,10 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
     return normalized, use_stripped
 
 
-def _parse_reference(text: str, *, strip_units: bool = True) -> tuple[list, bool]:
+def _parse_reference(text: str) -> tuple[list, bool]:
     """Parse a reference and return whether to strip units from its candidates."""
     try:
-        return _parse_whole_expression(text, strip_units=strip_units)
+        return _parse_whole_expression(text)
     except Exception as error:
         raise InvalidTask(f"math-verify cannot parse expected {text!r}") from error
 
@@ -290,54 +290,48 @@ def _parse_final_expression(text: str, strip_units: bool) -> list:
     if strip_units and (quantity := PLAIN_QUANTITY.fullmatch(value)):
         value = quantity[1]
     # Preserve whole numeric percentages across the supported ANTLR versions.
-    if (percentage := _percentage_literal(value)) is not None:
-        from sympy import Rational  # noqa: PLC0415
+    if suffix := PERCENT_SUFFIX.search(value):
+        try:
+            percentage = numeric_literal(value[: suffix.start()])
+        except ValueError:
+            pass
+        else:
+            from sympy import Rational  # noqa: PLC0415
 
-        return [Rational(percentage.numerator, percentage.denominator)]
+            return [Rational(percentage.numerator, percentage.denominator * 100)]
     parsed, _ = _parse_whole_expression(value, strip_units=strip_units)
     return parsed
 
 
-def _percentage_literal(text: str) -> Fraction | None:
-    suffix = PERCENT_SUFFIX.search(text)
-    if suffix is None:
-        return None
-    try:
-        return numeric_literal(text[: suffix.start()]) / 100
-    except ValueError:
-        return None
+def _parse_single_answer(text: str, strip_units: bool) -> list:
+    from sympy import SympifyError  # noqa: PLC0415
 
-
-def _single_answer_notation(text: str, strip_units: bool) -> str:
     value = normalize_math_notation(text, strip_units=strip_units)
     if _PLAIN_ALTERNATIVE.search(value) or _ADJACENT_NUMBERS.search(value):
-        return ""
-    return value
-
-
-def _parse_single_answer(text: str, strip_units: bool) -> list:
-    value = _single_answer_notation(text, strip_units)
+        return []
     unwrapped = strip_math_delimiters(value)
     known_units = PLAIN_QUANTITY.fullmatch(unwrapped) or _KNOWN_LATEX_UNIT.search(unwrapped)
-    return _parse_unboxed_candidate(value, strip_units and bool(known_units))
+    try:
+        return _parse_final_expression(value, strip_units and bool(known_units))
+    except (SympifyError, SyntaxError, ValueError):
+        return []
+    except Exception as error:
+        # latex2sympy raises bare Exception for grammar and syntax errors.
+        if type(error) is Exception:
+            return []
+        raise GradingInfraError(f"Whole math parser failed: {type(error).__name__}: {error}") from error
 
 
 def exact_math_reference_key(text: str) -> str | None:
-    """Fingerprint finite scalar constants for comparing source labels without score tolerance."""
+    """Fingerprint a finite exact scalar, or return None when no exact key can be established."""
     from math_verify.utils import timeout  # noqa: PLC0415
     from sympy import Rational, simplify, srepr  # noqa: PLC0415
 
-    unwrapped = strip_math_delimiters(text)
     with _deadline_phase(MATH_DEADLINE_REFERENCE_PARSE):
         try:
-            literal = _percentage_literal(unwrapped)
-            if literal is None:
-                literal = numeric_literal(unwrapped)
+            literal = numeric_literal(strip_math_delimiters(text))
         except ValueError:
-            try:
-                parsed, _ = _parse_reference(_single_answer_notation(text, False), strip_units=False)
-            except InvalidTask:
-                return None
+            parsed = _parse_single_answer(text, False)
             if len(parsed) != 1:
                 return None
             value = parsed[0]
@@ -883,7 +877,8 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     if spec.profile is MathProfile.SINGLE_ANSWER:
         candidate, preceding = single_math_claim(text)
         if candidate and preceding:
-            previous = _parse_single_answer(preceding, False)
+            with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):
+                previous = _parse_single_answer(preceding, False)
             if any(spec.math_type is not MathType.SCALAR or _scalar_answer(value) is not None for value in previous):
                 candidate = ""
         return grade_math_candidate(spec, candidate)

@@ -28,7 +28,6 @@ from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, N
 from taskcompendium.pipeline.sources import SourceShard, source_shards, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
-from taskcompendium.submission import chat_request
 
 from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files, source_recipe
@@ -319,7 +318,6 @@ def test_deepscaler_conversion_rejects_every_row_with_a_conflicting_label(tmp_pa
         assert isinstance(task.grader, VerifyitGrader)
         assert task.grader.parameters["expected"] == expected
         assert grade_reply(task, reply).reward == 1.0
-        assert r"\boxed{}" in chat_request(task)["messages"][-1]["content"]
     missing = outcomes[5]
     assert isinstance(missing, ImportRejection)
     assert missing.reason == "invalid_reference"

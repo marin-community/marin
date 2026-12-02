@@ -186,7 +186,7 @@ def _final_math_line_start(text: str) -> int:
 
 
 def single_math_claim(text: str) -> tuple[str, str]:
-    """Return the final claim and preceding line or display block."""
+    """Return the final claim and preceding line or block, or two blanks for competing claims."""
     text = text.strip().removesuffix(".").rstrip()
     start = _final_math_line_start(text)
     previous = text[:start].rstrip()

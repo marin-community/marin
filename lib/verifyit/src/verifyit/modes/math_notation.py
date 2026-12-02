@@ -4,6 +4,7 @@
 """Normalize whole answers written with Unicode roots or English fractions."""
 
 import re
+from types import MappingProxyType
 
 from verifyit.modes.extract import strip_math_delimiters
 
@@ -16,24 +17,28 @@ _ROOT = re.compile(
     rf"(?P<unit>\s+(?:{MATH_UNITS}))?",
     re.IGNORECASE,
 )
-_CARDINALS = {
-    word: number
-    for number, word in enumerate(
-        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
-        "fifteen sixteen seventeen eighteen nineteen twenty".split()
-    )
-}
-_DENOMINATORS = {
-    "half": 2,
-    "halves": 2,
-    "quarter": 4,
-    "quarters": 4,
-    **{
-        form: number
-        for number, word in enumerate("third fourth fifth sixth seventh eighth ninth tenth".split(), 3)
-        for form in (word, word + "s")
-    },
-}
+_CARDINALS = MappingProxyType(
+    {
+        word: number
+        for number, word in enumerate(
+            "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+            "fifteen sixteen seventeen eighteen nineteen twenty".split()
+        )
+    }
+)
+_DENOMINATORS = MappingProxyType(
+    {
+        "half": 2,
+        "halves": 2,
+        "quarter": 4,
+        "quarters": 4,
+        **{
+            form: number
+            for number, word in enumerate("third fourth fifth sixth seventh eighth ninth tenth".split(), 3)
+            for form in (word, word + "s")
+        },
+    }
+)
 _FRACTION = re.compile(
     rf"(?:(?P<negative>minus|negative)\s+)?"
     rf"(?:(?P<whole>{'|'.join(_CARDINALS)})\s+and\s+)?"
@@ -43,7 +48,7 @@ _FRACTION = re.compile(
 
 
 def normalize_math_notation(text: str, *, strip_units: bool) -> str:
-    """Translate a complete supported answer to LaTeX without extracting a fragment."""
+    """Translate supported notation to LaTeX or return an empty string for an invalid form."""
     value = strip_math_delimiters(text)
     if "√" in value:
         root_text = value.replace("\N{MINUS SIGN}", "-")

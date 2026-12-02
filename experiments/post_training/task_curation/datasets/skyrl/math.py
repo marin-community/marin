@@ -209,7 +209,7 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
-def _deepscaler_reference_annotations(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+def _deepscaler_reference_labels(rows: Sequence[dict[str, Any]]) -> dict[str, tuple[str, ...]]:
     references: dict[str, dict[str, None]] = {}
     for row in rows:
         problem = nonempty_text(row.get("problem"))
@@ -217,25 +217,29 @@ def _deepscaler_reference_annotations(rows: Sequence[dict[str, Any]]) -> dict[st
         if problem and answer:
             references.setdefault(problem, {})[extract_boxed(answer) or answer] = None
 
-    annotations: dict[str, dict[str, Any]] = {}
+    decisions: dict[str, tuple[str, ...]] = {}
     for problem, labels in references.items():
         if len(labels) < 2:
             continue
         keys = {exact_math_reference_key(label) for label in labels}
         if len(keys) == 1 and None not in keys:
-            annotations[problem] = {DEEPSCALER_CANONICAL_ANSWER: next(iter(labels))}
+            decisions[problem] = (next(iter(labels)),)
         else:
-            annotations[problem] = {DEEPSCALER_CONFLICT: sorted(labels)}
-    return annotations
+            decisions[problem] = tuple(sorted(labels))
+    return decisions
 
 
 def deepscaler_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any] | AnnotatedSourceRow]:
     """Attach conflicts or a shared equivalent label to each affected row before sampling."""
     rows = read_json_rows(path)
-    annotations = _deepscaler_reference_annotations(rows)
+    decisions = _deepscaler_reference_labels(rows)
     for row in rows:
-        annotation = annotations.get(nonempty_text(row.get("problem")) or "")
-        yield AnnotatedSourceRow(row, annotation) if annotation else row
+        labels = decisions.get(nonempty_text(row.get("problem")) or "")
+        if labels is None:
+            yield row
+            continue
+        annotation = {DEEPSCALER_CANONICAL_ANSWER: labels[0]} if len(labels) == 1 else {DEEPSCALER_CONFLICT: labels}
+        yield AnnotatedSourceRow(row, annotation)
 
 
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
