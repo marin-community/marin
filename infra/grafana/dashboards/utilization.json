@@ -53,7 +53,7 @@
         "label": "Chip type",
         "multi": true,
         "includeAll": true,
-        "query": "A100,B200,GB200,H100,H200,v4,v5e,v5p,v6e,other",
+        "query": "GB200,H100,v4,v5e,v5p,v6e,other",
         "current": {
           "text": [
             "All"
