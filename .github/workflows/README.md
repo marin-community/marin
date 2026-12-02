@@ -77,11 +77,10 @@ runs individual tests only to resolve a suspected finding.
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
 session when a holistic packet is posted on a pull request carrying
 `agent-generated`, or when a maintainer review contains `deslop`. The session
-applies only the packet's mechanical items and the `simplify-code` skill.
-It lints the files it edits. Prose changes and standalone test deletions need
-no pytest run. Code and test rewrites use directly affected test files or node
-IDs, with branch-wide validation left to CI. The session pushes one `Deslop`
-commit after its checks pass and replies with
+applies only the packet's mechanical items and runs `simplify-code`.
+It validates the cleanup under
+[Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
+The session pushes one `Deslop` commit after its checks pass and replies with
 `<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
 one automatic deslop session; follow-up findings are advisory.
 Pull requests without `agent-generated` receive
