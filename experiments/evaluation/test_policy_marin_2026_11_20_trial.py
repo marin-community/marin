@@ -3,8 +3,6 @@
 
 """The 2026-11-20 trial policy resolves to the catalog selections and windows each candidate runs with."""
 
-from dataclasses import replace
-
 import pytest
 from evalrecords.records import PromptFormat, TaskEvidence
 
@@ -55,15 +53,3 @@ def test_show_prints_the_thinking_arguments_each_candidate_is_sent():
         "nvidia-nemotron-3.5-super-vl-120b-a12b-bf16": "off",
         "qwen3.6-35b-a3b": "off",
     }
-
-
-def test_show_prints_the_trials_a_run_override_sets():
-    evaluation = POLICY.in_distribution[0]
-    definition = evaluation.definition.model_copy(
-        update={"run": evaluation.definition.run.model_copy(update={"trials": 1})}
-    )
-    policy = replace(POLICY, in_distribution=(replace(evaluation, definition=definition),))
-
-    [row] = policy_rows(policy, POLICY.candidates[0])
-
-    assert row.trials == "1"

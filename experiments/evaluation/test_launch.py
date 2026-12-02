@@ -894,7 +894,7 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
     assert _first_run_id(spec) != original
 
 
-def test_a_runs_item_subset_and_trial_count_change_its_identity_only_when_set(tmp_path, agent_selection):
+def test_a_runs_item_subset_changes_its_identity_only_when_set(tmp_path, agent_selection):
     def run_id(run: str) -> str:
         path = tmp_path / "selection.yaml"
         path.write_text(f"evaluations:\n  terminal-agent:\n    benchmark: terminal-agent\n{run}")
@@ -902,6 +902,4 @@ def test_a_runs_item_subset_and_trial_count_change_its_identity_only_when_set(tm
 
     original = run_id("")
     assert run_id("    run:\n      source_rows: []\n") == original
-    subset = run_id("    run:\n      source_rows: [task-a]\n")
-    trials = run_id("    run:\n      trials: 1\n")
-    assert len({original, subset, trials}) == 3
+    assert run_id("    run:\n      source_rows: [task-a]\n") != original

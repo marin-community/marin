@@ -74,7 +74,7 @@ def _row(item: ResolvedPolicyEvaluation) -> _Row:
             if sampling is not None and protocol.operation in CHAT_OPERATIONS
             else "-"
         ),
-        trials=str(selection.run.trials or protocol.trials.count),
+        trials=str(protocol.trials.count),
         cap=str(sampling.max_tokens) if sampling is not None and sampling.max_tokens is not None else "-",
         judge=f"{judge.deployment}:{judge.default_model}" if judge is not None else "-",
         metric=protocol.primary_metric,

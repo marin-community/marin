@@ -101,8 +101,8 @@ a selection file. The repository's curated suite choices and run overrides live 
 
 Use the selection ledger's source-row locators in `source_rows` to select a fixed subset. Each
 locator matches a row in every partition where it appears. A locator missing from all partitions
-stops the run. Set `trials` to override the protocol's trial count. Both settings contribute to the
-run ID, giving subset runs their own results.
+stops the run. The setting contributes to the run ID, giving subset runs
+their own results.
 
 ```yaml
 evaluations:
@@ -110,7 +110,6 @@ evaluations:
     benchmark: ifbench
     run:
       source_rows: ["data/train-00000-of-00001.parquet:0", "data/train-00000-of-00001.parquet:7"]
-      trials: 1
 ```
 
 Exactly one of `--model <registry-key>` or `--model-config <path>` is required.

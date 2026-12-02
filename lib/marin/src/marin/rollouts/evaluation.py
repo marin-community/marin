@@ -71,6 +71,7 @@ from taskcompendium.evaluation.selection import (
     SELECTIONS_TABLE,
     EvaluationTokenizer,
     Selection,
+    require_source_rows,
     select_cases,
     wire_messages,
 )
@@ -190,7 +191,6 @@ class EvaluationRunConfig(RunModel):
     limits: RolloutLimits
     source_limit: int | None = Field(default=None, gt=0)
     source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
-    trials: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     seed: int | None = None
     task_machine: MachineRuntimeSpec | None = None
     """The backend and default resources of task machines; agent episodes require one."""
@@ -267,13 +267,6 @@ def served_chat_template_kwargs(
         kwargs.pop("enable_thinking", None)
         kwargs.update(thinking_off_kwargs)
     return kwargs
-
-
-def _with_run_trials(protocol: EvaluationProtocol, config: EvaluationRunConfig) -> EvaluationProtocol:
-    """The protocol with the run's trial count, if it sets one, in place of the published count."""
-    if config.trials is None:
-        return protocol
-    return protocol.model_copy(update={"trials": protocol.trials.model_copy(update={"count": config.trials})})
 
 
 def effective_protocol(protocol: EvaluationProtocol, config: EvaluationRunConfig) -> EvaluationProtocol:
@@ -996,7 +989,7 @@ async def run_evaluation(
             {
                 "root": root,
                 "dataset": canonical_sha256(manifest.model_dump(mode="json", exclude_none=True)),
-                "protocol": _with_run_trials(protocol, config).model_dump(mode="json"),
+                "protocol": protocol.model_dump(mode="json"),
                 "manifest": manifest.model_dump(mode="json", exclude_none=True),
             }
             for root, protocol, manifest in corpora
@@ -1075,22 +1068,20 @@ async def run_evaluation(
             cases.clear()
 
         async def produce() -> None:
+            opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
             listed = frozenset(config.source_rows)
             # A listed row no corpus holds stops the run before any attempt is dispatched.
-            if listed and (
-                unknown := listed - {row.source_row for root, _, _ in corpora for row in EvaluationCorpus(root).rows()}
-            ):
-                raise ValueError(f"No corpus of this run has the source rows {sorted(unknown)}")
-            for root, protocol, manifest in corpora:
+            require_source_rows((corpus for corpus, _, _ in opened), listed)
+            for corpus, protocol, manifest in opened:
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
-                protocol = effective_protocol(_with_run_trials(protocol, config), config)
+                protocol = effective_protocol(protocol, config)
                 records: list[dict] = []
                 cases: list[tuple[EvaluationCase, Selection]] = []
                 selected = 0
                 holds_listed = False
                 for decision in select_cases(
-                    root,
+                    corpus,
                     published_protocol,
                     dataset_id=dataset_id,
                     context_window=config.model.context_window,
