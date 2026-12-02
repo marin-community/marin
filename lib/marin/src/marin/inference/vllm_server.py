@@ -19,6 +19,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from types import MappingProxyType
 from typing import Protocol
 from urllib.parse import urlparse
 
@@ -108,6 +109,27 @@ os.environ["CUDA_HOME"] = str(cuda_home)
 os.environ["PATH"] = os.pathsep.join((str(nvcc.parent), os.environ["PATH"]))
 os.execvp(sys.argv[1], sys.argv[1:])
 """
+# The flashinfer-python each CUDA vLLM build requires, read from its wheel metadata. Without the
+# matching flashinfer-cubin wheel, every worker downloads kernels on first use, and workers on one
+# node wait at most 30 s on FlashInfer's per-file lock before failing startup. The wheel puts every
+# kernel on disk instead. Add an entry when bumping VLLM_GPU_RELEASE or DEFAULT_CUDA_VLLM_VERSION;
+# other vLLM versions keep FlashInfer's on-demand download.
+FLASHINFER_VERSION_BY_VLLM = MappingProxyType(
+    {
+        "0.0.0.dev20261118+marin.47a8e415bff1.cu132": "0.6.18.post1",
+        "0.34.0": "0.7.3",
+    }
+)
+_FLASHINFER_RELEASE_URL = "https://github.com/flashinfer-ai/flashinfer/releases/download"
+
+
+def _flashinfer_cubin_requirement(vllm_version: str) -> str | None:
+    version = FLASHINFER_VERSION_BY_VLLM.get(vllm_version)
+    if version is None:
+        return None
+    return f"flashinfer-cubin @ {_FLASHINFER_RELEASE_URL}/v{version}/flashinfer_cubin-{version}-py3-none-any.whl"
+
+
 _PYTHON_FILE_BOOTSTRAP = """\
 import runpy
 import sys
@@ -210,6 +232,7 @@ class _CudaVllmInstall:
     toolchain_version: str
     torch_install_args: tuple[str, ...]
     executable: str
+    flashinfer_cubin_requirement: str | None
     executable_args: tuple[str, ...] = ()
 
 
@@ -253,6 +276,7 @@ class IsolatedCudaVllm:
                     "unsafe-best-match",
                 ),
                 executable="python",
+                flashinfer_cubin_requirement=_flashinfer_cubin_requirement(self.release.version),
                 executable_args=(
                     "-c",
                     _PYTHON_FILE_BOOTSTRAP,
@@ -267,6 +291,7 @@ class IsolatedCudaVllm:
             toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[_UPSTREAM_CUDA_TORCH_BACKEND],
             torch_install_args=("--torch-backend", _UPSTREAM_CUDA_TORCH_BACKEND),
             executable="vllm",
+            flashinfer_cubin_requirement=_flashinfer_cubin_requirement(self.version),
         )
 
     def command(self) -> list[str]:
@@ -284,6 +309,8 @@ class IsolatedCudaVllm:
         for package in _CUDA_TOOLCHAIN_PACKAGES:
             requirement = f"{package}=={install.toolchain_version}"
             command.extend(("--with", requirement))
+        if install.flashinfer_cubin_requirement is not None:
+            command.extend(("--with", install.flashinfer_cubin_requirement))
         for requirement in self.extra_requirements:
             command.extend(("--with", requirement))
         command.extend(("--python", self.python_version))

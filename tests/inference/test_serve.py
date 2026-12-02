@@ -78,6 +78,7 @@ from marin.inference.vllm_release import (
     vllm_gpu_wheel_provenance,
 )
 from marin.inference.vllm_server import (
+    FLASHINFER_VERSION_BY_VLLM,
     IsolatedCudaVllm,
     IsolatedTpuVllm,
     PreinstalledVllm,
@@ -588,6 +589,36 @@ def test_isolated_cuda_vllm_bootstrap_exposes_wheel_nvcc(tmp_path):
     assert (nvcc.parent.parent / "lib64").resolve() == cuda_lib.resolve()
     assert (cuda_lib / "libcudart.so").resolve() == cudart.resolve()
     assert (cuda_lib / "libnvrtc.so").resolve() == nvrtc.resolve()
+
+
+@pytest.mark.parametrize(
+    ("launcher", "flashinfer_version"),
+    [
+        (IsolatedCudaVllm(source=VllmType.MARIN_FORK), "0.6.18.post1"),
+        (IsolatedCudaVllm(source=VllmType.UPSTREAM, version=DEFAULT_CUDA_VLLM_VERSION), "0.7.3"),
+        (IsolatedCudaVllm(source=VllmType.UPSTREAM, version="0.33.0"), None),
+    ],
+)
+def test_isolated_cuda_vllm_installs_matching_flashinfer_cubins(monkeypatch, launcher, flashinfer_version):
+    # The cubin wheel keeps DP workers off FlashInfer's 30 s download lock. It must match the
+    # flashinfer-python that vLLM pins, so versions without a recorded pin install no wheel.
+    monkeypatch.setattr("platform.machine", lambda: "aarch64")
+    command = launcher.command()
+    requirements = [command[index + 1] for index, value in enumerate(command) if value == "--with"]
+    cubins = [requirement for requirement in requirements if requirement.startswith("flashinfer-cubin")]
+    if flashinfer_version is None:
+        assert cubins == []
+    else:
+        assert cubins == [
+            "flashinfer-cubin @ https://github.com/flashinfer-ai/flashinfer/releases/download/"
+            f"v{flashinfer_version}/flashinfer_cubin-{flashinfer_version}-py3-none-any.whl"
+        ]
+
+
+def test_default_cuda_vllm_builds_record_flashinfer_version():
+    # A vLLM bump without a FlashInfer pin silently brings back startup kernel downloads.
+    assert VLLM_GPU_RELEASE.version in FLASHINFER_VERSION_BY_VLLM
+    assert DEFAULT_CUDA_VLLM_VERSION in FLASHINFER_VERSION_BY_VLLM
 
 
 def test_isolated_cuda_vllm_upstream_requires_version():
