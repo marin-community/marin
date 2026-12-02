@@ -12,8 +12,9 @@
 # about 20 to 18 ms/token. Prefix caching is left at vLLM's default (on) for multi-turn agents.
 #
 # The template sends Reasoning: /think or /nothink only when enable_thinking is set, so the server default turns
-# thinking on and a benchmark's enable_thinking=false still selects /nothink, which Mochi honors. The template's
-# think markers are Grug's, so grug_multi_think routes every think span to reasoning.
+# thinking on and a benchmark's enable_thinking=false still selects /nothink, which Mochi honors. A reply with more
+# than one think span is a model defect (#10400); grug routes the first to reasoning and leaves the rest in the
+# answer, where grading counts them.
 name: mochi-sft-step400407
 location: s3://marin-us-east-08a/marin/models/mochi-sft/hero-sft-fullab-step393k-v2/step-400407/2af3f828aa-cpu-a1
 tokenizer: marin-community/marin-tokenizer-tools
@@ -38,7 +39,7 @@ serve:
   # Per DP engine. About 1.0M KV tokens per engine fit about 13 sequences at 65K; 64 leaves room for typical replies.
   max_num_seqs: 64
   tool_call_parser: hermes
-  reasoning_parser: grug_multi_think
+  reasoning_parser: grug
   vllm_use_nccl_symm_mem: true
   auto_overrides: false
   vllm_extra_args:
@@ -52,8 +53,6 @@ serve:
   - '{"cudagraph_mode": "FULL_AND_PIECEWISE", "splitting_ops": ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv"], "inductor_compile_config": {"enable_auto_functionalized_v2": false, "combo_kernels": true, "benchmark_combo_kernel": true}}'
   - --default-chat-template-kwargs
   - '{"enable_thinking": true}'
-  - --reasoning-parser-plugin
-  - experiments/evaluation/serve/vllm_plugins/grug_multi_think.py
 agent:
   agent_kwargs:
     thinking_format: chat-template

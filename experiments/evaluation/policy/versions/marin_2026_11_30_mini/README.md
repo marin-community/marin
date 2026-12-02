@@ -33,8 +33,8 @@ uv run python -m experiments.evaluation.policy.cli launch --policy marin-2026-11
 
 `--checkpoint` is the object-store path of a Hugging Face-format export, such as the ones `mochi_assets.py` names.
 `--serve-like mochi-sft-step400407` copies that catalog entry's settings: one vLLM server across four 4x GB200
-tasks (TP1, DP16, EP16) on `cw-us-east-08a`, full decode CUDA graphs, the `grug_multi_think` reasoning parser,
-stop tokens 128001 and 128009, thinking on by default, the Marin tokenizer at a pinned revision, a 7,200-second
+tasks (TP1, DP16, EP16) on `cw-us-east-08a`, full decode CUDA graphs, the `grug` reasoning parser, the
+export's own generation config (stop tokens and sampling defaults), thinking on by default, the Marin tokenizer at a pinned revision, a 7,200-second
 request deadline, and interleaved thinking for Terminus. A checkpoint with a different architecture, tokenizer or
 layout needs its own catalog entry or a `--model-config` YAML instead. `--name` must not be a catalog key; it names
 the model in run records, so give each checkpoint its own.
