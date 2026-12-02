@@ -8,12 +8,18 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from shellbox.machine import UnsupportedMachineSpec
 from shellbox.process_session import await_cleanup, own_cleanup
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
+CGROUP_KILL_FILE = "cgroup.kill"
+CPU_MAX_FILE = "cpu.max"
+MEMORY_MAX_FILE = "memory.max"
+MEMORY_SWAP_MAX_FILE = "memory.swap.max"
+MEMORY_OOM_GROUP_FILE = "memory.oom.group"
 CPU_PERIOD = 100000
 CLOSE_TIMEOUT = 10
 UNIT_SUFFIXES = (".service", ".scope")
@@ -32,7 +38,7 @@ def check_cgroup_parent(parent: Path) -> None:
         raise UnsupportedMachineSpec("Local process containment requires a delegated cgroup v2 directory")
     if parent.stat().st_dev != CGROUP_ROOT.stat().st_dev:
         raise UnsupportedMachineSpec("The delegated parent must be on the cgroup v2 filesystem")
-    if not os.access(parent / "cgroup.kill", os.W_OK):
+    if not os.access(parent / CGROUP_KILL_FILE, os.W_OK):
         raise UnsupportedMachineSpec("Local cgroup cleanup requires writable kernel cgroup.kill support")
     current = _current_cgroup()
     if not current.is_relative_to(CGROUP_ROOT):
@@ -45,9 +51,9 @@ def check_cgroup_parent(parent: Path) -> None:
 def cgroup_limits_applied(path: Path, *, cpus: int | None, memory_mb: int | None) -> bool:
     """Whether the kernel actually applied the demanded limits to a machine cgroup."""
     try:
-        if cpus is not None and (path / "cpu.max").read_text().split() != [str(cpus * CPU_PERIOD), str(CPU_PERIOD)]:
+        if cpus is not None and (path / CPU_MAX_FILE).read_text().split() != [str(cpus * CPU_PERIOD), str(CPU_PERIOD)]:
             return False
-        return memory_mb is None or int((path / "memory.max").read_text()) == memory_mb * 1024 * 1024
+        return memory_mb is None or int((path / MEMORY_MAX_FILE).read_text()) == memory_mb * 1024 * 1024
     except (OSError, ValueError) as error:
         logger.warning("Cannot read back limits in %s: %s", path, error)
         return False
@@ -62,15 +68,14 @@ def probe_cgroup_limits(parent: Path, *, cpus: int = 1, memory_mb: int = 1024) -
     limit writes that only logged a warning.
     """
     try:
-        cgroup = MachineCgroup.create(parent, cpus=cpus, memory_mb=memory_mb)
+        cgroup = LocalCgroupPool(parent, max_idle=0).acquire(cpus=cpus, memory_mb=memory_mb)
     except (OSError, UnsupportedMachineSpec) as error:
         logger.warning("Cannot probe cgroup limits under %s: %s", parent, error)
         return False
     try:
         return cgroup_limits_applied(cgroup.path, cpus=cpus, memory_mb=memory_mb)
     finally:
-        cgroup.kill()
-        cgroup.remove_if_empty()
+        cgroup.close_if_empty()
 
 
 def _delegation_target(current: Path) -> tuple[Path, Path | None]:
@@ -149,11 +154,11 @@ def _apply_resource_limits(parent: Path, path: Path, *, cpus: int | None, memory
             if controller not in enabled:
                 (parent / "cgroup.subtree_control").write_text(f"+{controller}")
             if controller == "cpu":
-                (path / "cpu.max").write_text(f"{value * CPU_PERIOD} {CPU_PERIOD}")
+                (path / CPU_MAX_FILE).write_text(f"{value * CPU_PERIOD} {CPU_PERIOD}")
             else:
-                (path / "memory.max").write_text(str(value * 1024 * 1024))
-                (path / "memory.swap.max").write_text("0")
-                (path / "memory.oom.group").write_text("1")
+                (path / MEMORY_MAX_FILE).write_text(str(value * 1024 * 1024))
+                (path / MEMORY_SWAP_MAX_FILE).write_text("0")
+                (path / MEMORY_OOM_GROUP_FILE).write_text("1")
         except OSError as error:
             logger.warning("Cannot apply local %s limit %s in %s: %s", controller, value, path, error)
 
@@ -161,52 +166,112 @@ def _apply_resource_limits(parent: Path, path: Path, *, cpus: int | None, memory
 @dataclass(eq=False)
 class MachineCgroup:
     path: Path
+    _pool: "LocalCgroupPool | None" = field(default=None, repr=False)
     _closing: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
-
-    @classmethod
-    def create(cls, parent: Path, *, cpus: int | None, memory_mb: int | None) -> "MachineCgroup":
-        check_cgroup_parent(parent)
-        path = parent / f"shellbox-{uuid4().hex}"
-        path.mkdir()
-        try:
-            if not (path / "cgroup.kill").is_file():
-                raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
-            _apply_resource_limits(parent, path, cpus=cpus, memory_mb=memory_mb)
-        except BaseException:
-            path.rmdir()
-            raise
-        return cls(path)
+    _closed: bool = field(default=False, init=False, repr=False)
 
     def create_child(self) -> "MachineCgroup":
         """Create a leaf inheriting the machine's aggregate limits."""
+        if self._closed or self._closing is not None:
+            raise RuntimeError("Cannot create a child in a closing cgroup")
         path = self.path / f"command-{uuid4().hex}"
         path.mkdir()
         return MachineCgroup(path)
 
     @property
     def populated(self) -> bool:
-        return "populated 1" in (self.path / "cgroup.events").read_text()
+        return not self._closed and "populated 1" in (self.path / "cgroup.events").read_text()
 
-    def remove_if_empty(self) -> bool:
+    def close_if_empty(self) -> bool:
+        """Close without killing processes, returning False if still populated or closing."""
+        if self._closed:
+            return True
         if self._closing is not None or self.populated:
             return False
-        self.path.rmdir()
+        self._close_empty()
         return True
 
     async def close(self) -> None:
+        if self._closed:
+            return
         if self._closing is None:
             self._closing = own_cleanup(self._close())
         await await_cleanup(self._closing)
 
     async def _close(self) -> None:
-        self.kill()
-        await self.remove()
-
-    def kill(self) -> None:
-        (self.path / "cgroup.kill").write_text("1")
-
-    async def remove(self) -> None:
+        self.kill_processes()
         async with asyncio.timeout(CLOSE_TIMEOUT):
             while self.populated:
                 await asyncio.sleep(0.01)
-        self.path.rmdir()
+        self._close_empty()
+
+    def kill_processes(self) -> None:
+        """Signal the subtree so callers can reap processes before closing it."""
+        if not self._closed:
+            (self.path / CGROUP_KILL_FILE).write_text("1")
+
+    def _close_empty(self) -> None:
+        self._closed = True
+        try:
+            if self._pool is None:
+                self.path.rmdir()
+            else:
+                self._pool._recycle(self.path)
+        except BaseException:
+            self._closed = False
+            raise
+
+
+class LocalCgroupPool:
+    """Keep empty machine cgroups online because file-cache charges can pin deleted groups."""
+
+    def __init__(self, parent: Path, max_idle: int):
+        self.parent = parent
+        self.max_idle = max_idle
+        self._idle: list[Path] = []
+        self._lock = Lock()
+
+    def acquire(self, *, cpus: int | None, memory_mb: int | None) -> MachineCgroup:
+        """Open an empty cgroup and attempt to apply the requested limits."""
+        with self._lock:
+            path = self._idle.pop() if self._idle else None
+        if path is None:
+            check_cgroup_parent(self.parent)
+            path = self.parent / f"shellbox-{uuid4().hex}"
+            path.mkdir()
+            try:
+                if not (path / CGROUP_KILL_FILE).is_file():
+                    raise UnsupportedMachineSpec("Local cgroup cleanup requires kernel cgroup.kill support")
+                _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
+            except BaseException:
+                path.rmdir()
+                raise
+        else:
+            try:
+                self._reset_limits(path)
+                _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
+            except BaseException:
+                self._recycle(path)
+                raise
+        return MachineCgroup(path, self)
+
+    @staticmethod
+    def _reset_limits(path: Path) -> None:
+        for name, value in (
+            (CPU_MAX_FILE, f"max {CPU_PERIOD}"),
+            (MEMORY_MAX_FILE, "max"),
+            (MEMORY_SWAP_MAX_FILE, "max"),
+            (MEMORY_OOM_GROUP_FILE, "0"),
+        ):
+            target = path / name
+            if target.exists():
+                target.write_text(value)
+
+    def _recycle(self, path: Path) -> None:
+        with self._lock:
+            if len(self._idle) < self.max_idle:
+                if any(child.is_dir() for child in path.iterdir()):
+                    raise RuntimeError(f"Cannot reuse a cgroup with child groups: {path}")
+                self._idle.append(path)
+                return
+        path.rmdir()

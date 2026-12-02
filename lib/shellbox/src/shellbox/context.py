@@ -37,7 +37,7 @@ class ShellboxContext:
         spec: MachineSpec,
         start: Callable[[MachineFactory, MachineSpec], Awaitable[T]],
     ) -> T:
-        """Start the first matching machine, advancing on allocation refusals."""
+        """Try matching factories in order, advancing when startup refuses the request."""
         refusals: list[tuple[str, MachineRefusal]] = []
         for factory in self._matching(spec, refusals):
             try:

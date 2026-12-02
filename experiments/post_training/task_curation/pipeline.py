@@ -17,6 +17,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property, partial
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -101,6 +102,7 @@ CURATION_VERSION = "2026.10.12.1"
 QUICK_VERSION = "2026.10.14.1"
 URL_CHUNK_BYTES = 1024 * 1024
 URL_TIMEOUT = 60
+WEB_SCHEMES = frozenset({"http", "https"})
 IMAGE_MACHINE_CPUS = 4
 INPUT_OVERRIDES_REVISION = "2"
 
@@ -355,11 +357,11 @@ class CampaignMachines:
 
     @cached_property
     def _simulator_factory(self) -> MachineFactory | None:
-        try:
-            import shellsim  # noqa: PLC0415
-            from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
-        except ImportError:
+        if find_spec("shellsim") is None:
             return None
+        import shellsim  # noqa: PLC0415
+        from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
+
         return ShellSimMachineFactory(
             context=shellsim.Context(
                 pypi_catalog=self.simulator_catalog,
@@ -703,14 +705,15 @@ def download_identity(source: RecipeSource) -> dict[str, Any]:
 
 
 def download_hosts(recipe: CurationRecipe) -> tuple[str, ...]:
-    """Hosts to grant in addition to Iris's default Hugging Face access."""
+    """Web hosts to grant in addition to Iris's default Hugging Face access; object storage needs no egress rule."""
     hosts: set[str] = set()
     for source in (recipe.source, *recipe.inputs.values()):
         if isinstance(source, HarborHubSource):
             hosts.add(REGISTRY_HOST)
         elif isinstance(source, UrlSource | HarborArchiveSource):
-            if host := urlsplit(source.url).hostname:
-                hosts.add(host)
+            url = urlsplit(source.url)
+            if url.scheme in WEB_SCHEMES and url.hostname:
+                hosts.add(url.hostname)
     return tuple(sorted(hosts))
 
 

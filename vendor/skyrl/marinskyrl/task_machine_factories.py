@@ -2,6 +2,7 @@
 
 import os
 import shutil
+from collections.abc import Mapping
 
 from omegaconf import DictConfig
 from shellbox.backends.daytona.connection import DaytonaConnection
@@ -44,3 +45,14 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
     if shutil.which("docker") is not None:
         factories[Backend.DOCKER] = DockerMachineFactory()
     return factories
+
+
+def task_machine_deployments(
+    factories: Mapping[str, MachineFactory],
+) -> tuple[dict[str, MachineFactory], dict[str, MachineFactory]]:
+    """Build deployment rosters with the configured Daytona account for each phase."""
+    training = {name: factory for name, factory in factories.items() if name != DAYTONA_EVAL_BACKEND}
+    if DAYTONA_EVAL_BACKEND not in factories:
+        return training, training
+    evaluation = {name: factory for name, factory in factories.items() if name != Backend.DAYTONA}
+    return training, evaluation

@@ -47,6 +47,7 @@ class MachineCapability(Flag):
     PROCESS = auto()
     NETWORK = auto()
     GIT_REPOSITORY = auto()
+    DOCKER = auto()
     IMAGE_DEFAULT_USER = auto()
     CUSTOM_USER = auto()
     RETAINED_COMMAND_CANCELLATION = auto()

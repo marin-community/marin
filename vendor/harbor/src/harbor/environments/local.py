@@ -93,6 +93,7 @@ class LocalEnvironment(BaseEnvironment):
             authfile=Path(registry_authfile) if registry_authfile is not None else None,
             policy=Path(signature_policy) if signature_policy is not None else None,
             cgroup_parent=self.cgroup_parent,
+            max_idle_cgroups=0,
             ttl=ttl,
         )
 

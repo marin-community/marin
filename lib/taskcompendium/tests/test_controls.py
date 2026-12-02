@@ -241,7 +241,7 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
 
     class Pools(FixtureGradingMachines):
         @contextmanager
-        def context(self, environment, memory_mb):
+        def context(self, environment, _memory_mb):
             image = environment.docker_image
             assert image is not None
             spec = machine_requirements(environment, MachineSpec(RegistryImage(image)))

@@ -967,6 +967,7 @@ async def run_evaluation(
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
+    config = config.model_copy(update={"machine_backends": tuple(Backend(name) for name in machine_factories)})
     machines = ShellboxContext(machine_factories.values())
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")

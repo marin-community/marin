@@ -147,7 +147,7 @@ def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_thei
     machines = CampaignMachines()
     requirements = environment_requirements(environment, artifact)
 
-    async def prepare(factory, spec):
+    async def prepare(_factory, spec):
         return prepare_machine_spec(requirements, spec, {})
 
     with machines.context(requirements, 2048) as sandbox:

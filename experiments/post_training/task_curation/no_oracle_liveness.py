@@ -32,12 +32,13 @@ import random
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
+from importlib.util import find_spec
 from pathlib import Path
 
 import pyarrow.parquet as pq
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, Machine, MachineFactory, MachineSpec, NetworkPolicy
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, Machine, MachineFactory, MachineSpec, NetworkPolicy
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import grader_environment
 from taskcompendium.runtime.environment import Sandbox, declared_machine
@@ -136,7 +137,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
         return await factory.create(request)
 
     try:
-        with declared_machine(requirements, package_workspace="/workspace") as declared:
+        with declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR) as declared:
             request = replace(
                 declared,
                 network=NetworkPolicy.ALLOW,
@@ -166,10 +167,10 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
 
 def _liveness_context(cgroup_parent: Path | None) -> ShellboxContext:
     local = LocalMachineFactory(cgroup_parent=cgroup_parent, probe_on_init=False)
-    try:
-        from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
-    except ImportError:
+    if find_spec("daytona") is None:
         return ShellboxContext((local,))
+    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+
     return ShellboxContext((local, DaytonaMachineFactory()))
 
 

@@ -99,7 +99,7 @@ class RolloutEngine:
         self.observer = observer
 
     def check(self, spec: TaskRolloutSpec) -> None:
-        """Reject a spec before any machine starts: unknown factories or harness, or unsupported requirements."""
+        """Check the task, harness, and machine requirements before any machine starts."""
         validate_spec(spec, self.machines)
         if spec.harness not in self.harnesses:
             raise ValueError(f"Unknown harness: {spec.harness!r}")

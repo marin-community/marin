@@ -36,8 +36,7 @@ from rigging.task_errors import (
 )
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, MachineFactory
-from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
+from shellbox.machine import MachineFactory
 from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.models import NoGrader, ReasoningMarkupPolicy
 from verifyit.modes.grade_judge import JudgeConnection
@@ -62,7 +61,7 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, AssistantPrefixHarness
 from skyrl_gym.rollout_specs import is_shell_harness, shell_harness
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
-from marinskyrl.task_machine_factories import task_machine_factories
+from marinskyrl.task_machine_factories import task_machine_deployments, task_machine_factories
 from skyrl_train.config.utils import generation_context_limit
 from skyrl_gym.task_factories import EpisodeFactory, episode_factories, episode_harnesses
 from skyrl_gym.task_records import fold_grades, skipped_grade
@@ -405,6 +404,7 @@ class TaskRolloutWorker:
         sessions: Mapping[str, EpisodeFactory] | None = None,
         *,
         shutdown_timeout: float,
+        evaluation_factories: Mapping[str, MachineFactory] | None = None,
         concurrent_training_machine_tasks: int | None = None,
         agents: TaskAgentHarnesses | None = None,
         judge_connection: JudgeConnection | None = None,
@@ -413,15 +413,20 @@ class TaskRolloutWorker:
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
         self.judge_connection = judge_connection
-        self.factories = {name: OwnedMachineFactory(factory, name) for name, factory in factories.items()}
-        self.training_machines = ShellboxContext(
-            tuple(factory for name, factory in self.factories.items() if name != DAYTONA_EVAL_BACKEND)
-        )
-        self.evaluation_machines = (
-            ShellboxContext(tuple(factory for name, factory in self.factories.items() if name != Backend.DAYTONA))
-            if DAYTONA_EVAL_BACKEND in self.factories
-            else self.training_machines
-        )
+        owned: dict[tuple[str, int], OwnedMachineFactory] = {}
+
+        def context(deployment: Mapping[str, MachineFactory]) -> ShellboxContext:
+            factories = []
+            for name, factory in deployment.items():
+                key = (name, id(factory))
+                if key not in owned:
+                    owned[key] = OwnedMachineFactory(factory, name)
+                factories.append(owned[key])
+            return ShellboxContext(tuple(factories))
+
+        self.training_machines = context(factories)
+        self.evaluation_machines = self.training_machines if evaluation_factories is None else context(evaluation_factories)
+        self.factories = tuple(owned.values())
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -605,7 +610,7 @@ class TaskRolloutWorker:
         """Cancel rollouts and release their machines before actor termination."""
         self.closing = True
         deadline = asyncio.get_running_loop().time() + self.shutdown_timeout
-        for factory in self.factories.values():
+        for factory in self.factories:
             factory.stop_creating()
         pending = tuple(self.active_requests)
         for task in pending:
@@ -618,7 +623,7 @@ class TaskRolloutWorker:
                     logger.error("Task worker shutdown deadline expired with {} active rollouts", len(remaining))
                     failures.append(TimeoutError("Task rollouts did not stop before the shutdown deadline"))
             results = await asyncio.gather(
-                *(factory.close(deadline) for factory in self.factories.values()), return_exceptions=True
+                *(factory.close(deadline) for factory in self.factories), return_exceptions=True
             )
             failures.extend(result for result in results if isinstance(result, Exception))
         finally:
@@ -675,7 +680,7 @@ class TaskRolloutWorkerSpec:
                 inference.model_name,
                 partial(_tokenize, inference, dict(runner_config.get("chat_template_kwargs", {}))),
             )
-        factories = task_machine_factories(task_sessions)
+        factories, evaluation_factories = task_machine_deployments(task_machine_factories(task_sessions))
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
         return TaskRolloutWorker(
             runner_config,
@@ -686,6 +691,7 @@ class TaskRolloutWorkerSpec:
             ),
             client,
             factories,
+            evaluation_factories=evaluation_factories,
             retry=RetrySettings.model_validate(OmegaConf.to_container(task_sessions.retry, resolve=True)),
             max_verifier_workers=int(task_sessions.max_verifier_workers),
             concurrent_tasks=int(self.config.trajectory_runner.max_concurrent_tasks),
