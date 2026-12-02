@@ -297,52 +297,6 @@ def test_vllm_backend_direct_start_uses_tokenizer_chat_template(monkeypatch):
     assert observed_templates == ["{{ messages }}"]
 
 
-@pytest.mark.parametrize(
-    ("eos_token_ids", "checkpoint_config", "expected"),
-    [
-        ((), {"temperature": 0.6}, []),
-        ((128001, 128009), None, [{"eos_token_id": [128001, 128009]}]),
-        (
-            (128001, 128009),
-            {"temperature": 0.6, "top_p": 0.95, "eos_token_id": 128001},
-            [{"temperature": 0.6, "top_p": 0.95, "eos_token_id": [128001, 128009]}],
-        ),
-    ],
-    ids=["unset", "checkpoint-without-config", "checkpoint-sampling-kept"],
-)
-def test_vllm_backend_serves_configured_stop_tokens(tmp_path, monkeypatch, eos_token_ids, checkpoint_config, expected):
-    observed_generation_configs = []
-
-    @contextmanager
-    def environment(**kwargs):
-        extra_args = kwargs["extra_args"]
-        if "--generation-config" in extra_args:
-            directory = Path(extra_args[extra_args.index("--generation-config") + 1])
-            observed_generation_configs.append(json.loads((directory / "generation_config.json").read_text()))
-        yield SimpleNamespace()
-
-    monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", environment)
-    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _config: object())
-    checkpoint = tmp_path / "checkpoint"
-    checkpoint.mkdir()
-    if checkpoint_config is not None:
-        (checkpoint / "generation_config.json").write_text(json.dumps(checkpoint_config))
-    spec = ModelSpec(
-        weights=str(checkpoint),
-        api_model="public-model",
-        num_chips=None,
-        tensor_parallel_size=None,
-        dtype="auto",
-        max_model_len=1024,
-        chat_template_content="{{ messages }}",
-    )
-
-    with VllmBackend(VllmEngineConfig(eos_token_ids=eos_token_ids), port=8000).start(spec):
-        pass
-
-    assert observed_generation_configs == expected
-
-
 def test_vllm_backend_propagates_startup_timeout_to_engine_processes(tmp_path, monkeypatch):
     observed = tmp_path / "engine-timeout.json"
     monkeypatch.setenv("VLLM_ENGINE_READY_TIMEOUT_S", "17")

@@ -1298,7 +1298,23 @@ class HFCheckpointConverter(Generic[LevConfig]):
         if self.reference_checkpoint is None:
             return None
         repo, revision = self._get_ref(self.reference_checkpoint)
-        return load_generation_config(repo, revision)
+        if _is_url_like(repo) or os.path.isdir(repo):
+            source = StoragePath(repo) / "generation_config.json"
+            try:
+                contents = source.read_bytes()
+            except FileNotFoundError:
+                return None
+        else:
+            try:
+                source_path = hf_hub_download(repo_id=repo, filename="generation_config.json", revision=revision)
+            except RemoteEntryNotFoundError:
+                return None
+            with open(source_path, "rb") as source_file:
+                contents = source_file.read()
+        config = json.loads(contents)
+        if not isinstance(config, dict):
+            raise ValueError(f"Reference generation config must be a JSON object: {self.reference_checkpoint}")
+        return config
 
     def _save_code_local(self, path):
         if self.reference_checkpoint is None:
@@ -1497,27 +1513,6 @@ def _is_retryable_hf_exception(exc: Exception) -> bool:
         return status_code in {408, 429} or (status_code is not None and 500 <= status_code < 600)
 
     return isinstance(exc, (requests.exceptions.Timeout, requests.exceptions.ConnectionError))
-
-
-def load_generation_config(repo: str, revision: str | None = None) -> GenerationConfigDict | None:
-    """A checkpoint's ``generation_config.json`` from object storage, a local directory or the Hub; ``None`` if absent."""
-    if _is_url_like(repo) or os.path.isdir(repo):
-        source = StoragePath(repo) / "generation_config.json"
-        try:
-            contents = source.read_bytes()
-        except FileNotFoundError:
-            return None
-    else:
-        try:
-            source_path = hf_hub_download(repo_id=repo, filename="generation_config.json", revision=revision)
-        except RemoteEntryNotFoundError:
-            return None
-        with open(source_path, "rb") as source_file:
-            contents = source_file.read()
-    config = json.loads(contents)
-    if not isinstance(config, dict):
-        raise ValueError(f"Generation config must be a JSON object: {repo}")
-    return config
 
 
 def load_tokenizer(model_name_or_path, revision=None, local_cache_dir=None, trust_remote_code=True) -> HfTokenizer:

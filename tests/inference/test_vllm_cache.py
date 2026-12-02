@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import zipfile
-from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -247,61 +246,39 @@ def test_distributed_cache_restores_each_rank_after_the_leader_address_changes(l
             cache.close()
 
 
-def _chat_template_file(directory: Path, content: str) -> Path:
-    directory.mkdir()
-    path = directory / "template.jinja"
-    path.write_text(content)
-    return path
-
-
-def _generation_config_directory(directory: Path, content: str) -> Path:
-    directory.mkdir()
-    (directory / "generation_config.json").write_text(content)
-    return directory
-
-
-@pytest.mark.parametrize(
-    ("flag", "write", "same", "changed"),
-    [
-        ("--chat-template", _chat_template_file, "{{ messages }}", "{{ messages[-1] }}"),
-        ("--generation-config", _generation_config_directory, '{"eos_token_id": [1]}', '{"eos_token_id": [2]}'),
-    ],
-    ids=["chat-template", "generation-config"],
-)
-def test_file_argument_cache_identity_uses_content(
+def test_chat_template_cache_identity_uses_content(
     local_marin_prefix: Path,
     tmp_path: Path,
-    flag: str,
-    write: Callable[[Path, str], Path],
-    same: str,
-    changed: str,
 ) -> None:
-    first_path = write(tmp_path / "first", same)
-    second_path = write(tmp_path / "second", same)
-    changed_path = write(tmp_path / "changed", changed)
+    first_template = tmp_path / "first-template.jinja"
+    second_template = tmp_path / "second-template.jinja"
+    changed_template = tmp_path / "changed-template.jinja"
+    first_template.write_text("{{ messages }}")
+    second_template.write_text("{{ messages }}")
+    changed_template.write_text("{{ messages[-1] }}")
 
-    def prepare(path: Path) -> VllmCompilationCache:
+    def prepare(template: Path) -> VllmCompilationCache:
         return VllmCompilationCache.prepare(
             launcher_identity="workspace",
             compile_identity=VllmCompileIdentity.from_vllm_args(
                 model_name_or_path="test/model",
-                extra_cli_args=(flag, str(path)),
+                extra_cli_args=("--chat-template", str(template)),
             ),
             environment={},
         )
 
-    first = prepare(first_path)
+    first = prepare(first_template)
     marker = Path(first.environment()["VLLM_CACHE_ROOT"]) / "marker"
     marker.parent.mkdir(parents=True)
     marker.write_text("compiled")
     first.publish()
     first.close()
 
-    same_content = prepare(second_path)
+    same_content = prepare(second_template)
     assert (Path(same_content.environment()["VLLM_CACHE_ROOT"]) / "marker").read_text() == "compiled"
     same_content.close()
 
-    changed_content = prepare(changed_path)
+    changed_content = prepare(changed_template)
     assert not (Path(changed_content.environment()["VLLM_CACHE_ROOT"]) / "marker").exists()
     changed_content.close()
 
