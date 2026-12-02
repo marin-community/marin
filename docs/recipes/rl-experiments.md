@@ -25,7 +25,8 @@ The short loop, also called the quick loop, uses gated presets to compare one ch
 ### Long loop
 
 The long loop trains a model and evaluates it on held-out tasks.
-Use `train-long` for EvalLite or `train-long-checkpoint-eval` to add the agentic cohorts.
+Use `train-long` for EvalLite or `train-long-checkpoint-eval` to add the agentic cohorts. `train-long` runs on
+cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 
 | Preset | What it measures | Default work and estimated cost | Evaluation and gate | When to use it | Ran on GPU |
 |---|---|---|---|---| --- |
@@ -346,6 +347,9 @@ Set `CANDIDATE` to the stored run name or `NAME@VERSION`. Pass `--marina-url ORI
 index. The report records the control version and exact attempts. Reports use the caller's namespace
 under the preset's output root.
 
+If a saved candidate predates a launch-schema change, run the comparison from
+the source revision recorded with that candidate.
+
 ## Change a preset's default
 
 1. Edit that preset's `tasks`, `model`, `held_out_tasks` or `recipe` in `snowball_rl.py`.
@@ -358,10 +362,10 @@ under the preset's output root.
    uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_presets_plan_native_launches
    ```
 
-3. The SkyRL nightly workflow on main runs each gated preset with its default inputs. A version
-   with fewer than five completed controls gets enough runs to reach five. Otherwise the workflow
-   starts one run per preset. Snowball's gated presets use Reno H100s. The Mochi speed and learning
-   presets each use one GB200 rack.
+3. The scheduled SkyRL nightly workflow on main starts one Mochi control, alternating between speed
+   and learning on successive UTC dates. Each run uses one GB200 rack. Snowball's gated presets use
+   Reno H100s. The workflow fills missing Snowball controls up to five per preset version, then
+   starts one per preset. Manual dispatches apply this same refill policy to every selected preset.
 
    To refresh selected controls, dispatch the workflow on `main` with `controls=true` and a space-separated
    `presets` list. With repository write access, comment `/rl-controls snowball/learning-medium mochi`
@@ -395,10 +399,10 @@ identifies one native execution, including a resumed execution. In `resolved-lau
 are `config.run.id` and `config.run.attempt_id`. Pair them with the output path and source revision
 when recording a result.
 
-For quick-loop training time, use `elapsed_excluding_eval_seconds` from the
-`Training run completed` line in the SkyRL training driver logs. The timer runs from
-tracker setup through shutdown and subtracts all inline evaluation time, including
-step-zero and final evaluations when enabled.
+For quick-loop training time, use `elapsed_excluding_eval_seconds` in the native
+attempt record or the attempt's Marina RL progress page. The timer runs from
+tracker setup through shutdown and subtracts all inline evaluation time,
+including step-zero and final evaluations when enabled.
 
 | Sink | Where to find the run |
 |---|---|
@@ -426,7 +430,7 @@ Terminus-2 can take up to 32 main turns with up to 8,192 reply tokens per reques
 the engine's serving window. Each cohort uses its configured verifier deadline.
 Infrastructure failures can retry once. A result with unconfirmed sandbox cleanup is unscored.
 
-Agentic cohort results are stored under the named evaluation directories in `exports/`.
+FineStore stores agentic cohort scores under their named evaluation profiles.
 Repeat the command to resume from the latest retained checkpoint. The separate
 [offline evaluation launcher](../explanations/evaluation.md) evaluates an exported model.
 
@@ -446,11 +450,15 @@ best checkpoint step, or `none eligible`.
 | `run_inputs.json` | The runner's declared task, initializer, settings and requirements. |
 | `exports/run-records/` | FineStore attempt records, numeric metrics and per-task evaluations. |
 | FineStore `evaluations` table | One task per attempt, evaluation and step, with task content digest, ordered answers, native rewards, verifier bounds, normalized verifier scores, outcomes and canonical strata. `finestore.rl.run_records.read_evaluations` reads it. |
-| `exports/dumped_evals/<attempt_id>/...` | JSONL answers carrying attempt, step and final-turn identity; additional evaluations also have their own export subtree. |
+| FineStore `evaluation_traces` table | Full prompts, responses, token IDs and intermediate turns when `trainer.dump_eval_results` is enabled. `finestore.rl.run_records.iter_evaluation_traces` streams them by attempt, profile and step. Use step `-1` for an eval-only run. |
 | Native checkpoint root | The receipt records recovery checkpoint locations and lineage. Snowball uses 14-day scratch storage. When enabled, Mochi writes checkpoints under its run path. |
 | `exports/best_checkpoint.json` | The selected step and its evaluation evidence, written when a checkpoint is eligible. |
 | HF policy | The completed receipt identifies the HF model for `--init`, either the initializer or a converted checkpoint under `exports/`. |
 | Gate artifact `gate_report.json`, `gate_report.md` | Calibrated comparison, invariants and breakdowns for a gated preset. Train-long has evaluation invariants without a calibrated verdict. |
+
+FineStore omits the transcript and token IDs when trajectory retention redacts prompt or response
+content. It omits the raw verifier verdict when retention redacts verifier fields. Compact scores
+remain available for gates.
 
 Evaluation summaries include the native answer-weighted overall mean, task-weighted family,
 AAII-category, source, topic and difficulty means, and an AAII-weighted mean. The category weights
