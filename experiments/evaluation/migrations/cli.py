@@ -6,9 +6,8 @@
 ``upgrade-format`` moves sealed FineStore v1 archives onto transactional manifests;
 ``backfill-samples`` brings archives up to the current contract from each run's kept
 ``samples_*.jsonl``; ``rebuild-samples`` re-derives them from the sources preserved inside the
-archive, for a run whose results tree is gone; ``name-pass-at-k`` rewrites run descriptors that stored
-a pass@k metric under its earlier ``any_trial_of`` field. These are operator tools, not part of
-launching an evaluation.
+archive, for a run whose results tree is gone. These are operator tools, not part of launching an
+evaluation.
 """
 
 from __future__ import annotations
@@ -20,7 +19,6 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from enum import StrEnum
-from functools import partial
 
 import click
 from evalrecords.lm_eval_samples import (
@@ -36,13 +34,10 @@ from evalrecords.records import (
     EvalTaskRef,
     list_records,
 )
-from evalrecords.rollout_attempts import RUN_OBJECT
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, SCHEMA_VERSION
 from finestore.migrations import migrate
 from finestore.reader import ReadView
-from finestore.store import DataStore
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from taskcompendium.evaluation.spec import TrialAggregation
 
 from experiments.evaluation.migrations.format_smoke import (
     FleetSelection,
@@ -431,69 +426,6 @@ def _rebuild_one(results_path: str, records: list[EvalRunRecord]) -> SweepOutcom
     tasks, _max_eval_instances = _archive_eval_config(records)
     written = rebuild_lm_eval_samples(results_path, tasks=tasks)
     return SweepOutcome("rebuilt", f"{written} sample(s)")
-
-
-@cli.command("name-pass-at-k")
-@click.argument("results_paths", nargs=-1)
-@click.option(
-    "--prefix",
-    "prefixes",
-    multiple=True,
-    help=f"Object-store prefix(es) to scan for records; repeatable. Defaults to {DEFAULT_SCAN_PREFIXES}.",
-)
-@click.option("--workers", default=_DEFAULT_SWEEP_WORKERS, show_default=True, help="Archives to visit concurrently.")
-@click.option("--dry-run", is_flag=True, help="Report the archives that would change without writing them.")
-def name_pass_at_k(results_paths: tuple[str, ...], prefixes: tuple[str, ...], workers: int, dry_run: bool) -> None:
-    """Rewrite each stored ``any_trial_of`` metric as a ``pass_at_k`` trial aggregation.
-
-    Runs of the ``marin-2026-11-30`` eval policy stored ARC-AGI-2's ``pass_at_2`` that way. The rewritten
-    protocol validates, so the run's scores are recomputed from its stored attempts on the next read. Rewrite
-    only finished runs: a resumed run must match its stored descriptor.
-    """
-    configure_coreweave_s3()
-    targets = selected_archives(_resolve_prefixes(prefixes, results_paths), results_paths)
-    _sweep_archives(targets, workers, partial(_name_pass_at_k_one, dry_run=dry_run))
-
-
-def _pass_at_k_named(run: dict) -> dict | None:
-    """Return a run descriptor with its ``any_trial_of`` metrics written as pass@k, or None if it has none."""
-    datasets = [
-        {
-            **entry,
-            "protocol": {
-                **entry["protocol"],
-                "metrics": [_named(metric, entry["protocol"]) for metric in entry["protocol"]["metrics"]],
-            },
-        }
-        for entry in run["datasets"]
-    ]
-    return {**run, "datasets": datasets} if datasets != run["datasets"] else None
-
-
-def _named(metric: dict, protocol: dict) -> dict:
-    if "any_trial_of" not in metric:
-        return metric
-    named = {key: value for key, value in metric.items() if key != "any_trial_of"}
-    return {
-        **named,
-        "trial_aggregation": TrialAggregation.PASS_AT_K.value,
-        "of": metric["any_trial_of"],
-        "k": protocol["trials"]["count"],
-    }
-
-
-def _name_pass_at_k_one(results_path: str, _records: list[EvalRunRecord], *, dry_run: bool) -> SweepOutcome:
-    stored = ReadView(results_path).read_blob(RUN_OBJECT)
-    if stored is None:
-        return SweepOutcome("no_run_descriptor", "no run descriptor")
-    run = _pass_at_k_named(json.loads(stored))
-    if run is None:
-        return SweepOutcome("already_current", "current")
-    if dry_run:
-        return SweepOutcome("would_rewrite", "would rewrite")
-    with DataStore.open(results_path) as store, store.transaction(message="Name pass@k metrics") as transaction:
-        transaction.write_object(RUN_OBJECT, json.dumps(run, allow_nan=False).encode())
-    return SweepOutcome("rewritten", "rewritten")
 
 
 def main() -> None:
