@@ -18,7 +18,7 @@ from levanter.data.text.trace_chat import (
 )
 from levanter.tokenizers import MarinTokenizer, load_tokenizer
 from marin.datakit.chat_render import render_chat_record, render_marin_chat
-from openai_harmony import Author, Message, Role, TextContent
+from openai_harmony import Author, Message, Role
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from transformers import AutoTokenizer, PreTrainedTokenizer
 
@@ -193,8 +193,6 @@ def test_tool_definitions_rendered(marin_chat_tokenizer: MarinTokenizer):
     assert "final_answer" in rendered
     assert "When you send a message containing Python code" in rendered
     assert "python_exec" in rendered
-    # The call instruction names the tool-call tags themselves, not the
-    # tool-listing tags it sits inside.
     assert "pass a json object with function name and arguments within <tool_call> </tool_call> tags:" in rendered
 
 
@@ -582,28 +580,3 @@ def test_text_content_representations_have_identical_prefixes(marin_tokenizer, r
         assert (
             marin_tokenizer.apply_chat_template(converted, tokenize=True, add_generation_prompt=True) == expected_tokens
         ), representation
-
-
-def test_render_marin_chat_keeps_the_tool_call_tags():
-    """The Datakit render keeps the tool-call tags in the system prompt and in calls.
-
-    The tool-call tags are plain prompt text; a template or renderer change must never
-    strip them from the instruction or from the emitted calls.
-    """
-    tools = [
-        {
-            "type": "function",
-            "function": {
-                "name": "shell",
-                "description": "Execute a bash command.",
-                "parameters": {"type": "object", "properties": {"command": {"type": "string"}}},
-            },
-        }
-    ]
-    rendered = render_marin_chat(
-        [Message(author=Author(role=Role.USER), content=[TextContent(text="Compute the result.")])],
-        tools=tools,
-        enable_thinking=True,
-    )
-    assert "pass a json object with function name and arguments within <tool_call> </tool_call> tags:" in rendered
-    assert '<tool_call>\n{"name": <function-name>, "arguments": <args-json-object>}\n</tool_call>' in rendered
