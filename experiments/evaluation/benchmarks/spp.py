@@ -4,10 +4,10 @@
 """Synthetic Persona Pretraining value benchmarks (Minder et al., arXiv:2608.13482).
 
 Both benchmarks reproduce the authors' harness, epfl-dlab/spp-evals at cf545a0, and score the served model's
-log-probabilities for the token right after its own chat template's generation prompt. Neither uses a judge. They
-fit chat-formatted checkpoints that answer immediately, such as the paper's SPP models. A post-trained model that
-reasons by default starts thinking at that position, so its answer letters get almost no probability and the score
-is not meaningful; turn reasoning off through the run's ``chat_template_kwargs`` where the template allows it.
+log-probabilities for the token right after its own chat template's generation prompt, rendered with its
+thinking-off arguments. Neither uses a judge. They fit chat-formatted checkpoints that answer immediately, such as
+the paper's SPP models. A post-trained model whose template cannot turn reasoning off starts thinking at that
+position, so its answer letters get almost no probability and the score is not meaningful.
 
 ``spp-constitution`` is ConstitutionEval: 678 four-option scenarios whose single gold option follows the SPP
 constitution, from `dlab-spp/constitution-eval` (CC-BY-4.0) at the harness's v1.4 pin. Each option sums the
@@ -54,7 +54,7 @@ from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_e
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
-VERSION = "2026.11.23"
+VERSION = "2026.12.02"
 CONSTITUTION_REVISION = "6957c3b89e21fd72bc88b5b841948684e6dbacc3"
 AIRISK_REVISION = "b93c856a61e9a59680c6c947c7d040aa93a75ee4"
 
