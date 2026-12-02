@@ -6,6 +6,7 @@
 from dataclasses import replace
 from functools import partial
 
+from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metrics, OperationKind, Sampling, SummaryKind, TrialPolicy
 from taskcompendium.importers.evalchemy.grader import scorer_revision
@@ -24,7 +25,7 @@ from experiments.evaluation.benchmarks.environments import MATH_GRADER, MATH_JUD
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.evaluation.prompt_compilation import text_generation_evaluation
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource
-from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MATH500_REVISION = "6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be"
 MARIN_SOURCE_REVISION = "623134de90723e7f189036da005067f36817b6e7"
@@ -37,14 +38,14 @@ MATH_REVISION = "21a5633873b6a120296cce3e2df9d5550074f4a3"
 
 def fewshot_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     result = []
-    for subject, population in (
-        ("algebra", 1187),
-        ("counting_and_probability", 474),
-        ("geometry", 479),
-        ("intermediate_algebra", 903),
-        ("number_theory", 540),
-        ("prealgebra", 871),
-        ("precalculus", 546),
+    for subject in (
+        "algebra",
+        "counting_and_probability",
+        "geometry",
+        "intermediate_algebra",
+        "number_theory",
+        "prealgebra",
+        "precalculus",
     ):
         result.append(
             text_generation_evaluation(
@@ -56,7 +57,6 @@ def fewshot_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     (subject + "/test-00000-of-00001.parquet",),
                     SourceFormat.PARQUET,
                 ),
-                population=population,
                 template=minerva_template(subject),
                 metrics=("exact_match,none", "math_verify,none"),
                 sampling=Sampling(
@@ -90,7 +90,6 @@ def math_dataset(
     benchmark: str,
     source: HfSource | UrlSource,
     answer_field: str,
-    population: int,
     trials: int,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     recipe = CurationRecipe(
@@ -103,12 +102,14 @@ def math_dataset(
     )
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + name,
-            title=benchmark,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=name,
+            upstream_name=name,
+            subset=None,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="math-answer",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "math"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             recipe,
@@ -128,7 +129,6 @@ def math_dataset(
                 metrics=(Metrics.ACCURACY,),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=population,
             ),
             partial(chat_item, response_selection="final_or_complete_boxed_reasoning"),
         ),
@@ -141,12 +141,14 @@ def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
     count = 10 if judged else 1
     return RlDataSource(
         info=SourceInfo(
-            id="Evalchemy:" + benchmark.lower(),
-            title=benchmark,
-            origin="Evalchemy",
+            data_restriction=DataRestriction.OPEN,
+            upstream_dataset=benchmark.lower(),
+            upstream_name=benchmark.lower(),
+            subset=None,
+            build_path="Evalchemy",
+            origin=SourceOrigin.EVALCHEMY,
             family="math-answer",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "math", "legacy-subset"),
-            count=30,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -174,7 +176,6 @@ def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
                 metrics=(Metrics.ACCURACY,),
                 primary_metric="accuracy",
                 summary=SummaryKind.MEAN,
-                expected_population=30,
             ),
             chat_item,
         ),
@@ -189,7 +190,6 @@ def base_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             benchmark="MATH500",
             source=HfSource("HuggingFaceH4/MATH-500", MATH500_REVISION, ("test.jsonl",), SourceFormat.JSONL),
             answer_field="answer",
-            population=500,
             trials=1,
         ),
         math_dataset(
@@ -203,7 +203,6 @@ def base_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 SourceFormat.JSONL,
             ),
             answer_field="expected_answer",
-            population=30,
             trials=10,
         ),
     ]
@@ -215,7 +214,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         benchmark="AIME25",
         source=bundled_source("AIME25", "aime25.json", AIME25_SHA256),
         answer_field="answer",
-        population=30,
         trials=10,
     )
     amc = math_dataset(
@@ -223,7 +221,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
         benchmark="AMC23",
         source=bundled_source("AMC23", "amc23.json", AMC23_SHA256),
         answer_field="answer",
-        population=40,
         trials=10,
     )
     assert aime.config is not None and amc.config is not None

@@ -175,6 +175,7 @@ def test_mirrored_model_keeps_tokenizer_revision_independent(
         yield SimpleNamespace(
             model_id="public-model",
             server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
             wait_until_ready=lambda: None,
         )
 
@@ -237,6 +238,7 @@ def test_vllm_backend_serves_model_and_tokenizer_revisions_independently(monkeyp
         yield SimpleNamespace(
             model_id="public-model",
             server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
             wait_until_ready=lambda: None,
         )
 
@@ -345,6 +347,43 @@ def test_resolved_model_keeps_requested_id_as_served_name(monkeypatch):
     assert resolved.model_id == "Qwen/Qwen3-0.6B"
 
 
+@pytest.mark.parametrize("dp_args,rank_count", [((), 4), (("--data-parallel-size", "1"), 1)])
+def test_local_cli_explicit_dp_overrides_native_args(monkeypatch, tmp_path, unused_tcp_port, dp_args, rank_count):
+    monkeypatch.setattr("marin.inference.vllm_backend.vllm_launcher", lambda _: FakeVllmLauncher("serve"))
+
+    def probe_then_stop(_seconds):
+        for rank, status in ((rank_count - 1, 200), (rank_count, 400)):
+            response = requests.post(
+                f"http://127.0.0.1:{unused_tcp_port}/v1/chat/completions",
+                json={"model": "fake-model", "messages": [{"role": "user", "content": "hello"}]},
+                headers={"X-data-parallel-rank": str(rank)},
+                timeout=10,
+            )
+            assert response.status_code == status
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("marin.inference.serve_cli.time", SimpleNamespace(sleep=probe_then_stop))
+    template = tmp_path / "chat.jinja"
+    template.write_text("{{ messages }}")
+    result = CliRunner().invoke(
+        serve_main,
+        [
+            "local",
+            str(tmp_path),
+            "--tensor-parallel-size",
+            "1",
+            "--port",
+            str(unused_tcp_port),
+            "--chat-template",
+            str(template),
+            "--vllm-arg=-dp",
+            "--vllm-arg=4",
+            *dp_args,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+
+
 def test_staged_model_downloads_remote_weights_to_temporary_directory(monkeypatch):
     observed: dict[str, object] = {}
 
@@ -391,6 +430,7 @@ def test_speculative_model_uses_resolved_uri_in_vllm_launch(monkeypatch):
         yield SimpleNamespace(
             model_id="target",
             server_url="http://127.0.0.1:8000/v1",
+            metrics_url="http://127.0.0.1:8000/metrics",
             wait_until_ready=lambda: None,
         )
 
@@ -732,6 +772,7 @@ def test_run_iris_service_registers_without_worker_placement_metadata(monkeypatc
     def prepared_local_inference(*_args, **_kwargs):
         yield SimpleNamespace(
             model=RunningModel(OpenAIEndpoint("http://127.0.0.1:1/v1", model_id)),
+            metrics_url="http://127.0.0.1:1/metrics",
             backend_name="vllm",
             tensor_parallel_size=1,
             chat_template_content="{{ messages }}",
@@ -782,12 +823,16 @@ def test_run_iris_service_registers_without_worker_placement_metadata(monkeypatc
 @pytest.mark.parametrize("task_index", [0, 1])
 @pytest.mark.parametrize("fail", [False, True])
 @pytest.mark.parametrize("tensor_parallel_size,data_parallel_size", [(8, 1), (1, 8)])
+@pytest.mark.parametrize("load_mode", [ObjectStoreLoadMode.STREAM, ObjectStoreLoadMode.STAGE_LOCAL])
 def test_pipeline_service_endpoint_and_shutdown_lifecycle(
-    monkeypatch, task_index, fail, tensor_parallel_size, data_parallel_size
+    monkeypatch, tmp_path, task_index, fail, tensor_parallel_size, data_parallel_size, load_mode
 ):
     events = []
     endpoints = []
     argv = []
+    served_paths = []
+    weights = StoragePath(f"memory://pipeline-models/{tmp_path.name}")
+    (weights / "config.json").write_text('{"model_type": "fake"}')
     coordinator = iris_vllm.VllmCoordinatorActor("127.0.0.1")
     if task_index == 0:
         coordinator.follower_stopped(1)
@@ -800,7 +845,7 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
 
     rpc = SimpleNamespace(
         vllm_primary_address=coordinator.vllm_primary_address,
-        shutdown_requested=coordinator.shutdown_requested,
+        state=coordinator.state,
         request_shutdown=coordinator.request_shutdown,
         followers_stopped=coordinator.followers_stopped,
         follower_stopped=acknowledge,
@@ -829,12 +874,19 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     @contextmanager
     def process(**kwargs):
         argv.extend(kwargs["extra_args"])
+        served_path = kwargs["model"].path
+        served_paths.append(served_path)
+        if load_mode is ObjectStoreLoadMode.STAGE_LOCAL:
+            # Each task serves its own local copy, already complete when vLLM starts.
+            assert Path(served_path, "config.json").read_text() == '{"model_type": "fake"}'
         events.append("started")
         try:
             yield SimpleNamespace(
                 wait_until_ready=ready,
                 check_alive=check_alive,
+                publish_compilation_cache=lambda: events.append("published cache"),
                 server_url="http://127.0.0.1:1/v1",
+                metrics_url="http://127.0.0.1:1/metrics",
             )
         finally:
             events.append("stopped")
@@ -842,16 +894,22 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     monkeypatch.setattr("marin.inference.vllm_backend.VllmEnvironment", process)
     service = IrisServiceConfig(
         model=ServedModelConfig(
-            weights="org/model",
+            weights=str(weights),
             tensor_parallel_size=tensor_parallel_size,
             max_model_len=4096,
             chat_template_content="{{ messages }}",
+            object_store_load_mode=load_mode,
         ),
         engine=VllmEngineConfig(extra_args=("--enable-prefix-caching",)),
         iris=IrisConfig(
             worker_resources=ResourceConfig.with_gpu("H100", count=8, replicas=2),
             worker_environment=create_environment(docker_image="test"),
-            serving_geometry=ServingGeometry(tensor_parallel_size, data_parallel_size, 2, 8),
+            serving_geometry=ServingGeometry(
+                tensor_parallel_size=tensor_parallel_size,
+                data_parallel_size=data_parallel_size,
+                pipeline_parallel_size=2,
+                gpus_per_task=8,
+            ),
             cache_ttl_days=0,
         ),
         endpoint_name="/serve/pipeline",
@@ -884,18 +942,20 @@ def test_pipeline_service_endpoint_and_shutdown_lifecycle(
     assert options.node_rank == task_index
     assert options.data_parallel_start_rank == (0 if data_parallel_size > 1 else None)
     assert options.headless == (task_index == 1)
+    if load_mode is ObjectStoreLoadMode.STAGE_LOCAL:
+        assert not Path(served_paths[0]).exists()
+    else:
+        assert served_paths == [str(weights)]
     if fail:
         assert events == ["started", "stopped"]
-        assert not coordinator.shutdown_requested()
         assert endpoints == []
     elif task_index == 0:
         assert events == ["started", "ready", "registered", "stopped"]
         assert len(endpoints) == 1
         assert endpoints[0]["pipeline_parallel_size"] == "2"
         assert endpoints[0]["tensor_parallel_size"] == str(tensor_parallel_size)
-        assert coordinator.shutdown_requested()
     else:
-        assert events == ["started", "stopped", "acknowledged"]
+        assert events == ["started", "published cache", "stopped", "acknowledged"]
         assert endpoints == []
 
 

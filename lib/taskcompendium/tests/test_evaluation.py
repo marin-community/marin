@@ -9,18 +9,30 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from fray.local_backend import LocalClient
+from shellbox.machine import NetworkPolicy
 from zephyr.context import ZephyrContext
 from zephyr.stage_io import ZephyrWorkerError
 
 from taskcompendium.convert.answers import exact_answer_task, source_defect
-from taskcompendium.evaluation.corpus import MANIFEST_FILENAME, chat_item, evaluation_cases, evaluation_items, task_rows
+from taskcompendium.evaluation.corpus import (
+    MANIFEST_FILENAME,
+    PROTOCOL_FILENAME,
+    chat_item,
+    evaluation_cases,
+    evaluation_items,
+    evaluation_protocol,
+    task_rows,
+)
 from taskcompendium.evaluation.selection import select_cases
 from taskcompendium.evaluation.spec import (
+    AgentEpisode,
     ChatGeneration,
     ChatPromptVariant,
     CohortOrder,
     CohortPolicy,
     ContextPolicy,
+    EpisodeInputs,
+    EpisodeLimits,
     EvaluationProtocol,
     LimitStage,
     Metric,
@@ -30,9 +42,11 @@ from taskcompendium.evaluation.spec import (
     Sampling,
     SummaryKind,
     TaskGroup,
+    TerminusAgent,
     TextGeneration,
     TrialPolicy,
 )
+from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
@@ -85,7 +99,6 @@ def corpus(tmp_path):
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=3,
     )
     return source, tmp_path / "output", recipe, protocol
 
@@ -114,13 +127,30 @@ def test_evaluation_publication_retains_duplicate_source_positions_and_detects_c
         list(evaluation_cases(str(output)))
 
 
-@pytest.mark.parametrize("change", ["rewrite", "reject", "missing"])
-def test_evaluation_publication_withholds_release_for_changed_population_or_prompts(corpus, tmp_path, change):
+def test_published_context_policy_without_overflow_keeps_its_corpus_identity(corpus, tmp_path):
+    source, output, recipe, protocol = corpus
+    protocol = protocol.model_copy(update={"context_policy": ContextPolicy()})
+    publish((source, output, recipe, protocol), tmp_path)
+    legacy_protocol = protocol.model_dump(mode="json")
+    legacy_protocol["context_policy"].pop("overflow", None)
+    legacy_hash = canonical_sha256(legacy_protocol)
+    manifest = json.loads((output / MANIFEST_FILENAME).read_text())
+    manifest["protocol_hash"] = legacy_hash
+    (output / MANIFEST_FILENAME).write_text(json.dumps(manifest))
+    (output / PROTOCOL_FILENAME).write_text(json.dumps(legacy_protocol))
+
+    restored, restored_manifest = evaluation_protocol(str(output))
+
+    assert restored.fingerprint == restored_manifest.protocol_hash == legacy_hash
+    assert len(list(evaluation_cases(str(output)))) == 3
+    assert protocol.model_copy(update={"context_policy": ContextPolicy(overflow="error")}).fingerprint != legacy_hash
+
+
+@pytest.mark.parametrize("change", ["rewrite", "reject"])
+def test_evaluation_publication_withholds_release_for_changed_prompts(corpus, tmp_path, change):
     source, output, _, _ = corpus
     original = (source / "rows.jsonl").read_bytes()
     rows = [{"prompt": "Name the color", change: True}, {"prompt": "Name the color"}, {"prompt": "Choose a color"}]
-    if change == "missing":
-        rows.pop()
     (source / "rows.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
     with pytest.raises((ValueError, ZephyrWorkerError)):
         publish(corpus, tmp_path)
@@ -297,6 +327,38 @@ class CharacterTokenizer:
         return self.encode("".join(message["content"] for message in conversation))
 
 
+def test_strict_context_preflight_yields_nothing_before_an_overflow(corpus, tmp_path):
+    source, output, recipe, protocol = corpus
+    (source / "rows.jsonl").write_text(
+        "\n".join(json.dumps({"prompt": text}) for text in ("short", "x" * 1000, "short")) + "\n"
+    )
+    protocol = protocol.model_copy(update={"context_policy": ContextPolicy(overflow="error")})
+    publish((source, output, recipe, protocol), tmp_path)
+    decisions = select_cases(
+        str(output),
+        protocol,
+        dataset_id="strict",
+        context_window=100,
+        max_tokens=20,
+        limit=None,
+        tokenizer=CharacterTokenizer(),
+    )
+    with pytest.raises(ValueError, match="cannot fit"):
+        next(decisions)
+    selected = list(
+        select_cases(
+            str(output),
+            protocol,
+            dataset_id="smoke",
+            context_window=100,
+            max_tokens=20,
+            limit=1,
+            tokenizer=CharacterTokenizer(),
+        )
+    )
+    assert sum(decision.case is not None for decision in selected) == 1
+
+
 def publish_cohort(corpus, tmp_path, cohort):
     source, output, recipe, protocol = corpus
     rows = [
@@ -307,7 +369,7 @@ def publish_cohort(corpus, tmp_path, cohort):
         {"prompt": "second blue", "color": "blue"},
     ]
     (source / "rows.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
-    protocol = protocol.model_copy(update={"expected_population": len(rows), "cohort": cohort})
+    protocol = protocol.model_copy(update={"cohort": cohort})
     publish((source, output, recipe, protocol), tmp_path)
     return str(output), protocol
 
@@ -371,6 +433,28 @@ def test_source_selection_applies_limit_at_declared_stage(corpus, tmp_path, limi
     assert len(decisions) == 5
 
 
+def test_shuffled_selection_grows_a_fixed_sample_that_differs_from_source_order(corpus, tmp_path):
+    root, protocol = publish_cohort(corpus, tmp_path, CohortPolicy(order=CohortOrder.SHUFFLED))
+
+    def selected(limit):
+        decisions = select_cases(
+            root,
+            protocol,
+            dataset_id="colors",
+            context_window=1000,
+            max_tokens=20,
+            limit=limit,
+            tokenizer=CharacterTokenizer(),
+        )
+        ranked = [decision.record for decision in decisions if decision.case is not None]
+        return [record.source_ordinal for record in sorted(ranked, key=lambda record: record.rank)]
+
+    order = selected(None)
+    assert sorted(order) == [0, 1, 2, 3, 4]
+    assert order != [0, 1, 2, 3, 4]
+    assert [selected(limit) for limit in (1, 3)] == [order[:1], order[:3]]
+
+
 def test_grouped_selection_rejects_missing_active_stratum(corpus, tmp_path):
     root, protocol = publish_cohort(
         corpus, tmp_path, CohortPolicy(groups=(TaskGroup(labels={"color": "green"}, minimum_context=50),))
@@ -411,9 +495,7 @@ def variant_item(task):
 def test_selected_payload_reread_retains_prompt_variant_chosen_before_output_clamping(corpus, tmp_path):
     source, output, recipe, protocol = corpus
     (source / "rows.jsonl").write_text(json.dumps({"prompt": "f" * 30}) + "\n")
-    protocol = protocol.model_copy(
-        update={"expected_population": 1, "sampling": protocol.sampling.model_copy(update={"max_tokens": 80})}
-    )
+    protocol = protocol.model_copy(update={"sampling": protocol.sampling.model_copy(update={"max_tokens": 80})})
     publish((source, output, recipe, protocol), tmp_path, variant_item)
     (decision,) = select_cases(
         str(output),
@@ -427,3 +509,72 @@ def test_selected_payload_reread_retains_prompt_variant_chosen_before_output_cla
     assert decision.case is not None
     assert decision.case.task.context.events[0].content == "z" * 20
     assert decision.record.max_tokens == 16
+
+
+EPISODE = AgentEpisode(
+    harness=TerminusAgent(),
+    limits=EpisodeLimits(
+        max_turns=None,
+        max_total_tokens=None,
+        model_turn_timeout=600,
+        total_turn_timeout=900,
+        verifier_timeout=300,
+        attempt_timeout=3600,
+    ),
+)
+
+
+def episode_item(task, *, agent_timeout=1800):
+    return chat_item(task).model_copy(
+        update={
+            "operation": EPISODE,
+            "episode": EpisodeInputs(agent_timeout=agent_timeout, cpus=2, memory_mb=4096, network=NetworkPolicy.DENY),
+        }
+    )
+
+
+@pytest.fixture
+def episode_corpus(corpus):
+    source, output, recipe, protocol = corpus
+    return source, output, recipe, protocol.model_copy(update={"operation": OperationKind.AGENT_EPISODE})
+
+
+def test_agent_episode_corpus_round_trips_inputs_and_selects_without_prompt_admission(episode_corpus, tmp_path):
+    publish(episode_corpus, tmp_path, episode_item)
+    root = str(episode_corpus[1])
+    cases = list(evaluation_cases(root))
+    assert [case.item for case in cases] == [episode_item(case.task) for case in cases]
+    assert cases[0].item.operation.limits_for(cases[0].item.episode) == EPISODE.limits.model_copy(
+        update={"total_turn_timeout": 1800}
+    )
+    decisions = list(
+        select_cases(
+            root,
+            episode_corpus[3],
+            dataset_id="episodes",
+            context_window=8,
+            max_tokens=64,
+            limit=None,
+            tokenizer=CharacterTokenizer(),
+        )
+    )
+    assert [(decision.case is not None, decision.record.max_tokens) for decision in decisions] == [(True, 20)] * 3
+
+
+def test_chat_items_serialize_without_episode_inputs(corpus, tmp_path):
+    publish(corpus, tmp_path)
+    case = next(evaluation_cases(str(corpus[1])))
+    assert "episode" not in json.loads(case.item.model_dump_json())
+
+
+@pytest.mark.parametrize(
+    "item_builder",
+    [
+        pytest.param(chat_item, id="missing-episode-inputs"),
+        pytest.param(lambda task: episode_item(task, agent_timeout=3400), id="no-attempt-backstop"),
+    ],
+)
+def test_agent_episode_publication_rejects_invalid_items(episode_corpus, tmp_path, item_builder):
+    with pytest.raises((ValueError, ZephyrWorkerError)):
+        publish(episode_corpus, tmp_path, lambda task: item_builder(task).model_copy(update={"operation": EPISODE}))
+    assert not (episode_corpus[1] / MANIFEST_FILENAME).exists()

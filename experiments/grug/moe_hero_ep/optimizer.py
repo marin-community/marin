@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 import jax
@@ -18,6 +18,14 @@ from experiments.grug.moe_hero_ep.grugmuon_hero import _grug_scale_with_muon_her
 class ExpertNormalization(StrEnum):
     ALL_EXPERTS = "all_experts"
     PER_EXPERT = "per_expert"
+
+
+class BankOptimizer(StrEnum):
+    MUONH = "muonh"
+    ADAM = "adam"
+
+
+_EXPERT_BANK_SUFFIXES = (".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")
 
 
 def _match_named_update_sharding() -> optax.GradientTransformation:
@@ -73,29 +81,34 @@ def _scale_invariant_hyperball_updates(
             return None
         if not hasattr(param, "ndim"):
             return update
+        # Run the step and re-projection in float32 so BF16 parameter-space norms
+        # round identically to post-step norms, and use sum-of-squares plus a
+        # same-layout reshard so sharded reductions do not over-count (issue #8073).
+        param_f32 = param.astype(jnp.float32)
+        update_f32 = update.astype(jnp.float32)
         if param.ndim == 2:
-            # jnp.linalg.norm over a sharded matrix mis-lowers under SPMD and over-counts (issue #8073);
-            # sum-of-squares in float32 plus a same-layout reshard of the intermediate reduces correctly.
-            param_norm = jnp.sqrt(jnp.sum(jnp.square(param.astype(jnp.float32))))
-            update_norm = jnp.sqrt(jnp.sum(jnp.square(update.astype(jnp.float32))))
-            new_param = param - learning_rate * update * param_norm / jnp.maximum(update_norm, 1e-10)
+            param_norm = jnp.sqrt(jnp.sum(jnp.square(param_f32)))
+            update_norm = jnp.sqrt(jnp.sum(jnp.square(update_f32)))
+            new_param = param_f32 - learning_rate * update_f32 * param_norm / jnp.maximum(update_norm, 1e-10)
             new_param = _pin_sharding(new_param, param)
-            new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param.astype(jnp.float32))))
-            return new_param / jnp.maximum(new_param_norm, 1e-10) * param_norm - param
-
-        if path.endswith((".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")):
-            # Pipeline blocks have [experts, in, out]; the scanned EP model adds
-            # a leading layer axis. Normalize the same expert bank in both layouts.
-            bank_dims = 3 if expert_normalization == ExpertNormalization.ALL_EXPERTS else 2
-            axes = tuple(range(param.ndim - bank_dims, param.ndim))
+            new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param)))
         else:
-            axes = tuple(range(1, param.ndim))
-        param_norm = jnp.sqrt(jnp.sum(jnp.square(param), axis=axes, keepdims=True))
-        update_norm = jnp.sqrt(jnp.sum(jnp.square(update), axis=axes, keepdims=True))
-        new_param = param - learning_rate * update * param_norm / jnp.maximum(update_norm, 1e-10)
-        new_param = _pin_sharding(new_param, param)  # correct the sharded norm reduction (issue #8073)
-        new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param), axis=axes, keepdims=True))
-        return new_param / jnp.maximum(new_param_norm, 1e-10) * param_norm - param
+            if path.endswith(_EXPERT_BANK_SUFFIXES):
+                # Pipeline blocks have [experts, in, out]; the scanned EP model adds
+                # a leading layer axis. Normalize the same expert bank in both layouts.
+                bank_dims = 3 if expert_normalization == ExpertNormalization.ALL_EXPERTS else 2
+                axes = tuple(range(param.ndim - bank_dims, param.ndim))
+            else:
+                axes = tuple(range(1, param.ndim))
+            param_norm = jnp.sqrt(jnp.sum(jnp.square(param_f32), axis=axes, keepdims=True))
+            update_norm = jnp.sqrt(jnp.sum(jnp.square(update_f32), axis=axes, keepdims=True))
+            new_param = param_f32 - learning_rate * update_f32 * param_norm / jnp.maximum(update_norm, 1e-10)
+            new_param = _pin_sharding(new_param, param)  # correct the sharded norm reduction (issue #8073)
+            new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param), axis=axes, keepdims=True))
+        # Ratio form: equal norms give a ratio of exactly 1.0, so a zero raw step
+        # yields an exactly zero update without a special case.
+        ratio = jnp.maximum(param_norm, 1e-10) / jnp.maximum(new_param_norm, 1e-10)
+        return (new_param * ratio - param_f32).astype(param.dtype)
 
     return jax.tree.map(scale_invariant_update, params, direction_updates, paths, is_leaf=lambda x: x is None)
 
@@ -213,6 +226,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``use_syrk`` routes the 4D expert-stack Newton-Schulz through QuACK's symmetric GEMM.
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
+    ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
     """
 
     adam_lr: float = 6e-4
@@ -229,6 +243,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     gate_router_weight_decay: float = 0.0
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS
     schedule_extension: ScheduleExtension | None = None
+    bank_optimizer: BankOptimizer = field(
+        default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
+    )
 
     def __post_init__(self):
         extension = self.schedule_extension
@@ -318,11 +335,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # GatedNorms route to muonh (NS + Frobenius hyperball), same as matrices.
             if "gated_norm" in path_lower:
                 return "muonh"
-            # Scanning prepends a layer axis, so norm gains / SConv kernels stay named ``.weight``
-            # (route to Adam) while expert matrices become 4D and other matmuls 3D (route to MuonH).
+            # Route norm gains and SConv kernels by name because scanning increases their rank.
             if path_lower.endswith(".weight"):
                 return "adam"
             if hasattr(param, "ndim") and param.ndim in (2, 3, 4):
+                if param.ndim == 4 and path_lower.endswith(_EXPERT_BANK_SUFFIXES):
+                    return self.bank_optimizer.value
                 return "muonh"
             return "adam"
 
@@ -330,6 +348,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
 
 __all__ = [
+    "BankOptimizer",
     "ExpertNormalization",
     "GrugMoeMuonHConfig",
     "ScheduleExtension",

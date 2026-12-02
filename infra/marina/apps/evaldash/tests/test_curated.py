@@ -128,7 +128,6 @@ def write_observations(
         primary_metric=metrics[0],
         num_fewshot=num_fewshot,
         summary=summary,
-        expected_population=2,
     )
     snapshot = (
         manifest.model_dump(mode="json", exclude_none=True)
@@ -222,7 +221,6 @@ def test_regional_curation_builds_compare_and_grader_changes_remain_separate(raw
         benchmark="colors",
         source=HfSource("fixture/colors", "a" * 40, ("test.jsonl",), SourceFormat.JSONL),
         answer_field="answer",
-        population=2,
         trials=1,
     )
     dataset = source.config
@@ -385,7 +383,7 @@ def test_native_summary_reuses_historical_scores_in_panel_comparison_and_history
     comparison = build_comparison(records, panel_request(), ("historical-model", "solver"))
     assert comparison["shared"] == [name]
     same_model = native.model_copy(update={"model": historical.model})
-    detail = build_model_detail([historical, same_model], "historical-model")
+    detail = build_model_detail([historical, same_model], "historical-model", panel_request())
     assert detail is not None
     assert [point["run_id"] for point in detail["history"][name]] == ["historical", "run"]
 

@@ -7,32 +7,31 @@ diff. It reads beyond the diff and reports design findings. With `--comment`,
 it maintains one overview comment and may create one new top-level comment
 with follow-up findings. Otherwise it is read-only.
 
-Run it at the exact head named by the caller. Review agent-generated pull
-requests; they are the population where structural findings concentrate.
+Run it at the exact head named by the caller, including for agent-generated PRs.
 
 ## Load the context
 
-1. Read the pull-request title, body, issue comments, inline comments, and
-   submitted reviews. Note every claim the body makes (verified, calibrated,
-   network-denied, exercised end to end) and every principle it states.
-2. Confirm the checked-out commit and the pull request's current head both
+1. Confirm the checked-out commit and the pull request's current head both
    match the requested head. If either differs, report the stale review and
    post nothing.
-3. Fetch all issue comments with pagination. The overview to update is the
+2. Fetch all issue comments with pagination. The overview to update is the
    earliest comment authored by `loom-oa-dev[bot]` with a well-formed
    `<!-- marin-holistic-review:<sha> -->` marker containing 40 hex characters.
    Ignore markers from other authors and follow-up comments. If older runs
    left duplicate overviews, read them too; the most recently updated
-   overview supplies the previous findings and last reviewed sha. A rebase
-   or force-push does not change which comment to edit. When the last
+   overview supplies the previous findings and last reviewed sha. If a bot
+   overview already names the requested head, stop here. A rebase or force-push
+   does not change which comment to edit. When the last
    reviewed sha still names a commit on the PR branch, diff it against the
-   head. Stop without posting or editing when that delta is under 100 changed
-   lines, touches only fixtures, generated files, or documentation, or
-   consists only of commits whose subject starts with `Deslop`. If the sha
-   is unavailable or no longer on the branch, do a full review and replace
-   the same overview. With no overview, perform a first review. On re-review,
+   head. Recheck open findings and trace the delta's effects on the whole
+   design. A mechanical change may need only a brief update. On a first
+   review, rebase or other non-ancestor history, review the full diff
+   against the PR's own merge base. On re-review,
    carry earlier finding numbers forward, mark each resolved, open, or
    changed, and assign new numbers above the largest previously used number.
+3. Read the pull-request title, body, inline comments, and submitted reviews.
+   Note every claim the body makes (verified, calibrated, network-denied,
+   exercised end to end) and every principle it states.
 4. Read root `AGENTS.md`, every `AGENTS.md` that scopes a changed path, and
    `TESTING.md` when tests change.
 5. Read the complete diff, then the unchanged code it depends on: base classes
@@ -46,17 +45,37 @@ requests; they are the population where structural findings concentrate.
    (`git grep -n <symbol> <merge-base>`), and the recent history of the
    touched paths (`git log --oneline -15 <merge-base> -- <path>`). Read each
    issue and pull request that the body or the commits link.
-7. List open pull requests that touch the same paths. `gh pr list --search`
+7. When the diff or linked work suggests a conflict, duplication, or dependency,
+   check open pull requests that touch the affected paths. `gh pr list --search`
    matches titles and bodies only, so list the open PRs with their files and
    filter on paths:
    `gh pr list --state open --limit 100 --json number,title,files`, then keep
    PRs whose `files[].path` intersects the changed paths.
 
-## Answer the questions
+## Review the design from the caller's side
 
-Answer each question for the whole change. A finding must name a file and
-line, the concrete consequence, and the concrete replacement. Omit anything
-without a named replacement.
+For a change to an interface or its ownership, give a fresh read-only
+reviewer the requested behavior, pinned base and head, scoped repository
+instructions and the text of [design review](design.md) from the same rubric
+revision you used. It reviews source and existing evidence without running
+tests and returns findings while you check the implementation. Keep proposed
+verdicts and prior review comments out of its inputs. The main reviewer owns all
+posting and telemetry. If the runtime cannot start an independent reviewer,
+work through the design review before the implementation audit and record
+the missing independent pass under evidence and limits.
+
+Verify the returned claims against the callers, reconcile them with the
+implementation findings, and lead with the decision that most needs the
+author's attention. Scale a follow-up to the interfaces the delta affects.
+
+## Check the implementation
+
+Use the diff, callers, fixtures, and existing CI results as evidence. Run a
+test only when it can resolve a specific suspected finding. Use
+`uv run pytest <file>::<test>` or `uv run pytest <file>` with the default
+markers. Use `--collect-only` on that file only to investigate a suspected
+collection error. Skip branch-wide runners, package suites, and repeats of
+checks whose inputs and relevant results are already known.
 
 1. **Fit.** For each new helper, type, flag, module, or dependency, name the
    existing repository concept that could carry it. Search `lib/*/src`, the
@@ -67,21 +86,8 @@ without a named replacement.
    Code that changes for the same reason should have a clear owner; flag
    scattered case handling or modules that mix unrelated responsibilities
    when they force callers to understand or coordinate those details.
-2. **Better abstraction.** Name one construct that deletes surface the PR
-   added and cite the lines it deletes. The recurring shapes are an enum plus
-   a wrapper that re-derives what the type already decides, an always-truthy
-   wrapper around an optional value, a nested conditional that a lookup table
-   replaces, an alias or re-export, a helper duplicated with one branch
-   changed, boolean dispatch where separate classes fit, a compatibility shim
-   where the callers are all in-repo, and parameters threaded through layers
-   that only forward them. Check whether changing one supported behavior
-   requires coordinated edits across unrelated layers. Generic code that
-   recognizes individual callers or cases can signal a missing concept in
-   its input contract. Identify where explicit typed inputs or the
-   responsible component could carry that policy;
-   replacing conditionals with a table alone may leave the same coupling.
-   Distinguish necessary boundary adapters and explicitly requested
-   compatibility from exceptions embedded throughout generic mechanisms.
+2. **Better abstraction.** Check the design review's alternative against the
+   implementation. Cite the sites that establish the tradeoff.
 3. **Consequences outside the diff.** For every new config or dataclass
    instance, read the base defaults and ask whether a critical parameter
    (memory, timeout, user, network, version, region) is satisfied by a silent
@@ -98,10 +104,8 @@ without a named replacement.
    stage, changing what callers must know or control?
 4. **Hidden tests.** For every test under a skipped marker, decide whether it
    would pass. Read its parametrization, fixtures, and the code it calls.
-   `uv run pytest --collect-only -q <path>` catches collection errors; the
-   rest is reasoning. Report tests that raise before asserting. Run a changed
-   test file when it needs no cluster, container, or credential; a run that
-   disproves a suspected finding removes it from the packet.
+   Report tests that raise before asserting. Use existing CI evidence and
+   keep the marker exclusions in force for local probes.
 5. **Claims versus evidence.** For each claim and principle noted from the
    body, cite the code, test, or artifact that proves it, or state that
    nothing does. Flag identity or version bumps that rest on unproven claims
@@ -130,8 +134,8 @@ without a named replacement.
 
 Validate every finding against the code. Do not report style preferences,
 speculative failures, or pre-existing problems the PR did not touch. A finding
-that a hunk-scoped reviewer or the lint catalog would report belongs to them;
-report it here only when the whole-change view changes its conclusion.
+already reported on this head can be cited briefly. Include material issues
+you verified even when another review lane could have found them.
 A structural finding must show the current obstacle or contract violation,
 its consequence, a concrete replacement, and evidence from the affected code
 or a reproduction. A different organization alone is not a finding.
@@ -311,7 +315,7 @@ head immediately before writing. If the head no longer matches the requested
 head, write nothing and report the stale review; the launcher cannot cancel
 a Loom session already running. If a bot-authored overview marker already
 names this head or a later commit on the branch, write nothing.
-Keep the stale-head and small-delta gates from Load the context.
+Use the previous overview and delta as described in Load the context.
 
 ### Create or edit the overview
 
@@ -358,12 +362,27 @@ and comments, and checked-in evidence nothing reads. It then runs the
 `simplify-code` skill over the branch diff. It never applies a blocker or any item
 that changes behavior; those stay with the author.
 
-The session verifies the head repository is this repository, applies the
-items, runs `./infra/pre-commit.py --changed-files --fix` and the narrow
-affected tests, and pushes one commit whose subject starts with `Deslop` and
-names the reviewed sha. It replies once with `🤖`, lists what it removed, and
-ends the reply with `<!-- marin-deslop:<sha> -->`. If any test fails it pushes
-nothing and posts the findings instead. One deslop commit per reviewed head;
-a head whose last commit is itself a deslop commit is never deslopped again.
+The session verifies the head repository is this repository before editing.
+Use the reviewed head as the baseline for validation. These checks also
+fulfill `simplify-code` verification for this session. Run them once after
+all cleanup edits.
+
+- Review the cleanup diff with `git diff --check <reviewed-sha>`. Run
+  `./infra/pre-commit.py --fix -- <paths>` on existing files changed by the
+  cleanup. Skip lint when the cleanup only deletes files.
+- Skip pytest for prose-only edits and deletion of standalone test cases or
+  files when the remaining test setup and behavior stay the same. If a test
+  is rewritten or cleanup edits executable code or shared test setup, name
+  the affected tests and pass only their individual files or node IDs to
+  `uv run pytest`. Keep default marker exclusions. A deleted test file is
+  never a pytest target.
+- Skip `infra/ci/run_tests.py`, bare pytest, package and repository suites,
+  and another advisory lint review. Leave branch-wide validation to PR CI.
+
+Push one commit whose subject starts with `Deslop` and names the reviewed sha.
+Reply once with `🤖`, list what was removed, and end the reply with
+`<!-- marin-deslop:<sha> -->`. If any test fails, post the findings without
+pushing. One deslop commit per reviewed head. A head whose last commit is
+itself a deslop commit is never deslopped again.
 On a pull request without `agent-generated`, the session posts committable
 suggestions and pushes nothing.
