@@ -60,6 +60,7 @@ class GraderProcess(BaseModel):
 
 
 class GraderSource(StrEnum):
+    SUBMISSION_VALIDATION = "submission_validation"
     TASK_VERIFIER = "task_verifier"
     HARNESS = "harness"
     EPISODE = "episode"
@@ -109,7 +110,7 @@ class ModelGeneration(BaseModel):
 class RolloutMessage(BaseModel):
     """A chat message. Generated text is present when it differs from the parsed message text."""
 
-    role: str
+    role: str | None
     text: str | None = None
     generated_text: str | None = None
     payload_json: str | None = None
@@ -117,11 +118,12 @@ class RolloutMessage(BaseModel):
 
 
 class UnansweredRequest(BaseModel):
-    """A model request that produced no response, with exact prompt tokens when known."""
+    """A model request that produced no usable turn, with exact prompt tokens when known."""
 
     message_count: int
     prompt: TokenSpan | None = None
     request_options_json: str
+    context_rejected: bool = False
 
 
 class RolloutConversation(BaseModel):
@@ -135,7 +137,8 @@ class RolloutConversation(BaseModel):
     def tokens(self, span: TokenSpan) -> list[int]:
         return self.token_ids[span.start : span.end]
 
-    def request_options(self, generation: ModelGeneration) -> str:
+    def request_options_json(self, generation: ModelGeneration) -> str:
+        """Return the generation's JSON options or the conversation defaults."""
         options = generation.request_options_json
         return self.default_request_options_json if options is None else options
 

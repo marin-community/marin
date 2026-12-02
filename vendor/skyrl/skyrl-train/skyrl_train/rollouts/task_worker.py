@@ -601,7 +601,7 @@ class TaskRolloutWorker:
                             raise
                         except GradedRolloutInterrupted as interruption:
                             graded = GradedRollout(
-                                interruption.rollout, interruption.grade, verifier_ran=interruption.verifier_ran
+                                interruption.rollout, interruption.grade, interruption.grade_source
                             )
                             # Preserve the partial attempt if failure classification raises.
                             result = replace(training_rollout(graded, lowered), stop_reason=_ERROR_STOP_REASON)
@@ -704,6 +704,7 @@ class TaskRolloutWorker:
             try:
                 await self._write_group(group)
             except Exception as archive_error:
+                logger.exception("Could not archive completed rollouts during failure handling")
                 error.add_note(f"Archiving completed rollouts failed: {type(archive_error).__name__}")
             raise
         else:

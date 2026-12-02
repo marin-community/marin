@@ -28,6 +28,7 @@ from rolloutengine.models import (
     Prompt,
     RolloutContractError,
     RolloutStep,
+    TaskGradeSource,
     Transition,
 )
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
@@ -41,10 +42,13 @@ from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.trajectory_runners.model_clients import DirectModelClient
 from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch, TokenProvenance, TrajectoryID
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ScriptGrader
 from torchdata.stateful_dataloader import StatefulDataLoader
+from verifyit.spec import ExactSpec
 
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
 
@@ -213,6 +217,69 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         assert chat.unanswered_request is None
 
 
+@pytest.mark.asyncio
+async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path):
+    class UnavailableEngine:
+        model_name = "fixture"
+
+        async def tokenize(self, _request):
+            return {"tokens": [11, 12, 13]}
+
+        async def chat_completion(self, _request):
+            return {"error": {"code": 503}, "error_category": "server_error"}
+
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        DirectModelClient(UnavailableEngine()),
+        {},
+        RetrySettings(max_retries=0),
+        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+    )
+    try:
+        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
+    finally:
+        await worker.shutdown()
+    [record] = iter_rollouts(str(tmp_path), attempt_id="attempt")
+    assert record.failure.provider_status_code == 503
+    [chat] = record.conversations
+    assert chat.tokens(chat.unanswered_request.prompt) == [11, 12, 13]
+
+
+@pytest.mark.asyncio
+async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(tmp_path):
+    class MalformedModel(Model):
+        async def generate(self, request):
+            output = await super().generate(request)
+            output["assistant_messages"] = [{"content": "sample response"}]
+            return output
+
+    cfg = get_default_config().generator
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        MalformedModel(),
+        {},
+        RetrySettings(),
+        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+    )
+    verifier = verifyit_package(ExactSpec(references=("sample response",)))
+    task = text_task().model_copy(update={"grader": verifier.grader})
+    try:
+        await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
+    finally:
+        await worker.shutdown()
+    [record] = iter_rollouts(str(tmp_path), attempt_id="attempt")
+    [chat] = record.conversations
+    message = chat.messages[-1]
+    assert message.role is None and message.text == "sample response"
+    [grade] = record.grades
+    assert (grade.source, grade.status, grade.scores) == (
+        GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, [0.0]
+    )
+
+
 def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     prompt = {"role": "system", "content": "Follow the instructions"}
     reply = {"role": "assistant", "content": "calling a tool"}
@@ -266,7 +333,7 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         loss_mask=(1, 0, 1),
         logprobs=None,
         grade=verdict,
-        task_grade=verdict,
+        task_grade=(TaskGradeSource.TASK_VERIFIER, verdict),
         group_grade=GradeResult(Outcome.GRADED, 0.5),
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
@@ -307,8 +374,8 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     assert system.text == "Follow the instructions"
     assert call.generated_text == "<tool>calculator</tool>"
     assert json.loads(tool.payload_json)["content"] == {"result": 42}
-    assert json.loads(chat.request_options(call.generation)) == options
-    assert json.loads(chat.request_options(reply.generation)) == options | {"temperature": 0}
+    assert json.loads(chat.request_options_json(call.generation)) == options
+    assert json.loads(chat.request_options_json(reply.generation)) == options | {"temperature": 0}
     assert chat.unanswered_request.message_count == 5
     assert chat.tokens(chat.unanswered_request.prompt) == [1, 2, 3, 4, 5]
     [artifact] = stored.artifacts

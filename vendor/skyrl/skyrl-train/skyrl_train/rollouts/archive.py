@@ -99,12 +99,11 @@ class RolloutArchive:
         evaluation = task.metadata.evaluation_identity
         group_grader = task.group_grader
         grades = []
-        for source_type, result in (
-            (GraderSource.TASK_VERIFIER, rollout.task_grade),
-            (GraderSource.GROUP_GRADER, rollout.group_grade),
-        ):
-            if result is not None:
-                grades.append(_grade(result, source_type))
+        if rollout.task_grade is not None:
+            grade_source, result = rollout.task_grade
+            grades.append(_grade(result, GraderSource(grade_source.value)))
+        if rollout.group_grade is not None:
+            grades.append(_grade(rollout.group_grade, GraderSource.GROUP_GRADER))
         conversations = []
         for index, item in enumerate(rollout.conversations):
             conversation, message_grades = _conversation(item, index)
@@ -221,9 +220,10 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
 def _message(
     message: Mapping[str, object], *, generation: ModelGeneration | None = None, generated_text: str | None = None
 ) -> RolloutMessage:
-    role = message["role"]
-    assert isinstance(role, str)
-    payload = {key: value for key, value in message.items() if key != "role"}
+    payload = dict(message)
+    role = None
+    if isinstance(payload.get("role"), str):
+        role = payload.pop("role")
     content = payload.get("content")
     text = None
     if isinstance(content, str):
@@ -297,6 +297,7 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             if request.prompt_token_ids is None
             else _append_prompt(tokens, request.prompt_token_ids, prompt_start),
             request_options_json=_json(request.options),
+            context_rejected=item.context_rejected,
         )
     conversation = RolloutConversation(
         messages=messages,

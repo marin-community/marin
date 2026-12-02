@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
-from rolloutengine.models import RolloutContractError
+from rolloutengine.models import ModelRequestError, RolloutContractError
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from verifyit.reasoning_markup import (
@@ -79,13 +79,21 @@ class ModelClient(Protocol):
     async def generate(self, request: InferenceEngineInput) -> ModelClientOutput: ...
 
 
-class ModelServerError(RuntimeError):
+class ModelServerError(ModelRequestError):
     """A model-serving failure with safe diagnostics for retained trajectories."""
 
-    def __init__(self, category: str, request_id: str | None, status_code: int | None):
+    def __init__(
+        self,
+        category: str,
+        request_id: str | None,
+        status_code: int | None,
+        *,
+        prompt_token_ids: tuple[int, ...] | None = None,
+    ):
         self.category = category
         self.request_id = request_id
         self.status_code = status_code
+        self.prompt_token_ids = prompt_token_ids
         super().__init__(f"Model server error: {category}; request_id={request_id}")
 
 
@@ -97,8 +105,9 @@ class GenerationBudgetExceededError(ContextLengthExceededError):
     """A local token limit stopped the request before inference."""
 
     def __init__(self, prompt_token_ids: list[int]):
-        self.prompt_token_ids = tuple(prompt_token_ids)
-        super().__init__(category="context_overflow", request_id=None, status_code=None)
+        super().__init__(
+            category="context_overflow", request_id=None, status_code=None, prompt_token_ids=tuple(prompt_token_ids)
+        )
 
 
 def _generation_token_budget(
@@ -453,6 +462,7 @@ class DirectModelClient:
                     category=response.get("error_category", "server_error"),
                     request_id=response.get("request_id", request_id),
                     status_code=error.get("code") if isinstance(error, dict) else None,
+                    prompt_token_ids=tuple(prompt_ids),
                 )
             choice = response["choices"][0]
             response_ids = choice.get("token_ids")

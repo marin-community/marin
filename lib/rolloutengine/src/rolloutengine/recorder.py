@@ -35,6 +35,7 @@ from rolloutengine.models import (
     LimitReached,
     Model,
     ModelRequest,
+    ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
     Prompt,
@@ -93,6 +94,7 @@ class _Conversation:
         self.assistant_index: int | None = None
         self.unserved_prompt: tuple[int, ...] | None = None
         self.unanswered_request: ModelRequest | None = None
+        self.context_rejected = False
 
     @property
     def has_turn(self) -> bool:
@@ -142,6 +144,7 @@ class _Conversation:
             steps,
             self.initial_options,
             self.unanswered_request,
+            self.context_rejected,
         )
 
 
@@ -384,6 +387,7 @@ class _Recorder:
 
     async def _send(self, request: _Request, model_request: ModelRequest) -> ModelTurn:
         self.request = (request, model_request)
+        self.context_rejected = False
         self._set_tool_deadline(None)
         started = time.monotonic()
         task = asyncio.current_task()
@@ -411,11 +415,14 @@ class _Recorder:
             outcome = TimeoutError("The model turn deadline expired")
         if self._ended():
             raise RolloutEnded("The harness ended, or a deadline expired, while the model generated")
+        cause = outcome.error if isinstance(outcome, ContextRejected) else outcome
+        if isinstance(cause, (GenerationLimitReached, ModelRequestError)) and cause.prompt_token_ids:
+            model_request = replace(model_request, continuation=None, prompt_token_ids=cause.prompt_token_ids)
+            self.request = (request, model_request)
         if isinstance(outcome, ContextRejected):
             if self.context_recovery == ContextRecovery.ALWAYS or (
                 self.context_recovery == ContextRecovery.AFTER_TURN and self.has_response
             ):
-                self.request = None
                 self.context_rejected = True
                 if not self.has_response:
                     self.no_response_reason = "The model rejected the first request for its context"
@@ -426,9 +433,7 @@ class _Recorder:
         conversation = self.conversation
         assert conversation is not None
         if isinstance(outcome, GenerationLimitReached):
-            conversation.unanswered_request = replace(
-                model_request, prompt_token_ids=outcome.prompt_token_ids or model_request.prompt_token_ids
-            )
+            conversation.unanswered_request = model_request
             if not conversation.has_turn:
                 conversation.unserved_prompt = outcome.prompt_token_ids
             if not self.has_response:
@@ -523,6 +528,7 @@ class _Recorder:
             self._record_request(request)
             assert self.conversation is not None
             self.conversation.unanswered_request = model_request
+            self.conversation.context_rejected = self.context_rejected
 
     def finish(self) -> None:
         self._end_step(done=True, observations=self.step_observations, token_ids=None, waited=self._waited())

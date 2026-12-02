@@ -105,6 +105,7 @@ from rolloutengine.models import (
     RolloutEventType,
     RolloutInterrupted,
     RolloutOperation,
+    TaskGradeSource,
     TaskRolloutSpec,
     TokenUsage,
     ToolCallCompleted,
@@ -536,7 +537,7 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     assert caught.value.operation == RolloutOperation.GRADE
     assert "file or byte budget" in str(caught.value.__cause__)
     assert caught.value.rollout.outputs == {}
-    assert not caught.value.verifier_ran
+    assert caught.value.grade_source is None
     assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
     # The grader never starts, so only the task machine exists.
     assert len(factory.machines) == 1
@@ -1180,6 +1181,7 @@ async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
     )
 
     assert (result.grade.status, result.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+    assert result.grade_source is TaskGradeSource.SUBMISSION_VALIDATION
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
@@ -3207,6 +3209,9 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
         Outcome.UNAVAILABLE,
         "The model rejected the first request for its context",
     )
+    [conversation] = record.rollout.conversations
+    assert conversation.context_rejected
+    assert conversation.unanswered_request.prompt_token_ids == (70, 71)
 
 
 async def test_closing_answers_a_server_request_before_the_agent_drains_its_handlers():
@@ -4431,6 +4436,7 @@ async def test_context_rejection_allows_a_shorter_request_without_ending_the_att
     assert len(replay.requests) == 2
     assert len(result.rollout.conversations) == (2 if compact else 1)
     assert all("Oversized tool output" not in str(record.messages) for record in result.rollout.conversations)
+    assert all(record.unanswered_request is None for record in result.rollout.conversations)
 
 
 @pytest.mark.parametrize("fails", [False, True])

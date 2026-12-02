@@ -95,6 +95,12 @@ class ModelResponseError(ValueError):
             self.response = json.loads(self.response_json, parse_constant=lambda _value: None)
 
 
+class ModelRequestError(RuntimeError):
+    """A request failure that can carry the tokens rendered by the transport."""
+
+    prompt_token_ids: tuple[int, ...] | None = None
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
@@ -164,8 +170,8 @@ class ContextRejected(Exception):
 class GenerationLimitReached(Exception):
     """The rendered prompt leaves no permitted generation budget.
 
-    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt without
-    rendering it. The engine records them only when no turn of the conversation completed.
+    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt
+    before rendering it.
     """
 
     def __init__(self, prompt_token_ids: tuple[int, ...]):
@@ -193,6 +199,7 @@ class ConversationRecord:
     """Options sent with the conversation's first request, including tool definitions."""
     unanswered_request: ModelRequest | None = None
     """The last sent model request when the conversation ended without its response."""
+    context_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -218,18 +225,23 @@ class Rollout:
     operation, provider status, and retry disposition."""
 
 
+class TaskGradeSource(StrEnum):
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_VERIFIER = "task_verifier"
+
+
 @dataclass(frozen=True)
 class GradedRollout:
     """One attempt of a task, and its grade."""
 
     rollout: Rollout
     grade: GradeResult
-    """The verdict of the task's grader on the last conversation that has a model turn.
+    """The result of task grading on the last conversation that has a model turn.
 
     Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
     """
-    verifier_ran: bool = False
-    """Whether the engine invoked the standalone task grader."""
+    grade_source: TaskGradeSource | None = None
+    """Which part of task grading produced evidence for this attempt."""
 
 
 class RolloutOperation(StrEnum):
@@ -264,13 +276,19 @@ class GradedRolloutInterrupted(RolloutInterrupted):
     unavailable when the attempt stopped before grading.
     """
 
-    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult, verifier_ran: bool = False):
+    def __init__(
+        self,
+        rollout: Rollout,
+        operation: RolloutOperation,
+        grade: GradeResult,
+        grade_source: TaskGradeSource | None = None,
+    ):
         super().__init__(rollout, operation)
         self.grade = grade
-        self.verifier_ran = verifier_ran
+        self.grade_source = grade_source
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return type(self), (self.rollout, self.operation, self.grade, self.verifier_ran)
+        return type(self), (self.rollout, self.operation, self.grade, self.grade_source)
 
 
 class RolloutEnded(Exception):
