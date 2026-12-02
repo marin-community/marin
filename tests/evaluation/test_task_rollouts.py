@@ -353,6 +353,7 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
             update={
                 "concurrency": 3,
                 "task_evidence": TaskEvidence.REFERENCE,
+                "rollout_content_fraction": 1.0,
                 "limits": run_config.limits.model_copy(
                     update={"model_turn_timeout": 60, "total_turn_timeout": 60, "attempt_timeout": 90}
                 ),

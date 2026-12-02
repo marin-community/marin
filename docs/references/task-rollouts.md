@@ -661,7 +661,8 @@ such as training or evaluation, and `policy_step` is the step of the weights tha
 of the same repetition, from 0. `rollout_id` is the `rollout_id` of `run_task`, so give each task attempt a
 unique one.
 
-Marin evaluations write these rows when `EvaluationRunConfig.rollout_content_fraction` is set, from
+Curated Marin evaluations launched with `--rollout-content-fraction` write these rows for their generation and agent
+attempts: the launch sets `EvaluationRunConfig.rollout_content_fraction`, and the worker writes them from
 `marin.rollouts.finelog.rollout_log`. The worker's rows carry the `run_id` of the evaluation and the execution
 of its orchestrator, so they join `marin.rollout_runs`. The trials of one source row form a rollout group:
 `repetition_index` is the trial and `retry_index` the attempt's retry.

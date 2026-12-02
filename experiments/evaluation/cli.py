@@ -256,8 +256,8 @@ def cli() -> None:
     type=click.FloatRange(0, 1),
     default=None,
     help=(
-        "Write curated attempts' rollout events to Finelog, with the transcripts of this share of attempts. "
-        "Default: write no rollout events."
+        "Write the rollout events of curated generation and agent attempts to Finelog, with the transcripts of "
+        "this share of attempts. Likelihood attempts write none. Default: write no rollout events."
     ),
 )
 @click.option(

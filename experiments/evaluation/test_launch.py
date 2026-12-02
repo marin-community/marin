@@ -912,3 +912,13 @@ def test_rollout_events_reach_curated_settings_without_changing_identity(tmp_pat
     assert before.eval_ref.curated.settings.rollout_content_fraction is None
     assert after.eval_ref.curated.settings.rollout_content_fraction == 0.5
     assert after.run_id == before.run_id
+
+
+def test_rollout_content_fraction_flag_reaches_curated_settings(tmp_path, submitted_batches):
+    command = [*_command(tmp_path), "--federated_cluster", "cw-rno2a", "--rollout-content-fraction", "0.5"]
+
+    result = CliRunner().invoke(cli, command)
+
+    assert result.exit_code == 0, result.output
+    settings = [evaluation.identity.eval_ref.curated.settings for evaluation in submitted_batches[0].evaluations]
+    assert [setting.rollout_content_fraction for setting in settings] == [0.5, 0.5]
