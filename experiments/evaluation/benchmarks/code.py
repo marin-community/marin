@@ -44,6 +44,8 @@ def python_source(
     suite: str,
     source: HfSource,
     max_tokens: int | None,
+    chat_template_kwargs: dict[str, bool],
+    version: str,
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     completion = suite == "humaneval"
     return RlDataSource(
@@ -68,7 +70,7 @@ def python_source(
             ),
             protocol=EvaluationProtocol(
                 benchmark=name,
-                version="2026.11.02",
+                version=version,
                 operation=OperationKind.TEXT_GENERATION if completion else OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,
@@ -76,7 +78,7 @@ def python_source(
                     top_k=None,
                     max_tokens=max_tokens,
                     stop=HUMANEVAL_REQUEST_STOPS if completion else (),
-                    chat_template_kwargs={} if completion else {"enable_thinking": False},
+                    chat_template_kwargs=chat_template_kwargs,
                 ),
                 trials=TrialPolicy(count=1, seed=None),
                 num_fewshot=0 if completion else None,
@@ -105,6 +107,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 SourceFormat.PARQUET,
             ),
             max_tokens=1024,
+            chat_template_kwargs={},
+            version="2026.11.02",
         ),
         python_source(
             name="HumanEvalPlus",
@@ -116,6 +120,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 SourceFormat.JSONL,
             ),
             max_tokens=None,
+            chat_template_kwargs={"enable_thinking": False},
+            version="2026.11.02",
         ),
         python_source(
             name="MBPPPlus",
@@ -128,6 +134,8 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 read=read_mbpp,
             ),
             max_tokens=None,
+            chat_template_kwargs={"enable_thinking": False},
+            version="2026.11.02",
         ),
         python_source(
             name="CruxEval",
@@ -139,7 +147,11 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 SourceFormat.JSONL,
                 read=read_crux,
             ),
-            max_tokens=2048,
+            max_tokens=None,
+            # Thinking on, the reasoning parser keeps step-by-step execution out of the answer text that
+            # CruxEval's first-[ANSWER] extraction reads.
+            chat_template_kwargs={"enable_thinking": True},
+            version="2026.11.30.1",
         ),
     ]
 
