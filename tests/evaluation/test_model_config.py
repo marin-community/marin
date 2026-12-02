@@ -82,11 +82,12 @@ def test_load_model_config_rejects_name_with_job_path_separator(tmp_path):
         load_model_config(_write(tmp_path, "model.yaml", body))
 
 
-def test_load_rejects_unknown_field_at_load_time(tmp_path):
+@pytest.mark.parametrize("serve", ["  swp_space: 8\n", "  backend: levanter\n  levanter_config:\n    swp_space: 8\n"])
+def test_load_rejects_unknown_field_at_load_time(tmp_path, serve):
     # A typo in a serve field name is the exact class of bug the schema exists to catch: it must fail
     # at load, not surface as a dropped serve flag hours into a run. draccus wraps the field-level
     # decoding error, so the offending name rides on the exception chain rather than the top message.
-    bad = "name: x\nlocation: org/x\nserve:\n  swp_space: 8\n"
+    bad = f"name: x\nlocation: org/x\nserve:\n{serve}"
     with pytest.raises(Exception) as excinfo:
         load_model_config(_write(tmp_path, "bad.yaml", bad))
     chain = " ".join(str(exc) for exc in (excinfo.value, excinfo.value.__cause__, excinfo.value.__context__) if exc)
@@ -566,6 +567,31 @@ def test_pipeline_rejects_raw_topology_overrides(flag, equals):
 def test_invalid_pipeline_or_memory_settings_fail_before_submission(serve):
     with pytest.raises(ValueError):
         ServeConfig(**serve)
+
+
+def test_native_evaluation_lowers_levanter_config_from_yaml(tmp_path):
+    body = textwrap.dedent(
+        """
+        name: snowball
+        location: fixture/snowball
+        resource_hint:
+          memory: 128g
+        serve:
+          backend: levanter
+          tensor_parallel_size: 2
+          data_parallel_size: 1
+          levanter_config:
+            expert_parallel_size: 4
+            max_seqs: 64
+          auto_overrides: false
+        """
+    )
+    model = load_model_config(_write(tmp_path, "snowball.yaml", body))
+    choice = AcceleratorChoice(platform=Platform.GPU, gpu_type="H100", gpu_count=8)
+    config = inference_config_for_model(model, choice, env_vars={}, priority=0)
+    assert config.engine == LevanterEngineConfig(expert_parallel_size=4, max_seqs=64)
+    assert config.model.tensor_parallel_size == 2
+    assert config.iris.worker_resources.device.chip_count() == 8
 
 
 def test_explicit_multihost_tpu_uses_direct_gang_serving():

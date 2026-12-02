@@ -15,6 +15,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
+    LevanterEngineConfig,
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
@@ -78,7 +79,7 @@ class ServeConfig:
     ``backend`` selects vLLM or Levanter. Parallelism, context, and engine limits become first-class
     inference settings. ``data_parallel_size`` counts replicas within one server. Its tensor and
     data ranks can fill multiple Iris tasks. ``instances`` starts independent servers behind
-    Marin's inference broker.
+    Marin's inference broker. ``levanter_config`` supplies engine settings for Levanter.
     The remaining typed vLLM fields map onto command-line flags or process settings.
     ``hf_hub_disable_xet`` selects regular HTTP for the worker's Hugging Face weight mirror when Xet
     is rate-limited. ``vllm_extra_args`` is the escape hatch for flags without a typed field.
@@ -93,6 +94,7 @@ class ServeConfig:
     backend: ServeBackend = ServeBackend.VLLM
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
+    levanter_config: LevanterEngineConfig | None = field(default=None, metadata={"fingerprint_omit_value": None})
     pipeline_parallel_size: int = 1
     pipeline_layer_partition: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     instances: int = 1
@@ -130,6 +132,8 @@ class ServeConfig:
             raise ValueError("pipeline_parallel_size must be >= 1")
         if self.instances < 1:
             raise ValueError("instances must be >= 1")
+        if self.levanter_config is not None and self.backend is not ServeBackend.LEVANTER:
+            raise ValueError("levanter_config requires the Levanter backend")
         for name in ("tensor_parallel_size", "data_parallel_size"):
             value = getattr(self, name)
             if value is not None and value < 1:

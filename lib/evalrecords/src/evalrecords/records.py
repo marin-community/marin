@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal, TypedDict
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
 
@@ -190,6 +190,8 @@ class ModelServeConfig(BaseModel):
     limit_mm_per_prompt: str | None
     tool_call_parser: str | None
     reasoning_parser: str | None
+    # The launcher validates engine options. Retain newer options when reading records.
+    levanter_config: dict[str, JsonValue] | None = Field(default=None, exclude_if=lambda value: value is None)
     vllm_batch_invariant: bool | None = None
     vllm_use_flashinfer_sampler: bool | None = None
     # Omitted when unset so that adding this setting leaves earlier records' config digests unchanged.
@@ -628,6 +630,7 @@ class ServingParams(BaseModel):
 
     tensor_parallel_size: int | None = None
     data_parallel_size: int | None = None
+    expert_parallel_size: int | None = Field(default=None, exclude_if=lambda value: value is None)
     pipeline_parallel_size: int = 1
     task_count: int = 1
     effective: bool = False

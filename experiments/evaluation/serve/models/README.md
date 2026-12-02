@@ -79,6 +79,18 @@ an exact `vllm_version`, and a plugin requirement pinned to a release or commit.
 part of the model catalog and the recorded effective serving configuration. The plugin is installed
 in the same isolated environment as vLLM; TPU serving does not accept these GPU-specific settings.
 
+For Levanter, put engine options in the optional `serve.levanter_config` mapping.
+The engine supplies defaults for omitted options.
+
+```yaml
+serve:
+  backend: levanter
+  tensor_parallel_size: 2
+  levanter_config:
+    expert_parallel_size: 2
+    max_seqs: 64
+```
+
 ## vLLM eager execution
 
 vLLM defaults `enforce_eager` to false. `--enforce-eager` disables both `torch.compile` and CUDA
