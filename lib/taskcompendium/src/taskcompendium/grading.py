@@ -158,7 +158,7 @@ def _candidate(verifier: Spec, submission: Submission) -> Candidate:
     raise TypeError(f"{type(verifier).__name__} cannot grade a {type(submission).__name__}")
 
 
-def _empty_final_text(task: TaskSpec, attempt: GradingAttempt) -> bool:
+def _blank_plain_text_submission(task: TaskSpec, attempt: GradingAttempt) -> bool:
     if task.answer_type not in CONVERSATION_ANSWERS or not isinstance(task.answer_format, PlainText):
         return False
     if any(has_ejection(event) for event in attempt.conversation.events[len(task.context.events) :]):
@@ -169,7 +169,7 @@ def _empty_final_text(task: TaskSpec, attempt: GradingAttempt) -> bool:
 
 def gradeable_empty_text(task: TaskSpec, attempt: GradingAttempt, verifier: Spec | None) -> bool:
     """Whether a blank final text is a candidate under the verifier's explicit policy."""
-    if not _empty_final_text(task, attempt):
+    if not _blank_plain_text_submission(task, attempt):
         return False
     if isinstance(task.grader, ScriptGrader):
         policy = task.grader.empty_output
@@ -220,7 +220,9 @@ def grade_remote_judge_answer(
     try:
         submission = answer_submission(task, attempt)
     except SubmissionFailure as error:
-        if task.reasoning_markup is ReasoningMarkupPolicy.REQUIRE_VISIBLE_ANSWER and _empty_final_text(task, attempt):
+        if task.reasoning_markup is ReasoningMarkupPolicy.REQUIRE_VISIBLE_ANSWER and _blank_plain_text_submission(
+            task, attempt
+        ):
             return GradeResult(Outcome.INCOMPLETE_SUBMISSION, None, "No visible assistant answer")
         if not gradeable_empty_text(task, attempt, verifier):
             return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, str(error))

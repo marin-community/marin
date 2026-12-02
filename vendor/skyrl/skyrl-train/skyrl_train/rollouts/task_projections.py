@@ -87,7 +87,7 @@ def rollout_loss_eligible(
     *,
     logprobs_required: bool,
 ) -> bool:
-    """Return execution eligibility before the final grade is available."""
+    """Whether the rollout can contribute loss before applying a group grade."""
     if rollout.grade.status is Outcome.INCOMPLETE_SUBMISSION:
         return False
     if rollout.failure is None:

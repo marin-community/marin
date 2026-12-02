@@ -96,11 +96,9 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> TaskSpec 
         (inline_resource(CONTEXT_FILE, conversation), inline_resource("source/judge.toml", judge_toml)),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )
-    preamble, separator, conversation_text = response_instruction(instruction).partition(PREAMBLE_SEPARATOR)
-    preamble = preamble.replace(CHECKLIST_WARNING, "")
-    prompt = TextMessage(
-        role="user", content=f"{VISIBLE_ANSWER_INSTRUCTION}\n\n{preamble}{separator}{conversation_text}"
-    )
+    preamble, separator, conversation_text = instruction.partition(PREAMBLE_SEPARATOR)
+    solver_instruction = response_instruction(preamble.replace(CHECKLIST_WARNING, "") + separator + conversation_text)
+    prompt = TextMessage(role="user", content=f"{VISIBLE_ANSWER_INSTRUCTION}\n\n{solver_instruction}")
     task = conversation_task(row, events=(prompt,), package=package)
     task = task.model_copy(
         update={
