@@ -21,7 +21,7 @@ guards against drift.
 
 import dataclasses
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, Optional, Type, cast
+from typing import Any, Literal, NamedTuple, Optional, Type, cast, overload
 
 import equinox as eqx
 import jax
@@ -640,6 +640,20 @@ class MoeForwardStats(eqx.Module):
         return self.sender_dropped + self.receiver_dropped
 
 
+class SnowballDecodeRoutes(eqx.Module):
+    """Expert IDs across the padded query rows and their validity mask."""
+
+    expert_ids: Array  # [layer, position, top_k]
+    token_valid: Array  # [position]
+
+
+class SnowballCacheWithRoutes(NamedTuple):
+    """Updated KV cache and the routes selected in this decode call."""
+
+    cache: ListCache[KvPageCache]
+    routes: SnowballDecodeRoutes
+
+
 class SnowballRouteReplay(eqx.Module):
     """Layer-ordered expert IDs and the packed positions with recorded routes."""
 
@@ -847,7 +861,9 @@ class SnowballBlock(eqx.Module):
         pos_ids: Array,
         use_long: Bool[Array, ""],
         token_valid: Array,
-    ) -> tuple[Array, KvPageCache]:
+        *,
+        return_routes: bool = False,
+    ) -> tuple[MoeForwardOutput, KvPageCache]:
         attn_in = self.attn_gated_norm(self.rms_attn(x))
         attn_out, cache = jax.lax.cond(
             use_long,
@@ -855,7 +871,7 @@ class SnowballBlock(eqx.Module):
             lambda _: self.attn.decode(attn_in, cache, batch_info, pos_ids, mode="short"),
             operand=None,
         )
-        return self._after_attention(x, attn_out, return_routes=False, token_valid=token_valid).output, cache
+        return self._after_attention(x, attn_out, return_routes, token_valid), cache
 
 
 def long_attention_layer_mask(num_layers: int) -> jnp.ndarray:
@@ -1142,6 +1158,28 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
             caches.append(KvPageCache(hax.named(pages, cache.kv_pages.axes)))
         return ListCache(tuple(caches))
 
+    @overload
+    def decode(
+        self,
+        input_ids: NamedArray,
+        kv_cache: ListCache[KvPageCache],
+        batch_info: PageBatchInfo,
+        pos_ids: NamedArray,
+        *,
+        return_routes: Literal[False] = False,
+    ) -> tuple[NamedArray, ListCache[KvPageCache]]: ...
+
+    @overload
+    def decode(
+        self,
+        input_ids: NamedArray,
+        kv_cache: ListCache[KvPageCache],
+        batch_info: PageBatchInfo,
+        pos_ids: NamedArray,
+        *,
+        return_routes: Literal[True],
+    ) -> tuple[NamedArray, SnowballCacheWithRoutes]: ...
+
     @named_call
     def decode(
         self,
@@ -1149,11 +1187,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         kv_cache: ListCache[KvPageCache],
         batch_info: PageBatchInfo,
         pos_ids: NamedArray,
-    ) -> tuple[NamedArray, ListCache[KvPageCache]]:
+        *,
+        return_routes: bool = False,
+    ) -> tuple[NamedArray, ListCache[KvPageCache] | SnowballCacheWithRoutes]:
         """Prefill or decode packed sequences using absolute positions and paged KV state.
 
         Tokens occupy a flat position axis, with a valid prefix described by batch_info.
-        Expert assignments are independent of other requests and padding.
+        With return_routes, the second return value pairs the cache with this call's routes.
         """
         if input_ids.ndim != 1 or pos_ids.axes != input_ids.axes:
             raise ValueError("Snowball decode requires matching flat token and position arrays")
@@ -1171,16 +1211,22 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         def layer_step(x, layer_data):
             block, pages, use_long = layer_data
             cache = KvPageCache(hax.named(pages, cache_axes))
-            x, cache = block.decode(x, cache, batch_info, pos_ids.array, use_long, token_valid)
-            return x, cache.kv_pages.array
+            result, cache = block.decode(
+                x, cache, batch_info, pos_ids.array, use_long, token_valid, return_routes=return_routes
+            )
+            routes = None if result.routes is None else result.routes[:, 0]
+            return result.output, (cache.kv_pages.array, routes)
 
-        hidden, cache_pages = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
+        hidden, (cache_pages, expert_ids) = jax.lax.scan(layer_step, hidden, (stacked, cache_pages, long_schedule))
         hidden = self.transformer.final_gated_norm(self.transformer.final_norm(hidden))
         logits = jnp.einsum(
             "bsd,dv->bsv", hidden, self.transformer.output_proj, out_sharding=_activation_spec("model")
         )
         caches = ListCache(tuple(KvPageCache(hax.named(cache_pages[i], cache_axes)) for i in range(len(kv_cache))))
-        return hax.named(logits[:, 0], (*input_ids.axes, self.Vocab)), caches
+        output = hax.named(logits[:, 0], (*input_ids.axes, self.Vocab))
+        if return_routes:
+            return output, SnowballCacheWithRoutes(caches, SnowballDecodeRoutes(expert_ids, token_valid))
+        return output, caches
 
     def _stacked_inference_blocks(self) -> SnowballBlock:
         stacked = jax.tree_util.tree_map(lambda *layers: jnp.stack(layers), *self.transformer.blocks)

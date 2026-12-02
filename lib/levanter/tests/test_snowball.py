@@ -48,6 +48,7 @@ from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
 from levanter.inference.jit_scheduler import SeqDecodingParams
+from levanter.inference.page_table import PageBatchInfo, PageTableSpec
 from levanter.layers.attention import AttentionMask
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
@@ -1334,3 +1335,37 @@ def test_expert_weight_import_uses_template_placement_or_default(is_abstract, ha
                         expected_shape = (8, 16, 4) if field == "w_down" else (8, 4, 16)
                         assert actual.sharding.shard_shape(actual.shape) == expected_shape
                     np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
+
+
+def test_snowball_paged_routes_match_full_forward():
+    cfg = _tiny_config(num_layers=2, initializer_std=0.1)
+    position = Axis("position", 6)
+    with use_cpu_devices(1), jax.set_mesh(compact_grug_mesh()):
+        prompt = hax.named(jnp.asarray([3, 13, 7, 20, 21, 0], dtype=jnp.int32), position)
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(19))
+        batch = PageBatchInfo(
+            slot_ids=hax.named(jnp.asarray([0]), "seq"),
+            page_indices=hax.named(jnp.asarray([[0, 1]]), ("seq", "page")),
+            seq_lens=hax.named(jnp.asarray([5]), "seq"),
+            cu_q_lens=hax.named(jnp.asarray([0, 5]), "seq"),
+            num_seqs=jnp.asarray(1),
+            new_token_dests=hax.named(jnp.asarray([0, 1, 2, 3, 4, -1]), position),
+            page_size=4,
+        )
+        cache = model.initial_cache(
+            PageTableSpec(num_pages=2, page_size=batch.page_size, max_seqs=1), dtype=jnp.float32
+        )
+        logits, (_, routes) = eqx.filter_jit(model.decode)(
+            prompt, cache, batch, hax.arange(position, dtype=jnp.int32), return_routes=True
+        )
+        token_valid = hax.named(routes.token_valid, position)
+        prepared = model.prepare_route_replay(routes.expert_ids, token_valid)
+        features, stats = model.activations_with_stats(prompt, token_valid)
+        expected_logits = hax.dot(features, model.get_lm_head(), axis=model.Embed)
+
+    valid = np.asarray(routes.token_valid)
+    np.testing.assert_array_equal(valid, [True, True, True, True, True, False])
+    np.testing.assert_array_equal(np.asarray(prepared.expert_ids)[:, valid], np.asarray(stats.routes)[:, 0, valid])
+    np.testing.assert_allclose(
+        np.asarray(logits.array)[valid], np.asarray(expected_logits.array)[valid], atol=2e-5, rtol=2e-5
+    )
