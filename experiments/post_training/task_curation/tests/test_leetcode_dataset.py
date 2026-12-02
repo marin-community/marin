@@ -97,19 +97,10 @@ def test_the_source_harness_is_the_grader_and_the_reference_stays_out():
 def shipped_grader(tmp_path: Path) -> Path:
     task = converted(NATIVE).task
     grader = task.grader
-    assert isinstance(grader, ScriptGrader) and grader.answer_path is not None
+    assert isinstance(grader, ScriptGrader)
     for resource in task.resources.verifier:
         (tmp_path / resource.path).write_bytes(resource_bytes(resource))
-    entrypoint = PurePosixPath(grader.argv[1])
-    script = tmp_path / entrypoint.name
-    config = entrypoint.with_name(CONFIG_FILENAME)
-    # Map the sandbox's absolute input paths into the test directory.
-    script.write_text(
-        script.read_text()
-        .replace(json.dumps(str(config)), repr(str(tmp_path / config.name)))
-        .replace(json.dumps(grader.answer_path), repr(str(tmp_path / ANSWER_FILENAME)))
-    )
-    return script
+    return tmp_path / PurePosixPath(grader.argv[1]).name
 
 
 @pytest.mark.parametrize(
@@ -125,9 +116,11 @@ def shipped_grader(tmp_path: Path) -> Path:
     ],
 )
 def test_shipped_grader_emits_only_binary_reward(shipped_grader: Path, answer: str, reward: int):
-    (shipped_grader.parent / ANSWER_FILENAME).write_text(answer)
+    config_path = shipped_grader.parent / CONFIG_FILENAME
+    answer_path = shipped_grader.parent / ANSWER_FILENAME
+    answer_path.write_text(answer)
     result = subprocess.run(
-        [sys.executable, "-E", str(shipped_grader)],
+        [sys.executable, "-E", str(shipped_grader), str(config_path), str(answer_path)],
         capture_output=True,
         text=True,
         timeout=GRADER_TEST_TIMEOUT,
@@ -149,10 +142,11 @@ def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str,
     config = json.loads(config_path.read_text())
     config[field] = value
     config_path.write_text(json.dumps(config))
-    (shipped_grader.parent / ANSWER_FILENAME).write_text(NATIVE["completion"])
+    answer_path = shipped_grader.parent / ANSWER_FILENAME
+    answer_path.write_text(NATIVE["completion"])
 
     result = subprocess.run(
-        [sys.executable, "-E", str(shipped_grader)],
+        [sys.executable, "-E", str(shipped_grader), str(config_path), str(answer_path)],
         capture_output=True,
         text=True,
         timeout=GRADER_TEST_TIMEOUT,
@@ -178,6 +172,13 @@ def test_the_reference_qualification_rejects_a_broken_harness():
     result = rejected(broken)
     assert result.reason.startswith("harness_defect")
     assert "two-sum" in leetcode_dataset.REFERENCE_QUALIFICATION_EVIDENCE
+
+
+def test_the_reference_qualification_rejects_a_missing_packaged_harness(monkeypatch):
+    incomplete_package = tuple(resource for resource in leetcode_dataset.LCB_GRADE if resource.path == "grade.py")
+    monkeypatch.setattr(leetcode_dataset, "LCB_GRADE", incomplete_package)
+
+    assert rejected(NATIVE).reason.startswith("harness_defect")
 
 
 def test_the_reference_qualification_rejects_when_the_reference_fails():

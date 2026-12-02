@@ -1,10 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The shared LeetCode harness core: the source's own environment, solution and check().
+"""Evaluate a solution using the source's own environment and check().
 
-``harness_reward`` is the single implementation both the shipped grader script and the
-converter's reference qualification run, so the CPU check is the grader by construction.
 The namespace is the source's own runtime: the native ``prompt`` field is the functional
 preamble (imports plus the ListNode/TreeNode helpers and constants), compiled in every
 native row; the candidate's last fenced block carries the complete solution class. The

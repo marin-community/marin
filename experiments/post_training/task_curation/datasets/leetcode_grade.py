@@ -12,6 +12,7 @@ Harness defects exit nonzero.
 
 import multiprocessing
 import os
+import sys
 import traceback
 from contextlib import closing
 from multiprocessing.connection import Connection
@@ -60,11 +61,12 @@ def grade_reply(config: HarnessConfig, answer: str) -> int:
     return int(result)
 
 
-def main() -> None:
-    config = HarnessConfig.from_json(Path("/tests/config.json").read_text())
-    answer = Path("/app/answer.txt").read_text()
+def main(config_path: Path = Path("/tests/config.json"), answer_path: Path = Path("/app/answer.txt")) -> None:
+    """Print the reward for a reply using the packaged harness configuration."""
+    config = HarnessConfig.from_json(config_path.read_text())
+    answer = answer_path.read_text()
     print(grade_reply(config, answer))
 
 
 if __name__ == "__main__":
-    main()
+    main(*map(Path, sys.argv[1:]))
