@@ -41,8 +41,12 @@ PRIME_FACTORIZATION = "prime_factorization"
 # calendar_arithmetic and time_intervals, a number too large for a float), RecursionError
 # (propositional_logic, 5,000 nested parentheses) and ValueError (prime_factorization, prose).
 MALFORMED_REPLY_ERRORS = (AttributeError, KeyError, OverflowError, RecursionError, TypeError, ValueError)
+AB_DATASET = "ab"
+ANSWER_TAG_OPEN = "<answer>"
+ANSWER_TAG_CLOSE = "</answer>"
 ANSWER_MARKER = re.compile(
-    rf"{ANSWER_HEADING.pattern}|<answer>|{re.escape(BOXED)}|(?<!\w)(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
+    rf"{ANSWER_HEADING.pattern}|{ANSWER_TAG_OPEN}|{re.escape(BOXED)}"
+    r"|(?<!\w)(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
 )
 AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
 
@@ -150,10 +154,16 @@ def _checked_score(dataset: str, score: object) -> float:
     return float(score)
 
 
-def _explicit_answer(text: str, marker: re.Match[str]) -> str | None:
+def _has_answer_literal(dataset: str, text: str) -> bool:
+    if dataset == AB_DATASET:
+        return AB_TOKEN.search(text) is not None
+    return dataset == "game_of_life" and "[" in text
+
+
+def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | None:
     value = text[marker.end() :].strip()
-    if marker[0].lower() == "<answer>":
-        answer, closing, suffix = value.partition("</answer>")
+    if marker[0].lower() == ANSWER_TAG_OPEN:
+        answer, closing, suffix = value.partition(ANSWER_TAG_CLOSE)
         return answer.strip() if closing and not suffix.strip() else None
     if marker[0] == BOXED:
         boxed = extract_boxed(text[marker.start() :])
@@ -161,37 +171,46 @@ def _explicit_answer(text: str, marker: re.Match[str]) -> str | None:
     if text[: marker.start()].rpartition("\n")[2].strip():
         return None
     if ANSWER_HEADING.fullmatch(marker[0]):
-        return extract_markdown_answer(text) if not NEXT_SECTION.search(value) else None
+        boundary = NEXT_SECTION.search(value)
+        if boundary and _has_answer_literal(dataset, value[boundary.start() :]):
+            return None
+        return extract_markdown_answer(text)
     return value
 
 
+def _reply_candidate(dataset: str, reply: str) -> str | None:
+    text = unwrap_enclosing_fence(reply).strip()
+    if "```" in text:
+        return None
+    markers = list(ANSWER_MARKER.finditer(text))
+    if len(markers) > 1:
+        return None
+    if not markers:
+        return text
+    marker = markers[0]
+    if _has_answer_literal(dataset, text[: marker.start()]):
+        return None
+    return _explicit_answer(dataset, text, marker)
+
+
+def _score_reply(dataset: str, entry: dict, reply: str, score_answer: Callable[[str, dict], float]) -> tuple[float, str]:
+    answer = _reply_candidate(dataset, reply)
+    if answer is None:
+        return 0.0, reply.strip()
+    reward = _score_candidate(dataset, entry, answer, score_answer)
+    if reward == 0.0 and dataset == AB_DATASET and (line := last_line(answer)) and line != answer:
+        # An earlier A::B token can be a competing state, even when it appears in prose.
+        if not _has_answer_literal(dataset, answer.removesuffix(line)):
+            return _score_candidate(dataset, entry, line, score_answer), line
+    return reward, answer
+
+
 def score_reasoning_gym_answer(dataset: str, entry: dict, answer: str) -> float:
-    """Score a script reply with at most one explicit answer or enclosing code fence."""
+    """Score a reply in the shipped scripts, with 0.0 for ambiguous or malformed answers."""
     spec = ReasoningGymSpec(dataset=dataset)
     score_answer = _score_answer(dataset, None)
     _validate_entry(spec, entry)
-
-    text = unwrap_enclosing_fence(answer).strip()
-    if "```" in text:
-        return 0.0
-    markers = list(ANSWER_MARKER.finditer(text))
-    if len(markers) > 1:
-        return 0.0
-    if markers:
-        marker = markers[0]
-        prefix = text[: marker.start()]
-        if dataset == "ab" and AB_TOKEN.search(prefix):
-            return 0.0
-        candidate = _explicit_answer(text, marker)
-        if candidate is None:
-            return 0.0
-        return _score_candidate(dataset, entry, candidate, score_answer)
-
-    reward = _score_candidate(dataset, entry, text, score_answer)
-    if reward == 0.0 and dataset == "ab" and (line := last_line(text)) and line != text:
-        # A::B has a distinctive alphabet. Any earlier token can be part of a competing state.
-        if not AB_TOKEN.search(text[: text.rfind(line)]):
-            return _score_candidate(dataset, entry, line, score_answer)
+    reward, _ = _score_reply(dataset, entry, answer, score_answer)
     return reward
 
 
@@ -201,13 +220,12 @@ def _grade_candidate(
     policy = empty_output_policy(spec)
     if candidate is None or (not candidate.strip() and policy is EmptyOutputPolicy.ZERO):
         return scored(0.0, reason="no_output")
-    answer = extract_markdown_answer(candidate) or candidate.strip()
     metadata = entry["metadata"]
     output = metadata.get("output")
     if isinstance(output, list) and all(isinstance(row, list) for row in output):
         # JSON turns tuple grids into lists, while the grid scorers parse replies into tuples.
         entry = {**entry, "metadata": {**metadata, "output": tuple(tuple(row) for row in output)}}
-    score = _score_candidate(spec.dataset, entry, answer, score_answer)
+    score, answer = _score_reply(spec.dataset, entry, candidate, score_answer)
     return scored(score, dataset=spec.dataset, answer=answer[:CANDIDATE_DETAIL_CHARS])
 
 

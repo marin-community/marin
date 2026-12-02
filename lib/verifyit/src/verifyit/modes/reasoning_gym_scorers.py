@@ -141,12 +141,16 @@ def _score_word_sorting(answer: str, entry: dict) -> float:
     return sum(word == reference for word, reference in zip(words, expected, strict=False)) / len(expected)
 
 
-def _score_game_of_life(answer: str, entry: dict, upstream: Callable[[str, dict], float]) -> float:
+def _score_game_of_life(answer: str, entry: dict) -> float:
     expected = json.loads(entry["answer"])
     try:
         grid = json.loads(answer)
     except ValueError:
         return 0.0
+    # Reasoning Gym also accepts a flat reference grid.
+    if expected and not isinstance(expected[0], list):
+        expected = [expected]
+        grid = [grid]
     # The pinned scorer ignores extra rows and cells, and bools compare equal to ints in Python.
     if not isinstance(grid, list) or len(grid) != len(expected):
         return 0.0
@@ -157,7 +161,26 @@ def _score_game_of_life(answer: str, entry: dict, upstream: Callable[[str, dict]
         for row, expected_row in zip(grid, expected, strict=True)
     ):
         return 0.0
-    return upstream(answer, entry)
+    cells = sum(map(len, expected))
+    if not cells:
+        return 0.0
+    matches = sum(
+        cell == reference
+        for row, expected_row in zip(grid, expected, strict=True)
+        for cell, reference in zip(row, expected_row, strict=True)
+    )
+    return matches / cells
+
+
+REPAIRED_SCORERS = types.MappingProxyType(
+    {
+        "caesar_cipher": _score_caesar_cipher,
+        "coin_flip": _score_coin_flip,
+        "game_of_life": _score_game_of_life,
+        "puzzle24": _score_puzzle24,
+        "word_sorting": _score_word_sorting,
+    }
+)
 
 
 def _formula_text(formula: str) -> str:
@@ -210,6 +233,8 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
 
     An upstream scorer that evaluates text as code receives a reply only when evaluating it cannot run code.
     """
+    if scorer := REPAIRED_SCORERS.get(dataset):
+        return scorer(answer, entry)
     if dataset == "complex_arithmetic":
         # The pinned scorer's min(1, exp(-distance)) turns NaN distance into full reward.
         normalized = answer.replace(" ", "").lower().replace("i", "j").replace("+j", "+1j").replace("-j", "-1j")
@@ -221,14 +246,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
             return 0.0
         score = upstream(answer, entry)
         return score if math.isfinite(score) else 0.0
-    if dataset == "coin_flip":
-        return _score_coin_flip(answer, entry)
-    if dataset == "caesar_cipher":
-        return _score_caesar_cipher(answer, entry)
-    if dataset == "word_sorting":
-        return _score_word_sorting(answer, entry)
-    if dataset == "game_of_life":
-        return _score_game_of_life(answer, entry, upstream)
     if dataset == "game_of_life_halting":
         reference = entry["answer"]
         if not isinstance(reference, str) or reference.strip().casefold() not in {"true", "false"}:
@@ -243,8 +260,6 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         if len(answer) > MAX_EXPRESSION_LENGTH:
             return 0.0
         return float(bool(answer.strip()) and _formula_text(answer) == _formula_text(expected))
-    if dataset == "puzzle24":
-        return _score_puzzle24(answer, entry)
     if dataset in EXPRESSION_TASKS:
         # ``sympy.parse_expr`` skips comments, so the gate and the scorer see the reply without them.
         answer = PYTHON_COMMENT.sub("", answer)

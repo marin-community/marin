@@ -18,7 +18,7 @@ from taskcompendium.models import TaskSpec, TextMessage, grader_environment, ver
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.runtime.resources import resource_bytes
-from taskcompendium.submission import chat_request
+from taskcompendium.submission import render_instruction
 from verifyit.grade import Status, grade
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
@@ -137,12 +137,14 @@ def generated_row(task_name: str, index: int) -> dict:
     ("dataset", "answer_form"),
     [("ab", "final state as space-separated tokens"), ("game_of_life", "final grid as a JSON array of rows")],
 )
-def test_generated_reasoning_gym_chat_appends_the_dataset_answer_contract(dataset, answer_form):
+def test_generated_reasoning_gym_appends_the_dataset_answer_contract(dataset, answer_form):
     task = converted_task(RECIPES["reasoning_gym_generated"], generated_row(dataset, 0))
-    request = chat_request(TaskSpec.model_validate_json(task.model_dump_json()))
-    assert request["messages"][0]["content"] == task.context.events[0].content
-    assert request["messages"][-1]["role"] == "user"
-    assert "only " in request["messages"][-1]["content"] and answer_form in request["messages"][-1]["content"]
+    instruction = render_instruction(TaskSpec.model_validate_json(task.model_dump_json()))
+    (prompt,) = task.context.events
+    assert isinstance(prompt, TextMessage)
+    question = prompt.content.strip()
+    assert question in instruction
+    assert answer_form in instruction.split(question, 1)[1]
 
 
 def test_generated_row_whose_scorer_pays_the_recorded_wrong_answer_is_rejected():

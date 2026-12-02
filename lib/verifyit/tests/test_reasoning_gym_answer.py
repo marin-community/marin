@@ -444,12 +444,13 @@ def test_dataset_construction_failure_is_infrastructure(tests_dir, workspace, mo
     ("reply", "reward"),
     [
         ("Reasoning.\n\n## Answer\n\n**Richard**\n\n---\nNotes.", 1.0),
+        ("```text\nRichard\n```", 1.0),
         ("## Answer\nOluwadamiloju\n\n## Explanation\nRichard is the reference.", 0.0),
-        ("## Answer\nOluwadamiloju\n\n## Answer\nRichard", 1.0),
+        ("## Answer\nOluwadamiloju\n\n## Answer\nRichard", 0.0),
         ("The answer is Richard.", 0.0),
     ],
 )
-def test_markdown_answer_section_preserves_the_scorers_exact_answer_contract(tests_dir, workspace, reply, reward):
+def test_reasoning_gym_mode_accepts_one_formatted_answer(tests_dir, workspace, reply, reward):
     answer(workspace, reply)
     assert grade(tests_dir, workspace).reward == reward
 

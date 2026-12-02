@@ -399,7 +399,7 @@ def convert_mcqa(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
 
 
 def convert_reasoning_gym(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Score the reply with the Reasoning Gym task its metadata names."""
+    """Attach the scorer and answer instruction for the dataset named in the row."""
     if defect := INVALID_REASONING_GYM_ROWS.get(str(row.data.get("uuid"))):
         return source_defect("invalid_reasoning_gym_ground_truth", defect)
     request = text_request(row.data, ("reasoning_gym_simple_agent",))
