@@ -5628,7 +5628,10 @@ def _scan_layers_bwd(residuals, grad_out, perturbed, diff, args: _ScanArgs):
         *(jnp.zeros_like(x) if d is None else d for d, x in zip(d_history, (sources, logits, sources[0]), strict=True))
     )
     if args.split_layers:
-        return _planned_scan_bwd(sources, logits, partials, d_history, units_diff, queries, args)
+        d_units, d_queries, d_history = _planned_scan_bwd(
+            sources, logits, partials, d_history, units_diff, queries, args
+        )
+        return _cast_like(d_units, units_diff), d_queries, d_history
 
     def unit_residuals(u):
         return jax.tree.map(lambda a: jax.lax.dynamic_index_in_dim(a, u, axis=0, keepdims=False), partials)
@@ -5659,6 +5662,7 @@ def _scan_layers_bwd(residuals, grad_out, perturbed, diff, args: _ScanArgs):
                 layer_diff, partial_in, d_history = jax.lax.optimization_barrier(
                     (layer_diff, unit_partials[j], d_history)
                 )
+                layer_diff = _cast_expert_banks(layer_diff, sources.dtype)
                 layer_fn = functools.partial(
                     _layer_history,
                     sources=sources,
@@ -5715,10 +5719,10 @@ def _scan_layers_bwd(residuals, grad_out, perturbed, diff, args: _ScanArgs):
         (d_history, d_queries, _), d_units = jax.lax.scan(
             unit_step, (d_history, jnp.zeros_like(queries), last), xs, reverse=True
         )
-        return d_units, d_queries, d_history
+        return _cast_like(d_units, units_diff), d_queries, d_history
     xs = (units_diff, args.units_static, partials, units)
     (d_history, d_queries), d_units = jax.lax.scan(unit_step, (d_history, jnp.zeros_like(queries)), xs, reverse=True)
-    return d_units, d_queries, d_history
+    return _cast_like(d_units, units_diff), d_queries, d_history
 
 
 class _ScanPhase(NamedTuple):
@@ -5803,6 +5807,7 @@ def _planned_scan_bwd(sources, logits, store, d_history, units_diff, queries, ar
                     layer_diff, res, d_history, upcoming = jax.lax.optimization_barrier(
                         (layer_diff, res, d_history, upcoming)
                     )
+                layer_diff = _cast_expert_banks(layer_diff, sources.dtype)
                 next_res = _to_memory_kind(upcoming, "device")
                 if half == _ScanHalf.MLP:
                     fn = layer_fn(layer_static, unit_layer, layer_index, res.get("routed"), half)
@@ -5855,6 +5860,21 @@ def _planned_scan_bwd(sources, logits, store, d_history, units_diff, queries, ar
 def _cast_floats(tree, dtype: jnp.dtype):
     """Cast the floating leaves of ``tree`` to ``dtype`` (``scan_layers`` casts each layer's fp32 weights at use)."""
     return jax.tree.map(lambda x: x.astype(dtype) if eqx.is_inexact_array(x) and x.dtype != dtype else x, tree)
+
+
+def _cast_expert_banks(layer_diff, dtype: jnp.dtype):
+    """Cast a layer's routed expert banks to ``dtype`` before the backward's VJP instead of inside it, so the scan
+    stacks their cotangents (exact in ``dtype``: only the MLP sublayer reads the banks) in ``dtype``.
+    ``_scan_layers_bwd`` converts them to the weights' dtype at its output."""
+    return jax.tree.map(
+        lambda x: _cast_floats(x, dtype) if isinstance(x, MoEExpertMlp) else x,
+        layer_diff,
+        is_leaf=lambda x: isinstance(x, MoEExpertMlp),
+    )
+
+
+def _cast_like(tree, like):
+    return jax.tree.map(lambda x, y: x.astype(y.dtype), tree, like)
 
 
 def _unit_queries(scan: _LayerScan | None, units: dict[bool, Block], *names: str) -> jax.Array:
