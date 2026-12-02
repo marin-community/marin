@@ -407,11 +407,12 @@ def sources() -> list[RlDataSource]:
                     admitted=1357,
                 ),
                 notes=(
-                    "Carries an unresolved file-delivery defect per the 2026-12-02 burndown ruling "
-                    "(marin#12730): the verifier resource is staged under /tests so the delivered "
-                    "harness path /tests/test.sh resolves to /tests/tests/test.sh (exit 127, 0 of 5,577 "
-                    "cohort rows graded) — a deterministic, repairable staging bug; the repaired "
-                    "re-delivery is the expected next step. "
+                    "Repair admission retired per the 2026-12-02 coordinator ruling (option (b) on "
+                    "the #12694 burndown): the row serves Excluded pending the v3 re-delivery, "
+                    "which re-registers the corrected repair admission (dq-repair-contract lane). "
+                    "The defect (marin#12730): the verifier resource is staged under /tests so the "
+                    "delivered harness path /tests/test.sh resolves to /tests/tests/test.sh (exit "
+                    "127, 0 of 5,577 cohort rows graded) — a deterministic, repairable staging bug. "
                     "1,357 CalibForge V1 tasks rebuilt onto seven digest-pinned base images, with fixtures "
                     "staged through task resources and environment_requirements.setup_commands. Upstream: "
                     "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f, "

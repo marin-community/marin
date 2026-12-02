@@ -762,11 +762,11 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
     "TaskTrove:smartie-calibforge-rebuilt-v1": SourceOwner(
         owner="R41 self-executing · ses_deccb722",
         note=(
-            "release readmission from sealed receipts / disk_root / host-image routes. "
-            "Evidence recorded per the 2026-12-02 burndown ruling (marin#12730): the verifier "
-            "resource is staged under /tests so the delivered harness path /tests/test.sh "
-            "resolves to /tests/tests/test.sh (exit 127, 0 of 5,577 cohort rows graded) — "
-            "a deterministic, repairable staging bug; findings at "
+            "Repair admission retired per the 2026-12-02 coordinator ruling (option (b), "
+            "marin#12730): serves Excluded pending the v3 re-delivery. The verifier resource "
+            "is staged under /tests so the delivered harness path /tests/test.sh resolves to "
+            "/tests/tests/test.sh (exit 127, 0 of 5,577 cohort rows graded) — a deterministic, "
+            "repairable staging bug; findings at "
             "https://github.com/marin-community/marin/issues/12730"
         ),
     ),

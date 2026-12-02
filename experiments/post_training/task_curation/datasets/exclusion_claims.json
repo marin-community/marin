@@ -978,6 +978,18 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
+    "TaskTrove:smartie-calibforge-rebuilt-v1": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, option (b) on the #12694 burndown): the smartie-calibforge-rebuilt-v1 repair admission is retired \u2014 a population that grades 0 of 5,577 cohort rows cannot serve Available (admitted sources: repair or exclude). Grader path defect, pending repair, see #12730: the verifier resource is staged under /tests so the delivered harness path /tests/test.sh resolves to /tests/tests/test.sh (exit 127) \u2014 a deterministic, repairable file-delivery defect, not a defect in the grader itself. Findings and counts: https://github.com/marin-community/marin/issues/12730. Re-admission happens through the v3 re-delivery (the dq-repair-contract lane's fix), which re-registers a corrected repair admission with the harness paths verified; clears when the repaired release's grading census passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12730"
+        },
+        "reason": "grader-defect"
+      }
+    ],
     "TaskTrove:tasktrove-code-contests-built-image": [
       {
         "evidence": {

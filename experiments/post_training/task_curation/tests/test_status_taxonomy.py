@@ -44,6 +44,7 @@ from experiments.post_training.task_curation.exclusion_registry import (
     NEEDS_RULING_SOURCES,
     manual_exclusion_claims,
 )
+from experiments.post_training.task_curation.ingest_registration import repair_admission_source_ids
 from experiments.post_training.task_curation.ingest_stages.eligibility import eligible_source
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
     IngestConfig,
@@ -985,20 +986,48 @@ def test_swesmith_verifier_repaired_v5_is_readmitted_under_the_repackager_ruling
 
 
 @pytest.mark.data_integration
-def test_the_burndown_evidence_links_are_recorded_on_the_served_records():
-    """The 2026-12-02 second correction: calibforge and structured-outputs-v4 stay
-    as-is with their evidence links recorded (no exclusion, no status change).
+def test_the_burndown_evidence_link_is_recorded_on_the_structured_outputs_row():
+    """The 2026-12-02 second correction: structured-outputs-v4 stays as-is with its
+    evidence link recorded (no exclusion, no status change). Calibforge's own row
+    moved to the coordinator's option-(b) retirement, which its ruling test pins.
     """
-    calibforge = source_owner("TaskTrove:smartie-calibforge-rebuilt-v1")
-    assert calibforge is not None
-    assert "https://github.com/marin-community/marin/issues/12730" in calibforge.note
     structured = source_owner("TaskTrove:laion__nemotron-gym-structured-outputs-v4")
     assert structured is not None
     assert "https://github.com/marin-community/marin/issues/12718" in structured.note
-    # Both rows keep their serving state: the burndown records evidence only.
+    # The row keeps its serving state: the burndown records evidence only.
     sources = all_sources()
-    assert sources["TaskTrove:smartie-calibforge-rebuilt-v1"].status is SourceStatus.AVAILABLE
     assert sources["TaskTrove:laion__nemotron-gym-structured-outputs-v4"].status is SourceStatus.AVAILABLE
+
+
+@pytest.mark.data_integration
+def test_calibforge_repair_admission_is_retired_under_the_coordinator_ruling():
+    """The 2026-12-02 coordinator ruling (option (b) on the #12694 burndown): a
+    population that grades 0 of 5,577 cohort rows cannot serve Available — the
+    repair admission is retired and the configured row carries the grader-defect
+    claim, so it serves Excluded pending the v3 re-delivery (dq-repair-contract).
+    The claim-carrying row stays served with its Reasons; atlas-repair and the v3
+    lane start from the visible Excluded row.
+    """
+    source = all_sources()["TaskTrove:smartie-calibforge-rebuilt-v1"]
+    assert source.status is SourceStatus.EXCLUDED
+    claims = source.exclusion_claims
+    # The coordinator's ruling claim rides on the original admission chain's
+    # measurement-gap claims (retained-population-empty, lexical-remediation-
+    # required, actor-census-missing): the unqualified row's factual state, all
+    # cleared when the v3 re-delivery re-registers the repair admission.
+    manual = next(claim for claim in claims if claim.reason is ExclusionReason.GRADER_DEFECT)
+    assert manual.evidence.uri == "https://github.com/marin-community/marin/issues/12730"
+    assert "Grader path defect, pending repair, see #12730" in manual.evidence.message
+    assert {claim.reason for claim in claims} == {
+        ExclusionReason.RETAINED_POPULATION_EMPTY,
+        ExclusionReason.LEXICAL_REMEDIATION_REQUIRED,
+        ExclusionReason.ACTOR_CENSUS_MISSING,
+        ExclusionReason.GRADER_DEFECT,
+    }
+    # The claim-only shape: the population fields stay unmeasured.
+    assert source.declaration.task_count is None
+    # The admission no longer qualifies the source: no repair registration remains.
+    assert "TaskTrove:smartie-calibforge-rebuilt-v1" not in repair_admission_source_ids()
 
 
 @pytest.mark.data_integration
@@ -1035,18 +1064,19 @@ def test_hardmath_grader_defect_claim_scopes_to_the_rhs_variant():
 def test_harbor_calibforge_population_is_superseded_by_its_rebuilt_taskspec_variant():
     """Ruling 2026-11-24: the shared-v2 Harbor cohort is superseded, not re-converted.
 
-    Its data is already served as the rebuilt TaskSpec variant
-    (TaskTrove:smartie-calibforge-rebuilt-v1, Available at its retained pin), so
-    the Harbor population is Deprecated with the typed replacement link and
-    carries no exclusion claims. The lexical claim it owed is the rebuilt
-    variant's own current-pin evidence now.
+    Its data was served as the rebuilt TaskSpec variant
+    (TaskTrove:smartie-calibforge-rebuilt-v1), so the Harbor population is
+    Deprecated with the typed replacement link and carries no exclusion claims.
+    The replacement now serves Excluded under the coordinator's option-(b)
+    retirement (the #12730 grader path defect, pending the v3 re-delivery); the
+    link still resolves in any status per the 2026-11-23 ruling.
     """
     source = all_sources()["TaskTrove:smartie-calibforge-shared-v2"]
     assert source.status is SourceStatus.DEPRECATED
     assert source.declaration.exclusion_claims == []
     assert source.declaration.replacement_source_id == "TaskTrove:smartie-calibforge-rebuilt-v1"
     replacement = all_sources()["TaskTrove:smartie-calibforge-rebuilt-v1"]
-    assert replacement.status is SourceStatus.AVAILABLE
+    assert replacement.status is SourceStatus.EXCLUDED
     assert replacement.info.task_format is TaskFormat.TASKSPEC
 
 
