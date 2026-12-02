@@ -645,6 +645,13 @@ packages = ["experiments"]
 [tool.pytest.ini_options]
 # pytest-timeout uses SIGALRM on POSIX; the timeout guard hard-kills the process if a test suppresses that failure.
 timeout = 60
+# The package pyprojects (lib/taskforge, lib/rolloutengine, lib/taskcompendium)
+# run unmarked async tests in auto mode. The infra/ci/run_tests.py broad lane
+# passes cross-package paths, which pins pytest's rootdir and config to this
+# file; auto mode keeps those package tests running exactly as they do in their
+# dedicated CI suites. Root tests and experiments mark their async tests
+# explicitly, so auto mode does not change their behavior.
+asyncio_mode = "auto"
 filterwarnings = ["ignore::DeprecationWarning"]
 log_format = "%(asctime)s %(levelname)s %(message)s"
 log_date_format = "%Y-%m-%d %H:%M:%S"
