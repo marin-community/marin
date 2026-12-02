@@ -8,6 +8,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Lock
 from uuid import uuid4
 
 from shellbox.machine import UnsupportedMachineSpec
@@ -206,11 +207,15 @@ class MachineCgroup:
             (self.path / "cgroup.kill").write_text("1")
 
     def _close_empty(self) -> None:
-        if self._pool is None:
-            self.path.rmdir()
-        else:
-            self._pool._recycle(self.path)
         self._closed = True
+        try:
+            if self._pool is None:
+                self.path.rmdir()
+            else:
+                self._pool._recycle(self.path)
+        except BaseException:
+            self._closed = False
+            raise
 
 
 class LocalCgroupPool:
@@ -220,15 +225,13 @@ class LocalCgroupPool:
         self.parent = parent
         self.max_idle = max_idle
         self._idle: list[Path] = []
+        self._lock = Lock()
 
     def acquire(self, *, cpus: int | None, memory_mb: int | None) -> MachineCgroup:
         """Open a cgroup with the requested limits, allocating on demand."""
-        if self._idle:
-            path = self._idle[-1]
-            self._reset_limits(path)
-            _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
-            self._idle.pop()
-        else:
+        with self._lock:
+            path = self._idle.pop() if self._idle else None
+        if path is None:
             check_cgroup_parent(self.parent)
             path = self.parent / f"shellbox-{uuid4().hex}"
             path.mkdir()
@@ -238,6 +241,13 @@ class LocalCgroupPool:
                 _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
             except BaseException:
                 path.rmdir()
+                raise
+        else:
+            try:
+                self._reset_limits(path)
+                _apply_resource_limits(self.parent, path, cpus=cpus, memory_mb=memory_mb)
+            except BaseException:
+                self._recycle(path)
                 raise
         return MachineCgroup(path, self)
 
@@ -254,9 +264,10 @@ class LocalCgroupPool:
                 target.write_text(value)
 
     def _recycle(self, path: Path) -> None:
-        if len(self._idle) >= self.max_idle:
-            path.rmdir()
-            return
-        if any(child.is_dir() for child in path.iterdir()):
-            raise RuntimeError(f"Cannot reuse a cgroup with child groups: {path}")
-        self._idle.append(path)
+        with self._lock:
+            if len(self._idle) < self.max_idle:
+                if any(child.is_dir() for child in path.iterdir()):
+                    raise RuntimeError(f"Cannot reuse a cgroup with child groups: {path}")
+                self._idle.append(path)
+                return
+        path.rmdir()
