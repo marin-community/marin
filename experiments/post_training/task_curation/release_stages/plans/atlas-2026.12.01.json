@@ -2,7 +2,7 @@
   "kind": "atlas-release-config",
   "release_id": "atlas-2026.12.01",
   "cluster": "cw-us-east-02a",
-  "freeze_source_revision": "f4c504b33bb7fd101fc21d8dc2e443971ac16681",
+  "freeze_source_revision": "83cd82a2c388127761c305d558917728cf276c31",
   "prior_release": {
     "release_id": "atlas-2026.11.29",
     "declarations": {
