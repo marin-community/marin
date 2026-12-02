@@ -20,6 +20,7 @@ or KV cache usage when you select that tab. Each sampled point covers up to
 including charts you have yet to open. The bar at the bottom shows overall
 progress. Select **Load detail** to move a chart ahead of background reads.
 Select ten minutes or less for 10-second points and per-engine charts.
+Checkpoint and evaluation bands use the trainer's logged timer names and durations.
 White chart backgrounds mark gaps between recorded phases.
 
 ## Finelog reads

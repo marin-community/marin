@@ -58,26 +58,30 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 
 ## Holistic review and deslop
 
-The holistic webhook rule launches a whole-change review session for a pull
-request from this repository whose author has write access or is
-`marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Draft PRs are eligible. Each
-distinct head gets a run in the PR's Loom channel. The session reads the
-`review-pr` skill from the trusted default branch. The reviewer maintains one
-compact overview ending in
+The holistic webhook launches reviews for same-repository PRs from authors with
+write access or from `marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs
+qualify if the owner has write access or a GitHub user ID listed in the rule.
+If the author differs from the fork owner, the author also needs write access.
+Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel.
+The session reads the `review-pr` skill from the trusted default branch and
+maintains one compact overview ending in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
 overview by comment ID, preserving finding numbers and updating their status.
 A separate new top-level comment may announce only new or materially changed
 actionable findings; it links to the overview and uses
 `<!-- marin-holistic-followup:<sha> -->` so it cannot become the overview.
 On push, the session checks the delta and open findings against the current
-head before updating the overview. A rebase gets a full review. A session
-for a superseded head exits before posting. The review is advisory.
+head before updating the overview. A rebase gets a full review. Sessions for
+superseded or already-reviewed heads exit early. The review is advisory and
+runs individual tests only to resolve a suspected finding.
 
 The `deslop` job in `ops-loom-github.yaml` launches a `github-automation`
 session when a holistic packet is posted on a pull request carrying
 `agent-generated`, or when a maintainer review contains `deslop`. The session
-applies only the packet's mechanical items and the `simplify-code` skill, pushes one
-`Deslop` commit after the narrow checks pass, and replies with
+applies only the packet's mechanical items and runs `simplify-code`.
+It validates the cleanup under
+[Deslop follow-through](../../.agents/skills/review-pr/references/holistic.md#deslop-follow-through).
+The session pushes one `Deslop` commit after its checks pass and replies with
 `<!-- marin-deslop:<sha> -->`. The launcher's per-PR idempotency key permits
 one automatic deslop session; follow-up findings are advisory.
 Pull requests without `agent-generated` receive
