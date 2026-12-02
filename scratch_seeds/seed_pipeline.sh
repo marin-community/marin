@@ -1,6 +1,7 @@
 #!/bin/bash
-# One replicate SFT from training to its hinted OlympiadBench and GSM8K evals: wait for the coordinator, export
-# the final checkpoint on CPU, then run eval_pipeline_gsm.sh (8 replicas). Run from this worktree root.
+# One replicate SFT from training to its hinted-OlympiadBench evals: wait for the coordinator, export the final
+# checkpoint on CPU (unless the export job already exists), then run eval_pipeline.sh (8 replicas).
+# Safe to rerun. Run from this worktree root.
 # Usage: seed_pipeline.sh <run-id> <size> <label> <olympiadbench reference label>
 run=$1 size=$2 label=$3 ref=$4
 L=/Users/dml/.claude/jobs/d6afba72/tmp
@@ -14,5 +15,6 @@ while true; do
   sleep 120
 done
 echo "SFT $run: succeeded"
-bash $L/lce25/export.sh "$run" "s3://marin-us-east-08a/marin/grug/$run/2026.12.02" "$step" $res 2>&1 | tail -2
-bash scratch_seeds/eval_pipeline_gsm.sh "$run" "$step" "$run-ev" "$label" "$B/sft-seeds-olympiadbench" "$ref" "$label"
+[ -n "$(bash $L/lce25/job_state.sh "/dml/hinted-export-$run")" ] \
+  || bash $L/lce25/export.sh "$run" "s3://marin-us-east-08a/marin/grug/$run/2026.12.02" "$step" $res 2>&1 | tail -2
+bash scratch_seeds/eval_pipeline.sh "$run" "$step" "$run-ev" "$label" "$B/sft-seeds-olympiadbench" "$ref"
