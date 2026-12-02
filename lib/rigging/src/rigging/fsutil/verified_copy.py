@@ -505,8 +505,10 @@ def _destination_matches_marker(
         return _sha256(filesystem, path) == marker.staging_identity.removeprefix(SHA256_IDENTITY_PREFIX)
     if destination.identity == marker.staging_identity:
         return True
-    # Store-side copies can change ETags without changing content.
-    return _sha256(filesystem, path) == marker.sha256
+    if marker.staging_identity.startswith(ETAG_IDENTITY_PREFIX) and marker.staging_identity.rpartition("-")[2].isdigit():
+        # UploadPartCopy can change a multipart ETag without changing the bytes.
+        return _sha256(filesystem, path) == marker.sha256
+    return False
 
 
 def _sha256(filesystem: AbstractFileSystem, path: str) -> str:
