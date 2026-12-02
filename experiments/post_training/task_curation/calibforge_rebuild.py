@@ -455,11 +455,12 @@ LOWERED_RUNTIME = MachineShape(cpus=NORMALIZED_CPUS, memory_mb=NORMALIZED_MEMORY
 """The machine shape every lowered task declares."""
 
 VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
+"""The structured execution receipt beside the archive's numeric reward file."""
+
 VERIFIER_REWARD_PATH = "/logs/verifier/reward.txt"
 REPAIR_IMPORTER_REVISION = "3"
 """The repaired lowering's version: V1 published importer_revision 1 rows, so consumers can
 tell the receipt-bearing rebuild apart from the release it replaces."""
-"""The structured execution receipt beside the archive's numeric reward file."""
 
 SOURCE_TEST_SH = "test.source.sh"
 """The archive's own verifier, staged beside the wrapper that reports its execution."""
