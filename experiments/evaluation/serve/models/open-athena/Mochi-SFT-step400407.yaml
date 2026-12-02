@@ -1,7 +1,8 @@
 # Mochi SFT step 400407: the unreleased 535B-A23B Grug MoE ("Hero") with ShortConv, exported as BF16 schema-3
 # safetensors (about 1.07 TB). The export is MOCHI_STEP_400407_EXPORT in experiments/post_training/mochi_assets.py,
-# in the same region as the GB200 fleet; it ships no tokenizer, chat template or generation config, so the
-# tokenizer repository supplies the first two.
+# in the same region as the GB200 fleet. Its generation_config.json, written with Levanter's
+# export_generation_config as the SFT recipe does, stops on <|end_of_text|>, <|eom_id|> and <|eot_id|> and sets
+# Marin's sampling defaults.
 #
 # One server spans four 4x GB200 tasks in one NVLink domain: TP1, DP16, EP16, the layout measured in
 # marin-community/marin#11430. The weights exceed one GB200 host and Hero TP>1 is not in the fork, so ranks are
@@ -39,9 +40,6 @@ serve:
   tool_call_parser: hermes
   reasoning_parser: grug_multi_think
   vllm_use_nccl_symm_mem: true
-  # The tokenizer marks only <|end_of_text|> as eos, but assistant turns end with <|eot_id|>; with no generation
-  # config in the export, these stop tokens come from the one the server writes.
-  eos_token_ids: [128001, 128009]
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel
