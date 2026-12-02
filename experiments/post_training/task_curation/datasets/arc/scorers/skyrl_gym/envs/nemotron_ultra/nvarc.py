@@ -8,9 +8,32 @@ import json
 import re
 from typing import Any
 
+from local_sandbox import LocalSandbox
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text, last_boxed_answer
-from skyrl_gym.envs.nemotron_ultra.sandbox import MAX_VERIFIER_OUTPUT_CHARACTERS, SandboxClient
+from skyrl_gym.envs.nemotron_ultra.sandbox import MAX_VERIFIER_OUTPUT_CHARACTERS
 from verifyit.modes.extract import unwrap_fence
+
+STDERR_TAIL_CHARACTERS = 1000
+RESULT_PREFIX = "arc-transform-result: "
+
+TRANSFORM_WRAPPER = """\
+import contextlib as _arc_contextlib
+import json
+import sys as _arc_sys
+
+import numpy as _arc_numpy
+
+def _arc_numpy_to_json(value):
+    if isinstance(value, (_arc_numpy.ndarray, _arc_numpy.generic)) and value.dtype.kind in "biufO":
+        return value.tolist()
+    raise TypeError(f"Unsupported transform output type: {{type(value).__name__}}")
+
+with _arc_contextlib.redirect_stdout(_arc_sys.stderr):
+    exec({code!r})
+    _arc_result = transform({input_grid!r})
+    _arc_json = json.dumps(_arc_result, default=_arc_numpy_to_json, allow_nan=False)
+print({result_prefix!r} + _arc_json)
+"""
 
 
 def _valid_grid(value: Any) -> bool:
@@ -58,26 +81,30 @@ def _extract_python(text: str) -> str | None:
     return text.strip() if "def transform" in text else None
 
 
-def _execute_python(code: str, input_grid: list[list[int]], timeout_seconds: int, sandbox: SandboxClient):
-    script = (
-        "import json\n"
-        + code
-        + "\n"
-        + f"_arc_result = transform({input_grid!r})\n"
-        + "print(json.dumps(_arc_result.tolist() if isinstance(_arc_result, __import__('numpy').ndarray) else _arc_result))"
-    )
+def _execute_python(
+    code: str, input_grid: list[list[int]], timeout_seconds: int, sandbox: LocalSandbox
+) -> tuple[list[list[int]] | None, dict[str, Any]]:
     result = sandbox.execute(
-        script, language="python", timeout_seconds=timeout_seconds, max_output_characters=MAX_VERIFIER_OUTPUT_CHARACTERS
+        TRANSFORM_WRAPPER.format(code=code, input_grid=input_grid, result_prefix=RESULT_PREFIX),
+        language="python",
+        timeout_seconds=timeout_seconds,
+        max_output_characters=MAX_VERIFIER_OUTPUT_CHARACTERS,
     )
-    if result.get("process_status") in {"error", "unknown"}:
-        raise RuntimeError(f"ARC sandbox unavailable: {result}")
-    if result.get("process_status") != "completed":
-        return None, result
+    stdout = result["stdout"]
+    executed = result.get("exit_code") == 0 and stdout.startswith(RESULT_PREFIX)
+    diagnostics = {
+        "executed": executed,
+        "process_status": result["process_status"],
+        "exit_code": result.get("exit_code"),
+        "stderr_tail": result["stderr"][-STDERR_TAIL_CHARACTERS:],
+    }
+    if not executed or result["stdout_truncated"]:
+        return None, diagnostics
     try:
-        value = json.loads(result.get("stdout", "").strip().rsplit("\n", 1)[-1])
-    except (json.JSONDecodeError, IndexError):
-        return None, result
-    return (value if _valid_grid(value) else None), result
+        value = json.loads(stdout.removeprefix(RESULT_PREFIX))
+    except (ValueError, RecursionError):
+        return None, diagnostics
+    return (value if _valid_grid(value) else None), diagnostics
 
 
 def grade_transductive_arc(text: str, record: dict[str, Any]) -> tuple[float, dict[str, Any]]:
@@ -95,19 +122,23 @@ def grade_inductive_arc(
     text: str,
     record: dict[str, Any],
     *,
-    sandbox: SandboxClient,
+    sandbox: LocalSandbox,
     python_timeout_seconds: int = 30,
 ) -> tuple[float, dict[str, Any]]:
     code = _extract_python(text)
-    execution = None
+    diagnostics: dict[str, Any] = {
+        "agent_mode": "inductive",
+        "extracted": bool(code),
+        "executed": False,
+        "stderr_tail": "",
+    }
     predicted = None
-    if code is not None:
+    if code:
         predicted, execution = _execute_python(code, record["test_input"], python_timeout_seconds, sandbox)
+        diagnostics.update(execution)
     correct = predicted is not None and predicted == record["expected_output"]
     return float(correct), {
-        "agent_mode": "inductive",
-        "extraction_successful": predicted is not None,
+        **diagnostics,
+        "valid_grid": predicted is not None,
         "exact_match": correct,
-        "predicted_output": predicted,
-        "execution_output": execution,
     }

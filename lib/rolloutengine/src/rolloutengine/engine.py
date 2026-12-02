@@ -12,9 +12,10 @@ from dataclasses import asdict, dataclass, replace
 
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
-from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
+from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader, PlainText, ScriptGrader
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.submission import conversation_messages
+from verifyit.spec import EmptyOutputPolicy
 
 from rolloutengine.cleanup import _Cleanup
 from rolloutengine.event_delivery import _EventDelivery
@@ -26,6 +27,7 @@ from rolloutengine.models import (
     GRADING_SECONDS_METRIC,
     SETUP_COMPLETED_METRIC,
     SETUP_SECONDS_METRIC,
+    TOTAL_TURN_TIMEOUT_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
     Graded,
@@ -223,7 +225,18 @@ class RolloutEngine:
         # Stop the agent before it can race output capture or grading. Services it left on the task machine
         # stay available to the grader until the machine is released.
         await stopped.aclose()
-        if failure is None and not recorder.has_response and task.answer_type in CONVERSATION_ANSWERS:
+        grade_empty_timeout = (
+            recorder.stop_reason == TOTAL_TURN_TIMEOUT_STOP_REASON
+            and isinstance(task.grader, ScriptGrader)
+            and task.grader.empty_output is EmptyOutputPolicy.GRADE
+            and isinstance(task.answer_format, PlainText)
+        )
+        if (
+            failure is None
+            and not recorder.has_response
+            and task.answer_type in CONVERSATION_ANSWERS
+            and not grade_empty_timeout
+        ):
             attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, recorder.no_response_reason)
         # A model failure leaves the completed turns intact, so the engine grades them. An attempt that ended
         # before the first response, at a limit or with an agent that gave up, leaves its answer on the machine.

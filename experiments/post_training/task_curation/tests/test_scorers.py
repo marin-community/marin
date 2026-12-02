@@ -78,7 +78,7 @@ from skyrl_gym.envs.nemotron_ultra import nvarc
 reward, detail = nvarc.grade_inductive_arc(
     sys.stdin.read(), json.loads(sys.argv[2]), sandbox=LocalSandbox(user=None), python_timeout_seconds=1
 )
-print(json.dumps([reward, detail["execution_output"]["process_status"]]))
+print(json.dumps([reward, detail]))
 """
 
 NVARC_TRANSDUCTIVE_CHECK = """
@@ -159,15 +159,54 @@ def test_nvarc_transductive_accepts_common_grid_formats(answer: str, expected: l
 
 
 @pytest.mark.parametrize(
-    ("transform", "reward", "status"),
+    ("transform", "reward", "stages"),
     [
-        ("import numpy as np\ndef transform(grid):\n    return np.array(grid) + 1", 1.0, "completed"),
-        ("def transform(grid):\n    return grid", 0.0, "completed"),
-        ("def transform(grid):\n    while True:\n        pass", 0.0, "timeout"),
+        ("import numpy as np\ndef transform(grid):\n    return np.array(grid) + 1", 1.0, (True, True, True)),
+        ("import numpy as np\ndef transform(grid):\n    return list(np.array(grid) + 1)", 1.0, (True, True, True)),
+        (
+            "import numpy as np\ndef transform(grid):\n    return [list(row) for row in np.array(grid) + 1]",
+            1.0,
+            (True, True, True),
+        ),
+        ("def transform(grid):\n    return grid", 0.0, (True, True, True)),
+        (
+            "import numpy as np\ndef transform(grid):\n    return (np.array(grid, dtype=float) + 1)",
+            0.0,
+            (True, True, False),
+        ),
+        ("def transform(grid):\n    while True:\n        pass", 0.0, (True, False, False)),
+        ("", 0.0, (False, False, False)),
     ],
-    ids=["solves", "wrong_grid", "never_returns"],
+    ids=["solves", "list_of_arrays", "numpy_integers", "wrong_grid", "float_grid", "never_returns", "no_code"],
 )
-def test_nvarc_runs_transforms_in_local_sandbox(transform: str, reward: float, status: str, tmp_path: Path):
+def test_nvarc_reports_transform_grading_stages(
+    transform: str, reward: float, stages: tuple[bool, bool, bool], tmp_path: Path
+):
+    scored, detail = grade_nvarc_transform(transform, tmp_path)
+    assert scored == reward
+    assert (detail["extracted"], detail["executed"], detail["valid_grid"]) == stages
+    assert detail["exact_match"] is bool(reward)
+
+
+def test_nvarc_rejects_crashed_transform_that_printed_a_grid(tmp_path: Path):
+    reward, detail = grade_nvarc_transform(
+        "import sys\ndef transform(grid):\n"
+        '    print("debug " * 15000, file=sys.stderr)\n'
+        f"    print({NVARC_RECORD['expected_output']!r})\n"
+        "    raise ArithmeticError",
+        tmp_path,
+    )
+    assert reward == 0.0
+    assert (detail["extracted"], detail["executed"], detail["valid_grid"], detail["exact_match"]) == (
+        True,
+        False,
+        False,
+        False,
+    )
+    assert detail["stderr_tail"].endswith("ArithmeticError\n")
+
+
+def grade_nvarc_transform(transform: str, tmp_path: Path) -> tuple[float, dict]:
     NVARC.skip_if_unavailable()
     tests = NVARC.stage(tmp_path)
     result = subprocess.run(
@@ -177,7 +216,8 @@ def test_nvarc_runs_transforms_in_local_sandbox(transform: str, reward: float, s
         text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert json.loads(result.stdout) == [reward, status]
+    reward, detail = json.loads(result.stdout)
+    return reward, detail
 
 
 # APPS-format problems and the per-case results the pinned evaluator returns for them under Python 3.10

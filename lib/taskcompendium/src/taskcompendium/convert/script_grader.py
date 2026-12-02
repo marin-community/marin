@@ -15,6 +15,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from verifyit.spec import EmptyOutputPolicy
+
 from taskcompendium.grader import GraderPackage
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -48,11 +50,13 @@ def script_package(
     environment: EnvironmentRequirements,
     timeout: float,
     answer_path: str | None,
+    empty_output: EmptyOutputPolicy = EmptyOutputPolicy.ZERO,
     env: Mapping[str, str] | None = None,
 ) -> GraderPackage:
     """A script grader for ``files`` from :func:`grade_script`, with ``config`` as ``/tests/config.json``.
 
     ``answer_path`` is where the runtime writes the final reply; ``None`` grades the agent's captured files.
+    ``empty_output`` controls whether blank replies reach the script.
     """
     grader = ScriptGrader(
         argv=GRADE_ARGV,
@@ -60,6 +64,7 @@ def script_package(
         env=dict(env or {}),
         placement=GraderMachine(environment=environment),
         answer_path=answer_path,
+        empty_output=empty_output,
         reward=StdoutReward(),
         timeout=timeout,
     )

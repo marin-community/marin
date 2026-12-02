@@ -5,9 +5,8 @@
 
 ``nvarc.grade_inductive_arc`` executes the submitted transform through a NeMo Skills sandbox
 server (``sandbox.SandboxClient``). The grader machine is already a sandbox, so ``LocalSandbox`` takes
-the client's place and runs the program with ``python -c``, answering with the server's response for
-``language="python"``: ``completed`` whatever the exit status, ``timeout`` with empty stdout when the
-deadline passes, and each stream cut to ``max_output_characters`` with an ``<output cut>`` marker.
+the client's place and runs the program with ``python -c``. It records the exit code, bounds stdout,
+and retains the end of stderr where Python writes its exception message.
 """
 
 import os
@@ -18,16 +17,10 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
-OUTPUT_CUT = "<output cut>"
-
-
-def _cut(text: str, limit: int) -> str:
-    return text[:limit] + OUTPUT_CUT if len(text) > limit else text
-
 
 @dataclass(frozen=True)
 class LocalSandbox:
-    """Drop-in for ``SandboxClient`` that runs each program in a fresh interpreter.
+    """Run each program in a fresh interpreter.
 
     ``user`` is the uid and gid the program runs as. A root grader should pass an unprivileged id such as
     65534 (``nobody``) and make the file holding the expected output unreadable to it; ``None`` runs the
@@ -53,7 +46,8 @@ class LocalSandbox:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             cwd=tempfile.gettempdir(),
             start_new_session=True,
             **identity,
@@ -62,17 +56,16 @@ class LocalSandbox:
             stdout, stderr = process.communicate(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
-            process.communicate()
+            _, stderr = process.communicate()
             return {
                 "process_status": "timeout",
                 "stdout": "",
-                "stderr": f"Execution timed out after {timeout_seconds} seconds\n",
+                "stderr": f"{stderr}Execution timed out after {timeout_seconds} seconds\n"[-max_output_characters:],
             }
-        result: dict[str, Any] = {
+        return {
             "process_status": "completed",
-            "stdout": _cut(stdout, max_output_characters),
-            "stderr": _cut(stderr, max_output_characters),
+            "exit_code": process.returncode,
+            "stdout": stdout[:max_output_characters],
+            "stdout_truncated": len(stdout) > max_output_characters,
+            "stderr": stderr[-max_output_characters:],
         }
-        if OUTPUT_CUT in result["stdout"] or OUTPUT_CUT in result["stderr"]:
-            result["output_truncated"] = True
-        return result
