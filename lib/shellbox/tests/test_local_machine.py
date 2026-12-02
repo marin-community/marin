@@ -12,6 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from typing import ClassVar
+
 from shellbox.backends.local.commands import NPROC_HEADROOM, command_config
 from shellbox.backends.local.images import PreparedLocalImage
 from shellbox.backends.local.launch import COMMAND_NICENESS
@@ -55,8 +57,8 @@ def test_prepared_local_images_accept_the_root_user_alias(tmp_path):
     """
 
     class ImageHost:
-        spec = SPEC
-        image = PreparedLocalImage(
+        spec: ClassVar[MachineSpec] = SPEC
+        image: ClassVar[PreparedLocalImage] = PreparedLocalImage(
             root=tmp_path,
             environment={},
             workdir="/app",
@@ -64,13 +66,13 @@ def test_prepared_local_images_accept_the_root_user_alias(tmp_path):
             arguments=(),
             user=None,
         )
-        _disk = None
-        _root_fd = None
-        _namespaces = ()
-        _closed = False
-        _commands = set()
-        _run_commands = {}
-        _command_cgroups = set()
+        _disk: ClassVar[None] = None
+        _root_fd: ClassVar[None] = None
+        _namespaces: ClassVar[tuple[()]] = ()
+        _closed: ClassVar[bool] = False
+        _commands: ClassVar[set] = set()
+        _run_commands: ClassVar[dict] = {}
+        _command_cgroups: ClassVar[set] = set()
 
         def _new_command_cgroup(self):
             return None
