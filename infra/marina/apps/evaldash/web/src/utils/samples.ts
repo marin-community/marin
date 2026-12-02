@@ -90,8 +90,10 @@ export function sampleHint(row: SampleRow): string {
   }
 
   // generation
-  const extracted = row.extracted ?? row.output ?? ''
   const target = gsm8kGradedReference(row) ?? row.target_text ?? ''
+  // A judged sample has no extracted answer or reference to compare; its score is the reason.
+  if (row.extracted === null && !target) return `score ${row.grading?.score ?? '—'}`
+  const extracted = row.extracted ?? row.output ?? ''
   if (sampleOutcome(row) === 'ungraded') return `“${truncate(extracted)}” (ungraded)`
   return row.correct ? `“${truncate(extracted)}” ✓` : `“${truncate(extracted)}” vs “${truncate(target)}”`
 }

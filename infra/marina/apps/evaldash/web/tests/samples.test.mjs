@@ -30,3 +30,8 @@ test('continuous scores are shown as scored and have no binary filters', () => {
   assert.deepEqual(sampleFilters({ all: 2, correct: null, incorrect: null, ungraded: 0 }), ['all'])
   assert.deepEqual(sampleFilters({ all: 3, correct: null, incorrect: null, ungraded: 1 }), ['all', 'ungraded'])
 })
+
+test('a judged sample with no extracted answer or reference is explained by its score', () => {
+  const row = { kind: 'generation', output: 'A long reply.', extracted: null, target_text: null, correct: false, grading: { score: 0, passed: false } }
+  assert.equal(sampleHint(row), 'score 0')
+})
