@@ -38,6 +38,7 @@ PASS_AT_2 = EvaluationProtocol(
             higher_is_better=True,
             trial_aggregation=TrialAggregation.PASS_AT_K,
             of="accuracy",
+            k=2,
         ),
         Metrics.ACCURACY,
     ),
@@ -134,6 +135,14 @@ def test_pass_at_k_passes_an_item_on_any_trial_and_keeps_task_weights(tmp_path):
     assert scores.coverage.n_correct == 2
 
 
+def test_pass_at_k_leaves_out_an_item_missing_a_trial(tmp_path):
+    root = str(tmp_path / "results")
+    # Item "a" has only its passing first trial; it is not a pass@2 observation, so only "b" counts.
+    write_trials(root, PASS_AT_2, {"a": (1.0, [1.0]), "b": (1.0, [0.0, 1.0]), "c": (1.0, [0.0, 0.0])})
+    scores = benchmark_scores(ReadView(root))["puzzles"]
+    assert scores.metrics["pass_at_2"] == pytest.approx(0.5)
+
+
 def test_a_pass_at_k_metric_stored_under_its_earlier_name_reads_as_its_trial_aggregation():
     stored = PASS_AT_2.model_dump(mode="json")
     stored["metrics"][0] = {"name": "pass_at_2", "kind": "binary", "higher_is_better": True, "any_trial_of": "accuracy"}
@@ -151,3 +160,12 @@ def test_a_pass_at_k_metric_stored_under_its_earlier_name_reads_as_its_trial_agg
 
     assert protocol == PASS_AT_2
     assert (metric.trial_aggregation, metric.of) == (TrialAggregation.PASS_AT_K, "accuracy")
+
+
+def test_a_run_whose_trial_count_differs_from_its_pass_at_k_is_not_scored(tmp_path):
+    root = str(tmp_path / "results")
+    # A trial-count override that bypasses validation still reaches the stored run descriptor.
+    one_trial = PASS_AT_2.model_copy(update={"trials": TrialPolicy(count=1, seed=None)})
+    write_trials(root, one_trial, {"a": (1.0, [1.0])})
+    with pytest.raises(ValueError):
+        benchmark_scores(ReadView(root))

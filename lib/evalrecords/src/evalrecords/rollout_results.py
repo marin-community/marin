@@ -48,7 +48,8 @@ def upgraded_protocol(payload: Any) -> Any:
             payload.pop("expected_population", None)
             payload["schema_version"] = EVALUATION_SCHEMA_VERSION
         if isinstance(payload.get("metrics"), list):
-            payload["metrics"] = [upgraded_metric(metric) for metric in payload["metrics"]]
+            trials = (payload.get("trials") or {}).get("count")
+            payload["metrics"] = [upgraded_metric(metric, k=trials) for metric in payload["metrics"]]
     return payload
 
 
@@ -140,13 +141,13 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
-def _pass_at_k(observations: list[tuple[str, float, float]]) -> list[tuple[str, float, float]]:
-    """One observation per item that passes when any of the item's trials passes."""
-    items: dict[str, tuple[float, float]] = {}
+def _pass_at_k(observations: list[tuple[str, float, float]], k: int) -> list[tuple[str, float, float]]:
+    """One observation per item whose k trials all scored, passing when any of them passes."""
+    items: dict[str, tuple[float, float, int]] = {}
     for source, value, weight in observations:
-        passed, first_weight = items.get(source, (0.0, weight))
-        items[source] = (max(passed, value), first_weight)
-    return [(source, value, weight) for source, (value, weight) in items.items()]
+        passed, first_weight, trials = items.get(source, (0.0, weight, 0))
+        items[source] = (max(passed, value), first_weight, trials + 1)
+    return [(source, value, weight) for source, (value, weight, trials) in items.items() if trials == k]
 
 
 def _benchmark_summary(
@@ -201,11 +202,12 @@ def _benchmark_summary(
     for metric in protocol.metrics:
         if metric.trial_aggregation is not TrialAggregation.PASS_AT_K:
             continue
+        assert metric.k is not None
         if metric.of in values:
-            values[metric.name] = _pass_at_k(values[metric.of])
+            values[metric.name] = _pass_at_k(values[metric.of], metric.k)
         for group_metrics in group_values.values():
             if metric.of in group_metrics:
-                group_metrics[metric.name] = _pass_at_k(group_metrics[metric.of])
+                group_metrics[metric.name] = _pass_at_k(group_metrics[metric.of], metric.k)
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
@@ -245,6 +247,7 @@ def _task_ref(name: str, protocol: EvaluationProtocol, manifests: list[dict], co
                     higher_is_better=metric.higher_is_better,
                     trial_aggregation=metric.trial_aggregation,
                     of=metric.of,
+                    k=metric.k,
                 )
                 for metric in protocol.metrics
             ),

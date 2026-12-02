@@ -59,15 +59,18 @@ class RunStatus(StrEnum):
     INFRA_FAILED = "infra_failed"
 
 
-def upgraded_metric(payload: Any) -> Any:
-    """Rewrite a stored metric's ``any_trial_of`` as its ``PASS_AT_K`` trial aggregation.
+def upgraded_metric(payload: Any, *, k: int | None = None) -> Any:
+    """Rewrite a stored metric's ``any_trial_of`` as its ``PASS_AT_K`` trial aggregation over ``k`` trials.
 
-    Runs of the ``marin-2026-11-30`` policy recorded pass@k metrics under that earlier field name.
+    Runs of the ``marin-2026-11-30`` policy recorded pass@k metrics under that earlier field name, with k equal
+    to their protocol's trial count.
     """
     if isinstance(payload, dict) and "any_trial_of" in payload:
         payload = dict(payload)
         payload["of"] = payload.pop("any_trial_of")
         payload["trial_aggregation"] = TrialAggregation.PASS_AT_K.value
+        if k is not None:
+            payload["k"] = k
     return payload
 
 
@@ -92,6 +95,8 @@ class BenchmarkMetricRef(BaseModel):
     )
     of: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The per-sample metric a ``PASS_AT_K`` metric aggregates over an item's trials; samples carry that one."""
+    k: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The trials a ``PASS_AT_K`` metric needs per item."""
 
     @model_validator(mode="before")
     @classmethod

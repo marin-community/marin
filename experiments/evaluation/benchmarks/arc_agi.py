@@ -42,6 +42,7 @@ PASS_AT_2 = Metric(
     higher_is_better=True,
     trial_aggregation=TrialAggregation.PASS_AT_K,
     of="accuracy",
+    k=ARC_AGI_2_ATTEMPTS,
 )
 
 

@@ -186,12 +186,13 @@ def write_observations(
                         reference_tokens=None,
                     ).model_dump(mode="json")
                 )
-            for index, retry, phase, outcome, values, weights in observations:
+            for index, retry, phase, outcome, values, weights, *trial in observations:
+                trial = trial[0] if trial else 0
                 attempt = Attempt(
                     dataset=dataset_id,
                     task_id=str(index),
                     source_row=f"rows:{index}",
-                    trial=0,
+                    trial=trial,
                     retry=retry,
                     phase=phase,
                     seed=0,
@@ -217,7 +218,9 @@ def write_observations(
                         ),
                         doc=json.dumps({"groups": {"color": "red"}}),
                     )
-                    transaction.table("samples").add(sample_to_archive_row(sample, trial_id=f"{dataset_id}/0/{retry}"))
+                    transaction.table("samples").add(
+                        sample_to_archive_row(sample, trial_id=f"{dataset_id}/{trial}/{retry}")
+                    )
 
 
 def test_regional_curation_builds_compare_and_grader_changes_remain_separate(raw_run, tmp_path):
@@ -324,6 +327,7 @@ def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces
                 higher_is_better=True,
                 trial_aggregation=TrialAggregation.PASS_AT_K,
                 of="accuracy",
+                k=2,
             ),
             Metrics.ACCURACY,
         ),
@@ -335,8 +339,10 @@ def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces
         protocol=protocol,
         metrics=("accuracy",),
         observations=[
-            (0, 0, "finished", "graded", {"accuracy": 0.0}, {}),
-            (1, 0, "finished", "graded", {"accuracy": 1.0}, {}),
+            (0, 0, "finished", "graded", {"accuracy": 0.0}, {}, 0),
+            (0, 0, "finished", "graded", {"accuracy": 0.0}, {}, 1),
+            (1, 0, "finished", "graded", {"accuracy": 1.0}, {}, 0),
+            (1, 0, "finished", "graded", {"accuracy": 0.0}, {}, 1),
         ],
     )
     write_record(raw_run, str(tmp_path))

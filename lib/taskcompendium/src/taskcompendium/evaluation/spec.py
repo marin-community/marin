@@ -305,7 +305,7 @@ class TrialAggregation(StrEnum):
 
     MEAN = "mean"
     PASS_AT_K = "pass_at_k"
-    """The item passes when any of its k trials passes, k being the protocol's trial count."""
+    """The item passes when any of its k trials passes; k is the metric's ``k`` and must equal the trial count."""
 
 
 class Metric(EvaluationModel):
@@ -317,6 +317,8 @@ class Metric(EvaluationModel):
     )
     of: str | None = Field(default=None, exclude_if=lambda value: value is None)
     """The graded metric a ``PASS_AT_K`` metric aggregates; the summary derives this metric from it."""
+    k: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """A ``PASS_AT_K`` metric's k: the trials each item needs, equal to the protocol's trial count."""
 
 
 class Metrics:
@@ -393,12 +395,14 @@ class EvaluationProtocol(EvaluationModel):
         graded = {metric.name: metric for metric in self.metrics if metric.of is None}
         for metric in self.metrics:
             if metric.trial_aggregation is TrialAggregation.MEAN:
-                if metric.of is not None:
+                if metric.of is not None or metric.k is not None:
                     raise ValueError(f"{metric.name} names a metric to aggregate but aggregates its own trials")
                 continue
             source = graded.get(metric.of) if metric.of is not None else None
             if metric.kind is not MetricKind.BINARY or source is None or source.kind is not MetricKind.BINARY:
                 raise ValueError(f"{metric.name} must be binary and aggregate a graded binary metric over trials")
+            if metric.k != self.trials.count:
+                raise ValueError(f"{metric.name} needs k equal to the protocol's {self.trials.count} trials")
         return self
 
     @property
