@@ -11,6 +11,7 @@ from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
+from shellbox.transfer import DownloadRejected
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
 from taskcompendium.runtime.output_capture import captured_output_files
@@ -252,19 +253,24 @@ class RolloutEngine:
         failure = None
         try:
             async with asyncio.timeout(spec.limits.verifier_timeout):
-                attempt.outputs = await _captured_outputs(spec, machine)
-                grade = await _grade_rollout(
-                    spec,
-                    messages,
-                    model_message_indices,
-                    attempt.outputs,
-                    machine,
-                    self.machine_factories,
-                    attempt.cleanup,
-                    resources,
-                    stop_reason=recorder.stop_reason,
-                    verifier=attempt.verifier,
-                )
+                try:
+                    attempt.outputs = await _captured_outputs(spec, machine)
+                except DownloadRejected as error:
+                    # The agent wrote its output files, so a file the capture rejects fails its submission.
+                    grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"Output file rejected: {error}")
+                else:
+                    grade = await _grade_rollout(
+                        spec,
+                        messages,
+                        model_message_indices,
+                        attempt.outputs,
+                        machine,
+                        self.machine_factories,
+                        attempt.cleanup,
+                        resources,
+                        stop_reason=recorder.stop_reason,
+                        verifier=attempt.verifier,
+                    )
         except TimeoutError as error:
             attempt.grade = GradeResult(
                 Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.TIMEOUT
