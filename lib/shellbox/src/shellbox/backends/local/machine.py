@@ -422,6 +422,19 @@ def _archive(source: Path, name: str) -> bytes:
     return stream.getvalue()
 
 
+def _reap_orphaned_init(pidfd: int) -> None:
+    """Reap the killed guest init when bwrap's exit reparented it to this process.
+
+    Orphans reparent to the nearest subreaper or the container's PID 1, which is
+    often this worker. Left unreaped, each init stays a zombie that pins its
+    machine's removed cgroups and their per-CPU memory.
+    """
+    try:
+        os.waitid(os.P_PIDFD, pidfd, os.WEXITED)
+    except ChildProcessError:
+        pass  # Another process reaps the init.
+
+
 def _pin_init(pid: int, namespace: int) -> int:
     """Pin bwrap's init, verifying its identity through an anchored proc directory."""
     directory = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -1096,6 +1109,7 @@ class LocalMachine:
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
         if self._init_pidfd is not None:
+            await asyncio.to_thread(_reap_orphaned_init, self._init_pidfd)
             os.close(self._init_pidfd)
         # Prefix descriptors belong to the first member and are closed by it.
         for descriptor in self._owned_namespaces:
