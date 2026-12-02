@@ -455,6 +455,10 @@ LOWERED_RUNTIME = MachineShape(cpus=NORMALIZED_CPUS, memory_mb=NORMALIZED_MEMORY
 """The machine shape every lowered task declares."""
 
 VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
+VERIFIER_REWARD_PATH = "/logs/verifier/reward.txt"
+REPAIR_IMPORTER_REVISION = "3"
+"""The repaired lowering's version: V1 published importer_revision 1 rows, so consumers can
+tell the receipt-bearing rebuild apart from the release it replaces."""
 """The structured execution receipt beside the archive's numeric reward file."""
 
 SOURCE_TEST_SH = "test.source.sh"
@@ -469,8 +473,8 @@ mkdir -p /logs/verifier
 bash "$(dirname "$0")/{SOURCE_TEST_SH}"
 status=$?
 reward=0
-if [ -f /logs/verifier/reward.txt ]; then
-  reward=$(head -n 1 /logs/verifier/reward.txt || true)
+if [ -f {VERIFIER_REWARD_PATH} ]; then
+  reward=$(head -n 1 {VERIFIER_REWARD_PATH} || true)
 fi
 case "$reward" in
   ''|*[!0-9]*) reward=0 ;;
@@ -555,11 +559,13 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
             reward=FileReward(
                 files=(
                     RewardFile(path=VERIFIER_RECEIPT_PATH, format=RewardFileFormat.JSON_METRICS),
-                    RewardFile(path="/logs/verifier/reward.txt", format=RewardFileFormat.NUMBER),
+                    RewardFile(path=VERIFIER_REWARD_PATH, format=RewardFileFormat.NUMBER),
                 )
             ),
         ),
-        source=Source(dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision="3"),
+        source=Source(
+            dataset="smartie-calibforge-rebuilt", revision="1", row=task_id, importer_revision=REPAIR_IMPORTER_REVISION
+        ),
         resources=ResourceGroups(verifier=verifier, all=setup),
     )
     return LoweredSpec(spec, LOWERED_RUNTIME, LOWERED_RUNTIME)

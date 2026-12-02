@@ -18,6 +18,7 @@ from taskcompendium.runtime.staging import resource_files
 
 from experiments.post_training.task_curation.calibforge_fixtures import SETUP_ROOT
 from experiments.post_training.task_curation.calibforge_rebuild import (
+    REPAIR_IMPORTER_REVISION,
     SOURCE_TEST_SH,
     VERIFIER_RECEIPT_PATH,
     DeferredRebuild,
@@ -184,8 +185,41 @@ def test_the_receipt_contract_declares_the_structured_file_first():
     assert [file.format for file in reward.files] == [RewardFileFormat.JSON_METRICS, RewardFileFormat.NUMBER]
 
 
-def test_repaired_spec_marks_importer_revision_three():
-    """The repaired lowering is a distinct versioned repair of the source."""
+def test_the_wrapper_runs_its_verifier_and_writes_the_receipt(tmp_path):
+    """Executing the generated wrapper: exit status propagates, the receipt carries reward and CTRF total.
+
+    The wrapper writes to the container's /logs/verifier; the test rewrites that prefix to a
+    temporary directory and runs the generated script unchanged otherwise, against a stub
+    verifier that reports one passing case and exits nonzero, as a real verifier does on an
+    untouched workspace.
+    """
     rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
     spec = lowered_task_spec("fixture", rebuilt.task_binary)
-    assert spec.task.source.importer_revision == "3"
+    staged = {file.path: file.data for file in resource_files(spec.task.resources.verifier, "/tests")}
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    wrapper = staged["/tests/test.sh"].decode().replace("/logs/verifier", str(logs))
+    (tmp_path / "test.sh").write_text(wrapper)
+    stub = (
+        "#!/bin/bash\n"
+        f"echo 0 > {logs}/reward.txt\n"
+        f'printf \'{{"results": {{"summary": {{"tests": 8}}}}}}\' > {logs}/ctrf.json\n'
+        "exit 7\n"
+    )
+    (tmp_path / SOURCE_TEST_SH).write_text(stub)
+    # The wrapper's exit status is the archive script's, not the receipt write's.
+    run = subprocess.run(["bash", str(tmp_path / "test.sh")], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 7
+    receipt = json.loads((logs / "reward.json").read_text())
+    assert receipt == {"reward": 0, "total": 8}
+
+
+def test_repaired_spec_marks_importer_revision_three():
+    """The lowered spec declares the repair revision, so v2 rows cannot pass as v1 rows.
+
+    Reads the revision from the module: the regression this guards is a lowering that
+    re-ships the native revision and silently mixes the cohorts.
+    """
+    rebuilt = rebuild_task(native_task("FROM ubuntu:24.04\nWORKDIR /app\n"))
+    spec = lowered_task_spec("fixture", rebuilt.task_binary)
+    assert spec.task.source.importer_revision == REPAIR_IMPORTER_REVISION
