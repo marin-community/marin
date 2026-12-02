@@ -82,11 +82,13 @@ Extract the symptom or desired outcome, impact, location, reproduction, known
 cause, and severity. Ask when the issue or its kind is ambiguous.
 
 Resolve the target repository from the user's request or the delegating
-workflow. Default to `marin-community/marin` only when neither specifies a
-repository. Set `issue_repository` to that `owner/repo` value and use the same
-target for duplicate search, creation, and label lookup. For example,
-`research-engineering` coordinating issues target
-`marin-community/marin-logbooks`.
+workflow. When neither names one, apply the
+[research engineering boundary](../../../docs/dev-guide/research-engineering.md):
+use `marin-community/marin-logbooks` for a new public coordinating issue
+for iterative research, and `marin-community/marin` for a bug, repository
+change, or implementation tracker. Link any related Marin tracker to its
+Logbooks record. Use the chosen `issue_repository` for duplicate search,
+creation, and label lookup.
 
 ### 2. Check duplicates
 

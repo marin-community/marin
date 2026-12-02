@@ -5,7 +5,7 @@
 import os
 import sys
 
-from scripts.press_office import audit, collect, discord, intake, watch
+from scripts.press_office import collect, discord, intake, watch
 
 NETWORK_ENV = ("PATH", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "LANG", "LC_ALL")
 SHADOW_ENV = {
@@ -27,12 +27,11 @@ def main():
     commands = {
         "collect": collect.main,
         "intake": intake.main,
-        "audit": audit.main,
         "discord": discord.main,
         "watch": watch.main,
     }
     if len(sys.argv) < 2 or sys.argv[1] not in commands:
-        raise SystemExit("usage: python -m scripts.press_office {collect,intake,audit,discord,watch} ...")
+        raise SystemExit("usage: python -m scripts.press_office {collect,intake,discord,watch} ...")
     commands[sys.argv.pop(1)]()
 
 

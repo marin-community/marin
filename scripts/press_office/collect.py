@@ -67,7 +67,6 @@ def issue_source(client: PublicGitHub, repo: str, number: int) -> dict:
         "repo": repo,
         "url": issue["html_url"],
         "title": issue["title"],
-        "body": sanitize(issue["body"] or ""),
         "text": sanitize(text),
         "revision": digest([issue["body"], comments, labels, issue["state"], issue.get("state_reason")]),
         "updated_at": issue["updated_at"],
@@ -81,14 +80,14 @@ def issue_source(client: PublicGitHub, repo: str, number: int) -> dict:
     }
 
 
-def file_source(repo: str, revision: str, path: str, kind: str, text: str) -> dict:
+def index_source(revision: str, path: str, text: str) -> dict:
     return {
-        "id": f"{'logbook' if kind == 'index' else 'experiment'}:{path}",
-        "kind": kind,
-        "repo": repo,
+        "id": f"logbook:{path}",
+        "kind": "index",
+        "repo": REPOS[1],
         "path": path,
-        "url": f"https://github.com/{repo}/blob/{revision}/{quote(path)}",
-        "title": next(iter(text.splitlines()), path).lstrip("# ") if kind == "index" else path,
+        "url": f"https://github.com/{REPOS[1]}/blob/{revision}/{quote(path)}",
+        "title": next(iter(text.splitlines()), path).lstrip("# "),
         "text": sanitize(text),
         "revision": revision,
         "public": True,
@@ -101,8 +100,7 @@ def collect(args: argparse.Namespace) -> dict:
     for name, repo in zip(("marin", "logbooks", "website"), REPOS, strict=True):
         client.verify(repo)
         checkout(getattr(args, name), repo, getattr(args, f"{name}_head"))
-        if name != "website":
-            checkout(getattr(args, name), repo, getattr(args, f"{name}_base"))
+    checkout(args.logbooks, REPOS[1], args.logbooks_base)
 
     sources, skipped = [], []
     for path in changed(args.logbooks, args.logbooks_base, args.logbooks_head, "index/"):
@@ -116,13 +114,10 @@ def collect(args: argparse.Namespace) -> dict:
             continue
         sources.append(
             {
-                **file_source(REPOS[1], args.logbooks_head, path, "index", text),
+                **index_source(args.logbooks_head, path, text),
                 "previous_text": sanitize(before),
             }
         )
-    for path in changed(args.marin, args.marin_base, args.marin_head, "experiments/"):
-        text = blob(args.marin, args.marin_head, path)
-        sources.append(file_source(REPOS[0], args.marin_head, path, "file", text))
 
     if args.issue_number:
         numbers = sorted(set(args.issue_number))
@@ -131,7 +126,16 @@ def collect(args: argparse.Namespace) -> dict:
         start, end = datetime.fromisoformat(args.since), datetime.fromisoformat(args.until)
         if not start.tzinfo or not end.tzinfo or not timedelta(0) < end - start <= timedelta(days=14):
             raise ValueError("use a timezone-qualified window of at most 14 days")
-        query = urlencode({"state": "all", "sort": "updated", "direction": "asc", "since": args.since, "per_page": 100})
+        query = urlencode(
+            {
+                "state": "closed",
+                "labels": "experiment",
+                "sort": "updated",
+                "direction": "asc",
+                "since": args.since,
+                "per_page": 100,
+            }
+        )
         issues = client.get(REPOS[0], f"issues?{query}")
         if len(issues) == 100:
             raise ValueError("possibly truncated issue window; narrow it")
@@ -205,7 +209,6 @@ def collect(args: argparse.Namespace) -> dict:
         "schema": 1,
         "revision": {
             "marin": args.marin_head,
-            "marin_base": args.marin_base,
             "logbooks": args.logbooks_head,
             "logbooks_base": args.logbooks_base,
             "website": args.website_head,
@@ -223,8 +226,7 @@ def main():
     for repo in ("marin", "logbooks", "website"):
         parser.add_argument(f"--{repo}", type=Path, required=True)
         parser.add_argument(f"--{repo}-head", required=True)
-        if repo != "website":
-            parser.add_argument(f"--{repo}-base", required=True)
+    parser.add_argument("--logbooks-base", required=True)
     parser.add_argument("--issue-number", type=int, action="append")
     parser.add_argument("--since")
     parser.add_argument("--until")

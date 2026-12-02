@@ -172,10 +172,11 @@ The run's artifact version identifies its storage format.
   Use `compare` to check its verdict against the indexed controls.
 - **Submit and wait.** Replace `--plan` with `--run` to submit an Iris coordinator. Add `--wait` to keep
   the terminal report in the current shell. A detached launch prints the path to its publication log.
-  Pass `--issue ISSUE_NUMBER` when the experimenter supplies an issue number.
-  If tracking is undecided, ask whether to open a new issue, use an existing one, or run without an issue.
-  Open an approved issue after confirming the plan. Retries of the same native output
-  inherit the issue stored for that output.
+  Use [Research Engineering](../dev-guide/research-engineering.md) for iterative
+  comparisons and record the run's Marina URL in its Logbooks issue. For a
+  one-off check, use its existing record if needed. Pass `--issue ISSUE_NUMBER`
+  only for a related issue in `marin-community/marin`. Retries of the same
+  native output inherit the issue stored for that output.
 - **Resume.** Repeat the original `--run --wait` invocation from the same source and inputs.
   The executor reuses successful artifacts. When training resumes, either train-long preset loads its
   latest retained checkpoint and records the new attempt and parent checkpoint.
@@ -209,8 +210,9 @@ uv run python -m experiments.post_training.snowball_rl publish --preset train-lo
 
 Set `RUN_OUTPUT` to the path in the run's status, `ATTEMPT_ID` to the selected native attempt,
 and `MARINA_ORIGIN` to the target Marina origin. Both attempt selectors are required together.
-Use `--issue NUMBER` to associate that stored attempt with an issue. Each native output accepts
-one issue number across its attempts.
+Use `--issue NUMBER` to associate that stored attempt with an existing
+`marin-community/marin` issue. Each native output accepts one Marin issue number
+across its attempts. For Logbooks, record the run's Marina URL in its issue.
 EvalDash links a saved evaluation to its Marina record when the evaluation has a native
 attempt reference. Historical attempts retain their own native identity and window.
 Per-attempt evaluation summaries use the evaluation results saved by that attempt.

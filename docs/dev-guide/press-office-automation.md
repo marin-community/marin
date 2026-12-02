@@ -1,8 +1,7 @@
 # Press Office shadow intake
 
-The shadow runner collects pinned public evidence, returns a bounded queue of
-reviewed findings, and recommends where recent experiment records should live.
-It writes local reports and receipts. The
+The shadow runner collects pinned public evidence and returns a bounded queue
+of reviewed findings. It writes local reports and receipts. The
 [Press Office skill](../../.agents/skills/press-office/SKILL.md) governs writing
 and review. Publication is an editor's decision.
 
@@ -15,7 +14,7 @@ and website checkouts and pass the full commit SHAs for the review.
 
 ```sh
 uv run --no-project python -m scripts.press_office collect \
-  --marin /srv/public/marin --marin-base "$MARIN_BASE" --marin-head "$MARIN_HEAD" \
+  --marin /srv/public/marin --marin-head "$MARIN_HEAD" \
   --logbooks /srv/public/marin-logbooks --logbooks-base "$LOGBOOKS_BASE" \
   --logbooks-head "$LOGBOOKS_MERGE" \
   --website /srv/public/marin-community.github.io --website-head "$WEBSITE_HEAD" \
@@ -26,10 +25,6 @@ uv run --no-project python -m scripts.press_office intake \
   --snapshot /srv/private/press-office/batch.json \
   --decisions /srv/private/press-office/decisions.json \
   --output /srv/private/press-office/shadow --cap 3
-
-uv run --no-project python -m scripts.press_office audit \
-  --snapshot /srv/private/press-office/batch.json \
-  --output /srv/private/press-office/routing.json
 ```
 
 Use repeatable `--issue-number` flags in place of the issue window for a manual
@@ -80,24 +75,6 @@ same snapshot and decisions. Unchanged revisions are suppressed unless
 explicitly requested with `--replay N` (up to 100). Keep report and state
 backups together. Each output item is an evidence packet for editorial review,
 not a website article.
-
-## Report-only routing
-
-The audit returns a source permalink and revision, a disposition, reason,
-alternate destination, confidence, and existing Logbooks links. Keep
-coordination issues with canonical Logbooks pointers and maintained runnable
-recipes in Marin. Route the design discussion, notebook, and supporting trial
-evidence to the coordinating Logbooks issue and Marin-derived research branch.
-Keep the existing Marin issue or PR permalink for any implementation decision.
-
-Public controls include [#12586](https://github.com/marin-community/marin/issues/12586)
-as a coordination tracker, [#12103](https://github.com/marin-community/marin/issues/12103)
-for follow-up review, [#10784](https://github.com/marin-community/marin/issues/10784)
-and [PR #10790](https://github.com/marin-community/marin/pull/10790) linked to
-Logbooks #20, and [PR #12074](https://github.com/marin-community/marin/pull/12074)
-and [PR #12540](https://github.com/marin-community/marin/pull/12540) as
-maintained runner and launcher controls. Apply recommendations after checking
-the evidence.
 
 ## Loom deployment proposal
 

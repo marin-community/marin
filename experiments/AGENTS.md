@@ -12,14 +12,11 @@ experiment-specific tests beside the experiment, outside root `tests/**` and
 
 ## Research records
 
-Before adding iterative design notes, sweep histories, or results dumps here,
-follow [experiment records](../docs/dev-guide/experiment-records.md) and the
-[research engineering workflow](../.agents/skills/research-engineering/SKILL.md).
-Keep the coordinating issue, notebook, and trial source in `marin-logbooks`.
-Link that record from Marin's tracker or promotion PR. Maintained runnable
-recipes and one-off validation still belong here. The
-[report-only routing audit](../docs/dev-guide/press-office-automation.md#report-only-routing)
-can suggest a destination without changing issues or files.
+Use the [research engineering workflow](../docs/dev-guide/research-engineering.md)
+for iterative design, sweeps, and research programs. Start in `marin-logbooks`
+and keep the coordinating issue, notebook, and trial code there. Link the
+logbook from any related Marin tracker or promotion PR. Keep maintained
+runnable recipes and one-off validation code here when they belong with Marin.
 
 ## Dataset Catalogs
 

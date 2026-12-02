@@ -55,6 +55,3 @@ Scale the response to the decision. Include:
 Outside the research engineering workflow, do not require a special branch,
 experiment ID, hypothesis queue, update cadence, issue, tag, or W&B project
 unless the task itself needs one.
-
-For a bounded check of recent issue and `experiments/` changes, use the
-[report-only routing audit](press-office-automation.md#report-only-routing).

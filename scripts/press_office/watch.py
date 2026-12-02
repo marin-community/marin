@@ -7,9 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from scripts.press_office.audit import audit
 from scripts.press_office.intake import run
-from scripts.press_office.public import write_json
 
 
 def main():
@@ -23,8 +21,6 @@ def main():
     params = config["params"]
     snapshot_path = Path(params["snapshot"])
     output = Path(params["output"])
-    snapshot = json.loads(snapshot_path.read_text())
-    write_json(output / "routing.json", audit(snapshot))
     report = run(snapshot_path, Path(params["decisions"]), output, params.get("cap", 3), 0)
     print(
         json.dumps(

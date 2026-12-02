@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from scripts.press_office.audit import audit
 from scripts.press_office.discord import Note, Response, deliver, manifest, parse_feed, seed
 from scripts.press_office.intake import evidence_for
 from scripts.press_office.public import digest
@@ -202,40 +201,6 @@ def test_cli_artifact_failure_does_not_acknowledge_input(tmp_path):
     assert failed.returncode != 0 and not (output / "state.json").exists()
     (output / "runs").unlink()
     assert len(cli(tmp_path, data, approval(data), output="broken")["queue"]) == 1
-
-
-def test_public_routing_examples_and_negative_controls():
-    data = json.loads((FIXTURES / "public_examples.json").read_text())
-    rows = {row["source"].rsplit("/", 1)[-1]: row for row in audit(data)["recommendations"]}
-    assert rows["12586"]["disposition"] == "link"
-    assert rows["12103"]["disposition"] == "route"
-    assert rows["10784"]["disposition"] == "link"
-    assert rows["10790"]["disposition"] == "link"
-    assert rows["12074"]["disposition"] == rows["12540"]["disposition"] == "keep"
-    assert rows["10790"]["existing_logbooks"] == ["https://github.com/marin-community/marin-logbooks/issues/20"]
-
-
-def test_audit_notebook_results_scratch_and_maintained_file_controls():
-    data = snapshot()
-    examples = [
-        ("notebook.md", "Attempt 1: results dump. Attempt 2: rejected alternatives. Decision log."),
-        ("scratch.py", "Scratch branch: hyperparameter sweep, paired seeds, alternatives."),
-        ("recipe.py", "Maintained runnable recipe. def main(): pass"),
-        ("incident.md", "Incident: ordinary outage. Decision log."),
-        ("compat.py", "One-off compatibility test."),
-    ]
-    data["sources"] = [
-        dict(data["sources"][0], id=name, kind="file", repo="marin-community/marin", title=name, text=text, links=[])
-        for name, text in examples
-    ]
-    rows = {row["source_id"]: row["disposition"] for row in audit(data)["recommendations"]}
-    assert rows == {
-        "notebook.md": "route",
-        "scratch.py": "route",
-        "recipe.py": "keep",
-        "incident.md": "keep",
-        "compat.py": "keep",
-    }
 
 
 def test_index_priority_over_ineligible_issue_fallback(tmp_path):
