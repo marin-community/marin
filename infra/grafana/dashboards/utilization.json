@@ -1,0 +1,705 @@
+{
+  "uid": "marin-utilization",
+  "title": "Fleet utilization",
+  "description": "Who holds the fleet's accelerators: chips held by priority band, user and chip type over at most 6 hours, live from Iris task usage samples. One hub query per load: a /v1/fleet/held scan shared by every panel.",
+  "tags": [
+    "marin"
+  ],
+  "timezone": "utc",
+  "editable": false,
+  "schemaVersion": 39,
+  "refresh": "",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "timepicker": {
+    "refresh_intervals": []
+  },
+  "links": [
+    {
+      "asDropdown": false,
+      "icon": "dashboard",
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false,
+      "title": "Home",
+      "type": "link",
+      "url": "/d/marin-home"
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "cluster",
+        "type": "custom",
+        "label": "Cluster",
+        "multi": true,
+        "includeAll": true,
+        "query": "marin,marin-dev,cw-rno2a,cw-us-east-02a,cw-us-east-08a",
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": []
+      },
+      {
+        "name": "generation",
+        "type": "custom",
+        "label": "Chip type",
+        "multi": true,
+        "includeAll": false,
+        "query": "A100,B200,GB200,H100,H200,v4,v5e,v5p,v6e,other",
+        "current": {
+          "text": [
+            "H100"
+          ],
+          "value": [
+            "H100"
+          ]
+        },
+        "options": [],
+        "description": "Chip types to show. Each type gets its own band and user panels: chips of different types are never added together."
+      }
+    ]
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 200,
+      "type": "row",
+      "title": "Accelerators held: live, up to 6 hours",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      }
+    },
+    {
+      "id": 201,
+      "type": "timeseries",
+      "title": "Chips held by priority band: $generation",
+      "description": "Mean chips of this type held in each bucket, stacked by the job's priority band. One panel per selected chip type, so different chips are never added together. Live from usage samples, so the range is capped at 6 hours; a wider range shows an error. Held means allocated to a running Iris task attempt, not busy. A job's chips, band and user come from its config row within 14 days of the range; tasks of older or unconfigured jobs are counted apart, under \"Tasks with no job config\". TPU chips are counted per host. Time is counted in whole 2-minute steps, and attempts that end before their first usage sample are not counted. Buckets the range covers only in part are left out.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/held",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "${cluster:csv}"
+              },
+              {
+                "key": "generations",
+                "value": "${generation}"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "by_band"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "bucket",
+              "text": "bucket",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "band",
+              "text": "band",
+              "type": "string"
+            },
+            {
+              "selector": "chips_held",
+              "text": "chips_held",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "band"
+            ],
+            "keepFields": false
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^chips_held (.*)$",
+            "renamePattern": "$1"
+          }
+        }
+      ],
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "showPoints": "never",
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "repeat": "generation",
+      "repeatDirection": "h",
+      "maxPerRow": 2
+    },
+    {
+      "id": 202,
+      "type": "timeseries",
+      "title": "Chips held by user: $generation",
+      "description": "Mean chips of this type held in each bucket, stacked by the job's owner: the ten largest users across the range, and \"others\". Live from usage samples, so the range is capped at 6 hours; a wider range shows an error. Held means allocated to a running Iris task attempt, not busy. A job's chips, band and user come from its config row within 14 days of the range; tasks of older or unconfigured jobs are counted apart, under \"Tasks with no job config\". TPU chips are counted per host. Time is counted in whole 2-minute steps, and attempts that end before their first usage sample are not counted. Buckets the range covers only in part are left out.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/held",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "${cluster:csv}"
+              },
+              {
+                "key": "generations",
+                "value": "${generation}"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "by_user"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "bucket",
+              "text": "bucket",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "user_id",
+              "text": "user_id",
+              "type": "string"
+            },
+            {
+              "selector": "chips_held",
+              "text": "chips_held",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "user_id"
+            ],
+            "keepFields": false
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^chips_held (.*)$",
+            "renamePattern": "$1"
+          }
+        }
+      ],
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 10
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "showPoints": "never",
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 30,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "repeat": "generation",
+      "repeatDirection": "h",
+      "maxPerRow": 2
+    },
+    {
+      "id": 203,
+      "type": "timeseries",
+      "title": "Chips held by type",
+      "description": "Mean chips held of each selected type, as separate lines: a chip of one type is not a chip of another. Live from usage samples, so the range is capped at 6 hours; a wider range shows an error. Held means allocated to a running Iris task attempt, not busy. A job's chips, band and user come from its config row within 14 days of the range; tasks of older or unconfigured jobs are counted apart, under \"Tasks with no job config\". TPU chips are counted per host. Time is counted in whole 2-minute steps, and attempts that end before their first usage sample are not counted. Buckets the range covers only in part are left out.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/held",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "${cluster:csv}"
+              },
+              {
+                "key": "generations",
+                "value": "${generation:csv}"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "by_generation"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "bucket",
+              "text": "bucket",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "generation",
+              "text": "generation",
+              "type": "string"
+            },
+            {
+              "selector": "chips_held",
+              "text": "chips_held",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "transformations": [
+        {
+          "id": "partitionByValues",
+          "options": {
+            "fields": [
+              "generation"
+            ],
+            "keepFields": false
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "^chips_held (.*)$",
+            "renamePattern": "$1"
+          }
+        }
+      ],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "showPoints": "never",
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 204,
+      "type": "timeseries",
+      "title": "Tasks with no job config",
+      "description": "Mean tasks sampled in each bucket whose job has no config row within 14 days of the range: jobs submitted earlier, or not configured. They may be CPU or accelerator jobs; their chips are not known, so they are not in the chip panels. Buckets the range covers only in part are left out.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/held",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "${cluster:csv}"
+              },
+              {
+                "key": "generations",
+                "value": "${generation:csv}"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "unknown"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "bucket",
+              "text": "bucket",
+              "type": "timestamp_epoch"
+            },
+            {
+              "selector": "tasks",
+              "text": "tasks",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "transformations": [],
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 19
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "showPoints": "never",
+            "lineInterpolation": "stepAfter",
+            "fillOpacity": 0
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 205,
+      "type": "table",
+      "title": "Chip-hours held per user",
+      "description": "Chip-hours each user's jobs held over the range, per chip type and priority band, largest first. Live from usage samples, so the range is capped at 6 hours; a wider range shows an error. Held means allocated to a running Iris task attempt, not busy. A job's chips, band and user come from its config row within 14 days of the range; tasks of older or unconfigured jobs are counted apart, under \"Tasks with no job config\". TPU chips are counted per host. Time is counted in whole 2-minute steps, and attempts that end before their first usage sample are not counted.",
+      "datasource": {
+        "type": "yesoreyeram-infinity-datasource",
+        "uid": "finelog-marin"
+      },
+      "maxDataPoints": 180,
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "yesoreyeram-infinity-datasource",
+            "uid": "finelog-marin"
+          },
+          "type": "json",
+          "source": "url",
+          "format": "table",
+          "parser": "backend",
+          "url": "/v1/fleet/held",
+          "url_options": {
+            "method": "GET",
+            "params": [
+              {
+                "key": "clusters",
+                "value": "${cluster:csv}"
+              },
+              {
+                "key": "generations",
+                "value": "${generation:csv}"
+              },
+              {
+                "key": "from",
+                "value": "${__from}"
+              },
+              {
+                "key": "to",
+                "value": "${__to}"
+              },
+              {
+                "key": "bucket_ms",
+                "value": "${__interval_ms}"
+              },
+              {
+                "key": "view",
+                "value": "user_totals"
+              }
+            ]
+          },
+          "columns": [
+            {
+              "selector": "user_id",
+              "text": "user_id",
+              "type": "string"
+            },
+            {
+              "selector": "generation",
+              "text": "generation",
+              "type": "string"
+            },
+            {
+              "selector": "band",
+              "text": "band",
+              "type": "string"
+            },
+            {
+              "selector": "chip_hours",
+              "text": "chip_hours",
+              "type": "number"
+            }
+          ]
+        }
+      ],
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "chip_hours"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "displayName",
+                "value": "chip-hours"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "generation"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "chip type"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "chip-hours",
+            "desc": true
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "user_id": 0,
+              "generation": 1,
+              "band": 2,
+              "chip_hours": 3
+            },
+            "renameByName": {
+              "user_id": "user",
+              "band": "priority band"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

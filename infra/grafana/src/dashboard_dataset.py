@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import duckdb
 import pyarrow as pa
 import pyarrow.compute as pc
+from config import CLUSTERS, K8S_CLUSTERS
 from finelog.errors import QueryResultTooLargeError
 
 
@@ -50,6 +51,15 @@ def validate_values(name: str, values: tuple[str, ...], *, max_values: int, max_
         raise ValueError(f"{name} must contain between 1 and {max_values} values")
     for value in values:
         validate_value(name, value, max_length=max_length)
+
+
+def validate_configured_clusters(clusters: tuple[str, ...], *, max_length: int) -> None:
+    """Validate a required list of cluster names against the bridge's configured clusters."""
+    known = {cluster.name for cluster in CLUSTERS} | {cluster.name for cluster in K8S_CLUSTERS}
+    validate_values("clusters", clusters, max_values=len(known), max_length=max_length)
+    unknown = sorted(set(clusters) - known)
+    if unknown:
+        raise ValueError(f"unknown clusters {unknown}; configured: {sorted(known)}")
 
 
 def validate_optional_values(name: str, values: tuple[str, ...], *, max_values: int, max_length: int) -> None:

@@ -32,6 +32,7 @@ fetch server-side, so nothing outside the container reaches it.
 GET /finelog/{cluster}/query?sql=&from=&to=      finelog SQL
 GET /finelog/{cluster}/v1/{node,training,runs,rl,accelerator,jobs}/overview
                                                     bounded shared dashboard datasets
+GET /finelog/{cluster}/v1/fleet/held             fleet accelerator chip-hours held, by band, user and generation
 GET /finelog/{cluster}/v1/zephyr/overview        bounded ranked shuffle snapshot
 GET /finelog/{cluster}/v1/rl/recent              bounded recent RL runs
 GET /finelog/{cluster}/v1/rl/execution           selected job's executions
@@ -364,6 +365,7 @@ of repeating the Kubernetes object name.
 | Fleet | Home | `home.json` | Is anything wrong right now? | none |
 | Fleet | Fleet health | `clusters.json` | Are the cluster control planes, nodes, racks, and telemetry paths healthy? | cluster |
 | Fleet | Fleet accelerators | `accelerators.json` | Where is GPU power going, and are the GPUs doing work? | cluster |
+| Fleet | Fleet utilization | `utilization.json` | Who holds the fleet's accelerators, in which priority band? | cluster, chip type |
 | Cluster | Cluster capacity | `cluster_capacity.json` | What jobs and requests occupy one cluster and its nodes? | cluster |
 | Cluster | Node pools | `node_pools.json` | Is CoreWeave capacity at target? | cluster |
 | Node | Node details | `nodes.json` | What is happening on one physical GPU node? | cluster, node |
@@ -432,6 +434,19 @@ TPU hosts report no power, so this dashboard covers the GPU clusters only.
 Power is attributed to a run by joining the node agent's `node_name` to the
 `node_name` on Levanter's resource attributes, per time bucket — the residue is
 `(idle / unattributed)`, which is the number worth driving down.
+
+`utilization.json` shows who holds the fleet's accelerators: chips held by priority band, by user
+and by chip type, and chip-hours per user. Every panel reads `/v1/fleet/held`, one hub scan shared
+by the page. It counts a task attempt as holding its job's chips in every 2-minute bin in which it
+wrote an `iris.task` usage sample, so time counts in whole 2-minute steps. A job's chips, band and
+owner come from its newest config and job rows within 14 days of the range, matched on the job id
+cut from the task id; a job name submitted again gives its earlier samples the newest submission's
+config. Tasks of jobs without a config row are shown apart as tasks, since their chips are not
+known. Time series drop buckets the range covers only in part. The scan is live, so the route
+rejects a range over 6 hours, and the dashboard opens on 15 minutes with auto-refresh off. The
+chip-type dropdown offers the route's generations (a GPU type, or a TPU slice's generation), and
+the band and user panels repeat per selected type, so chips of different types are never added
+together.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`
