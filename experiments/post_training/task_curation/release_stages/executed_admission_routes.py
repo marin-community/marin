@@ -64,8 +64,19 @@ def build_route_from_grading_receipt(
             f"Grading receipt does not prove a fully matched execution for {source_id}: "
             f"assessed={assessed} matched={matched} declared={binding.get('measured_tasks')}"
         )
-    if evidence.get("missing_artifact_counts") or evidence.get("declared_artifact_counts"):
-        raise ValueError(f"Grading receipt records missing or undeclared artifacts for {source_id}")
+    if status_counts.get("mismatched") or len(status_counts) != 1:
+        raise ValueError(f"Grading receipt records statuses other than matched for {source_id}")
+    declared_counts = evidence.get("declared_counts") or {}
+    required_counts = evidence.get("required_counts") or {}
+    if declared_counts != required_counts or not required_counts:
+        raise ValueError(
+            f"Grading receipt does not declare every required artifact for {source_id}: "
+            f"declared={declared_counts} required={required_counts}"
+        )
+    reason_counts = evidence.get("reason_counts") or {}
+    reasons = [reason for reason, count in reason_counts.items() if count]
+    if len(reasons) != 1 or reason_counts[reasons[0]] != matched:
+        raise ValueError(f"Grading receipt does not carry one classification covering the population for {source_id}")
 
     index = read_ref(qualification_index)
     qualified = (index.get("qualified") or {}).get(source_id)
@@ -97,10 +108,7 @@ def build_route_from_grading_receipt(
         producer_revision=producer_revision,
         producer_tree_sha=producer_tree_sha,
         docker_build_execution="declarative",
-        classification=(
-            "retained-grading matched execution classification; "
-            "drift-reverification definition qualification MATCHED with executed static probe"
-        ),
+        classification=reasons[0],
         measured_tasks=matched,
         declarative_tasks=matched,
         acceptance_uri=comparison_receipt.uri,
