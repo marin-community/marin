@@ -563,13 +563,17 @@ A task's grader is one of three kinds:
 - `NoGrader` records a source evaluator this repository cannot run, with the
   source contract. Its rows never reach `final/`.
 
-TaskTrove math uses verifyit's `math` mode in the grader sandbox. It compares the
-last boxed answer, falling back to the last nonempty line, with the archive's
-typed reference; tuples and lists use ordered member comparison. Archived
-scorer and runner code stays hidden as source evidence and is never executed on
-model answers. Parsing and unit handling follow verifyit; source scorer parity
-is not guaranteed. Archived oracle scripts still run in a sandbox to produce
-golden control answers when present.
+TaskTrove math uses verifyit's `math` mode in the grader sandbox. The anchored
+grader reads a boxed answer or a claim on the last nonempty line and compares
+the whole expression with the archive's typed reference. It accepts Markdown
+wrappers, radicals such as `5√2`, and exact mixed numbers such as `1 2/3`.
+Competing boxed answers score zero. Tuples and lists use ordered member
+comparison.
+
+Archived scorer and runner code stays hidden as source evidence and is never
+executed on model answers. Parsing and unit handling follow verifyit, and
+source scorer parity is not guaranteed. Archived oracle scripts still run in a
+sandbox to produce golden control answers when present.
 
 A source whose scorer is upstream code grades with a script. The script is a
 `<name>_grade.py` file next to the declaration, and the upstream scorer is
