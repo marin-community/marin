@@ -34,7 +34,7 @@ const borderClass = computed(() => SOURCE_BORDER[props.step.source] ?? 'border-l
 <template>
   <article
     :id="`step-${step.id}`"
-    class="scroll-mt-28 rounded border border-surface-border bg-surface border-l-4 p-3 space-y-2"
+    class="scroll-mt-16 rounded border border-surface-border bg-surface border-l-4 p-3 space-y-2"
     :class="[borderClass, focused ? 'shadow-[0_0_0_2px_var(--c-accent)]' : '']"
   >
     <header class="flex flex-wrap items-center gap-2 text-[10px] uppercase tracking-wider text-text-muted">

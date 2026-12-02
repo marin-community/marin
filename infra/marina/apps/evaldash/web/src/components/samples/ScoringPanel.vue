@@ -7,6 +7,7 @@ import { computed } from 'vue'
 import type { SampleRow } from '@/types/api'
 import { sampleAnswer, sampleTarget } from '@/utils/samples'
 import JsonTree from '@/components/samples/JsonTree.vue'
+import SampleSection from '@/components/samples/SampleSection.vue'
 import VerifierOutput from '@/components/samples/VerifierOutput.vue'
 
 const props = defineProps<{ sample: SampleRow; runId: string; primaryMetric: string | null }>()
@@ -35,36 +36,30 @@ const answerClass = computed(() => {
 </script>
 
 <template>
-  <div class="space-y-5">
-    <section v-if="answer !== null || target !== null" class="grid gap-3 sm:grid-cols-2">
-      <div v-if="answer !== null" class="rounded border p-3" :class="answerClass">
-        <h4 class="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-1">Answer</h4>
-        <p class="text-sm font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ answer || '—' }}</p>
-      </div>
-      <div class="rounded border border-surface-border bg-surface-sunken p-3">
-        <h4 class="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-1">Target</h4>
-        <p class="text-sm font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ target || '—' }}</p>
-      </div>
-    </section>
+  <div class="space-y-4">
+    <div v-if="answer !== null || target !== null" class="flex flex-wrap gap-4 [&>*]:min-w-[16rem] [&>*]:flex-1">
+      <SampleSection v-if="answer !== null" title="Answer">
+        <p class="rounded border px-2 py-1.5 text-sm font-mono whitespace-pre-wrap [overflow-wrap:anywhere]" :class="answerClass">{{ answer || '—' }}</p>
+      </SampleSection>
+      <SampleSection v-if="target !== null" title="Target">
+        <p class="rounded border border-surface-border bg-surface-sunken px-2 py-1.5 text-sm font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ target || '—' }}</p>
+      </SampleSection>
+    </div>
 
-    <section v-if="metrics.length">
-      <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">Metrics</h3>
-      <table class="w-full border-collapse rounded border border-surface-border text-xs">
-        <tbody>
-          <tr v-for="[name, value] in metrics" :key="name" class="border-b border-surface-border-subtle">
-            <td class="px-2 py-1 font-mono" :class="name === primaryMetric ? 'font-semibold text-accent' : 'text-text-secondary'">
-              {{ name }}<span v-if="name === primaryMetric" class="ml-2 font-sans font-normal text-text-muted">primary</span>
-            </td>
-            <td class="px-2 py-1 text-right font-mono tabular-nums">{{ value ?? '—' }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+    <SampleSection v-if="metrics.length" title="Metrics">
+      <div
+        v-for="[name, value] in metrics"
+        :key="name"
+        class="grid grid-cols-[minmax(6rem,14rem)_minmax(0,1fr)] gap-3 py-0.5 text-xs font-mono"
+      >
+        <span :class="name === primaryMetric ? 'font-semibold text-accent' : 'text-text-secondary'">
+          {{ name }}<span v-if="name === primaryMetric" class="ml-2 font-sans font-normal text-text-muted">primary</span>
+        </span>
+        <span class="tabular-nums">{{ value ?? '—' }}</span>
+      </div>
+    </SampleSection>
 
-    <section v-if="detail !== null">
-      <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">Grader output</h3>
-      <div class="rounded border border-surface-border bg-surface p-3"><JsonTree :value="detail" /></div>
-    </section>
+    <SampleSection v-if="detail !== null" title="Grader output"><JsonTree :value="detail" /></SampleSection>
 
     <VerifierOutput v-if="sample.verifier_uris" :run-id="runId" :uris="sample.verifier_uris" />
 

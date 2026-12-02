@@ -61,7 +61,7 @@ watch(() => props.step, scrollToStep)
     <div class="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
       <nav
         aria-label="Steps"
-        class="hidden lg:block sticky top-28 self-start max-h-[calc(100vh-8rem)] overflow-auto rounded border border-surface-border bg-surface text-xs"
+        class="hidden lg:block sticky top-16 self-start max-h-[calc(100vh-5rem)] overflow-auto rounded border border-surface-border bg-surface text-xs"
       >
         <a
           v-for="item in shown"

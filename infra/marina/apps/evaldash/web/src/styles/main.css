@@ -115,7 +115,8 @@ body { background: var(--c-page); }
   letter-spacing: -.04em;
   overflow-wrap: anywhere;
 }
-.sample-reading { max-width: 78ch; }
+/* The toolbar and every sample tab share one width, so switching tabs never moves the page. */
+.sample-page { max-width: 80rem; }
 .sample-tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--c-surface-border); }
 .sample-tabs [role="tab"] {
   margin-bottom: -1px;

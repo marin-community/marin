@@ -160,16 +160,10 @@ function onKeydown(e: KeyboardEvent) {
 onMounted(() => window.addEventListener('keydown', onKeydown))
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 
-function metricEntries(row: SampleRow): [string, number][] {
-  return Object.entries(row.metrics)
-}
-
-// An agent transcript carries a step outline beside it, so it gets the page's full width.
-const wide = computed(() => row.value?.kind === 'agentic' && tab.value === 'transcript')
 </script>
 
 <template>
-  <div class="min-w-0">
+  <div class="sample-page mx-auto min-w-0">
     <div class="sticky top-0 z-10 border-b border-surface-border bg-surface px-4 py-2 flex items-center gap-3 flex-wrap text-sm">
       <RouterLink :to="sampleList" class="text-accent hover:text-accent-hover hover:underline whitespace-nowrap">← Samples</RouterLink>
       <span class="font-mono text-xs text-text-muted [overflow-wrap:anywhere]">{{ runId }}</span>
@@ -212,32 +206,28 @@ const wide = computed(() => row.value?.kind === 'agentic' && tab.value === 'tran
       <span class="text-xs text-text-muted ml-auto whitespace-nowrap">← → navigate · r random · esc back</span>
     </div>
 
-    <div class="mx-auto py-5" :class="wide ? 'max-w-7xl px-4' : 'sample-reading'">
+    <div class="py-5">
       <p v-if="tasksError" class="text-sm text-status-danger">{{ tasksError }}</p>
       <p v-else-if="error" class="rounded border border-status-danger-border bg-status-danger-bg text-status-danger text-sm px-3 py-2">{{ error }}</p>
       <p v-else-if="loading && !row" class="text-sm text-text-muted py-12 text-center">Loading samples…</p>
       <EmptyState v-else-if="!task" message="No task selected." icon="○" />
       <EmptyState v-else-if="total === 0" message="No samples for this task and filter." icon="○" />
       <template v-else-if="row">
-        <div class="flex items-center gap-2 flex-wrap mb-2">
-          <span class="font-mono text-sm text-text-secondary">doc {{ row.doc_id }}</span>
-          <span
-            class="inline-block rounded px-1.5 py-0.5 text-xs border font-medium capitalize"
-            :class="outcomeChipClass(sampleOutcome(row))"
-          >{{ sampleOutcome(row) }}</span>
-          <span
-            v-for="[name, value] in metricEntries(row)"
-            :key="name"
-            class="inline-block rounded px-1.5 py-0.5 text-xs border font-mono"
-            :class="name === primaryMetric
-              ? 'border-accent-border bg-accent-subtle text-accent font-semibold'
-              : 'border-surface-border text-text-secondary'"
-          >{{ name }} {{ value ?? '—' }}</span>
-        </div>
-        <p class="text-sm text-text-secondary font-mono mb-4">{{ sampleHint(row) }}</p>
-
-        <div class="space-y-5">
-          <GradingPanel :grading="row.grading" />
+        <div class="space-y-4">
+          <header class="rounded border border-surface-border bg-surface p-3 space-y-2">
+            <div class="flex items-baseline gap-2 flex-wrap">
+              <span class="font-mono text-sm font-semibold">doc {{ row.doc_id }}</span>
+              <span
+                class="inline-block rounded px-1.5 py-0.5 text-xs border font-medium capitalize"
+                :class="outcomeChipClass(sampleOutcome(row))"
+              >{{ sampleOutcome(row) }}</span>
+              <span
+                v-if="sampleOutcome(row) !== 'scored'"
+                class="text-sm text-text-secondary font-mono [overflow-wrap:anywhere]"
+              >{{ sampleHint(row) }}</span>
+            </div>
+            <GradingPanel :grading="row.grading" />
+          </header>
 
           <div role="tablist" class="sample-tabs">
             <button

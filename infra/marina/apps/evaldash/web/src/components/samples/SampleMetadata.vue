@@ -3,6 +3,7 @@
 import { computed } from 'vue'
 import type { SampleRow } from '@/types/api'
 import JsonTree from '@/components/samples/JsonTree.vue'
+import SampleSection from '@/components/samples/SampleSection.vue'
 
 const props = defineProps<{ sample: SampleRow; runId: string }>()
 
@@ -27,15 +28,11 @@ const hasDoc = computed(() => typeof doc.value !== 'object' || doc.value === nul
 </script>
 
 <template>
-  <div class="space-y-5">
-    <section>
-      <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">Sample</h3>
-      <div class="rounded border border-surface-border bg-surface p-3"><JsonTree :value="identity" /></div>
-    </section>
-    <section>
-      <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">Dataset row</h3>
-      <div v-if="hasDoc" class="rounded border border-surface-border bg-surface p-3"><JsonTree :value="doc" /></div>
+  <div class="space-y-4">
+    <SampleSection title="Sample"><JsonTree :value="identity" /></SampleSection>
+    <SampleSection title="Dataset row">
+      <JsonTree v-if="hasDoc" :value="doc" />
       <p v-else class="text-sm text-text-muted">No dataset row recorded for this sample.</p>
-    </section>
+    </SampleSection>
   </div>
 </template>

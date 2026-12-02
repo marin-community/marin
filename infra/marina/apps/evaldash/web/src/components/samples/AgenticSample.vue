@@ -63,8 +63,8 @@ watch(
 
 <template>
   <section class="space-y-2">
-    <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
-      {{ sotopiaSummary ? 'SOTOPIA episode' : 'Trajectory' }}
+    <h3 v-if="sotopiaSummary" class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+      SOTOPIA episode
     </h3>
 
     <EmptyState v-if="!sample.summary_uri && !sample.trajectory_uri" message="No episode artifact recorded for this sample." icon="○" />

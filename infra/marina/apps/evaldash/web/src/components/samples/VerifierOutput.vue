@@ -7,6 +7,7 @@ import { computed, ref, watch } from 'vue'
 import { fetchSampleArtifact } from '@/composables/sampleArtifact'
 import { verifierTests } from '@/utils/samples'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
+import SampleSection from '@/components/samples/SampleSection.vue'
 
 const props = defineProps<{ runId: string; uris: { stdout: string; stderr: string } }>()
 
@@ -50,11 +51,10 @@ function outcomeClass(outcome: string): string {
 </script>
 
 <template>
-  <section>
-    <h3 class="text-xs font-semibold uppercase tracking-wider text-text-secondary mb-1">Verifier output</h3>
+  <SampleSection title="Verifier output">
     <p v-if="loading" class="text-sm text-text-muted">Loading verifier output…</p>
     <div v-else class="space-y-3">
-      <ul v-if="tests.length" class="rounded border border-surface-border bg-surface divide-y divide-surface-border-subtle">
+      <ul v-if="tests.length" class="rounded border border-surface-border divide-y divide-surface-border-subtle">
         <li v-for="test in tests" :key="test.name" class="flex items-baseline gap-2 px-2 py-1 text-xs">
           <span class="rounded border px-1 py-0.5 text-[10px] font-medium" :class="outcomeClass(test.outcome)">{{ test.outcome }}</span>
           <span class="font-mono [overflow-wrap:anywhere]">{{ test.name }}</span>
@@ -66,5 +66,5 @@ function outcomeClass(outcome: string): string {
         <p v-else class="text-xs text-text-muted">{{ stream.text === '' ? 'Empty.' : `Unavailable — ${stream.reason}` }}</p>
       </div>
     </div>
-  </section>
+  </SampleSection>
 </template>
