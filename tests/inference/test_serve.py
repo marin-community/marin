@@ -1402,3 +1402,37 @@ def test_iris_serve_multihost_dry_run_does_not_submit(monkeypatch):
     # Submission geometry is covered by the adjacent submission test; dry-run
     # promises no controller allocation rather than a particular display format.
     client.resolve_endpoint.assert_not_called()
+
+
+def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--tpu",
+        "v6e-4",
+        "--tensor-parallel-size",
+        "1",
+        "--data-parallel-size",
+        "4",
+        "--session-router",
+        "--no-wait",
+    )
+    assert result.exit_code == 0, result.output
+    service = services[0]
+    assert isinstance(service.engine, VllmEngineConfig)
+    assert service.engine.launcher is VllmLauncherType.TPU
+    assert service.engine.router is not None
+    assert service.iris.serving_geometry is None
+    assert service.engine.extra_args[:2] == ("--data-parallel-size", "4")
+
+
+@pytest.mark.parametrize(
+    ("tpu", "tp", "dp", "accepted"),
+    [("v4-32", "16", "1", True), ("v6e-4", "1", "4", True), ("v6e-4", "2", "4", False), ("v5p-8", "2", "2", True)],
+)
+def test_iris_serve_checks_tpu_layout_against_the_slice(monkeypatch, tpu, tp, dp, accepted):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch, "--tpu", tpu, "--tensor-parallel-size", tp, "--data-parallel-size", dp, "--no-wait"
+    )
+
+    assert (result.exit_code == 0) is accepted, result.output
+    assert client.submit.called is accepted
