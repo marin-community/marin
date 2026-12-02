@@ -35,7 +35,15 @@ from rolloutengine.models import (
 )
 from rolloutengine.test_support import ReplayModel, arithmetic_task, rollout_spec
 
-SCOPE = RolloutScope(run_id="experiment", run_attempt_id="a1", phase="eval", step=3)
+SCOPE = RolloutScope(
+    run_id="experiment",
+    run_attempt_id="a1",
+    phase="eval",
+    policy_step=3,
+    group_id="lease-7",
+    repetition_index=2,
+    retry_index=1,
+)
 ROLLOUT_ID = "experiment/eval/3/arithmetic_0"
 SYSTEM = {"role": "system", "content": "Answer with a number."}
 QUESTION = {"role": "user", "content": "What is six plus six? Antwort: zw\u00f6lf."}
@@ -135,8 +143,18 @@ async def test_rows_round_trip_through_a_finelog_server(finelog_client):
             ]
         )
     )
-    scope = ("experiment", "a1", "eval", 3, "arithmetic", ROLLOUT_ID)
-    columns = ("run_id", "run_attempt_id", "phase", "step", "task_id", "rollout_id")
+    scope = ("experiment", "a1", "eval", 3, "lease-7", 2, 1, "arithmetic", ROLLOUT_ID)
+    columns = (
+        "run_id",
+        "run_attempt_id",
+        "phase",
+        "policy_step",
+        "group_id",
+        "repetition_index",
+        "retry_index",
+        "task_id",
+        "rollout_id",
+    )
     assert {tuple(row[column] for column in columns) for row in [*events, *messages]} == {scope}
     assert all(started_ms <= row["timestamp_ms"] <= finished_ms for row in [*events, *messages])
 
@@ -251,6 +269,26 @@ async def test_an_interrupted_task_attempt_records_the_failed_operation():
         0,
     )
     assert ended.error == repr(ConnectionError("inference server unavailable"))
+
+
+async def test_attempts_of_one_engine_carry_their_own_retry():
+    async def agent(context, complete) -> None:
+        await complete(Prompt((QUESTION,), OPTIONS))
+
+    client = FakeClient()
+    log = FinelogRolloutLog(client)
+    engine = RolloutEngine({}, {"agent": AgentHarness(agent)})
+    for retry in range(2):
+        observer = FinelogObserver(log, replace(SCOPE, retry_index=retry), content_fraction=1.0)
+        await engine.run_task(
+            rollout_spec(arithmetic_task(), harness="agent"),
+            ReplayModel([{"role": "assistant", "content": "12"}]).complete,
+            rollout_id=f"attempt-{retry}",
+            observer=observer,
+        )
+
+    rows = client.tables[EVENTS_NAMESPACE].rows
+    assert {(row.rollout_id, row.retry_index) for row in rows} == {("attempt-0", 0), ("attempt-1", 1)}
 
 
 async def test_content_fraction_captures_whole_task_attempts():

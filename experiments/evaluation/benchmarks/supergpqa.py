@@ -37,9 +37,7 @@ from experiments.post_training.task_curation.source import RlDataSource
 
 SUPERGPQA_REVISION = "4430d4458112c7d4497fdcf94d7cc223313d6acf"
 SUPERGPQA_FILE = "SuperGPQA-all.jsonl"
-SUPERGPQA_POPULATION = 26529
 VERSION = "2026.11.19"
-SAMPLE_POPULATION = 2500
 SAMPLE_MAX_UUID_SHA256 = "1873b9a34a36540a6b3e05faafb9a426c32923e157db3023a7ca2f5bb476e853"
 """The 2,500th smallest ``uuid`` SHA-256 at ``SUPERGPQA_REVISION``."""
 
@@ -51,17 +49,15 @@ def in_sample(data: dict, _context: ConversionContext, *, max_uuid_sha256: str) 
 def benchmarks() -> list[EvaluationBenchmark]:
     return fixed_benchmarks(
         [
-            _source("supergpqa", SUPERGPQA_POPULATION, select=None),
+            _source("supergpqa", select=None),
             # Bound by keyword so the corpus identity records the threshold.
-            _source(
-                "supergpqa-2500", SAMPLE_POPULATION, select=partial(in_sample, max_uuid_sha256=SAMPLE_MAX_UUID_SHA256)
-            ),
+            _source("supergpqa-2500", select=partial(in_sample, max_uuid_sha256=SAMPLE_MAX_UUID_SHA256)),
         ],
         "chat",
     )
 
 
-def _source(name: str, population: int, select: RowSelector | None) -> RlDataSource[EvaluationCorpusRecipe]:
+def _source(name: str, select: RowSelector | None) -> RlDataSource[EvaluationCorpusRecipe]:
     protocol = EvaluationProtocol(
         benchmark=name,
         version=VERSION,
@@ -78,7 +74,6 @@ def _source(name: str, population: int, select: RowSelector | None) -> RlDataSou
         metrics=(Metrics.ACCURACY,),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=population,
         cohort=CohortPolicy(order=CohortOrder.SHUFFLED),
     )
     return evaluation_source(

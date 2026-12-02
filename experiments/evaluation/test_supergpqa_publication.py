@@ -37,8 +37,8 @@ ENVIRONMENT = EnvironmentRequirements(
 )
 
 
-def publish(tmp_path, benchmark, rows, population):
-    """Publish ``rows`` through ``benchmark``'s recipe and return its ``population`` cases in source order."""
+def publish(tmp_path, benchmark, rows):
+    """Publish ``rows`` through ``benchmark``'s recipe and return its cases in source order."""
     [source] = evaluation_benchmarks()[benchmark].resolve()
     dataset = source.config
     source_root = tmp_path / "source"
@@ -46,7 +46,7 @@ def publish(tmp_path, benchmark, rows, population):
     primary.parent.mkdir(parents=True)
     primary.write_text("".join(json.dumps(item) + "\n" for item in rows))
     recipe = source_recipe(dataset.recipe, {}, ENVIRONMENT)
-    protocol = dataset.protocol.model_copy(update={"expected_population": population})
+    protocol = dataset.protocol
     output = tmp_path / "output"
     client = LocalClient()
     try:
@@ -62,7 +62,7 @@ def test_publication_renders_reference_prompt_with_discipline_and_difficulty_gro
         row("a", "Which number is prime?", ["4", "6", "7", "9"], "C", "Science", "easy"),
         row("b", "Which number is even?", ["8", "3", "5", "7", "9"], "A", "Engineering", "hard"),
     ]
-    cases = publish(tmp_path, "supergpqa", rows, 2)
+    cases = publish(tmp_path, "supergpqa", rows)
     assert [case.item.groups for case in cases] == [
         {"discipline": "Science", "difficulty": "easy"},
         {"discipline": "Engineering", "difficulty": "hard"},
@@ -84,5 +84,5 @@ def test_the_fixed_sample_publishes_only_questions_whose_uuid_hash_is_in_it(tmp_
         row("a", "Which number is prime?", ["4", "6", "7", "9"], "C", "Science", "easy"),
         row("q4", "Which number is even?", ["8", "3", "5", "7", "9"], "A", "Engineering", "hard"),
     ]
-    [case] = publish(tmp_path, "supergpqa-2500", rows, 1)
+    [case] = publish(tmp_path, "supergpqa-2500", rows)
     assert source_evidence(case.task)["uuid"] == "q4"

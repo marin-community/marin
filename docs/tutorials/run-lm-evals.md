@@ -310,13 +310,10 @@ select a benchmark. **Shared only** lists settings scored by every model.
 a review starting from one specific setting, find it in **Benchmarks**, then
 check the models and choose **Compare**.
 
-The example below uses a reproducible catalog of 100 models and 50 benchmark
-settings. Follow one model’s symbol down the overview to scan its scores.
+Follow one model’s symbol down the overview to scan its scores.
 Choose a benchmark and **Fit to scores** to inspect small
 differences and their intervals. **Full scale** restores the full percentage
 axis for binary metrics. Open a source link to inspect the run behind an estimate.
-
-![Four model estimates on one axis beside the benchmark settings index](../images/evaldash-comparison.png)
 
 ## Use the shared launcher in a pipeline
 
