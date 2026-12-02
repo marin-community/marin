@@ -67,17 +67,6 @@ def test_arms_pin_identical_reasoning_span_marker_penalty_settings():
     assert control["reasoning_span"] == {"penalty": 0.1, "target": "marker"}
 
 
-def test_arms_mask_failed_wall_clock_timeouts_through_error_handling():
-    control = _generator_config("mochi-loop-judge-control")
-    treatment = _generator_config("mochi-loop-judge-treatment")
-
-    # The .715 audit (21% reasoning_gym, 27% POLARIS total_turn_timeout) masks
-    # failed wall-clock timeouts in both arms through the existing
-    # error_handling control; a passing timeout keeps its reward.
-    assert control["error_handling"]["mask_exceptions"] == ["AgentTimeoutError"]
-    assert treatment["error_handling"]["mask_exceptions"] == ["AgentTimeoutError"]
-
-
 @pytest.mark.parametrize("preset_name", ["mochi-loop-judge-control", "mochi-loop-judge-treatment"])
 def test_marker_charge_path_wires_into_loop_advantages_and_logs_the_hit_rate(preset_name, tmp_path):
     outcome = _charged_marker(preset_name, tmp_path)

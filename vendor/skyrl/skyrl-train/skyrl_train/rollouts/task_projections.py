@@ -619,9 +619,6 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         "missing_logprob_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts if rollout.logprobs is None),
     }
     metrics.update({f"{TASK_ROLLOUT_METRIC_PREFIX}{name}": float(value) for name, value in counters.items()})
-    # Wall-clock timeouts that error_handling masked: the fraction of final rows,
-    # and how many prompt groups lost every row to masking. Both feed the
-    # run-log's post-launch masking audit.
     stop_reasons = batch.get("stop_reasons") or [None] * len(excluded)
     timeouts = [
         last and stop == TOTAL_TURN_TIMEOUT_STOP_REASON
