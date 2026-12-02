@@ -7,7 +7,6 @@ import hashlib
 import json
 import shutil
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 import pyarrow as pa
@@ -52,7 +51,6 @@ class RetainedCohort:
     @property
     def files(self) -> tuple[str, ...]:
         return (TASKS_FILENAME,)
-
 
 
 @dataclass(frozen=True)

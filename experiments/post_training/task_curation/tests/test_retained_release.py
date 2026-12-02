@@ -77,9 +77,7 @@ def _write(tmp_path, rows: list[dict]):
     path = tmp_path / "tasks.parquet"
     table = pa.Table.from_pylist(
         rows,
-        schema=pa.schema(
-            [("task_spec", pa.string()), ("task_sha256", pa.string()), ("runtime", pa.large_string())]
-        ),
+        schema=pa.schema([("task_spec", pa.string()), ("task_sha256", pa.string()), ("runtime", pa.large_string())]),
     )
     pq.write_table(table, path, compression="zstd")
     return path
