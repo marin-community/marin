@@ -16,7 +16,7 @@ from typing import TextIO
 
 from daytona import AsyncDaytona, AsyncSandbox, DaytonaError
 
-from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DEFAULT_DAYTONA_API_URL, DaytonaConnection
+from shellbox.backends.daytona.connection import ACCOUNT_KEY_ENVS, DaytonaConnection
 from shellbox.backends.daytona.inventory import inventory_sandboxes
 from shellbox.backends.daytona.stale import DeletionState, SandboxActivity, SandboxDecision, select_idle_sandboxes
 
@@ -131,7 +131,7 @@ async def _run(arguments: argparse.Namespace, ledger: TextIO | None) -> int:
             print(f"{account}: error: missing {name}", flush=True)
             errors += 1
             continue
-        connection = DaytonaConnection(api_key=api_key, api_url=arguments.api_url, target=arguments.target)
+        connection = DaytonaConnection(api_key=api_key)
         try:
             errors += await _account_error_count(account, connection, timedelta(minutes=arguments.threshold), ledger)
         except DaytonaError as error:
@@ -159,11 +159,7 @@ def main() -> None:
         help=f"Minimum idle time in minutes (default: {DEFAULT_THRESHOLD_MINUTES}).",
     )
     parser.add_argument("--ledger", type=Path, help="Append-only JSONL ledger; required with --delete.")
-    parser.add_argument("--target", default=os.environ.get("DAYTONA_TARGET"), help="Daytona target region.")
-    parser.add_argument("--api-url", default=os.environ.get("DAYTONA_API_URL", DEFAULT_DAYTONA_API_URL))
     arguments = parser.parse_args()
-    if not arguments.target:
-        parser.error("Set --target or DAYTONA_TARGET")
     if not math.isfinite(arguments.threshold) or arguments.threshold <= 0:
         parser.error("--threshold must be finite and positive")
     if arguments.delete and arguments.ledger is None:

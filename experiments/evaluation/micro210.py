@@ -6,7 +6,7 @@
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 
 import click
 import draccus
@@ -18,8 +18,8 @@ from marin.rl.skyrl import (
     ArtifactDataSource,
     ArtifactHfModel,
     IrisSkyRLExecution,
+    SkyRLGenerationPlan,
     SkyRLRetentionPolicy,
-    SkyRLRolePlan,
     SkyRLRun,
     SkyRLRunConfig,
     SkyRLSpec,
@@ -36,17 +36,20 @@ from transformers import AutoTokenizer
 from experiments.evaluation.judge_config import JudgeConfig
 from experiments.evaluation.micro210_policy import (
     MODEL_IDENTITY_PREFIX,
-    POLICY_VERSION,
+    PREPARED_COMMIT,
+    PREPARED_REPO,
     Micro210Evaluation,
     Micro210Model,
     micro210_evaluation,
 )
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
-PREPARED_INPUTS = (
-    "gs://marin-us-east1/evaluation-policies/micro210/2026.11.20-together/"
-    "ba099cbc869af0dd1c14f14586557e38a812d6b956442e8b1f406b36cc42c7a0"
-)
+# The prepared table re-hosts benchmark items that must not be public; tasks read it
+# with the standard HF_TOKEN.
+PREPARED_INPUTS = f"hf://datasets/{PREPARED_REPO}@{PREPARED_COMMIT}"
+
+# Relocation needs a new adoption identity even though the prepared bytes are unchanged.
+PREPARED_INPUTS_VERSION = "2026.11.20.1"
 
 STOP_TOKEN_CONTENT = {128001: "<|end_of_text|>", 128009: "<|eot_id|>"}
 
@@ -58,9 +61,12 @@ class Micro210Run:
     canonical_launch_sha256: str
 
 
-def judge_runtime_config(config: dict, judge: JudgeConfig) -> dict:
-    """Bind all runtime judge routes from the typed policy without changing other settings."""
+def generation_config(config: dict, judge: JudgeConfig) -> dict:
+    """Prepare the frozen policy for SkyRL generation with the runtime judge."""
     config = deepcopy(config)
+    # SkyRLGenerationPlan supplies the entrypoint and placement mode.
+    del config["entrypoint"]
+    del config["trainer"]["placement"]["colocate_all"]
     config["environment"]["task_sessions"]["remote_judge"].update(base_url=judge.base_url, api_key_env="JUDGE_API_KEY")
     config["extra_env"]["JUDGE_BASE_URL"] = judge.base_url
     config["terminal_bench"]["installed_agent"]["judge_model"] = judge.model
@@ -86,6 +92,12 @@ def validate_inputs(evaluation: Micro210Evaluation, inputs: str) -> None:
                 raise ValueError(f"Canonical Micro210 tokenizer has incompatible stop token ID: {token_id}")
 
 
+def generation_plan(role_plan: dict) -> SkyRLGenerationPlan:
+    """Read the frozen protocol's inference geometry; its training-role fields do not apply to generation."""
+    geometry = {item.name: role_plan[item.name] for item in fields(SkyRLGenerationPlan) if item.name != "gpus_per_node"}
+    return SkyRLGenerationPlan(gpus_per_node=role_plan["policy_num_gpus_per_node"], **geometry)
+
+
 def run_micro210(config: Micro210Run) -> SkyRLRun:
     if hashlib.sha256(config.skyrl.launch_config_yaml.encode()).hexdigest() != config.canonical_launch_sha256:
         raise ValueError("Canonical Micro210 refuses modified field: launch_config_yaml")
@@ -109,11 +121,11 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
     )
     inputs = ArtifactStep.adopt(
         "evaluation/micro210/prepared",
-        POLICY_VERSION,
+        PREPARED_INPUTS_VERSION,
         PREPARED_INPUTS,
         config={"sha256": frozen["prepared_rollouts_sha256"]},
     )
-    roles = draccus.decode(SkyRLRolePlan, evaluation_policy["role_plan"])
+    plan = generation_plan(evaluation_policy["role_plan"])
     execution = IrisSkyRLExecution(
         **{
             **evaluation_policy["execution"],
@@ -126,16 +138,12 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
             name=name,
             version=version,
             config_yaml=yaml.safe_dump(
-                judge_runtime_config(
-                    evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"])
-                )
+                generation_config(evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"]))
             ),
             model=ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path=""),
             train_data=(),
             validation_data=(ArtifactDataSource(inputs, relative_path=evaluation_policy["data_relative_path"]),),
-            topology=SkyRLTopology(
-                roles.num_nodes, roles.policy_num_gpus_per_node, evaluation_policy["gpu_variant"], roles
-            ),
+            topology=SkyRLTopology(plan.num_nodes, plan.gpus_per_node, evaluation_policy["gpu_variant"], plan),
             retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
             seed=evaluation_policy["seed"],
         ),

@@ -1,9 +1,12 @@
 """Configuration-only training checks shared by launch composition and GPU entrypoints."""
 
+from collections.abc import Mapping
+
 from omegaconf import DictConfig
 from marinskyrl.inference_placement import validate_expert_block_transport
 from marinskyrl.runtime_options import R3Transport, reference_model_required
 from skyrl_train.config.placement_geometry import num_rollout_gpus, validate_colocated_engine_geometry
+from skyrl_train.config.utils import generation_context_limit
 
 
 def validate_batch_invariant_config(cfg: DictConfig) -> None:
@@ -20,9 +23,59 @@ def validate_batch_invariant_config(cfg: DictConfig) -> None:
         )
 
 
+def validate_muonh_geometry(tensor_parallel: int, expert_tensor_parallel: int | None) -> None:
+    if tensor_parallel != 1:
+        raise ValueError("Grug MuonH fused-matrix updates require tensor parallel size 1")
+    if expert_tensor_parallel not in (None, 1):
+        raise ValueError("Grug MuonH whole-matrix updates require expert tensor parallel size 1")
+
+
+def validate_muonh_weight_decay(optimizer: Mapping, overrides: Mapping) -> None:
+    if float(optimizer.get("weight_decay", 0.0)) != 0.0:
+        raise ValueError("MuonH requires weight_decay=0")
+    if float(overrides.get("weight_decay", optimizer.get("weight_decay", 0.01))) != 0.0:
+        raise ValueError("MuonH requires weight_decay=0, including Megatron overrides")
+
+
 def validate_megatron_config(cfg: DictConfig):
     # not yet supported + tested features
     assert cfg.generator.weight_sync_backend == "nccl", "only nccl is supported for megatron weight sync"
+
+    policy = cfg.trainer.policy
+    projection_chunk = policy.megatron_config.get("output_projection_chunk_size")
+    profile = policy.megatron_config.get("memory_profile", {})
+    if projection_chunk is not None:
+        if policy.megatron_config.tensor_model_parallel_size != 1:
+            raise ValueError("output_projection_chunk_size requires TP1")
+        if cfg.trainer.algorithm.get("policy_loss_type", "regular") in ("ftpo", "dpo"):
+            raise ValueError("output_projection_chunk_size currently supports PPO only")
+        for name in ("transformer_config_kwargs", "model_config_kwargs"):
+            for path, value in _iter_config_kwargs(policy.megatron_config.get(name, {})):
+                if path[-1] in ("sequence_parallel", "defer_embedding_wgrad_compute", "delay_wgrad_compute") and value:
+                    raise ValueError(f"output_projection_chunk_size requires {name}.{'.'.join(path)}=false")
+    if profile.get("enabled", False):
+        for name in ("max_sequence_length", "valid_token_counts", "minimum_headroom_fraction"):
+            if name not in profile:
+                raise ValueError(f"Trainer sizing requires an explicit memory_profile.{name}")
+        if str(policy.optimizer_config.optimizer).lower() not in ("adam", "adamw", "muonh"):
+            raise ValueError("Synthetic trainer sizing requires Adam or MuonH")
+        if cfg.trainer.algorithm.get("policy_loss_type", "regular") != "regular":
+            raise ValueError("Synthetic trainer sizing currently requires regular PPO")
+        if not 0 <= profile.minimum_headroom_fraction < 1:
+            raise ValueError("memory_profile.minimum_headroom_fraction must be in [0,1)")
+        if generation_context_limit(cfg.generator) > profile.max_sequence_length:
+            raise ValueError("Trainer sizing maximum is below the trained sequence bound trainer.algorithm.max_seq_len")
+        if policy.megatron_config.get("moe_router_replay", False):
+            raise ValueError("Synthetic trainer sizing requires native routing without rollout router replay")
+        maximum = profile.max_sequence_length
+        if maximum is None or maximum <= 0:
+            raise ValueError("Trainer sizing requires an explicit positive memory_profile.max_sequence_length")
+        if any(tokens > maximum for tokens in profile.valid_token_counts):
+            raise ValueError("Trainer sizing token count exceeds memory_profile.max_sequence_length")
+    if str(policy.optimizer_config.optimizer).lower() == "muonh":
+        megatron = policy.megatron_config
+        validate_muonh_geometry(megatron.tensor_model_parallel_size, megatron.expert_tensor_parallel_size)
+        validate_muonh_weight_decay(policy.optimizer_config, megatron.optimizer_config_kwargs)
 
     worker_configs = [(cfg.trainer.policy, "policy"), (cfg.trainer.ref, "ref")]
     for config, worker_type in worker_configs:
@@ -42,6 +95,13 @@ def validate_megatron_config(cfg: DictConfig):
                             f"trainer.{worker_type}.megatron_config.{kwargs_name}.{'.'.join(key_path)} "
                             "must stay false with moe_router_replay: the fused router bypasses the replay hook"
                         )
+    if policy.megatron_config.get("moe_router_replay", False) and not cfg.generator.engine_init_kwargs.get(
+        "enable_return_routed_experts", False
+    ):
+        raise ValueError(
+            "trainer.policy.megatron_config.moe_router_replay requires "
+            "generator.engine_init_kwargs.enable_return_routed_experts=true"
+        )
 
 
 def _iter_config_kwargs(node):

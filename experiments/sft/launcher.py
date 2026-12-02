@@ -70,7 +70,7 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from typing import Protocol, runtime_checkable
@@ -605,6 +605,7 @@ class SFTSpec:
     num_train_steps: int | None = None
     num_train_epochs: int | None = None
     hf_save_dtype: str | None = None
+    field_dtype_overrides: Mapping[str, str] = field(default_factory=dict)
     wandb_project: str = "marin-sft-launcher"
     prepared_data: PreparedData | None = None
     per_device_parallelism: int = -1
@@ -641,13 +642,19 @@ class SFTSpec:
             if self.prepared_data.tokenizer != self.model.tokenizer_cache_key():
                 raise ValueError("prepared_data.tokenizer must match the SFT model's tokenizer")
 
-    def trained(self, resources: ResourceConfig) -> ArtifactHfModel:
+    def trained(
+        self, resources: ResourceConfig, *, coordinator_cluster: str | None = None, coordinator_prefix: str | None = None
+    ) -> ArtifactHfModel:
         """Build the training step and resolve its final Hugging Face export."""
         if not isinstance(self.model, HFExportSource):
             raise ValueError(f"Build a Hugging Face export for the {type(self.model).__name__} trainer")
+        resources = sft_child_resources(resources, coordinator_cluster)
         _validate_gpu_mesh(self, resources)
+        training = sft_step(self, resources)
+        if coordinator_prefix is not None:
+            training = replace(training, output_path_prefix=coordinator_prefix)
         return ArtifactHfModel(
-            step=sft_step(self, resources),
+            step=training,
             relative_path=self.model.hf_export_path(self.num_train_steps),
         )
 
@@ -655,7 +662,9 @@ class SFTSpec:
 class SFTRecipe(Protocol):
     """Produce a Hugging Face export with tokenizer files for RL and serving."""
 
-    def trained(self, resources: ResourceConfig) -> ArtifactHfModel: ...
+    def trained(
+        self, resources: ResourceConfig, *, coordinator_cluster: str | None = None, coordinator_prefix: str | None = None
+    ) -> ArtifactHfModel: ...
 
 
 @dataclass(frozen=True)
@@ -666,9 +675,32 @@ class SFTPreset[RecipeT: SFTRecipe]:
     recipe: RecipeT
     resources: ResourceConfig
 
-    def model(self) -> ArtifactHfModel:
+    def model(self, *, coordinator_cluster: str | None = None, coordinator_prefix: str | None = None) -> ArtifactHfModel:
         """Build the model export using the preset's fixed allocation."""
-        return self.recipe.trained(self.resources)
+        return self.recipe.trained(
+            self.resources, coordinator_cluster=coordinator_cluster, coordinator_prefix=coordinator_prefix
+        )
+
+
+_COREWEAVE_CLUSTER_PREFIX = "cw-"
+
+
+def sft_child_resources(resources: ResourceConfig, coordinator_cluster: str | None) -> ResourceConfig:
+    """Route SFT jobs through the coordinator's local Iris controller.
+
+    CoreWeave clusters read each other's object storage without transfer fees, so a CoreWeave
+    coordinator also trains an SFT preset pinned to another CoreWeave cluster.
+    """
+    if coordinator_cluster is None or resources.target_cluster is None:
+        return resources
+    on_coreweave = coordinator_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    if resources.target_cluster != coordinator_cluster and not (
+        on_coreweave and resources.target_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    ):
+        raise ValueError(f"SFT targets {resources.target_cluster}, but the RL coordinator targets {coordinator_cluster}")
+    # A CoreWeave peer already places the coordinator and its children in one region.
+    regions = () if on_coreweave else resources.regions
+    return replace(resources, target_cluster=None, regions=regions)
 
 
 # Accelerator strings: "<count>x<gpu>" (e.g. "8xH100") for GPU, else a TPU slice variant ("v4-64").
@@ -793,6 +825,7 @@ def _trainer(
         steps_per_eval=500,
         jax_config=jax_config,
         mp=jmp.get_policy(_MARIN_PRECISION),
+        field_dtype_overrides={name: jnp.dtype(dtype) for name, dtype in spec.field_dtype_overrides.items()},
         per_device_parallelism=spec.per_device_parallelism,
         use_explicit_mesh_axes=use_explicit_mesh_axes,
         mesh=spec.mesh if spec.mesh is not None else MeshConfig(),

@@ -785,6 +785,8 @@ def test_grug_megatron_cpu_offloaded_optimizer_resumes_checkpoint(tmp_path):
         _train_step(policy, batch)
         after_saved_step = rank0_validation_snapshot(policy, PARAMETER_NAMES)
 
+        # Saving stages an S3 snapshot. Finish publishing it before restoring.
+        ray.get(policy.async_run_ray_method("pass_through", "finish_checkpoint"))
         ray.get(policy.async_run_ray_method("pass_through", "load_checkpoint", checkpoint_dir))
         idle_pinned = ray.get([actor.__ray_call__.remote(_idle_pinned_host_bytes) for actor in policy._actor_handlers])
         restored = rank0_validation_snapshot(policy, PARAMETER_NAMES)
@@ -920,6 +922,8 @@ def test_megatron_worker_batches_match_driver_update(tmp_path):
         parameter_names = list(checkpoint.keys())
     cfg = _config(str(model_path), world_size=world_size, pp=2, ep=1)
     cfg.trainer.policy.megatron_config.moe_router_replay = True
+    with open_dict(cfg.generator.engine_init_kwargs):
+        cfg.generator.engine_init_kwargs.enable_return_routed_experts = True
     cfg.trainer.use_sample_packing = True
     cfg.trainer.train_batch_size = cfg.trainer.policy_mini_batch_size = 3
     cfg.trainer.micro_train_batch_size_per_gpu = cfg.trainer.micro_forward_batch_size_per_gpu = 1
@@ -933,8 +937,9 @@ def test_megatron_worker_batches_match_driver_update(tmp_path):
     cfg.trainer.rollout_buffer.max_in_flight = 3
     cfg.generator.trajectory_retention.enabled = False
     cfg.data.shuffle = False
+    # The prompt pool needs one spare beyond the three open rollout slots.
     dataset = SourceTaskDataset(
-        datasets=[str(write_gsm8k_dataset(tmp_path / "data/train.jsonl", 3, max_turns=1))],
+        datasets=[str(write_gsm8k_dataset(tmp_path / "data/train.jsonl", 4, max_turns=1))],
         environment_configs=OmegaConf.to_container(cfg.environment.task_sessions, resolve=True),
         tokenizer=tokenizer,
         max_prompt_length=cfg.trainer.max_prompt_length,

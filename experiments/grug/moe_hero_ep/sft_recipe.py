@@ -14,6 +14,7 @@ from typing import Literal
 
 from fray.types import ResourceConfig
 from levanter.checkpoint import discover_checkpoint_candidates
+from levanter.grug.grug_moe import ShadowExperts
 from levanter.infra.cli_helpers import get_git_commit
 from marin.execution.lazy import OUT, ArtifactStep, StepContext, apply
 from marin.execution.remote import remote
@@ -42,6 +43,7 @@ from experiments.grug.moe_hero_ep.ops.export_cpu import (
 from experiments.grug.moe_hero_ep.ops.upload_hf import write_tokenizer_metadata
 from experiments.grug.moe_hero_ep.ops.vibe_check.completions import digest
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
+from experiments.sft.launcher import sft_child_resources
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -57,6 +59,7 @@ class MochiSFT:
     dp_racks: int
     router_bias_mode: RouterBiasMode
     capacity_factor: float
+    shadow_experts: ShadowExperts | None
     version: str
     source_revision: str
     export_resources: ResourceConfig
@@ -68,11 +71,19 @@ class MochiSFT:
     expert_placement: ExpertPlacement | None = None
 
     def trained(
-        self, resources: ResourceConfig, *, steps: int | None = None, prefix: str | None = None
+        self,
+        resources: ResourceConfig,
+        *,
+        steps: int | None = None,
+        prefix: str | None = None,
+        coordinator_cluster: str | None = None,
+        coordinator_prefix: str | None = None,
     ) -> ArtifactHfModel:
+        if steps is not None or self.stop_after_steps is not None or self.checkpoints != "periodic":
+            prefix = prefix or coordinator_prefix
         recipe, prefix = self._run_recipe(steps=steps, export=True, prefix=prefix)
-        training = recipe._training_artifact(resources, prefix=prefix)
-        return recipe.export_model(training, prefix=prefix)
+        training = recipe._training_artifact(sft_child_resources(resources, coordinator_cluster), prefix=prefix)
+        return recipe.export_model(training, prefix=prefix, coordinator_cluster=coordinator_cluster)
 
     def train_artifact(
         self, resources: ResourceConfig, *, steps: int | None = None, prefix: str | None = None
@@ -115,6 +126,7 @@ class MochiSFT:
             dp_racks=self.dp_racks,
             router_bias_mode=self.router_bias_mode,
             capacity_factor=self.capacity_factor,
+            shadow_experts=self.shadow_experts,
             stop_after_steps=self.stop_after_steps,
             eval_every=self.eval_every,
             expert_placement=self.expert_placement,
@@ -126,7 +138,13 @@ class MochiSFT:
             return step
         return replace(step, name=user_owned_name(f"grug/{run_id}"), output_path_prefix=prefix)
 
-    def export_model(self, step: ArtifactStep[HeroThroughputResult], *, prefix: str | None) -> ArtifactHfModel:
+    def export_model(
+        self,
+        step: ArtifactStep[HeroThroughputResult],
+        *,
+        prefix: str | None,
+        coordinator_cluster: str | None = None,
+    ) -> ArtifactHfModel:
         expected_step = step.build_config(StepContext.for_fingerprint(step.runtime_args.keys(), step.deps)).stop_step
         relative_path = "hf"
         source_revision = self.source_revision
@@ -137,17 +155,23 @@ class MochiSFT:
                 source_revision = os.environ.get("GIT_COMMIT") or get_git_commit()
             except (CalledProcessError, OSError) as error:
                 raise ValueError("Set GIT_COMMIT to the source revision when exporting a new Mochi SFT run") from error
+            if not source_revision:
+                raise ValueError("A final Mochi SFT export requires the submission's source revision")
             # A final-only checkpoint can store a whole expert bank in one native chunk.
             gib = 1024**3
             reservation_increment = 64 * gib
-            cache_bytes = full_expert_bank_read_bytes(sft_model_config(self.capacity_factor))
+            cache_bytes = full_expert_bank_read_bytes(sft_model_config(self.capacity_factor, self.shadow_experts))
             read_budget = (cache_bytes + reservation_increment - 1) // reservation_increment * reservation_increment
             host_bytes = read_budget + DEFAULT_EXPORT_HOST_BUDGET_BYTES + 32 * gib
             export_resources = replace(export_resources, cpu=32, ram=f"{host_bytes // gib}GiB")
             export_fn = partial(_export_final_sft, read_host_budget_bytes=read_budget)
         export_step = apply(
             f"{step.name}-hf",
-            remote(export_fn, resources=export_resources, env_vars={"TMPDIR": "/cache"}),
+            remote(
+                export_fn,
+                resources=sft_child_resources(export_resources, coordinator_cluster),
+                env_vars={"TMPDIR": "/cache"},
+            ),
             version=step.version,
             output=OUT,
             trained=step,
@@ -185,7 +209,8 @@ def _export_final_sft(
         raise ValueError(f"Mochi SFT has no permanent checkpoint in {directory}")
     if final.step != expected_step:
         raise ValueError(f"Mochi SFT expected final step {expected_step}, found newest permanent step {final.step}")
-    model = sft_model_config(capacity_factor)
+    # Export identity omits the training-only shadow option.
+    model = sft_model_config(capacity_factor, None)
     destination = StoragePath(output) / relative_path
     config = CpuExportConfig(
         final.path, digest(final.metadata), model, str(destination), source_revision, read_host_budget_bytes

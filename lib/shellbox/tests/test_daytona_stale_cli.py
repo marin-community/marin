@@ -91,7 +91,7 @@ def test_cli_dry_run_and_rechecked_delete_preserve_active_ids_and_append_ledger(
     ledger = tmp_path / "ledger.jsonl"
     previous = '{"outcome": "previous run"}\n'
     ledger.write_text(previous)
-    arguments = ["shellbox-daytona-stale", "--api-key-env", "TEST_DAYTONA_KEY", "--target", "us"]
+    arguments = ["shellbox-daytona-stale", "--api-key-env", "TEST_DAYTONA_KEY"]
     if delete:
         arguments += ["--delete", "--ledger", str(ledger)]
     monkeypatch.setattr(sys, "argv", arguments)
@@ -125,7 +125,7 @@ def test_cli_ledger_without_delete_rejects_run_and_preserves_ledger(monkeypatch,
     monkeypatch.setattr(
         sys,
         "argv",
-        ["shellbox-daytona-stale", "--api-key-env", "TEST_DAYTONA_KEY", "--target", "us", "--ledger", str(ledger)],
+        ["shellbox-daytona-stale", "--api-key-env", "TEST_DAYTONA_KEY", "--ledger", str(ledger)],
     )
     with pytest.raises(SystemExit) as error:
         stale_cli.main()

@@ -46,6 +46,8 @@ from levanter.data.text.examples import GrugLmExample
 from levanter.distributed import DistributedConfig
 from levanter.grug.attention import AttentionMask as GrugAttentionMask
 from levanter.grug.sharding import compact_grug_mesh
+from levanter.inference.engine import InferenceEngine, InferenceEngineConfig, Request
+from levanter.inference.jit_scheduler import SeqDecodingParams
 from levanter.layers.attention import AttentionMask
 from levanter.main.export_hf_to_lm import ImportHfConfig, main as import_hf
 from levanter.main.train_lm import TrainLmConfig, main, preserve_hf_runtime_settings
@@ -62,6 +64,8 @@ from levanter.models.snowball import (
     SnowballMoEMLP,
     SnowballTransformer,
     _activation_spec,
+    snowball_to_state_dict,
+    snowball_from_state_dict,
     validate_single_name_config,
 )
 from levanter.optim.config import AdamConfig
@@ -490,6 +494,65 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert off["fp32"] == 1, "flag off: only the router combine sigmoid is FP32"
     router = [(path, dtype) for (path, dtype) in off["dtypes_by_path"] if dtype == "float32"]
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
+
+
+@pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
+@pytest.mark.parametrize("n_generations", [1, 2])
+def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations):
+    cfg = _tiny_config(num_layers=2, sliding_window=3)
+    with use_cpu_devices(model_axis_size * expert_axis_size):
+        mesh = compact_grug_mesh(model_axis_size=model_axis_size, expert_axis_size=expert_axis_size)
+        with jax.set_mesh(mesh):
+            model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+            engine = InferenceEngine.from_model_with_config(
+                model,
+                tokenizer=None,
+                config=InferenceEngineConfig(
+                    max_seq_len=16,
+                    max_pages=16,
+                    max_rounds=2,
+                    page_size=2,
+                    compute_dtype=jnp.float32,
+                    max_seqs=4,
+                    max_queued_tokens=8,
+                    max_seqs_in_prefill=4,
+                    max_prefill_size=12,
+                ),
+            )
+            prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
+            num_new_tokens = 4
+            requests = [
+                Request(
+                    prompt_tokens=prompt,
+                    request_id=i,
+                    decode_params=replace(
+                        SeqDecodingParams.default(),
+                        max_num_tokens=jnp.asarray(len(prompt) + num_new_tokens, dtype=jnp.int32),
+                    ),
+                    n_generations=n_generations,
+                )
+                for i, prompt in enumerate(prompts)
+            ]
+            result = engine.generate(requests)
+            assert result.logprobs is not None
+            for prompt, generated, scores in zip(
+                [prompt for prompt in prompts for _ in range(n_generations)],
+                result.tokens,
+                result.logprobs,
+                strict=True,
+            ):
+                assert len(generated) == num_new_tokens
+                full_tokens = prompt + generated
+                # The teacher-forced forward uses one copy per batch shard.
+                token_rows = jnp.broadcast_to(jnp.asarray(full_tokens), (expert_axis_size, len(full_tokens)))
+                logits = model(hax.named(token_rows, ("batch", "position"))).array
+                next_logits = logits[0, len(prompt) - 1 : -1]
+                expected = jnp.argmax(next_logits, axis=-1)
+                np.testing.assert_array_equal(generated, expected)
+                logprobs = jax.nn.log_softmax(next_logits, axis=-1)
+                np.testing.assert_allclose(
+                    scores, logprobs[jnp.arange(num_new_tokens), expected], atol=1e-5, rtol=1e-5
+                )
 
 
 def test_snowball_forward_shapes_and_finite():
@@ -1210,3 +1273,60 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
             assert weight.sharding == want, (name, weight.sharding, want)
 
         assert initialized.memory_analysis().temp_size_in_bytes < replicated.memory_analysis().temp_size_in_bytes / 3
+
+
+@pytest.mark.multidevice
+@pytest.mark.parametrize(
+    "is_abstract,has_placement",
+    [(False, True), (True, True), (True, False)],
+    ids=["concrete", "abstract-placed", "abstract-unplaced"],
+)
+def test_expert_weight_import_uses_template_placement_or_default(is_abstract, has_placement):
+    with use_test_devices(8) as devices:
+        mesh = Mesh(
+            np.asarray(devices).reshape(1, 2, 1, 4, 1),
+            ("replica_dcn", "data", "expert", "context", "model"),
+            axis_types=(AxisType.Explicit,) * 5,
+        )
+        config = _tiny_config(hidden_dim=32, intermediate_dim=16, num_experts=8)
+        with jax.set_mesh(mesh):
+            model = SnowballLMHeadModel.init(Axis("vocab", config.vocab_size), config, key=random.key(31))
+            template = model.transformer
+            gate_up_spec = P("context", "data", "model")
+            for index in range(len(template.blocks)):
+                for field, spec in (
+                    ("w_gate", gate_up_spec),
+                    ("w_up", gate_up_spec),
+                    ("w_down", P("context", "model", "data")),
+                ):
+                    weight = getattr(template.blocks[index].mlp.expert_mlp, field)
+                    template = eqx.tree_at(
+                        lambda transformer: getattr(transformer.blocks[index].mlp.expert_mlp, field),
+                        template,
+                        jax.reshard(weight, spec),
+                    )
+            state_dict = snowball_to_state_dict(template)
+            import_template = template
+            if is_abstract:
+                import_template = jax.tree.map(
+                    lambda array: jax.ShapeDtypeStruct(
+                        array.shape,
+                        array.dtype,
+                        sharding=array.sharding if has_placement else None,
+                    ),
+                    template,
+                )
+            restored = snowball_from_state_dict(import_template, state_dict)
+            for original, loaded in zip(template.blocks, restored.blocks, strict=True):
+                for field in ("w_gate", "w_up", "w_down"):
+                    expected = getattr(original.mlp.expert_mlp, field)
+                    actual = getattr(loaded.mlp.expert_mlp, field)
+                    if has_placement:
+                        assert actual.sharding.spec == expected.sharding.spec
+                        assert actual.sharding.shard_shape(actual.shape) == expected.sharding.shard_shape(
+                            expected.shape
+                        )
+                    else:
+                        expected_shape = (8, 16, 4) if field == "w_down" else (8, 4, 16)
+                        assert actual.sharding.shard_shape(actual.shape) == expected_shape
+                    np.testing.assert_array_equal(np.asarray(actual), np.asarray(expected))
