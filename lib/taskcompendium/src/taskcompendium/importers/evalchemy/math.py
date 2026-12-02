@@ -91,6 +91,12 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
 
 
 OLYMPIADBENCH_OE_TO_MATH_EN = "OE_TO_maths_en_COMP"
+# OpenBMB/OlympiadBench's English open-ended prompt for multi-answer problems, from Evaluator.make_prompt in
+# inference/code/evaluators/evaluator.py at ba5b26a7e2849940b598a9159c1190daa2b9175f.
+OLYMPIADBENCH_MULTIPLE_ANSWER_INSTRUCTION = (
+    "The problem has multiple answers. "
+    'Please end your solution with "So the final answer is \\boxed{multiple answers connected with commas}."'
+)
 
 
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
@@ -113,9 +119,11 @@ def convert_olympiadbench(row: RawRow, context: ConversionContext, *, benchmark:
     """Render an OlympiadBench row with one joint reference per final answer, graded then judged.
 
     A multi-part answer lists every part in one string, such as ``$69$,$84$``; dropping the dollar
-    delimiters keeps the parts together, so a reply must give all of them.
+    delimiters keeps the parts together, so a reply must give all of them, and the prompt asks for
+    them in one box as OlympiadBench's own prompt does.
     """
-    problem = "\n\n".join(part for part in (row.data["context"], row.data["question"]) if part)
+    instruction = OLYMPIADBENCH_MULTIPLE_ANSWER_INSTRUCTION if row.data["is_multiple_answer"] else None
+    problem = "\n\n".join(part for part in (row.data["context"], row.data["question"], instruction) if part)
     answers = tuple(answer.replace("$", "").strip() for answer in row.data["final_answer"])
     return olympiad_task(row, context, problem=problem, answers=answers, judged=True, benchmark=benchmark)
 
