@@ -6,7 +6,7 @@
 import hashlib
 import json
 from copy import deepcopy
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 
 import click
 import draccus
@@ -18,8 +18,8 @@ from marin.rl.skyrl import (
     ArtifactDataSource,
     ArtifactHfModel,
     IrisSkyRLExecution,
+    SkyRLGenerationPlan,
     SkyRLRetentionPolicy,
-    SkyRLRolePlan,
     SkyRLRun,
     SkyRLRunConfig,
     SkyRLSpec,
@@ -61,9 +61,12 @@ class Micro210Run:
     canonical_launch_sha256: str
 
 
-def judge_runtime_config(config: dict, judge: JudgeConfig) -> dict:
-    """Bind all runtime judge routes from the typed policy without changing other settings."""
+def generation_config(config: dict, judge: JudgeConfig) -> dict:
+    """Prepare the frozen policy for SkyRL generation with the runtime judge."""
     config = deepcopy(config)
+    # SkyRLGenerationPlan supplies the entrypoint and placement mode.
+    del config["entrypoint"]
+    del config["trainer"]["placement"]["colocate_all"]
     config["environment"]["task_sessions"]["remote_judge"].update(base_url=judge.base_url, api_key_env="JUDGE_API_KEY")
     config["extra_env"]["JUDGE_BASE_URL"] = judge.base_url
     config["terminal_bench"]["installed_agent"]["judge_model"] = judge.model
@@ -87,6 +90,12 @@ def validate_inputs(evaluation: Micro210Evaluation, inputs: str) -> None:
         for token_id in generator[sampling]["stop_token_ids"]:
             if tokenizer.convert_ids_to_tokens(token_id) != STOP_TOKEN_CONTENT[token_id]:
                 raise ValueError(f"Canonical Micro210 tokenizer has incompatible stop token ID: {token_id}")
+
+
+def generation_plan(role_plan: dict) -> SkyRLGenerationPlan:
+    """Read the frozen protocol's inference geometry; its training-role fields do not apply to generation."""
+    geometry = {item.name: role_plan[item.name] for item in fields(SkyRLGenerationPlan) if item.name != "gpus_per_node"}
+    return SkyRLGenerationPlan(gpus_per_node=role_plan["policy_num_gpus_per_node"], **geometry)
 
 
 def run_micro210(config: Micro210Run) -> SkyRLRun:
@@ -116,7 +125,7 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
         PREPARED_INPUTS,
         config={"sha256": frozen["prepared_rollouts_sha256"]},
     )
-    roles = draccus.decode(SkyRLRolePlan, evaluation_policy["role_plan"])
+    plan = generation_plan(evaluation_policy["role_plan"])
     execution = IrisSkyRLExecution(
         **{
             **evaluation_policy["execution"],
@@ -129,16 +138,12 @@ def micro210_step(model: Micro210Model, *, name: str, version: str) -> ArtifactS
             name=name,
             version=version,
             config_yaml=yaml.safe_dump(
-                judge_runtime_config(
-                    evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"])
-                )
+                generation_config(evaluation_policy["config"], draccus.decode(JudgeConfig, evaluation_policy["judge"]))
             ),
             model=ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path=""),
             train_data=(),
             validation_data=(ArtifactDataSource(inputs, relative_path=evaluation_policy["data_relative_path"]),),
-            topology=SkyRLTopology(
-                roles.num_nodes, roles.policy_num_gpus_per_node, evaluation_policy["gpu_variant"], roles
-            ),
+            topology=SkyRLTopology(plan.num_nodes, plan.gpus_per_node, evaluation_policy["gpu_variant"], plan),
             retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
             seed=evaluation_policy["seed"],
         ),

@@ -8,7 +8,6 @@ import shlex
 from dataclasses import dataclass
 from types import SimpleNamespace
 
-from rigging.filesystem.storage_path import prefix_join
 from omegaconf import DictConfig, OmegaConf
 
 from cloud.iris.rl_config_translation import RL_CONFIG_PAYLOAD_ENV
@@ -102,7 +101,6 @@ def build_config_task_command(args: SimpleNamespace) -> list[str]:
         "bash",
         f"{MARINSKYRL_TASK_ROOT}/cloud/iris/node_entrypoint.sh",
         launch_config.task_path,
-        prefix_join(args.rendezvous_dir, "interconnect-gate"),
         *(["--pynccl-init"] if args.runtime_profile is RuntimeProfile.MEGATRON else []),
         *(["--gate-single-nvlink-domain"] if single_domain else []),
     ]
