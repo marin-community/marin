@@ -68,23 +68,17 @@ def test_stated_format_passes_by_construction():
 
 
 @pytest.mark.parametrize(
-    ("answer_format", "status"),
+    ("prompt", "answer_format", "status"),
     [
-        (Boxed(), CheckStatus.PASS),
-        (PlainText(), CheckStatus.FAIL),
+        ("Put your answer inside \\boxed{}.", Boxed(), CheckStatus.PASS),
+        ("Put your answer inside \\boxed{}.", PlainText(), CheckStatus.FAIL),
+        ("Answer as a JSON object.", JsonAnswer(), CheckStatus.PASS),
+        ("Answer as a JSON object.", PlainText(), CheckStatus.FAIL),
+        ("What is the capital of France?", PlainText(), CheckStatus.PASS),
     ],
 )
-def test_boxed_declaration_agrees_with_a_boxed_demand(answer_format, status):
-    assert answer_contract_check(task_with("Put your answer inside \\boxed{}.", answer_format)).status is status
-
-
-def test_json_declaration_agrees_with_a_json_demand():
-    assert answer_contract_check(task_with("Answer as a JSON object.", JsonAnswer())).status is CheckStatus.PASS
-    assert answer_contract_check(task_with("Answer as a JSON object.", PlainText())).status is CheckStatus.FAIL
-
-
-def test_plain_text_with_no_demand_passes():
-    assert answer_contract_check(task_with("What is the capital of France?")).status is CheckStatus.PASS
+def test_the_declared_format_must_agree_with_the_stated_demand(prompt, answer_format, status):
+    assert answer_contract_check(task_with(prompt, answer_format)).status is status
 
 
 def test_verify_task_places_the_check_before_the_controls():

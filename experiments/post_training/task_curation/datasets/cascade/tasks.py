@@ -90,8 +90,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "nvidia/Nemotron-Cascade-2-RL-data", REVISION, (f"{subset}/train.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert,
-                # Version 2026.11.15.2 declares StatedFormat so no plain-text instruction is
-                # appended beside each row's own format demand (marin#12714).
+                # Each row's own text states its answer format, so StatedFormat appends no
+                # competing plain-text instruction.
                 version="2026.11.15.2",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,

@@ -209,8 +209,8 @@ def convert_ultra_arc(row: RawRow, context: ConversionContext) -> NormalizedTask
     rejection = reference_rejection(mode, request.contract)
     if rejection is not None:
         return rejection
-    # The source system prompt already demands fenced ```python code; StatedFormat appends no
-    # competing instruction (marin#12711/#12715, contract side).
+    # The source system prompt already demands fenced ```python code; StatedFormat appends
+    # no competing instruction and the grader reads the whole message.
     return blend_task(
         row,
         request,

@@ -110,7 +110,7 @@ def answer_contract_check(task: TaskSpec) -> CheckResult:
     demands nothing. ``PlainText`` fails when the text names another family, because the
     runtime would append "Give your answer as plain text." beside the source's requirement.
     """
-    if type(task.answer_format) is StatedFormat:
+    if isinstance(task.answer_format, StatedFormat):
         return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract")
     demands = demanded_formats(task)
     if not demands:
