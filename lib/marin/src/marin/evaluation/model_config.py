@@ -89,8 +89,8 @@ class ServeConfig:
     When ``auto_overrides`` is true, the lowering path inspects the Hugging Face ``config.json`` to
     fill portable architecture-specific vLLM flags and clamp an explicit context length to the
     checkpoint's native limit. ``chat_template`` is literal Jinja content passed to the server.
-    ``eos_token_ids`` are the tokens that end a reply; the server takes them from a generation config
-    that replaces the checkpoint's.
+    ``eos_token_ids`` are the tokens that end a reply; they replace the stop tokens in the checkpoint's
+    generation config, whose other settings are kept.
     """
 
     backend: ServeBackend = ServeBackend.VLLM

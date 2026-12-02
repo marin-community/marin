@@ -475,7 +475,11 @@ def test_data_parallel_server_across_tasks_resolves_before_submission(tmp_path, 
     model = models()["qwen3-8b"]
     spec = LaunchSpec(
         evals=resolve_evaluations("gsm8k-smoke"),
-        model=replace(model, serve=replace(model.serve, tensor_parallel_size=1, data_parallel_size=4)),
+        model=replace(
+            model,
+            resource_hint=replace(model.resource_hint, hbm_gb=None, gpu={"H100": 2}),
+            serve=replace(model.serve, tensor_parallel_size=1, data_parallel_size=4),
+        ),
         platform=Platform.GPU,
         accelerator="H100x2",
         limit=None,

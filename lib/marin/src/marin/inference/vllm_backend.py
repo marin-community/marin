@@ -22,7 +22,7 @@ from marin.inference.config import (
     VllmLauncherType,
     VllmSource,
 )
-from marin.inference.model_preparation import read_tool_chat_template
+from marin.inference.model_preparation import read_generation_config, read_tool_chat_template
 from marin.inference.vllm_server import (
     CompilationCacheReadyHook,
     IsolatedCudaVllm,
@@ -85,12 +85,14 @@ def _chat_template_argument(content: str | None) -> Iterator[tuple[str, ...]]:
 
 
 @contextlib.contextmanager
-def _generation_config_argument(eos_token_ids: tuple[int, ...]) -> Iterator[tuple[str, ...]]:
+def _generation_config_argument(spec: ModelSpec, eos_token_ids: tuple[int, ...]) -> Iterator[tuple[str, ...]]:
+    """Serve the checkpoint's generation config with only its stop tokens replaced, keeping its sampling defaults."""
     if not eos_token_ids:
         yield ()
         return
+    generation_config = {**read_generation_config(spec.weights, spec.revision), "eos_token_id": list(eos_token_ids)}
     with tempfile.TemporaryDirectory(prefix="marin_serve_generation_") as directory:
-        write_generation_config(directory, {"eos_token_id": list(eos_token_ids)})
+        write_generation_config(directory, generation_config)
         yield (VLLM_GENERATION_CONFIG_FLAG, directory)
 
 
@@ -161,7 +163,7 @@ class VllmBackend:
         with (
             lease_tcp_port(worker_port, excluded=excluded) as resolved_port,
             _chat_template_argument(chat_template_content) as chat_template_args,
-            _generation_config_argument(self.config.eos_token_ids) as generation_config_args,
+            _generation_config_argument(spec, self.config.eos_token_ids) as generation_config_args,
             VllmEnvironment(
                 model=model,
                 host=self.host,

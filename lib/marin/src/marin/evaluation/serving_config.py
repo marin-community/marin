@@ -281,7 +281,7 @@ def inference_config_for_model(
         request_timeout_seconds = model.evaluation_request_timeout
     serve = resolved_serve_config(model)
     resolved_instances = serve.instances if instances is None else instances
-    geometry = serving_geometry(serve, accelerator)
+    geometry = serving_geometry(serve, accelerator, model.resource_hint)
     # Multi-host TPU and multi-node GPU servers are one Iris job with one task per host,
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
