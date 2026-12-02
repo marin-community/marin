@@ -85,6 +85,8 @@ class Stream:
         self.expert_maps = None if self.trainer else expert_maps
         self.device = device
         self.local = self.local_group()
+        group_specs = {group.name: group for group in schedule.groups}
+        self.dense_receives = frozenset(item for item in schedule.dense if participant in item.destinations(group_specs))
         # Resolve every view now, so a bad layout fails at startup and not during a sync.
         scratch_bytes = 0
         for item, landing in self.transfers():
@@ -93,12 +95,6 @@ class Stream:
             elif not landing.direct:
                 scratch_bytes = max(scratch_bytes, landing.nbytes)
         self.scratch = torch.empty(scratch_bytes, dtype=torch.uint8, device=device)
-
-    def lands(self, item: DenseBroadcast) -> bool:
-        """Whether this receiver's stage holds the dense tensor."""
-        if not item.local_groups:
-            return self.participant in item.landings
-        return not self.trainer and self.local is not None and self.local[0] in item.local_groups
 
     def expert_landing(self, broadcast: ExpertBroadcast) -> Landing:
         return Landing(expert_slot_view(broadcast.entry, self.parameters, self.expert_maps), torch.bfloat16)
@@ -139,7 +135,7 @@ class Stream:
         for item in self.schedule.dense:
             if item.root == self.participant:
                 yield item, None
-            elif self.lands(item):
+            elif item in self.dense_receives:
                 yield item, self.dense_landing(item)
 
     def send(self, item) -> int:
@@ -149,7 +145,18 @@ class Stream:
 
     def receive(self, item, tensor: torch.Tensor) -> int:
         """Receive one item into ``tensor``. Returns the bytes received."""
-        return receive_broadcast(item, tensor, self.participant, self.groups, self.local)
+        if isinstance(item, ExpertBroadcast):
+            dist.broadcast(tensor, src=0, group=self.groups[item.group])
+            return item.entry.nbytes
+
+        if self.participant in item.landings:
+            dist.broadcast(tensor, src=0, group=self.groups[item.group])
+        if item.local_groups:
+            assert self.local is not None
+            name, members = self.local
+            origin = next(rank for rank in item.landings if rank in members)
+            dist.broadcast(tensor, src=members.index(origin), group=self.groups[name])
+        return item.source.nbytes
 
     def _run(self, version: int) -> InstallReport:
         self._sync_device()
@@ -188,28 +195,6 @@ class Stream:
             if group.name.startswith(LOCAL_GROUP_PREFIX) and self.participant in group.members:
                 return group.name, group.members
         return None
-
-
-def receive_broadcast(
-    item: ExpertBroadcast | DenseBroadcast,
-    tensor: torch.Tensor,
-    participant: int,
-    groups: dict[str, dist.ProcessGroup],
-    local: tuple[str, tuple[int, ...]] | None,
-) -> int:
-    """Receive a scheduled transfer into the receiver's wire buffer."""
-    if isinstance(item, ExpertBroadcast):
-        dist.broadcast(tensor, src=0, group=groups[item.group])
-        return item.entry.nbytes
-
-    if participant in item.landings:
-        dist.broadcast(tensor, src=0, group=groups[item.group])
-    if item.local_groups:
-        assert local is not None
-        name, members = local
-        origin = next(rank for rank in item.landings if rank in members)
-        dist.broadcast(tensor, src=members.index(origin), group=groups[name])
-    return item.source.nbytes
 
 
 def bind(participant: int, plan: Schedule, rendezvous: Rendezvous, device: torch.device, *, backend: str, **tensors) -> tuple:

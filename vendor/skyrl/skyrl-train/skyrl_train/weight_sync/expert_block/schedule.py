@@ -106,6 +106,12 @@ class DenseBroadcast:
     landings: tuple[int, ...]
     local_groups: tuple[str, ...]
 
+    def destinations(self, groups: Mapping[str, Group]) -> tuple[int, ...]:
+        """Return the participants that receive this slice."""
+        if not self.local_groups:
+            return self.landings
+        return tuple(participant for name in self.local_groups for participant in groups[name].members)
+
 
 @dataclass(frozen=True)
 class Schedule:
@@ -265,25 +271,32 @@ def build_schedule(
                     fanout = tuple(f"{LOCAL_GROUP_PREFIX}{replica}-{stage}" for replica in range(replica_count))
                 dense_broadcasts.append(DenseBroadcast(item, group_name, root, receivers_of(stage, block), fanout))
 
-    receiver_bytes = {receiver_participant(trainer_count, row): 0 for row in receivers}
+    return _schedule_with_receiver_totals(
+        trainer_count, receivers, {**groups, **local_groups}, experts, dense_broadcasts
+    )
+
+
+def _schedule_with_receiver_totals(
+    trainer_count: int,
+    receivers: Sequence[ReceiverRank],
+    groups: Mapping[str, Group],
+    experts: Sequence[ExpertBroadcast],
+    dense: Sequence[DenseBroadcast],
+) -> Schedule:
+    receiver_bytes = {receiver_participant(trainer_count, receiver): 0 for receiver in receivers}
     receiver_experts = dict.fromkeys(receiver_bytes, 0)
-    for broadcast in experts:
-        for destination in broadcast.destinations:
-            receiver_bytes[destination] += broadcast.entry.nbytes
-            receiver_experts[destination] += 1
-    for item in dense_broadcasts:
-        destinations = (
-            (participant for name in item.local_groups for participant in local_groups[name].members)
-            if item.local_groups
-            else item.landings
-        )
-        for participant in destinations:
-            receiver_bytes[participant] += item.source.nbytes
+    for transfer in experts:
+        for participant in transfer.destinations:
+            receiver_bytes[participant] += transfer.entry.nbytes
+            receiver_experts[participant] += 1
+    for transfer in dense:
+        for participant in transfer.destinations(groups):
+            receiver_bytes[participant] += transfer.source.nbytes
     return Schedule(
         trainer_count,
-        tuple(groups.values()) + tuple(local_groups.values()),
+        tuple(groups.values()),
         tuple(experts),
-        tuple(dense_broadcasts),
+        tuple(dense),
         tuple(sorted(receiver_bytes.items())),
         tuple(sorted(receiver_experts.items())),
     )
