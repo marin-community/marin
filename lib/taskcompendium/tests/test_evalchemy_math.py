@@ -101,12 +101,19 @@ def test_minerva_math_verify_metric_reads_a_percent_solution():
 
 
 @pytest.mark.parametrize("threaded", [False, True])
-def test_minerva_symbolic_timeout_is_a_nonmatch(threaded):
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        pytest.param(r"9^{9^{9}}", id="timeout"),
+        pytest.param(r"(2^{1100})!", id="recursion-limit"),
+    ],
+)
+def test_minerva_symbolic_limits_are_nonmatches(threaded, candidate):
     if threaded:
         with ThreadPoolExecutor(max_workers=1) as workers:
-            result = workers.submit(is_equiv, r"9^{9^{9}}", "2").result(timeout=45)
+            result = workers.submit(is_equiv, candidate, "2").result(timeout=45)
     else:
-        result = is_equiv(r"9^{9^{9}}", "2")
+        result = is_equiv(candidate, "2")
     assert result is False
 
 

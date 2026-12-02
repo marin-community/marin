@@ -82,10 +82,10 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     launch_paths = {}
 
     def collect_plan(paths, **_):
-        # A CLI plan discards the composed config. Validate the emitted documents in one native process.
-        (source,) = paths
-        shutil.copyfile(source, launch_path)
-        return []
+        # A status command discards the composed configs. Validate the emitted launches in one native process.
+        planned, _nominal = paths
+        shutil.copyfile(planned, launch_path)
+        return [{}, {}]
 
     table = snowball_model.SNOWBALL
     name, version = "tests/evaluation-init", "2026.11.17"
@@ -839,7 +839,7 @@ def test_submission_exit_codes_and_publication_retries(
     assert result.exit_code == expected, (result.output, result.exception)
     if "candidate-compose" in case:
         assert "native configuration cannot be composed:" in result.output and "gspo" in result.output.lower()
-        assert "Compose document 1/1" in result.output
+        assert "Compose document 1/2" in result.output
     if case == "unexpected":
         assert "KeyError" in result.output and "grader_kind_counts" in result.output
     if case == "child":

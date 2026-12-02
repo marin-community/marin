@@ -682,14 +682,24 @@ class SFTPreset[RecipeT: SFTRecipe]:
         )
 
 
+_COREWEAVE_CLUSTER_PREFIX = "cw-"
+
+
 def sft_child_resources(resources: ResourceConfig, coordinator_cluster: str | None) -> ResourceConfig:
-    """Route same-cluster SFT jobs through the coordinator's local Iris controller."""
+    """Route SFT jobs through the coordinator's local Iris controller.
+
+    CoreWeave clusters read each other's object storage without transfer fees, so a CoreWeave
+    coordinator also trains an SFT preset pinned to another CoreWeave cluster.
+    """
     if coordinator_cluster is None or resources.target_cluster is None:
         return resources
-    if resources.target_cluster != coordinator_cluster:
+    on_coreweave = coordinator_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    if resources.target_cluster != coordinator_cluster and not (
+        on_coreweave and resources.target_cluster.startswith(_COREWEAVE_CLUSTER_PREFIX)
+    ):
         raise ValueError(f"SFT targets {resources.target_cluster}, but the RL coordinator targets {coordinator_cluster}")
     # A CoreWeave peer already places the coordinator and its children in one region.
-    regions = () if coordinator_cluster.startswith("cw-") else resources.regions
+    regions = () if on_coreweave else resources.regions
     return replace(resources, target_cluster=None, regions=regions)
 
 

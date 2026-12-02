@@ -18,7 +18,7 @@
       <section class="intro" aria-labelledby="page-title">
         <div class="intro-copy">
           <h1 id="page-title">Review queue<span class="title-period">.</span></h1>
-          <p class="lede">See who is reviewing open PRs before asking for another.</p>
+          <p class="lede">Find PRs awaiting your review and see how work is shared across reviewers.</p>
         </div>
         <div class="controls">
           <div class="sync-status">
@@ -26,13 +26,31 @@
             <progress id="sync-progress" value="0" max="1" aria-label="PR metadata synced" hidden></progress>
             <span id="updated" class="updated" aria-live="polite"></span>
           </div>
-          <button id="refresh" type="button">Refresh</button>
+          <button id="refresh" class="primary-button" type="button">Refresh</button>
+        </div>
+      </section>
+
+      <section class="pending-queue" aria-labelledby="pending-title">
+        <div class="section-heading">
+          <h2 id="pending-title">Personal queue</h2>
+          <form id="reviewer-form" class="filters" action="" method="get">
+            <label class="filter-label">GitHub handle
+              <input id="reviewer-handle" name="reviewer" type="text" list="reviewer-handles" placeholder="e.g. @octocat" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+            </label>
+            <datalist id="reviewer-handles"></datalist>
+            <button type="submit" class="primary-button">Show queue</button>
+          </form>
+        </div>
+        <div id="pending-requests" class="pending-requests"></div>
+        <div id="snooze-feedback" class="snooze-feedback" hidden>
+          <span id="snooze-message" role="status"></span>
+          <button id="undo-snooze" class="queue-action" type="button">Undo</button>
         </div>
       </section>
 
       <section class="queue" aria-labelledby="queue-title">
         <div class="section-heading">
-          <div><h2 id="queue-title">Reviewers</h2><p id="history-window" class="window-note"></p></div>
+          <div><h2 id="queue-title">Reviewer workload</h2><p id="history-window" class="window-note"></p></div>
           <div class="filters">
             <label class="filter-label">Find or star a handle <input id="search" type="search" placeholder="Search reviewers" autocomplete="off"></label>
             <label class="filter-label mobile-sort">Sort by
@@ -43,12 +61,12 @@
         </div>
         <div id="favorite-suggestion" class="favorite-suggestion" hidden></div>
         <div id="sort-headings" class="column-headings" role="group" aria-label="Sort reviewer rows"></div>
-        <div id="reviewers" class="reviewers" aria-live="polite"><p class="empty">Loading reviewer requests…</p></div>
+        <div id="reviewers" class="reviewers" aria-live="polite"><p class="empty">Loading reviewers…</p></div>
         <details class="data-note">
           <summary>How these numbers are calculated</summary>
           <p>Pending lines count additions plus deletions. A plus sign means some PR sizes are still loading. Multiple reviewers can receive the same PR.</p>
-          <p>Open PRs stay with their reviewers after a review is submitted. Avg response measures time from request to submission. Reviewer load sums additions and deletions once per PR reviewed in the displayed period.</p>
-          <p>In a reviewer's queue, badges show whether a PR needs its first review or received feedback or approval from someone else. Drafts, author replies, and bot activity are excluded.</p>
+          <p>Open PRs stay with their reviewers after a review is submitted. A new head commit puts the PR back in their pending queue if they have yet to approve. Avg response measures time from request to submission. Reviewer load sums additions and deletions once per PR reviewed in the displayed period.</p>
+          <p>Approved reflects the selected reviewer's approval. A new review request puts the PR back in pending. Updated means the head commit changed since their last review. Drafts, author replies, and bot reviews are excluded.</p>
           <p>Sync covers open PRs and all PRs updated in that period. Reviewer assignments, diff sizes, and review history fill in as PR details are synced.</p>
         </details>
       </section>
