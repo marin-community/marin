@@ -84,7 +84,6 @@ from levanter.checkpoint import CheckpointerConfig
 from levanter.compat.hf_checkpoints import is_hf_model_id
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, UrlDatasetSourceConfig
 from levanter.data.text.formats import ChatLmDatasetFormat
-from levanter.eval_audit import InitialEvalMatchConfig
 from levanter.main.train_lm import TrainLmConfig
 from levanter.models.lm_model import LmConfig
 from levanter.models.qwen import Qwen3Config
@@ -242,7 +241,6 @@ def _levanter_train_config(
         hf_generation_eos_token_ids=list(eos_token_ids),
         z_loss_weight=0.0,
         snowball_sft=spec.snowball_sft,
-        initial_eval_match=spec.initial_eval_match,
     )
 
 
@@ -598,7 +596,6 @@ class SFTSpec:
     datasets: Sequence[DatasetSpec | ArtifactDatasetSpec]  # the instruction mixture
     optimizer: OptimizerConfig  # e.g. AdamConfig for the Levanter backend
     snowball_sft: SnowballSftConfig | None = None
-    initial_eval_match: InitialEvalMatchConfig | None = None
     mesh: MeshConfig | None = None
     seq_len: int = 4096
     pack: bool | int = True  # chat packs by default; an integer caps the number of conversations per example

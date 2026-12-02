@@ -6,18 +6,11 @@
 from dataclasses import dataclass
 
 import equinox as eqx
-import haliax as hax
-import jax
-import jax.numpy as jnp
 import optax
 from jax.sharding import PartitionSpec as P
 
 from levanter.models.snowball import SnowballLMHeadModel
-from levanter.models.lm_model import LmExample
-from levanter.layers.attention import AttentionMask
-from levanter.metrics import Metric, ReductionType
 from levanter.sharding import partition_spec_of
-from levanter.utils.jax_utils import leaf_key_paths
 
 
 @dataclass(frozen=True)
@@ -25,28 +18,12 @@ class SnowballSftConfig:
     special_token_ids: tuple[int, ...] = ()
     anchor_token_ids: tuple[int, ...] = ()
     special_token_update_multiplier: float = 1.0
-    freeze_router_bias: bool = True
-    record_dispatch_counts: bool = False
 
     def __post_init__(self):
         if len(self.special_token_ids) != len(self.anchor_token_ids):
             raise ValueError("Every reseeded token requires one anchor")
         if self.special_token_update_multiplier <= 0:
             raise ValueError("Special-token update multiplier must be positive")
-
-
-def snowball_batch_metrics(example: LmExample) -> dict[str, Metric]:
-    """Count scheduled positions, supervised targets and structured-mask padding."""
-    metrics = {
-        "positions": Metric.from_value(jnp.asarray(example.tokens.size), ReductionType.SUM),
-        "scored_tokens": Metric.from_value(hax.sum(example.loss_weight > 0).scalar(), ReductionType.SUM),
-        "loss_weight_sum": Metric.from_value(hax.sum(example.loss_weight).scalar(), ReductionType.SUM),
-    }
-    if isinstance(example.attn_mask, AttentionMask):
-        segments = example.attn_mask.segment_ids
-        padding = jnp.asarray(0) if segments is None else hax.sum(segments[0] < 0).scalar()
-        metrics["padding_positions"] = Metric.from_value(padding, ReductionType.SUM)
-    return metrics
 
 
 def reseed_snowball_head(model: SnowballLMHeadModel, config: SnowballSftConfig) -> SnowballLMHeadModel:
@@ -71,27 +48,8 @@ def reseed_snowball_head(model: SnowballLMHeadModel, config: SnowballSftConfig) 
     return eqx.tree_at(lambda m: m.transformer.output_proj, model, head)
 
 
-def snowball_loss_with_dispatch_drops(
-    model: SnowballLMHeadModel,
-    example: LmExample,
-    *,
-    z_loss_weight: float,
-    reduction: hax.ReductionFunction,
-) -> tuple[jax.Array | hax.NamedArray, dict[str, Metric]]:
-    """Return training loss and dispatch counts from the same unmasked-token forward."""
-    # All positions consume dispatch capacity in the regular training forward,
-    # including padding. A supervision mask here would change that forward.
-    valid = hax.ones(example.tokens.axes, dtype=jnp.bool_)
-    hidden, stats = model.activations_with_stats(example.tokens, valid, attn_mask=example.attn_mask)
-    loss = model._loss_from_activations(example, hidden, reduction=reduction, logsumexp_weight=z_loss_weight)
-    return loss, {
-        "moe/sender_dropped": Metric.from_value(jnp.sum(stats.sender_dropped), ReductionType.SUM),
-        "moe/receiver_dropped": Metric.from_value(jnp.sum(stats.receiver_dropped), ReductionType.SUM),
-    }
-
-
 def snowball_update_transform(config: SnowballSftConfig) -> optax.GradientTransformation:
-    """Scale selected embedding/head updates and freeze router biases after the optimizer update."""
+    """Scale selected embedding/head updates after the optimizer update."""
 
     def init(params):
         del params
@@ -111,13 +69,6 @@ def snowball_update_transform(config: SnowballSftConfig) -> optax.GradientTransf
                 )
             updates = eqx.tree_at(
                 lambda m: (m.transformer.token_embed, m.transformer.output_proj), updates, (embed, head)
-            )
-        if config.freeze_router_bias:
-            paths = leaf_key_paths(updates)
-            updates = jax.tree.map(
-                lambda value, path: jnp.zeros_like(value) if str(path).endswith("router_bias") else value,
-                updates,
-                paths,
             )
         return updates, state
 
