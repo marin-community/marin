@@ -77,12 +77,17 @@ def validate_machine_spec(requirements: EnvironmentRequirements, factory: Machin
     """Ask the selected factory to reject unsupported requirements before preparation.
 
     A Docker build context runs only on a machine built from a Dockerfile, which a factory that
-    supports builds creates when it starts the machine.
+    supports builds creates when it starts the machine. A task's declared backend wins over the
+    selected factory, so a routed task never runs on a host that cannot honor it.
     """
     if requirements.services or requirements.readiness is not None:
         raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
     if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
         raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
+    if requirements.required_backend is not None and factory.backend != requirements.required_backend:
+        raise UnsupportedMachineSpec(
+            f"Task requires the {requirements.required_backend.value} backend, selected {factory.backend.value}"
+        )
     factory.check_environment(requirements, bound_machine_spec(requirements, factory, spec))
 
 
