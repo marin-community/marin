@@ -17,13 +17,11 @@ import os
 import time
 import uuid
 from collections.abc import Callable, Iterable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import timedelta
 from typing import Any
 
-from fray.client import JobHandle, JobStatus
 from fray.current_client import _current_client_var, current_client, set_current_client
-from fray.local_backend import LocalJobHandle
 from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.factory import url_to_fs
@@ -224,7 +222,7 @@ class StepRunner:
         # Keyed by output_path (guaranteed unique)
         completed: set[str] = set()
         failed: set[str] = set()
-        running: dict[str, JobHandle] = {}
+        running: dict[str, Future[None]] = {}
         waiting: list[StepSpec] = []
         failures: list[Exception] = []
         # output_path → name_with_hash, for human-readable logging
@@ -239,19 +237,17 @@ class StepRunner:
             return path_to_name.get(output_path, output_path)
 
         def _harvest(block: bool = False) -> None:
-            """Poll running jobs, moving finished ones to completed/failed."""
+            """Move finished steps to completed or failed."""
             if not running:
                 return
-            while True:
-                done = [p for p, h in running.items() if JobStatus.finished(h.status())]
-                if done or not block:
-                    break
-                time.sleep(1)
+            if block:
+                wait(running.values(), return_when=FIRST_COMPLETED)
+            done = [path for path, future in running.items() if future.done()]
             for path in done:
-                handle = running.pop(path)
+                future = running.pop(path)
                 step_name = _display_name(path)
                 try:
-                    status = handle.wait(raise_on_failure=True)
+                    future.result()
                 except Exception as exc:
                     logger.exception("Step failed: %s", step_name)
                     failed.add(path)
@@ -260,12 +256,7 @@ class StepRunner:
                     failures.append(wrapped)
                     continue
 
-                if status in (JobStatus.FAILED, JobStatus.STOPPED):
-                    logger.error("Step failed: %s (status=%s)", step_name, status.value)
-                    failed.add(path)
-                    failures.append(RuntimeError(f"Step failed: {step_name}; status={status.value}"))
-                else:
-                    completed.add(path)
+                completed.add(path)
 
         def _flush_waiting() -> None:
             """Launch buffered steps whose deps are now met."""
@@ -284,15 +275,15 @@ class StepRunner:
 
         def _do_launch(step: StepSpec) -> None:
             path = step.output_path
-            handle = self._launch_step(
+            future = self._launch_step(
                 step,
                 force_run_failed=force_run_failed,
                 dry_run=dry_run,
                 local_pool=local_pool,
                 fray_client=caller_fray_client,
             )
-            if handle is not None:
-                running[path] = handle
+            if future is not None:
+                running[path] = future
             else:
                 completed.add(path)
 
@@ -351,7 +342,7 @@ class StepRunner:
         dry_run: bool,
         local_pool: ThreadPoolExecutor,
         fray_client: object | None = None,
-    ) -> JobHandle | None:
+    ) -> Future[None] | None:
         """Launch a single step. Returns None if skipped."""
         output_path = step.output_path
         step_name = step.name_with_hash
@@ -390,8 +381,7 @@ class StepRunner:
 
         # Also copy the full context for any other context vars (not just fray).
         ctx = contextvars.copy_context()
-        future = local_pool.submit(ctx.run, worker_fn)
-        return LocalJobHandle(f"local-{step_name}", future)
+        return local_pool.submit(ctx.run, worker_fn)
 
 
 # ---------------------------------------------------------------------------
