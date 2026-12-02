@@ -47,6 +47,7 @@ from shellbox.machine import (
     GuestHelperFailed,
     GuestPathError,
     MachineCancelled,
+    MachineResourceExhausted,
     MachineSpec,
     MachineTerminated,
     MachineUnavailable,
@@ -100,13 +101,15 @@ class RefusingRpc(LocalRpc):
 class LocalTask:
     """A sandbox task in one fixed state."""
 
-    def __init__(self, state: TaskState):
+    def __init__(self, state: TaskState, error_message: str | None = None):
         self.state = state
+        self.error_message = error_message
         self.task_id = JobName.from_wire("/user/shellbox/0")
 
     def status(self):
+        default = "" if self.state is TaskState.RUNNING else "container exited"
         return SimpleNamespace(
-            state=self.state, error_message="" if self.state is TaskState.RUNNING else "container exited"
+            state=self.state, error_message=default if self.error_message is None else self.error_message
         )
 
 
@@ -1177,6 +1180,51 @@ def test_iris_command_preserves_outcome_when_controller_deadline_fires_after_mar
             assert follow_up == Result(0, b"still-open", b"", False, False, ExitReason.EXITED)
         finally:
             await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("timeout", [float("nan"), float("inf"), float("-inf")])
+def test_iris_non_finite_timeout_raises_value_error_without_sending(tmp_path: Path, timeout: float) -> None:
+    rpc = CountingRpc()
+    machine, job = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        try:
+            with pytest.raises(ValueError, match="finite"):
+                await machine.run(Command(("true",), stdin=b"payload", timeout=timeout))
+            assert not rpc.scripts
+            assert not job.cancelled
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "state,error_message,expected",
+    [
+        (TaskState.FAILED, "OOMKilled", MachineResourceExhausted),
+        (TaskState.KILLED, "container exited", MachineTerminated),
+    ],
+)
+def test_iris_missing_outcome_marker_reports_terminated_or_oom_sandbox(
+    tmp_path: Path,
+    state: TaskState,
+    error_message: str,
+    expected: type[MachineTerminated],
+) -> None:
+    rpc = SimpleNamespace(
+        exec_in_container=lambda request, timeout_ms: SimpleNamespace(exit_code=137, stdout="", stderr="", error="")
+    )
+    machine, job = local_machine(tmp_path, rpc, task=LocalTask(state, error_message=error_message))
+
+    async def scenario() -> None:
+        with pytest.raises(expected, match=error_message):
+            await machine.run(Command(("sleep", "30"), timeout=5))
+        assert job.cancelled
+        with pytest.raises(MachineTerminated, match="Machine is closed"):
+            await machine.run(Command(("true",)))
 
     asyncio.run(scenario())
 

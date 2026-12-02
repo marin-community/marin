@@ -710,6 +710,13 @@ class IrisMachine:
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Iris does not provide confirmed scoped descendant teardown")
 
+    def _termination_if_gone(self, cause: str) -> MachineTerminated | None:
+        try:
+            return self._termination(cause)
+        except Exception:
+            logger.warning("Could not inspect Iris sandbox status after missing outcome marker", exc_info=True)
+            return None
+
     async def _close_preserving_outcome(self, outcome: BaseException | None = None) -> None:
         """Close after an interruption without replacing its classified result or exception."""
         try:
@@ -732,8 +739,11 @@ class IrisMachine:
             raise ValueError("Command argv is empty")
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
-        if command.timeout is not None and command.timeout <= 0:
-            return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+        if command.timeout is not None:
+            if not math.isfinite(command.timeout):
+                raise ValueError("Command timeout must be finite")
+            if command.timeout <= 0:
+                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
         command_exec = _build_command_exec(command, self.spec.env, self.spec.workdir, uuid.uuid4().hex)
         if command.stdin:
             await self._upload_bytes(command.stdin, command_exec.stdin_path)
@@ -746,8 +756,8 @@ class IrisMachine:
         #   decide    reply without the command's exit status, including the WebSocket setup-failure text,
         #             which the Kubernetes client reports after an exec whose upgrade reply was lost
         #                                                    -> unattributed outcome
-        #             backstop deadline or missing outcome marker
-        #                                                    -> TIMED_OUT, machine closed
+        #             missing outcome marker on dead/OOM     -> MachineTerminated / MachineResourceExhausted, closed
+        #             missing outcome marker while running   -> TIMED_OUT, machine closed
         #             confirmed in-container timeout         -> TIMED_OUT, partial output captured, machine kept open
         #   capture   guest helper failed or sandbox gone    -> GuestHelperFailed / MachineTerminated
         #             any other error                        -> CommandOutcomeUnknown
@@ -776,7 +786,13 @@ class IrisMachine:
             if command.timeout is not None:
                 classified = _classify_timed_outcome(response, command_exec)
                 if classified is None:
-                    await self._close_preserving_outcome()
+                    termination = await asyncio.to_thread(
+                        self._termination_if_gone,
+                        f"exec ended without outcome marker (exit {response.exit_code})",
+                    )
+                    await self._close_preserving_outcome(termination)
+                    if termination is not None:
+                        raise termination
                     return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
                 outcome, exit_code = classified
             try:
