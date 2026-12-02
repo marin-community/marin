@@ -24,6 +24,7 @@ def closure_layout() -> Layout:
         host_memory="813GiB",
         host_disk="2TiB",
         priority="interactive",
+        role_topology=None,
     )
 
 
@@ -44,7 +45,6 @@ def closure_config() -> RecipePatch:
                     "eval_batch_size": 64,
                     "batch_builder": "driver",
                     "dump_data_batch": True,
-                    "dump_eval_results": True,
                     "algorithm": {
                         "eps_clip_low": 0.2,
                         "eps_clip_high": 0.2,

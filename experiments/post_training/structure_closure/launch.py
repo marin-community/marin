@@ -63,6 +63,7 @@ CLOSURE_BASELINE = replace(
             closure_layout(),
             name="closure-baseline-80",
             workload=Generation(replace(BASELINE_LAYOUT.workload.plan, num_inference_engines=5)),
+            role_topology=BASELINE_LAYOUT.role_topology,
         ),
         config=generation_config(1024).merge(
             RecipePatch.from_document({key: _closure[key] for key in ("context_budget", "environment")})
