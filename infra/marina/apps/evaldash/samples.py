@@ -64,6 +64,7 @@ _SOTOPIA_TASK = "sotopia-hard-harbor"
 _VERIFIER_URI_PREFIX = "harbor-verifier://"
 # The streams a Harbor verifier writes under a trial attempt, by the name the browser shows.
 _VERIFIER_RELPATHS = {"stdout": "verifier/test-stdout.txt", "stderr": "verifier/test-stderr.txt"}
+_STREAM_NOT_WRITTEN = "not written by this trial"
 _HARBOR_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
 
 
@@ -185,6 +186,8 @@ class _TtlCache(Generic[T]):
 _table_cache: _TtlCache[pa.Table] = _TtlCache(CACHE_TTL)
 _artifact_cache: _TtlCache[ArtifactResponse] = _TtlCache(CACHE_TTL)
 _discovery_cache: _TtlCache[tuple[int, tuple[str, ...]]] = _TtlCache(CACHE_TTL)
+# Wrapped in a tuple so a trial with no selected attempt is remembered as well as one with.
+_attempt_dir_cache: _TtlCache[tuple[StoragePath | None]] = _TtlCache(CACHE_TTL)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -561,8 +564,29 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
 
 
 def _selected_attempt_dir(results_path: str, trial_id: str) -> StoragePath | None:
-    """The attempt directory Harbor selected for a trial, or None without one unambiguous trial result."""
-    results = (StoragePath(results_path) / "harbor_jobs" / "harbor_*" / trial_id / "result.json").glob()
+    """The attempt directory Harbor selected for a trial, or None without one unambiguous trial result.
+
+    Jobs are listed one level deep and each is probed for the trial, so the cost follows the number of
+    jobs rather than the size of the run's Harbor tree.
+    """
+    cache_key = f"{results_path}|{trial_id}"
+    cached = _attempt_dir_cache.get(cache_key)
+    if cached is not None:
+        return cached[0]
+    attempt_dir = _find_selected_attempt_dir(results_path, trial_id)
+    _attempt_dir_cache.put(cache_key, (attempt_dir,))
+    return attempt_dir
+
+
+def _find_selected_attempt_dir(results_path: str, trial_id: str) -> StoragePath | None:
+    jobs_dir = StoragePath(results_path) / "harbor_jobs"
+    if not jobs_dir.isdir():
+        return None
+    results = [
+        job / trial_id / "result.json"
+        for job in jobs_dir.ls()
+        if job.name.startswith("harbor_") and (job / trial_id / "result.json").exists()
+    ]
     if len(results) != 1:
         return None
     selected = json.loads(results[0].read_text()).get("trial_relpath")
@@ -599,7 +623,7 @@ def _fetch_trial_artifact(
         return _unavailable_artifact(uri, "Harbor trial has no selected attempt")
     path = attempt_dir / relpath
     if not path.exists():
-        return _unavailable_artifact(uri, "not written by this trial")
+        return _unavailable_artifact(uri, _STREAM_NOT_WRITTEN)
     return fetch_artifact(results_path, str(path), max_bytes=max_bytes).model_copy(update={"uri": uri})
 
 
@@ -630,8 +654,10 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
     trial_artifact = _trial_artifact_reference(uri)
     if trial_artifact is not None:
         trial_id, relpath = trial_artifact
+        # An unwritten stream is cached too: a verifier that prints nothing to stderr is common, and
+        # every view of the sample asks for it.
         response = _fetch_trial_artifact(results_path, uri, trial_id, relpath, max_bytes)
-        if response.available:
+        if response.available or response.reason == _STREAM_NOT_WRITTEN:
             _artifact_cache.put(cache_key, response)
         return response
 
