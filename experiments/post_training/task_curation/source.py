@@ -9,6 +9,7 @@ from typing import Annotated, Protocol
 from finestore.rl.curation import (
     DAYTONA_SAFE_SNAPSHOT_LIMIT,
     ActorCensusInput,
+    CarriedAdmission,
     ConsumerDecision,
     ConsumerNeed,
     ConsumerReason,
@@ -333,6 +334,10 @@ class SourceInfo:
     consumer_receipt: ConsumerReceipt | None = None
     consumer_requirements: tuple[ConsumerNeed, ...] = ()
     consumer_decision: ConsumerDecision | None = None
+    carried_admission: Annotated[CarriedAdmission | None, Field(exclude_if=lambda value: value is None)] = None
+    """A user-ruled carry of this row's Available admission (the 2026-12-01
+    no-flip ruling); set only on the oracle-bearing tip-Available rows the
+    coordinator carry covers, bound to the row's exact current input."""
     converted_examples: ConvertedExamples | None = None
     oracle_filtration: Annotated[OracleFiltrationEvidence | None, Field(exclude_if=lambda value: value is None)] = None
     no_oracle_executability_policy: Annotated[
@@ -1001,6 +1006,7 @@ class RlDataSource[ConfigT: CatalogConfig]:
             consumer_requirements=info.consumer_requirements,
             consumer_findings=self.consumer_findings,
             consumer_decision=info.consumer_decision,
+            carried_admission=info.carried_admission,
             converted_examples=info.converted_examples,
             oracle_filtration=info.oracle_filtration,
             no_oracle_executability_policy=info.no_oracle_executability_policy,

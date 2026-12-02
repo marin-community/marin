@@ -76,8 +76,44 @@ def filtration(declaration: dict[str, Any], counts: SourceCountEvidence | None =
             "reason": projected["consumer_decision"]["user_ruling"],
         }
     raw = declaration.get("oracle_filtration")
+    carry = declaration.get("carried_admission")
+
+    def carried_projection(fallback: dict[str, Any]) -> dict[str, Any]:
+        """A ruled carry binds the row's exact current input: the carried
+        population is the declared within-source dedup census, and any pin
+        or count drift (a different dataset_id/revision/converter or count)
+        voids the carry — the row then projects its normal fallback shape.
+        The carry yields to any real admission: it only lifts a pending
+        projection, never replaces measured evidence."""
+        dedup = declaration["within_source_dedup"]
+        binding = declaration.get("actor_census_input") or {}
+        if (
+            carry is not None
+            and raw is None
+            and fallback.get("state") in {"pending", "pending_oracle", "pending_static"}
+            and carry.get("source_id") == declaration["id"]
+            and binding.get("dataset_id") == declaration.get("dataset_id")
+            and binding.get("dataset_revision") == declaration.get("dataset_revision")
+            and binding.get("measured_tasks") == dedup["unique_count"]
+            and declaration["task_count"] == dedup["unique_count"]
+        ):
+            return {
+                "example_count": dedup["unique_count"],
+                "state": "carried",
+                "admitted_count": dedup["unique_count"],
+                "population_count": dedup["unique_count"],
+                "excluded_count": 0,
+                "source_status": declaration["status"],
+                "reason": (
+                    f"Carried Available under the user no-flip ruling of {carry['ruling_date']}: "
+                    f"{carry.get('reason') or 'current-pin oracle-filtration admission pending; measured for v12'}."
+                ),
+            }
+        return fallback
+
     if raw is None:
-        return counted_population(declaration, counts, pending)
+        projected = counted_population(declaration, counts, pending)
+        return carried_projection(projected)
     # The served row projects the per-task pending-exclusion list past the SQL row
     # budget (the r34-precedent served-row projection). A genuine receipt with
     # infrastructure exclusions always carries the list - the typed model enforces the

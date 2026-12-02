@@ -244,3 +244,89 @@ def test_private_metadata_without_population_keeps_its_db_lifecycle_and_unknown_
     row = lifecycle_row(guard_available(declaration, projection))
     assert row.status is SourceStatus.EXCLUDED and row.content_withheld
     assert row.exclusion_claims[0].reason.value == "measurement-receipts-incomplete"
+
+
+def _carried_declaration() -> dict:
+    return {
+        "id": "Marin:fixture",
+        "status": "Available",
+        "intended_use": "train",
+        "dataset_id": "fixture/data",
+        "dataset_revision": "pin",
+        "pipeline": {"version": "1"},
+        "actor_census_input": {
+            "dataset_id": "fixture/data",
+            "dataset_revision": "pin",
+            "converter_version": "1",
+            "converter_revision": "c" * 8,
+            "measured_tasks": 5,
+            "task_specs_sha256": "a" * 64,
+            "evidence_url": "https://example.test/census",
+        },
+        "within_source_dedup": {"unique_count": 5},
+        "task_count": 5,
+        "current_release": {"repo": "fixture/data", "revision": "pin", "url": "https://example.org/pin"},
+        "carried_admission": {
+            "source_id": "Marin:fixture",
+            "ruling_date": "2026-12-02",
+            "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+        },
+    }
+
+
+def test_a_carried_admission_serves_available_without_an_oracle_receipt():
+    declaration = _carried_declaration()
+    guarded = guard_available(declaration, filtration(declaration, None))
+    assert guarded["status"] == "Available"
+    projection = filtration(declaration, None)
+    assert projection["state"] == "carried"
+    assert projection["example_count"] == 5
+    assert "no-flip" in projection["reason"]
+
+
+def test_a_carry_on_another_source_or_a_drifted_input_is_not_honored():
+    foreign = {**_carried_declaration(), "id": "Marin:other"}
+    projection = filtration(foreign, None)
+    assert projection["state"] == "pending"
+    drifted = {
+        **_carried_declaration(),
+        "actor_census_input": {**_carried_declaration()["actor_census_input"], "dataset_revision": "moved"},
+    }
+    assert filtration(drifted, None)["state"] == "pending"
+    counted = {key: value for key, value in _carried_declaration().items() if key != "carried_admission"}
+    assert filtration(counted, None)["state"] == "pending"
+    assert guard_available(counted, filtration(counted, None))["status"] == "Pending"
+
+
+def test_a_carried_row_with_an_oracle_filtration_uses_its_receipt_first():
+    """A row that regains a real admission stops carrying: the receipt governs."""
+    declaration = _carried_declaration()
+    policy = NoOracleExecutabilityPolicy.model_validate(
+        {
+            "version": 1,
+            "executability_proof_required_for_no_oracle": False,
+            "decision": ContentEvidenceReference(uri="s3://test/policy", sha256="d" * 64),
+        }
+    )
+    receipt = NoOracleStaticRetentionEvidence.model_validate(
+        {
+            "source_id": "Marin:fixture",
+            "current_input": declaration["actor_census_input"],
+            "source_release": declaration["current_release"],
+            "intended_use": "train",
+            "retained_cohort": ContentEvidenceReference(uri="s3://test/cohort", sha256="a" * 64),
+            "retained_count": 5,
+            "static_retained_count": 5,
+            "exclusion_counts": {},
+            "oracle_filter": ContentEvidenceReference(uri="s3://test/filter", sha256="b" * 64),
+            "policy_sha256": policy.sha256,
+        }
+    )
+    sealed = {
+        **declaration,
+        "actor_census_input": receipt.current_input.model_dump(mode="json"),
+        "no_oracle_executability_policy": policy.model_dump(mode="json"),
+        "no_oracle_static_retention": receipt.model_dump(mode="json"),
+    }
+    projection = filtration(sealed, None)
+    assert projection["state"] == "static_retained"

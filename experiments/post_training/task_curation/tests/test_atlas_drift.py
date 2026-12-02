@@ -4,8 +4,12 @@
 """Mandatory drift decisions demote sources and refuse unavailable checks."""
 
 import pytest
-from finestore.rl.curation import RuledTaskExclusion
-from finestore.rl.status_taxonomy import ExclusionEvidence, ExclusionEvidenceKind, ExclusionReason
+from finestore.rl.curation import QualifiedSourceDeclaration, RuledTaskExclusion
+from finestore.rl.status_taxonomy import (
+    ExclusionEvidence,
+    ExclusionEvidenceKind,
+    ExclusionReason,
+)
 
 from experiments.post_training.task_curation.release_stages.atlas_drift import (
     CheckState,
@@ -300,3 +304,143 @@ def test_sample_replacement_cannot_silently_ship_the_ruled_out_task():
     pending_report = measure_drift({declaration.id: pending_row}, pending_evidence)
     assert not pending_report.blocked
     assert pending_report.declarations({declaration.id: pending_row})[declaration.id]["status"] == "Pending"
+
+
+def _carried_row():
+    """An oracle-bearing tip-Available row carrying the user-ruled admission."""
+    declaration = with_declaration_admission_census(contamination_declarations()[1][1])
+    row = {
+        **declaration.model_dump(mode="json"),
+        "oracle_filtration": None,
+        "no_oracle_static_retention": None,
+        "no_oracle_executability_policy": None,
+        "carried_admission": {
+            "source_id": declaration.id,
+            "ruling_date": "2026-12-02",
+            "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
+        },
+    }
+    return declaration, row
+
+
+def test_carried_admission_ships_available_and_skips_the_unmeasured_grader_check():
+    declaration, row = _carried_row()
+    evidence = DriftEvidence(
+        census={},
+        recipes={},  # no recipe binding: an unmeasured grader check would be UNAVAILABLE
+        counts={},
+        current_revision="b" * 40,
+        census_uri="https://example.org/census",
+        census_sha256="c" * 64,
+    )
+    report = measure_drift({declaration.id: row}, evidence)
+    assert not any(check.check == "grader" for check in report.checks)
+    assert not any(check.check in {"population-pin", "census"} for check in report.checks)
+    assert not report.blocked
+    assert declaration.id not in report.pending
+    decision = report.demotions().get(declaration.id)
+    assert decision is None
+    served = report.declarations({declaration.id: row})
+    assert served[declaration.id]["status"] == "Available"
+
+
+def test_carried_admission_keeps_the_license_check():
+    declaration, row = _carried_row()
+    unlicensed = {key: value for key, value in row.items() if key != "license_receipt"}
+    evidence = DriftEvidence(
+        census={},
+        recipes={},
+        counts={},
+        current_revision="b" * 40,
+        census_uri="https://example.org/census",
+        census_sha256="c" * 64,
+    )
+    report = measure_drift({declaration.id: unlicensed}, evidence)
+    # The carry skips the census, population-pin and grader checks only; the
+    # license check still runs for every admitted source.
+    checks = {check.check for check in report.checks}
+    assert checks == {"license"}
+    license_check = report.checks[0]
+    assert license_check.state is CheckState.DRIFT and license_check.reason is ExclusionReason.LICENSE_MISSING
+
+
+def test_a_drifted_carry_voids_and_the_row_demotes_with_every_check_intact():
+    declaration, row = _carried_row()
+    # A pin move voids the carry at the declaration model itself: the census
+    # input no longer binds the declared dataset revision, so the row cannot
+    # validate with the carry attached to a stale input.
+    drifted = {
+        **row,
+        "actor_census_input": {
+            **row["actor_census_input"],
+            "dataset_revision": "d" * 40,
+            "task_specs_sha256": "e" * 64,
+        },
+    }
+    with pytest.raises(ValueError, match="Actor census input or converter version differs"):
+        QualifiedSourceDeclaration.model_validate(drifted)
+    # An uncarried row whose sealed census no longer binds the declared input
+    # drifts at the population-pin check and demotes Pending: the carry lifts
+    # nothing once it is absent, and every check still runs.
+    uncarried = {key: value for key, value in row.items() if key != "carried_admission"}
+    stale_census = {
+        declaration.id: {
+            "declaration": {
+                **row,
+                "actor_census_input": {
+                    **row["actor_census_input"],
+                    "dataset_revision": "d" * 40,
+                    "task_specs_sha256": "e" * 64,
+                },
+            },
+            "inventory": {"retained_tasks": declaration.task_count},
+        }
+    }
+    evidence = DriftEvidence(
+        census=stale_census,
+        recipes={},  # unmeasured grader binding: the negative case must surface it
+        counts={},
+        current_revision="b" * 40,
+        census_uri="https://example.org/census",
+        census_sha256="c" * 64,
+    )
+    report = measure_drift({declaration.id: uncarried}, evidence)
+    assert declaration.id in report.pending
+    population = next(check for check in report.checks if check.check == "population-pin")
+    assert population.state is CheckState.DRIFT
+    served = report.declarations({declaration.id: uncarried})
+    assert served[declaration.id]["status"] == "Excluded"
+    assert served[declaration.id]["exclusion_claims"][0]["reason"] == "actor-census-stale"
+
+
+def test_a_non_carried_oracle_bearing_row_without_admission_still_demotes():
+    """The negative case the ruling requires: no carry field, no admission, no lift."""
+    declaration, row = _carried_row()
+    uncarried = {key: value for key, value in row.items() if key != "carried_admission"}
+    evidence = DriftEvidence(
+        census={declaration.id: {"declaration": uncarried, "inventory": {"retained_tasks": declaration.task_count}}},
+        recipes={},
+        counts={declaration.id: count_evidence(declaration, 1, None)},  # oracle-bearing counts
+        current_revision="b" * 40,
+        census_uri="https://example.org/census",
+        census_sha256="c" * 64,
+    )
+    report = measure_drift({declaration.id: uncarried}, evidence)
+    assert declaration.id in report.pending
+    served = report.declarations({declaration.id: uncarried})
+    assert served[declaration.id]["status"] == "Pending"
+
+
+def test_a_carry_bound_to_another_source_is_not_honored():
+    declaration, row = _carried_row()
+    foreign = {**row, "carried_admission": {**row["carried_admission"], "source_id": "Marin:other"}}
+    evidence = DriftEvidence(
+        census={},
+        recipes={},
+        counts={},
+        current_revision="b" * 40,
+        census_uri="https://example.org/census",
+        census_sha256="c" * 64,
+    )
+    report = measure_drift({declaration.id: foreign}, evidence)
+    assert declaration.id in report.pending

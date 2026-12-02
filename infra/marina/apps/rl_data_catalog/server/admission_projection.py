@@ -25,6 +25,7 @@ from .source_counts import SourceCountEvidence
 class AdmittedFiltration(StrEnum):
     NO_ORACLE = "static_retained"
     COMPLETE = "complete"
+    CARRIED = "carried"
 
 
 class AvailableAdmission(BaseModel):

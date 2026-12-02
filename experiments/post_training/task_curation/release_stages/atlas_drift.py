@@ -244,9 +244,16 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                 claims = admission_pending_claims(projection)
                 if claims:
                     pending[source_id] = claims
+        # A user-ruled carried admission skips the census, population-pin and
+        # grader checks for the ruled reason: the reference-solution checks
+        # behind them have not been run at the current version (the exact
+        # premise of the 2026-12-01 user no-flip carry). Only an honored carry
+        # skips: a carried row whose input drifted projects its normal pending
+        # shape and keeps every check. The license check below still runs.
+        carried = projection.get("state") == "carried"
         for name in ("population-pin", "census"):
             if census is None:
-                if source_id in pending:
+                if source_id in pending or carried:
                     continue
                 state, reason, message = (
                     CheckState.UNAVAILABLE,
@@ -254,6 +261,8 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                     evidence.unavailable.get(source_id, "Full census evidence is unavailable"),
                 )
             else:
+                if carried:
+                    continue
                 old = census["declaration"]
                 same = (
                     old.get("actor_census_input") == row.get("actor_census_input")
@@ -332,7 +341,7 @@ def measure_drift(declared: dict[str, dict], evidence: DriftEvidence) -> DriftRe
                     )
                 )
             continue
-        if source_id in pending:
+        if source_id in pending or carried:
             continue
         required_exclusions = evidence.row_exclusions.get(source_id, ())
         if required_exclusions:

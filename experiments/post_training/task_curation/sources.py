@@ -47,6 +47,7 @@ from experiments.post_training.task_curation.datasets import (
     workplace,
 )
 from experiments.post_training.task_curation.datasets.arc import arc
+from experiments.post_training.task_curation.datasets.carried_admissions import carried_admissions
 from experiments.post_training.task_curation.datasets.cascade import tasks as cascade
 from experiments.post_training.task_curation.datasets.consumer_decisions import consumer_decisions
 from experiments.post_training.task_curation.datasets.consumer_receipts import consumer_receipts
@@ -793,6 +794,7 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
     }
     consumers = consumer_receipts()
     decisions = consumer_decisions()
+    carries = carried_admissions()
     registered = {
         source_id: replace(
             source,
@@ -801,6 +803,7 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
                 consumer_receipt=consumers.get(source_id),
                 consumer_requirements=tuple(sorted(consumers[source_id].requirements)) if source_id in consumers else (),
                 consumer_decision=decisions.get(source_id),
+                carried_admission=carries.get(source_id),
             ),
         )
         for source_id, source in selected.items()
@@ -811,7 +814,28 @@ def all_sources(candidate_dedup: dict[str, dict] | None = None) -> dict[str, RlD
             "Sources declare no task format; every source registration states exactly one TaskFormat value: "
             + ", ".join(undeclared)
         )
-    return registered_sources(registered)
+    ruled = registered_sources(registered)
+    # The ingest registrations re-build their rows from serialized registry
+    # state, so a carry bound on `selected` does not survive them: bind the
+    # carry on the ruled rows themselves, then verify every ruled carry sits on
+    # a tip-Available row.
+    ruled = {
+        source_id: (
+            replace(source, info=replace(source.info, carried_admission=carries.get(source_id)))
+            if source_id in carries
+            else source
+        )
+        for source_id, source in ruled.items()
+    }
+    unruled = sorted(
+        source_id
+        for source_id in carries
+        if (source := ruled.get(source_id)) is None
+        or source.declaration.model_dump(mode="json")["status"] != "Available"
+    )
+    if unruled:
+        raise ValueError("Carried admissions exist for rows that are not tip-Available: " + ", ".join(unruled))
+    return ruled
 
 
 def require_accepted_task_format(source: RlDataSource) -> None:

@@ -1023,6 +1023,35 @@ class ConsumerDecision(CatalogRecord):
     user_ruling: str = Field(min_length=1)
 
 
+CarriedAdmissionReason = Literal["current-pin oracle-filtration admission pending; measured for v12"]
+CARRIED_ADMISSION_REASON: CarriedAdmissionReason = "current-pin oracle-filtration admission pending; measured for v12"
+
+
+class CarriedAdmission(CatalogRecord):
+    """A user-ruled carry of an Available admission at the exact current pin.
+
+    The 2026-12-01 user no-flip ruling (2026-12-02 coordinator message
+    ``91922795fd9299c49ebe9c02da528e3e``): an oracle-bearing source that is
+    Available at the release tip ships Available while its current-pin
+    oracle-filtration admission is measured for v12. The carry binds the ruled
+    reason to the source's exact current input, so a pin move, a count change,
+    or any other input drift voids it — only the declared carry, nothing else,
+    honors the row. Filtration and the load-time guard project a carried row as
+    a ruled carry; every other guard stays unrelaxed.
+    """
+
+    source_id: str
+    ruling_date: str = Field(min_length=1)
+    reason: CarriedAdmissionReason = "current-pin oracle-filtration admission pending; measured for v12"
+    coordinator_message_id: str = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _binds_its_source(self) -> "CarriedAdmission":
+        if not self.ruling_date.strip():
+            raise ValueError("A carried admission requires its ruling date")
+        return self
+
+
 def consumer_decision_status(
     decision: ConsumerDecision | None,
     source_id: str,
@@ -1347,6 +1376,14 @@ class QualifiedSourceDeclaration(SourceDeclaration):
     quality_result_waiver: ContentEvidenceReference | None = None
     exclusion_claims: list[ExclusionClaim] = Field(default_factory=list)
     pending_claims: list[PendingClaim] = Field(default_factory=list, exclude_if=lambda value: not value)
+
+    carried_admission: CarriedAdmission | None = Field(default=None, exclude_if=lambda value: value is None)
+    """A user-ruled carry of this row's Available admission at the exact current pin.
+
+    Set only on oracle-bearing rows carried by the 2026-12-01 user no-flip
+    ruling; ``filtration`` and ``guard_available`` project the carry only for
+    rows that carry this field, and the carry binds the row's current input so
+    any drift voids it. Never set on any other row."""
 
     replacement_source_id: str | None = None
     """The typed link to the replacement source of a superseded population.
