@@ -236,7 +236,7 @@ def _mechanism_coverage(record: EvalRunRecord, n_scored: int | None) -> Coverage
 
 
 def _item_cap(record: EvalRunRecord) -> int | None:
-    """The per-run item cap the launcher declared, if any; a fixed item subset caps a run at its size."""
+    """Return the declared item cap, falling back to the size of the source-row list."""
     if record.evaluation.curated is not None:
         settings = record.evaluation.curated.settings
         return settings.source_limit if settings.source_limit is not None else len(settings.source_rows) or None

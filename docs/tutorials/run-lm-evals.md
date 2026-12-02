@@ -99,10 +99,10 @@ Ordinary benchmark defaults are available through `--evals math500,gsm8k` withou
 a selection file. The repository's curated suite choices and run overrides live in
 `experiments/evaluation/configs/evaluations.yaml`.
 
-A run can also fix its items and trial count. `source_rows` lists the corpus source rows to run, as the
-selection ledger names them, and excludes every other row. One list can span a benchmark's partitions, and a row
-that no partition holds stops the run. `trials` replaces the protocol's trial count. Both become part of the
-run's identity, so a subset run never reuses a full run's results:
+Use the selection ledger's source-row locators in `source_rows` to select a fixed subset. Each
+locator matches a row in every partition where it appears. A locator missing from all partitions
+stops the run. Set `trials` to override the protocol's trial count. Both settings contribute to the
+run ID, giving subset runs their own results.
 
 ```yaml
 evaluations:
