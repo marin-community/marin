@@ -67,13 +67,16 @@ class AnswerType(StrEnum):
 
 
 class ReasoningMarkupPolicy(StrEnum):
-    """How a malformed reasoning span in a model reply affects the task's grade.
+    """Grading policy for malformed reasoning spans and blank final replies.
 
-    GRADE scores the attempt as usual. REJECT grades it as a reward-0 submission failure.
+    GRADE scores the attempt as usual. SkyRL applies REJECT to grade malformed reasoning
+    spans as submission failures with reward 0. Remote judge grading applies
+    REQUIRE_VISIBLE_ANSWER to return INCOMPLETE_SUBMISSION for a blank final plain-text reply.
     """
 
     GRADE = "grade"
     REJECT = "reject"
+    REQUIRE_VISIBLE_ANSWER = "require_visible_answer"
 
 
 class Source(BaseModel):

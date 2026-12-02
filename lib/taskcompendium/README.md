@@ -117,7 +117,7 @@ for publication, execution, and retry/resume contracts.
 | `answer_type` | The semantic result: `text`, `number`, `json`, `file`, `state`, `workspace_state`, or `native_action`. |
 | `answer_format` | How the final answer is requested from the model and extracted. See [Answer formats](#answer-formats). |
 | `grader` | How an attempt is graded. See [What is a grader?](#what-is-a-grader) |
-| `reasoning_markup` | `grade` (default) scores an attempt as usual. `reject` grades an attempt whose model reply has a malformed reasoning span (unclosed, repeated, or a stray closer) as a reward-0 `submission_failure`. Applied by the SkyRL rollout worker before grading results are grouped. |
+| `reasoning_markup` | `grade` (default) scores an attempt as usual. The SkyRL rollout worker applies `reject` to score malformed reasoning spans (unclosed, repeated, or a stray closer) as `submission_failure` with reward 0. Remote judge grading applies `require_visible_answer` to return `incomplete_submission` for a blank final plain-text reply. |
 | `source` | Upstream dataset, revision, row, and importer revision retained as audit provenance. |
 | `schema_version` | Version of the serialized spec: `0.31`. Readers upgrade `0.30` and reject other versions. |
 | `resources` | Inline files grouped under `all`, `worker`, `oracle`, and `verifier` visibility. |
@@ -518,6 +518,8 @@ RolloutEngine calls `grade_answer`, `grade_remote_judge_answer`, `grade_in_sandb
 The execution runtime completes file and environment-state acquisition before grading. `GradingAttempt` carries the conversation, captured file bytes keyed by absolute path, and an optional `StateSubmission`. A missing state is `None`; captured JSON null is `StateSubmission(None)`. `taskcompendium.runtime.models.grading_attempt(conversation, evidence)` builds an attempt from captured `RuntimeEvidence`. A grading machine also receives a conversational answer extracted from the conversation. Expected values remain in `task.grader` and verifier resources and must not be included in the model request.
 
 A valid correct answer produces `GradeResult(status=graded, reward=1.0)`; a valid wrong answer produces `graded` with reward `0.0`. A final message the answer format cannot read, and numeric text the `numeric` mode cannot read, produce `submission_failure` with reward `0.0`. verifyit's `invalid_task` and `infra_error` statuses carry no reward and stay separate from wrong or invalid submissions. `grade_answer` raises when the answer format is incompatible with the grader.
+
+With `reasoning_markup=require_visible_answer`, `grade_remote_judge_answer` returns `incomplete_submission` with no reward for a blank final plain-text reply and skips the judge request.
 
 Execution runtimes decode provider responses into `TextMessage` or `AssistantToolCalls` before constructing a `ConversationTrace`. Tool-call arguments must be decoded JSON objects. A runtime may expose malformed provider output as `submission_failure` with reward `0.0`; network and execution errors remain separate.
 

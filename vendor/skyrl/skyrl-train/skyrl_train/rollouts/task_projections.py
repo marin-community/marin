@@ -87,7 +87,9 @@ def rollout_loss_eligible(
     *,
     logprobs_required: bool,
 ) -> bool:
-    """Return execution eligibility before the final grade is available."""
+    """Whether the rollout can contribute loss before applying a group grade."""
+    if rollout.grade.status is Outcome.INCOMPLETE_SUBMISSION:
+        return False
     if rollout.failure is None:
         return True
     treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
@@ -194,6 +196,12 @@ def _training_decision(
 ) -> _TrainingDecision:
     graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
     verification = verification_result(rollout.grade)
+    if rollout.grade.status is Outcome.INCOMPLETE_SUBMISSION:
+        disposition = TrainingDisposition.mask(
+            rollout.grade.error or "Incomplete submission",
+            exception_type=rollout.failure.exception_type if rollout.failure is not None else "IncompleteSubmission",
+        )
+        return _TrainingDecision(verification, _rollout_rewards(rollout), disposition, ErrorTreatment.MASK.value)
     if graded:
         disposition = TrainingDisposition.train()
     elif grade_skipped(rollout.grade):

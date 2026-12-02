@@ -787,6 +787,8 @@ Group grading belongs to the caller.
 
 The task's answer format extracts text, number, JSON, and final-action submissions from the final conversation.
 A malformed submission receives `Outcome.SUBMISSION_FAILURE` with reward 0.
+With `reasoning_markup=require_visible_answer`, remote judge grading returns `Outcome.INCOMPLETE_SUBMISSION`
+with no reward for a blank final plain-text reply and skips the judge request.
 File submissions use captured workspace files.
 The engine does not capture state, so `check` rejects a graded `state` task for every harness.
 A `VerifyitGrader` with a placement cannot grade a `native_action` answer.

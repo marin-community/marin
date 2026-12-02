@@ -14,6 +14,7 @@ from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
@@ -60,6 +61,32 @@ class EvidenceTokenizer:
 
     def decode(self, token_ids):
         return " ".join(str(token) for token in token_ids)
+
+
+@pytest.mark.parametrize("stop_reason", ["stop", "timeout"])
+def test_incomplete_submission_masks_reasoning_tokens_and_excludes_baseline(stop_reason):
+    failure = None
+    if stop_reason == "timeout":
+        failure = ErrorIdentity(exception_type="AgentTimeoutError", category=ErrorCategory.AGENT)
+    rollout = TrainingRollout(
+        task_id="fixture",
+        messages=({"role": "assistant", "content": "", "reasoning_content": "Still thinking"},),
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3),
+        loss_mask=(1, 1),
+        logprobs=None,
+        grade=GradeResult(Outcome.INCOMPLETE_SUBMISSION, None, "No visible assistant answer"),
+        stop_reason=stop_reason,
+        failure=failure,
+    )
+    config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
+    projection = WholeTaskProjection(config, EvidenceTokenizer(), ErrorHandlingConfig(enable_error_classification=True))
+    request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
+    batch = projection.project([rollout], request)
+
+    assert batch["loss_masks"] == [[0, 0]]
+    assert batch["exclude_from_baseline"] == [True]
+    assert batch["error_treatments"] == ["mask"]
 
 
 @pytest.mark.parametrize("redact_fields", [[], ["disposition.exception_type"]])
