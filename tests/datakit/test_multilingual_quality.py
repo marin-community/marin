@@ -23,6 +23,7 @@ from marin.datakit.multilingual_quality import Flag, chat_turns, filter_flags, i
         ("math_ja", "証明してください。", r"因為\(AI\)是角平分線在點\(A\)。\boxed{2}", Flag.HAN_LEAK),
         ("stem_de", "Bestimmen Sie die Masse. 因为我们可以继续计算。", "Antwort: 因为我们可以继续计算。", Flag.HAN_LEAK),
         ("stem_ja", "第一の説明\nB) 二\nC) 三\nD) 四", "解答：B", Flag.MCQ_LABEL_GAP),
+        ("stem_pt", "Escolha entre as opções de carga.", "Resposta: B", Flag.MCQ_PREFIX_MISSING),
         ("stem_ja", "選択肢を選べ。\nAnswer: D", "解答：B", Flag.MCQ_PROMPT_ANSWER),
         (
             "code_de",

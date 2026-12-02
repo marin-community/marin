@@ -80,7 +80,7 @@ CHINESE_WORDS = re.compile(
 MCQ_OPTION = re.compile(r"^\s*(?:[（(]([A-JＡ-Ｊ])[）)]|([A-JＡ-Ｊ])[.)）．、:：])\s*", re.MULTILINE)
 PROMPT_ANSWER = re.compile(r"(?im)^\s*(?:\*\*)?Answer\s*[:：]\s*(?:\*\*)?\s*[A-J][.。]?\s*\Z")
 CHOICE_FINAL = re.compile(
-    r"(?im)(?:^\s*|(?:答案|解答|正解|答え|Answer|Antwort|Respuesta|Réponse|Risposta|"
+    r"(?im)(?:^\s*|(?:答案|解答|正解|答え|Answer|Antwort|Respuesta|Réponse|Risposta|Resposta|"
     r"정답|उत्तर|Die endgültige Antwort ist)\s*[:：]?\s*)"
     r"(?:[*_$]|\\boxed\{)*\s*[（(]?[A-JＡ-Ｊ][）).。}\s*_$]*\Z"
 )
