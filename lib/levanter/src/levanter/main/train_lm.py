@@ -37,7 +37,7 @@ from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
 from levanter.models.snowball import SnowballConfig
-from levanter.models.special_tokens import SpecialTokenInit, reseed_special_tokens, special_token_update_scaling
+from levanter.models.special_tokens import SpecialTokenUpdateScale, special_token_update_scaling
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.trainer import Trainer, TrainerConfig
 from levanter.trainer_state import trainables_only
@@ -68,8 +68,9 @@ class TrainLmConfig:
     # TODO: atm you have to at least specify a levanter model config with the same type as the hf checkpoint
 
     z_loss_weight: float = 0.0
-    special_token_init: SpecialTokenInit | None = field(default=None, metadata={"fingerprint_omit_value": None})
-    """Reseed special-token LM-head columns when loading pretrained weights and scale their updates."""
+    special_token_update_scale: SpecialTokenUpdateScale | None = field(
+        default=None, metadata={"fingerprint_omit_value": None}
+    )
 
     hf_save_path: Optional[str] = None
     hf_upload: Optional[str] = None
@@ -175,9 +176,6 @@ def _load_lm_model_from_configured_source(
     else:
         model = config.model.build(Vocab, key=model_key)
 
-    if config.special_token_init is not None:
-        model = reseed_special_tokens(model, config.special_token_init)
-
     if not isinstance(config.adapter, NoAdaptorConfig):
         model = config.adapter.apply(model, key=adapter_key, axis_mapping=parameter_axis_mapping)
 
@@ -243,11 +241,8 @@ def main(config: TrainLmConfig):
 
     levanter.trainer.initialize(config)
     optimizer = config.optimizer.build(config.trainer.num_train_steps)
-    if config.special_token_init is not None:
-        # Only these sources pass through _load_lm_model_from_configured_source, which reseeds.
-        if not (config.initialize_from_hf or config.initialize_model_from_checkpoint_path is not None):
-            raise ValueError("special_token_init requires initialize_from_hf or initialize_model_from_checkpoint_path")
-        optimizer = optax.chain(optimizer, special_token_update_scaling(config.special_token_init))
+    if config.special_token_update_scale is not None:
+        optimizer = optax.chain(optimizer, special_token_update_scaling(config.special_token_update_scale))
 
     def loss_function(model: LmHeadModel, example: LmExample, *, key=None):
         return model.next_token_loss_and_metrics(example, key=key, logsumexp_weight=config.z_loss_weight)

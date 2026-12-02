@@ -1,7 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Start chat special tokens from ordinary-token LM-head columns and train them faster."""
+"""Scale optimizer updates for chat special tokens."""
 
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -11,50 +11,27 @@ import optax
 
 
 @dataclass(frozen=True)
-class SpecialTokenInit:
-    """Reseed special-token LM-head columns from anchor tokens and scale their updates.
-
-    Pretraining rarely predicts chat special tokens, so their LM-head columns start near noise.
-    When ``train_lm`` loads pretrained weights (not when it resumes), each ``token_ids`` column of
-    the LM head is copied from the matching ``anchor_ids`` column; input embeddings are kept. Every
-    step multiplies the optimizer updates of those tokens' embedding rows and LM-head columns by
-    ``update_multiplier``, after the optimizer's normalization.
-    """
+class SpecialTokenUpdateScale:
+    """Scale the listed tokens' embedding and LM-head updates after the base optimizer."""
 
     token_ids: tuple[int, ...]
-    anchor_ids: tuple[int, ...]
-    update_multiplier: float
+    multiplier: float
 
     def __post_init__(self):
         if not self.token_ids or len(set(self.token_ids)) != len(self.token_ids):
             raise ValueError("token_ids must be nonempty and unique")
-        if len(self.anchor_ids) != len(self.token_ids):
-            raise ValueError("each special token needs exactly one anchor token")
-        if set(self.anchor_ids) & set(self.token_ids):
-            raise ValueError("anchor tokens must not be reseeded themselves")
-        if self.update_multiplier <= 0:
-            raise ValueError(f"update_multiplier must be positive, got {self.update_multiplier}")
+        if self.multiplier <= 0:
+            raise ValueError(f"multiplier must be positive, got {self.multiplier}")
 
 
 @runtime_checkable
-class SupportsSpecialTokenInit(Protocol):
-    """An LM whose vocabulary rows of the embedding and LM head can be reseeded and rescaled.
-
-    ``scale_token_updates`` is called on an update pytree with the model's structure.
-    """
-
-    def with_lm_head_columns_from(self, token_ids: Sequence[int], anchor_ids: Sequence[int]) -> Self: ...
+class SupportsTokenUpdateScale(Protocol):
+    """An update pytree, with its model's structure, whose vocabulary rows can be rescaled."""
 
     def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> Self: ...
 
 
-def reseed_special_tokens(model, init: SpecialTokenInit):
-    if not isinstance(model, SupportsSpecialTokenInit):
-        raise ValueError(f"{type(model).__name__} does not support special-token initialization")
-    return model.with_lm_head_columns_from(init.token_ids, init.anchor_ids)
-
-
-def special_token_update_scaling(init: SpecialTokenInit) -> optax.GradientTransformation:
+def special_token_update_scaling(scale: SpecialTokenUpdateScale) -> optax.GradientTransformation:
     """An optimizer stage that scales the special tokens' embedding and LM-head updates."""
 
     def init_state(params):
@@ -63,8 +40,8 @@ def special_token_update_scaling(init: SpecialTokenInit) -> optax.GradientTransf
 
     def update(updates, state, params=None):
         del params
-        if not isinstance(updates, SupportsSpecialTokenInit):
+        if not isinstance(updates, SupportsTokenUpdateScale):
             raise ValueError(f"{type(updates).__name__} does not support special-token update scaling")
-        return updates.scale_token_updates(init.token_ids, init.update_multiplier), state
+        return updates.scale_token_updates(scale.token_ids, scale.multiplier), state
 
     return optax.GradientTransformation(init_state, update)
