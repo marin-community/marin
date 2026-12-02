@@ -80,6 +80,8 @@ the rollout keep their original limits until recreated. Containers launched
 directly through the Docker socket use Docker's parent unless the caller
 supplies its own.
 
+Activation clears stale IOPS caps on the running session slice.
+
 When overriding `buildContext`, use a Loom checkout that supports
 `LOOM_SESSION_CGROUP_PARENT` and `LOOM_SESSION_CPU_MILLICORES`.
 
