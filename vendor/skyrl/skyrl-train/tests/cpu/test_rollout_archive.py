@@ -236,6 +236,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path):
         {},
         RetrySettings(max_retries=0),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        shutdown_timeout=5,
     )
     try:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
@@ -263,8 +264,9 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
         {},
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        shutdown_timeout=5,
     )
-    verifier = verifyit_package(ExactSpec(references=("sample response",)))
+    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
     task = text_task().model_copy(update={"grader": verifier.grader})
     try:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
