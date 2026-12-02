@@ -40,7 +40,7 @@ from taskcompendium.evaluation.spec import (
     SummaryKind,
     TrialPolicy,
 )
-from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
+from taskcompendium.importers.harbor.config import HarborTaskConfig, UnsupportedHarborFeature, read_task_config
 from taskcompendium.importers.harbor.images import resolve_image_digests
 from taskcompendium.importers.harbor.package import (
     GradingRule,
@@ -91,10 +91,7 @@ type PackageSource = HarborRepoSource | HarborArchiveSource | HarborHubSource
 
 @dataclass(frozen=True)
 class PackageEdit:
-    """Replace the one occurrence of ``old`` with ``new`` in the package file at relative ``path``.
-
-    A dataset edits its packages to remove software that Marin runs must not install, or to change how they grade.
-    """
+    """Replace the one occurrence of ``old`` with ``new`` in the package file at relative ``path``."""
 
     path: str
     old: str
@@ -136,6 +133,20 @@ def package_tests(_directory: Path) -> GradingRule:
     return PackageTests()
 
 
+def require_agent_sized_verifier(config: HarborTaskConfig, episode: EpisodeInputs) -> None:
+    """Reject a package whose separate verifier is larger than its agent's machine.
+
+    A curated run gives the grader's machine the agent's size, so it would undersize such a verifier.
+    """
+    verifier = config.verifier.environment
+    if verifier is None:
+        return
+    for field in ("cpus", "memory_mb", "storage_mb"):
+        needed, given = getattr(verifier, field), getattr(episode, field)
+        if needed is not None and (given is None or needed > given):
+            raise UnsupportedHarborFeature(f"the verifier's {field} {needed} exceeds the agent's {given}")
+
+
 @dataclass(frozen=True)
 class HarborConversion:
     """Lower one package row, after ``edits`` and as ``job`` runs it, with its grading rule and locked image digests."""
@@ -163,6 +174,9 @@ class HarborConversion:
                     image_digests=self.image_digests,
                     job=job,
                 )
+                # The episode has the agent's size as the job sets it, which the package's own config does not.
+                config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
+                require_agent_sized_verifier(config, lowered.episode)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
         task = lowered.task
@@ -183,7 +197,6 @@ def image_lock(recipe: str) -> dict[str, str]:
 def harbor_protocol(
     benchmark: str,
     version: str,
-    expected_population: int,
     *,
     max_output_tokens: int,
     requires_judge: bool,
@@ -206,7 +219,6 @@ def harbor_protocol(
         metrics=(REWARD,),
         primary_metric=REWARD.name,
         summary=SummaryKind.MEAN,
-        expected_population=expected_population,
     )
 
 
@@ -227,7 +239,6 @@ class HarborDataset:
     title: str
     source: PackageSource
     version: str
-    count: int
     rule: RuleFor = package_tests
     requires_judge: bool = False
     attempt_timeout: float = ATTEMPT_TIMEOUT
@@ -302,7 +313,6 @@ def harbor_source(
             origin=SourceOrigin.HARBOR,
             family="agentic",
             tags=("eval", "source:harbor", "agentic", "multi-turn", "benchmark"),
-            count=dataset.count,
             task_format=TaskFormat.HARBOR,
         ),
         config=EvaluationCorpusRecipe(
@@ -317,7 +327,6 @@ def harbor_source(
             harbor_protocol(
                 dataset.benchmark,
                 dataset.version,
-                dataset.count,
                 max_output_tokens=max_output_tokens,
                 requires_judge=dataset.requires_judge,
                 trials=trials,

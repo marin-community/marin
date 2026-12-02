@@ -68,7 +68,6 @@ SWEBENCH_PRO = HarborDataset(
     title="SWE-Bench Pro V2",
     source=SWEBENCH_PRO_SOURCE,
     version=VERSION,
-    count=642,
     edits=SWEBENCH_PRO_EDITS,
 )
 
@@ -366,7 +365,6 @@ SWEBENCH_PRO_200 = replace(
     benchmark="swebench-pro-200",
     title="SWE-Bench Pro V2, stratified 200",
     source=replace(SWEBENCH_PRO_SOURCE, packages=SWEBENCH_PRO_200_PACKAGES),
-    count=200,
     images=SWEBENCH_PRO.recipe,
 )
 SWEBENCH_PRO_SMOKE = replace(
@@ -375,7 +373,6 @@ SWEBENCH_PRO_SMOKE = replace(
     benchmark="swebench-pro-smoke",
     title="SWE-Bench Pro V2, 22-task smoke",
     source=replace(SWEBENCH_PRO_SOURCE, packages=SWEBENCH_PRO_SMOKE_PACKAGES),
-    count=22,
     images=SWEBENCH_PRO.recipe,
 )
 SWEBENCH_PRO_HARD = replace(
@@ -384,7 +381,6 @@ SWEBENCH_PRO_HARD = replace(
     benchmark="swebench-pro-hard",
     title="SWE-Bench Pro V2, HARD-51",
     source=replace(SWEBENCH_PRO_SOURCE, packages=SWEBENCH_PRO_HARD_PACKAGES),
-    count=51,
     images=SWEBENCH_PRO.recipe,
 )
 SWEBENCH_PRO_DATASETS = (SWEBENCH_PRO, SWEBENCH_PRO_HARD, SWEBENCH_PRO_200, SWEBENCH_PRO_SMOKE)
