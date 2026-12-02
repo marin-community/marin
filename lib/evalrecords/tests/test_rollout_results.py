@@ -1,8 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Benchmark scores reduce declared metrics over the latest finished attempt of each logical trial."""
-
 import json
 
 import pytest

@@ -43,7 +43,6 @@ PASS_AT_2 = Metric(
     trial_aggregation=TrialAggregation.PASS_AT_K,
     of="accuracy",
 )
-"""ARC Prize's headline: a test input passes when either of its two attempts is correct."""
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
