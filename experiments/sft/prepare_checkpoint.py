@@ -57,9 +57,9 @@ from experiments.marin_tokenizer import inject_special_tokens
 # Runtime-arg key for where the preparation job runs (excluded from the fingerprint).
 _PREPARE_RESOURCES = "prepare_resources"
 
-# Input-embedding and (untied) LM-head tensors, the only weights the reinit touches. A tied model
-# omits lm_head.weight; mean init reinitializes only the tensors actually present. These are the
-# standard Llama/Qwen HF names, which the Delphi (Qwen3) and Snowball exports both use.
+# Input-embedding and LM-head tensors, the only weights the reinit touches. The LM head must be
+# untied: a checkpoint without lm_head.weight is rejected. These are the standard Llama/Qwen HF
+# names, which the Delphi (Qwen3) and Snowball exports both use.
 _LM_HEAD_TENSOR = "lm_head.weight"
 _EMBEDDING_TENSORS = ("model.embed_tokens.weight", _LM_HEAD_TENSOR)
 _SAFETENSORS_INDEX = "model.safetensors.index.json"
@@ -185,8 +185,6 @@ def _copy_lm_head_rows(data: bytes, anchors: Mapping[int, int]) -> bytes:
     """
     header_len = int.from_bytes(data[:8], "little")
     header = json.loads(data[8 : 8 + header_len])
-    if _LM_HEAD_TENSOR not in header:
-        raise ValueError(f"shard has no {_LM_HEAD_TENSOR}; anchor init needs an untied LM head")
     entry = header[_LM_HEAD_TENSOR]
     vocab_size = entry["shape"][0]
     begin, end = entry["data_offsets"]
@@ -270,12 +268,22 @@ def _prepare_tokenizer(source: _Source, renames: Mapping[int, str], output_path:
         return set(written)
 
 
+def _weight_map(source: _Source) -> dict[str, str]:
+    """Each tensor's shard filename, from the safetensors index or a single file's header."""
+    if _SAFETENSORS_INDEX in source.files:
+        return json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
+    with source.fs.open(source.path(_SINGLE_SAFETENSORS), "rb") as f:
+        header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+    return {name: _SINGLE_SAFETENSORS for name in header if name != "__metadata__"}
+
+
 def _target_shards(source: _Source, tensors: Sequence[str]) -> set[str]:
-    """The shard filename(s) holding whichever of ``tensors`` the checkpoint has, from its index."""
-    if _SAFETENSORS_INDEX not in source.files:
-        return {_SINGLE_SAFETENSORS}
-    weight_map = json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
-    return {weight_map[name] for name in tensors if name in weight_map}
+    """The shard filename(s) holding ``tensors``; every one must be present."""
+    weight_map = _weight_map(source)
+    missing = [name for name in tensors if name not in weight_map]
+    if missing:
+        raise ValueError(f"checkpoint has no {missing}; row init needs an untied LM head")
+    return {weight_map[name] for name in tensors}
 
 
 def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
@@ -285,10 +293,7 @@ def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
     (propagated the same way as the training job).
     """
     source = _resolve_source(config.source)
-    tensors = _edited_tensors(config.row_init)
-    target_shards = _target_shards(source, tensors)
-    if not target_shards:  # e.g. anchor init on a sharded tied model, which has no lm_head.weight
-        raise ValueError(f"{config.source} has none of {tensors}")
+    target_shards = _target_shards(source, _edited_tensors(config.row_init))
 
     renamed = _prepare_tokenizer(source, config.token_renames, config.output_path) if config.token_renames else set()
 

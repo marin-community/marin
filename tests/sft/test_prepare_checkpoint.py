@@ -351,8 +351,11 @@ def test_anchor_init_copies_bf16_lm_head_rows_from_a_local_checkpoint_dir(tmp_pa
         assert (output / name).read_bytes() == (source / name).read_bytes(), name
 
 
-def test_anchor_init_rejects_a_sharded_checkpoint_without_an_lm_head(tmp_path):
-    """A sharded tied model has no LM-head rows to seed; anchor init fails instead of publishing a copy."""
+@pytest.mark.parametrize(
+    "row_init", [AnchorRowInit({12: 3}), MeanRowInit(token_ids=(12,), seed=0)], ids=["anchor", "mean"]
+)
+def test_row_init_rejects_a_sharded_checkpoint_without_an_lm_head(tmp_path, row_init):
+    """A tied model has no LM-head rows to seed; preparation fails instead of publishing a copy."""
     source = tmp_path / "base"
     source.mkdir()
     embed = np.zeros((16, 8), dtype=np.float32)
@@ -362,7 +365,7 @@ def test_anchor_init_rejects_a_sharded_checkpoint_without_an_lm_head(tmp_path):
     config = PrepareCheckpointConfig(
         source=CheckpointDir(str(source)),
         token_renames={},
-        row_init=AnchorRowInit({12: 3}),
+        row_init=row_init,
         output_path=str(tmp_path / "prepared"),
         resources=ResourceConfig.with_cpu(),
     )
