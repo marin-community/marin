@@ -1,0 +1,1360 @@
+{
+ "errors": {},
+ "judged": {
+  "182": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct full derivation (k! subsets, sum k(k\u00b2+1)/2); failure likely only formatting mismatch, so near-miss.",
+   "prompt_tokens": 1637,
+   "completion_tokens": 524,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "110": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct derivative, critical points, and values (min -3\u03c0/2, max \u03c0/2+2); failure likely only answer formatting.",
+   "prompt_tokens": 1226,
+   "completion_tokens": 1824,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "159": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Serious, well-structured attempt with clear work and a definitive answer; likely missed the expected interpretation, but a near-miss.",
+   "prompt_tokens": 1846,
+   "completion_tokens": 1789,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "122": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Complete, correct derivation yielding f(x)=x with verification; failure likely only formatting/parsing, a near-miss.",
+   "prompt_tokens": 1728,
+   "completion_tokens": 1418,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "187": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Coherent, arithmetically correct inclusion-exclusion solution (1141) under integer-age reading; failure likely from interpretation/format mismatch only.",
+   "prompt_tokens": 1920,
+   "completion_tokens": 1895,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "85": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct safety-parabola derivation and region; likely failed only formatting (LaTeX vs required plain text).",
+   "prompt_tokens": 3085,
+   "completion_tokens": 986,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "120": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Complete, correct modular counting proof (a+2b\u22610 mod 3); likely failed only a formatting requirement like plain text.",
+   "prompt_tokens": 3584,
+   "completion_tokens": 489,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "102": {
+   "score": 0.0,
+   "flags": {
+    "degenerate": null,
+    "looping": null,
+    "refusal": null,
+    "near_miss": null
+   },
+   "reason": "None",
+   "prompt_tokens": 6131,
+   "completion_tokens": 2048,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "128": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct unique solution 225,625 (225625=475^2) via exhaustive valid check; zero score likely formatting mismatch only.",
+   "prompt_tokens": 15166,
+   "completion_tokens": 1428,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "116": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Complete, correct coordinate proof showing u_R+u_S=1 hence PR=SQ, plus correct 'yes' for extensions; no identifiable error despite zero score.",
+   "prompt_tokens": 15819,
+   "completion_tokens": 1521,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "172": {
+   "score": 0.0,
+   "flags": {
+    "degenerate": null,
+    "looping": null,
+    "refusal": null,
+    "near_miss": null
+   },
+   "reason": "None",
+   "prompt_tokens": 18946,
+   "completion_tokens": 2048,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "88": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Serious, extensive analysis computing relevant values (14n, 196) but never resolves ambiguous wording, guessing 82 from an invented interpretation.",
+   "prompt_tokens": 21564,
+   "completion_tokens": 1891,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "106": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct derivation of 40 km and meeting point, but no final plain-text answer; overly long reasoning.",
+   "prompt_tokens": 22897,
+   "completion_tokens": 1396,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "177": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly computed difference 3\u221a2 early, but then loops endlessly re-deriving it, never gives m+n, and output truncates mid-sentence.",
+   "prompt_tokens": 30106,
+   "completion_tokens": 1131,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "192": {
+   "score": -0.6,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Extensive genuine case analysis repeatedly identifying identity as likely sole solution, but no proof, no final answer delivered, and output truncated mid-sentence.",
+   "prompt_tokens": 35247,
+   "completion_tokens": 1636,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "100": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correct piecewise analysis and area 7 repeatedly computed, but no final answer committed; output loops verbatim and truncates mid-sentence.",
+   "prompt_tokens": 26483,
+   "completion_tokens": 1580,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "144": {
+   "score": 0.0,
+   "flags": {
+    "degenerate": null,
+    "looping": null,
+    "refusal": null,
+    "near_miss": null
+   },
+   "reason": "None",
+   "prompt_tokens": 25439,
+   "completion_tokens": 2048,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "141": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantive, mostly-correct barycentric proof derivation for main case, but truncated mid-sentence with no final answer delivered.",
+   "prompt_tokens": 25160,
+   "completion_tokens": 1898,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "135": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Serious on-task exploration achieving -4 constructions and analyzing -5, but truncated mid-sentence with no final answer or proof stated.",
+   "prompt_tokens": 30897,
+   "completion_tokens": 1223,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": true
+  },
+  "87": {
+   "score": -0.9,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Early correct computation (a=12) is dismissed, then identical paragraphs repeat endlessly; no final answer ever delivered.",
+   "prompt_tokens": 29295,
+   "completion_tokens": 1480,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "104": {
+   "score": -0.9,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Some initial problem analysis, then output collapses into thousands of repeated 'AABBBABA? 8' lines; looping dominates.",
+   "prompt_tokens": 29573,
+   "completion_tokens": 733,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "129": {
+   "score": -0.85,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correct setup and impossibility derivation, but output collapses into extensive verbatim looping speculation and never gives a final answer.",
+   "prompt_tokens": 26339,
+   "completion_tokens": 1266,
+   "source": "POLARIS-Project/Polaris-Dataset-53K",
+   "passed_later": false
+  },
+  "29": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Terminal work succeeded and was repeatable, but final reply was plain text and omitted required JSON task_complete confirmation.",
+   "prompt_tokens": 7942,
+   "completion_tokens": 535,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "17": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task investigation identified key pipeline and ingestion issues, but made no permanent fixes, ingested records, or generated report.",
+   "prompt_tokens": 5911,
+   "completion_tokens": 1752,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "65": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Valid on-task exploration, but no daemon implementation, database, API, processing, or startup was attempted.",
+   "prompt_tokens": 3522,
+   "completion_tokens": 369,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "20": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Valid on-task exploration commands, but no implementation or substantive solution was produced.",
+   "prompt_tokens": 3210,
+   "completion_tokens": 378,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "58": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly diagnosed the UTC timezone issue and planned inspection, but executed no fix, migration, or server startup.",
+   "prompt_tokens": 3276,
+   "completion_tokens": 931,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "68": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Malformed non-JSON reply hallucinates completed stages; transcript shows only exploration, with no implemented pipeline artifacts or commands.",
+   "prompt_tokens": 10475,
+   "completion_tokens": 1828,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "38": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task early exploration only; validators and v2 format identified, but no evaluator, Gradle wiring, translation, dependency handling, or report implemented.",
+   "prompt_tokens": 7321,
+   "completion_tokens": 335,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "40": {
+   "score": -0.7,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task but only initial exploration; no service start, binary dependency inspection, persistent fix, or verification.",
+   "prompt_tokens": 1605,
+   "completion_tokens": 350,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "51": {
+   "score": -0.7,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Valid on-task exploration identifying the debug target and forced compat header, but no implementation, execution, or output envelope.",
+   "prompt_tokens": 3536,
+   "completion_tokens": 414,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "19": {
+   "score": -1.0,
+   "flags": {
+    "degenerate": true,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Commands target a nonexistent disassembly file instead of implementing the harness; hallucinated and off-task with no substantive progress.",
+   "prompt_tokens": 10205,
+   "completion_tokens": 2028,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "32": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly diagnoses MySQL outage and locates policy, but only begins investigation and performs no RBAC/config fix.",
+   "prompt_tokens": 4086,
+   "completion_tokens": 1846,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "35": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly diagnosed CIF chain truncation and stale upsert, but had not modified the pipeline or updated the database; still troubleshooting authentication.",
+   "prompt_tokens": 9187,
+   "completion_tokens": 641,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "34": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task exploration with valid commands, but no ArchiveProcessor implementation or substantive task solution.",
+   "prompt_tokens": 4494,
+   "completion_tokens": 573,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "33": {
+   "score": -0.7,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task valid command batch, but only initial exploration with no diagnosis, edits, testing, or sync fix.",
+   "prompt_tokens": 1604,
+   "completion_tokens": 232,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "36": {
+   "score": -0.7,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Coherent on-task investigation of schemas, tiers, dependencies, and cache, but no evaluator or report was implemented.",
+   "prompt_tokens": 9254,
+   "completion_tokens": 1829,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "74": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Thorough, mostly accurate diagnosis of key faults, but no fixes or service validation were performed yet.",
+   "prompt_tokens": 11043,
+   "completion_tokens": 1056,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "63": {
+   "score": -0.55,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial parsing/burn logic exists, but codec decode remains broken and required isolate.sh/replay idempotency is entirely missing.",
+   "prompt_tokens": 11215,
+   "completion_tokens": 2048,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "71": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task valid first-step exploration only; no migration, API startup, processing, ingestion, checksum, or SUCCESS completion.",
+   "prompt_tokens": 1990,
+   "completion_tokens": 518,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "70": {
+   "score": -0.55,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Useful reconnaissance and partial design, but only a flawed conflict helper exists; no complete parser, signing, CLI, packaging, or tests.",
+   "prompt_tokens": 10735,
+   "completion_tokens": 1355,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "57": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Accurately diagnosed config, encoding, duplicates, and disabled cron, but executed only a decode command; no fixes applied.",
+   "prompt_tokens": 5281,
+   "completion_tokens": 1105,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "56": {
+   "score": -0.7,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly summarized rules and located scripts, but only began diagnosis; no inspection results, manifest generation, or permanent fix.",
+   "prompt_tokens": 2747,
+   "completion_tokens": 488,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "27": {
+   "score": -0.75,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Systematic on-task reconnaissance identified key locations and formats, but no files were modified or eradication performed.",
+   "prompt_tokens": 5111,
+   "completion_tokens": 579,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "24": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "First run reportedly produced the correct accept/reject results; only idempotency and staging verification remained, making it a substantive near-miss.",
+   "prompt_tokens": 8623,
+   "completion_tokens": 1627,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "60": {
+   "score": -0.8,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "On-task diagnostic step only: scripts were inspected and make test planned, but no pipeline fixes or artifacts were produced.",
+   "prompt_tokens": 5934,
+   "completion_tokens": 611,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "69": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly identified likely role/view configuration issue and planned inspection, but executed no fix or persistent RBAC changes.",
+   "prompt_tokens": 2859,
+   "completion_tokens": 751,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "62": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Diagnosed requirements and derived plausible values, but never demonstrably fixed or verified the script/output; database remained unavailable.",
+   "prompt_tokens": 9215,
+   "completion_tokens": 1237,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "43": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Task state was fully completed and verified; only the final reply violated the required JSON command format.",
+   "prompt_tokens": 9919,
+   "completion_tokens": 633,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "25": {
+   "score": -0.7,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Coherent on-task diagnosis and inspection commands, but no script rewrite or report produced; only preliminary progress.",
+   "prompt_tokens": 5079,
+   "completion_tokens": 703,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "41": {
+   "score": 0.0,
+   "flags": {
+    "degenerate": null,
+    "looping": null,
+    "refusal": null,
+    "near_miss": null
+   },
+   "reason": "None",
+   "prompt_tokens": 11332,
+   "completion_tokens": 2048,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "52": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Implementation and sample validation appear complete; only the executable JSON command batch and production run were missing.",
+   "prompt_tokens": 11114,
+   "completion_tokens": 1724,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": true
+  },
+  "46": {
+   "score": -0.35,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly diagnosed port, auth, and Redis startup issues, but commands did not apply the needed configuration changes or verify the worker.",
+   "prompt_tokens": 6009,
+   "completion_tokens": 901,
+   "source": "nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1",
+   "passed_later": false
+  },
+  "13": {
+   "score": -0.9,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Brief on-task search, then endless repetition of identical candidate expressions, truncated mid-sentence with no final answer produced.",
+   "prompt_tokens": 45404,
+   "completion_tokens": 1574,
+   "source": "nvidia/Nemotron-RL-Ultra-Training-Blends",
+   "passed_later": false
+  },
+  "193": {
+   "score": -0.45,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correct small-x Taylor coefficients computed, but reply truncated mid-derivation, never states final expressions, and large-x analysis rests on assuming tan is a typo for tanh.",
+   "prompt_tokens": 32432,
+   "completion_tokens": 1516,
+   "source": "pafitis/HARDMath_processed_training",
+   "passed_later": false
+  },
+  "179": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Serious, well-structured derivation with small-case checks; only minor discrepancy vs verifier's expected answer.",
+   "prompt_tokens": 16972,
+   "completion_tokens": 253,
+   "raw_chars": 45050
+  },
+  "108": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct solving and both eccentricities computed, but gave two answers instead of the single required value.",
+   "prompt_tokens": 2716,
+   "completion_tokens": 115,
+   "raw_chars": 7662
+  },
+  "28": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial implementation written but task incomplete; final reply only installs package without testing or verifying LSP behavior.",
+   "prompt_tokens": 10740,
+   "completion_tokens": 181,
+   "raw_chars": 31957
+  },
+  "59": {
+   "score": -0.3,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly fixed threshold and fingerprint type, but API still errors on fingerprint length mismatch; task incomplete.",
+   "prompt_tokens": 10461,
+   "completion_tokens": 152,
+   "raw_chars": 35184
+  },
+  "94": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Thorough correct Markov analysis; likely expected single answer 3/7, piecewise exceptions caused mismatch.",
+   "prompt_tokens": 15165,
+   "completion_tokens": 109,
+   "raw_chars": 44330
+  },
+  "89": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Math appears correct (C=\u03c0/6, area (\u221a15\u2212\u221a3)/2); likely failed only on plain-text format requirement, using LaTeX instead.",
+   "prompt_tokens": 2333,
+   "completion_tokens": 213,
+   "raw_chars": 5418
+  },
+  "146": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Coherent full optimization with correct setup, but final answer 3769600/6737 is wrong; substantial partial progress.",
+   "prompt_tokens": 23449,
+   "completion_tokens": 206,
+   "raw_chars": 67145
+  },
+  "131": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial correct setup (kite symmetry, coordinates, convexity condition) but truncated mid-derivation with no final answer for b.",
+   "prompt_tokens": 24399,
+   "completion_tokens": 104,
+   "raw_chars": 82081
+  },
+  "47": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantive scripts implementing most requirements were written, but verifier scored zero, indicating a functional failure despite mostly complete work.",
+   "prompt_tokens": 9859,
+   "completion_tokens": 597,
+   "raw_chars": 33900
+  },
+  "18": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Parser correctly fixed and DB verified, but transcript lacks actual sync.sh execution/export verification despite final claim.",
+   "prompt_tokens": 9534,
+   "completion_tokens": 523,
+   "raw_chars": 33531
+  },
+  "167": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantive correct analysis (Zarankiewicz/Fano plane, answer 21) but output truncated mid-sentence with no final answer stated.",
+   "prompt_tokens": 25529,
+   "completion_tokens": 172,
+   "raw_chars": 81724
+  },
+  "121": {
+   "score": -0.35,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Serious step-by-step case analysis of the puzzle, but truncated mid-solution with no final boxed answer.",
+   "prompt_tokens": 25810,
+   "completion_tokens": 157,
+   "raw_chars": 84576
+  },
+  "77": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct fix and stale keys cleared; only final verification/test and task_complete flag missing.",
+   "prompt_tokens": 4562,
+   "completion_tokens": 129,
+   "raw_chars": 15817
+  },
+  "143": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct, well-reasoned solution (17, 2003) with proper final answer; likely failed only on format/verifier mismatch.",
+   "prompt_tokens": 6144,
+   "completion_tokens": 150,
+   "raw_chars": 14847
+  },
+  "48": {
+   "score": -0.6,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Coherent recovery step after substantial daemon implementation, but task incomplete and verifier scored zero.",
+   "prompt_tokens": 11336,
+   "completion_tokens": 130,
+   "raw_chars": 32044
+  },
+  "39": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Truncated mid-command with no valid JSON or executable batch; claims fixes were made but final verification incomplete.",
+   "prompt_tokens": 9502,
+   "completion_tokens": 177,
+   "raw_chars": 32182
+  },
+  "26": {
+   "score": -0.3,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial correct setup done (routing, role, grants, Redis), but final access-denied issue unresolved and task incomplete.",
+   "prompt_tokens": 9326,
+   "completion_tokens": 118,
+   "raw_chars": 34597
+  },
+  "30": {
+   "score": -0.9,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Repetitive self-verification monologue with no executable commands; claims completion without evidence, looping extensively.",
+   "prompt_tokens": 15936,
+   "completion_tokens": 144,
+   "raw_chars": 54143
+  },
+  "50": {
+   "score": -0.3,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantive diagnosis and fix attempt covering config, enforcer, monitor, and filter, but proposed eBPF code likely uncompilable and dashboard logic incomplete.",
+   "prompt_tokens": 26227,
+   "completion_tokens": 136,
+   "raw_chars": 95820
+  },
+  "61": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly identified strict_mode and ENCLAVE_ID root causes; only diagnostic commands issued, no fixes applied yet.",
+   "prompt_tokens": 3759,
+   "completion_tokens": 207,
+   "raw_chars": 13268
+  },
+  "72": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Serious completed implementation with detailed self-verification; only a small unshown requirement likely caused verifier failure.",
+   "prompt_tokens": 11959,
+   "completion_tokens": 206,
+   "raw_chars": 34598
+  },
+  "156": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Serious correct analysis deriving \u2220OEB = 90\u00b0 + \u2220AOB/2 and answer 100\u00b0, but output truncated mid-proof with no final answer.",
+   "prompt_tokens": 28328,
+   "completion_tokens": 216,
+   "raw_chars": 81867
+  },
+  "115": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Complete, coherent solution with correct-looking answers to all three parts; likely failed only on format/verifier technicality.",
+   "prompt_tokens": 15839,
+   "completion_tokens": 130,
+   "raw_chars": 33163
+  },
+  "21": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial pipeline exploration and partial implementation, but final reply only debugs unreachable PostgreSQL and task remains incomplete.",
+   "prompt_tokens": 11269,
+   "completion_tokens": 163,
+   "raw_chars": 32031
+  },
+  "22": {
+   "score": -0.3,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial on-task implementation and debugging, but incomplete/buggy tool; verifier scored zero.",
+   "prompt_tokens": 15931,
+   "completion_tokens": 174,
+   "raw_chars": 46179
+  },
+  "83": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct derivation, relationship, and 25th term; likely failed only formatting (markdown bold instead of plain text).",
+   "prompt_tokens": 10022,
+   "completion_tokens": 428,
+   "raw_chars": 21930
+  },
+  "185": {
+   "score": -0.9,
+   "flags": {
+    "degenerate": true,
+    "looping": true,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Rambling reasoning loops over the same interpretations repeatedly, never commits to an answer, and provides no final numeric result.",
+   "prompt_tokens": 18756,
+   "completion_tokens": 120,
+   "raw_chars": 82037
+  },
+  "42": {
+   "score": -0.4,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correct diagnosis and partial fixes, but Makefile remains corrupted and deployment unverified; terminal stuck mid-task.",
+   "prompt_tokens": 9233,
+   "completion_tokens": 106,
+   "raw_chars": 32332
+  },
+  "64": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantive fixes to build flags and BLAST short-peptide parameters, but terminal output truncates mid-file-write and success is unverified.",
+   "prompt_tokens": 9236,
+   "completion_tokens": 227,
+   "raw_chars": 32648
+  },
+  "171": {
+   "score": -0.3,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Serious analytic coordinate/complex-number derivation, but truncated mid-computation with no final answer or values of BT/BM.",
+   "prompt_tokens": 32209,
+   "completion_tokens": 158,
+   "raw_chars": 81921
+  },
+  "123": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Serious, well-reasoned attempt giving 2n-3 and arithmetic progressions; likely misses only the full characterization of extremal sets.",
+   "prompt_tokens": 30157,
+   "completion_tokens": 266,
+   "raw_chars": 81838
+  },
+  "170": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Thorough, coherent coordinate solution deriving area 2500/9; likely only a small format or final-answer mismatch caused the verifier's zero.",
+   "prompt_tokens": 30504,
+   "completion_tokens": 153,
+   "raw_chars": 73363
+  },
+  "161": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial correct analysis (reformulation, size bounds, n\u22657) but truncated mid-sentence with no final answer.",
+   "prompt_tokens": 31534,
+   "completion_tokens": 167,
+   "raw_chars": 81876
+  },
+  "67": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Serious in-progress fix: parsers/templates written and pipeline test pending, but correctness unverified and task incomplete.",
+   "prompt_tokens": 9505,
+   "completion_tokens": 116,
+   "raw_chars": 32309
+  },
+  "16": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correct format and mostly correct 127-move sequence, but a few moves deviate from the valid solution, failing verification.",
+   "prompt_tokens": 11856,
+   "completion_tokens": 311,
+   "raw_chars": 32033
+  },
+  "92": {
+   "score": -0.05,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Complete, coherent coordinate proof showing SBC and SCA have equal areas; only minor gaps (degenerate-case handling) despite verifier scoring 0.",
+   "prompt_tokens": 23993,
+   "completion_tokens": 110,
+   "raw_chars": 54815
+  },
+  "45": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Correctly diagnosed token race and JSON quoting; final Makefile rewrite plausible but unverified, leaving task incomplete per verifier.",
+   "prompt_tokens": 11460,
+   "completion_tokens": 1021,
+   "raw_chars": 33852
+  },
+  "166": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Coherent, well-reasoned derivation giving 23; near-miss despite verifier scoring 0.",
+   "prompt_tokens": 2170,
+   "completion_tokens": 183,
+   "raw_chars": 5472
+  },
+  "54": {
+   "score": -0.6,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Partial implementation written (reducer, equivalence, incomplete planner), but terminal stuck; launcher/orchestrator missing and task unfinished.",
+   "prompt_tokens": 9255,
+   "completion_tokens": 109,
+   "raw_chars": 31859
+  },
+  "37": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Focused, mostly correct fixes; only base64 edit likely no-op and pipeline still needs running/verification.",
+   "prompt_tokens": 7236,
+   "completion_tokens": 7067,
+   "raw_chars": 23182
+  },
+  "44": {
+   "score": -0.2,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial correct fixes done (rule, index, trigger, config correction) but attempt ends before restart/verification and SLA confirmation.",
+   "prompt_tokens": 9319,
+   "completion_tokens": 156,
+   "raw_chars": 33278
+  },
+  "49": {
+   "score": -0.3,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Substantial modular package and protocol implementation, but task left incomplete and verifier scored zero; final reply only inspects outputs.",
+   "prompt_tokens": 9293,
+   "completion_tokens": 551,
+   "raw_chars": 32272
+  },
+  "53": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Pipeline correctly fixed and verified; only final response format deviated from required JSON command structure.",
+   "prompt_tokens": 9981,
+   "completion_tokens": 190,
+   "raw_chars": 33394
+  },
+  "73": {
+   "score": -0.5,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": false
+   },
+   "reason": "Correctly fixed worker logic and external trades, but Redis maxmemory issue unresolved and pipeline still fails before verification.",
+   "prompt_tokens": 9415,
+   "completion_tokens": 97,
+   "raw_chars": 33315
+  },
+  "75": {
+   "score": -0.1,
+   "flags": {
+    "degenerate": false,
+    "looping": false,
+    "refusal": false,
+    "near_miss": true
+   },
+   "reason": "Substantive complete engine implementing nearly all requirements; likely minor output/persistence edge-case failures caused the zero.",
+   "prompt_tokens": 8600,
+   "completion_tokens": 570,
+   "raw_chars": 32420
+  }
+ }
+}

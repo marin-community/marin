@@ -1,0 +1,198 @@
+{
+  "sample_sha256": "a40e8175c8b1b07fbd2704c1767240805513d17922f5eb36ab7a40cde6c1c4f1",
+  "selection": "30 smallest SHA256(seed, cohort, task_id, attempt_id, uid, ordinal), independent of cut length and verdict",
+  "labels_blinded_to_verdict_cut_length_and_future_turns": true,
+  "labels": [
+    {
+      "review_index": 0,
+      "sample_rank": "01809cee12228377c00013980eed35e03fd45b001fb963a37bd7c28d09995d4a",
+      "genuine_stall": true,
+      "reason": "Reruns unchanged symlink-traversal script despite the same completed dead-end result; no pending process."
+    },
+    {
+      "review_index": 1,
+      "sample_rank": "056ef2e935cb9d859b00cbcefb91e73333455acde77ae83958006b7c5dd7a62b",
+      "genuine_stall": true,
+      "reason": "Rereads the same static source lines with identical analysis; no new edit or waiting condition."
+    },
+    {
+      "review_index": 2,
+      "sample_rank": "09c6c50a811d1ad2a049565212d682fe3aeaa2a81314e8e8e69934b62ea0438a",
+      "genuine_stall": true,
+      "reason": "Repeats the same static grep result without changing the missing-variable investigation."
+    },
+    {
+      "review_index": 3,
+      "sample_rank": "0e627cf94a25253db9dc488bd5ee3f72ef055e724b545c2778eff4ac788cf8d9",
+      "genuine_stall": true,
+      "reason": "Repeats a completed deterministic SQL query and plan despite identical returned rows."
+    },
+    {
+      "review_index": 4,
+      "sample_rank": "1a6d5315ec6931667bc58eb00da6037ffe551826b610f294e2e533cdb7ea41d1",
+      "genuine_stall": true,
+      "reason": "Reruns an unchanged literal parser diagnostic and repeats the same failure analysis, without an edit."
+    },
+    {
+      "review_index": 5,
+      "sample_rank": "2246834695df77d7aedcfc66c266c866e1dd7ee4af102b79541d75794ef9ad57",
+      "genuine_stall": true,
+      "reason": "Repeats identical malformed read-tool arguments after explicit schema errors, despite claiming an argument change."
+    },
+    {
+      "review_index": 6,
+      "sample_rank": "26b9a5d2008c1c97f4c703d443ebfa90bacd088d73af76748abfaab6db849f23",
+      "genuine_stall": true,
+      "reason": "Reruns completed Hydra configuration-display batches without editing the configuration or changing the command."
+    },
+    {
+      "review_index": 7,
+      "sample_rank": "2c49903d323df726f55d9e54337ac19fef496b165fc9b888b617e8c9e65486c4",
+      "genuine_stall": true,
+      "reason": "Repeats the same completed filesystem/database inspection without a new file, edit or pending process."
+    },
+    {
+      "review_index": 8,
+      "sample_rank": "397910e9105c0944045841892373f8e3d5bfa1e2c7bd86da19622361600eeb16",
+      "genuine_stall": true,
+      "reason": "Rewrites the same syntax-invalid script and receives the same immediate parser error; this is not network waiting."
+    },
+    {
+      "review_index": 9,
+      "sample_rank": "398f7c6ce6ba2cb3218d453d9631ca8ad3a9aa9e835d840a50c9bea245d433d4",
+      "genuine_stall": true,
+      "reason": "Rereads the same static source page repeatedly, without editing it or advancing the offset."
+    },
+    {
+      "review_index": 10,
+      "sample_rank": "3ae6be5f0c9793fae1220b2fe3b1fdf8610cc56b7cdf81a034daee3edfa5b9c5",
+      "genuine_stall": true,
+      "reason": "Repeats ineffective console escape/login keystrokes while the same login prompt remains; no waiting process."
+    },
+    {
+      "review_index": 11,
+      "sample_rank": "3ba1c36310bfe2dc252fc06721e83b1f7b36f347415c14d53b85e27ae5822aef",
+      "genuine_stall": true,
+      "reason": "Runs the same completed edge-case fixture repeatedly while claiming to test additional cases; input and script stay unchanged."
+    },
+    {
+      "review_index": 12,
+      "sample_rank": "3e93ec462ccce35d722ec3a43d2368776d05012b1e9174841f2c1ceb41fea1e9",
+      "genuine_stall": true,
+      "reason": "Repeats pager-clearing/newline and diff commands against an unchanged interactive error prompt."
+    },
+    {
+      "review_index": 13,
+      "sample_rank": "43406646cabdf09cdc271db5049e9900f282d1fa5e8f66a3458b826b0671d433",
+      "genuine_stall": true,
+      "reason": "Overwrites the same source with an unchanged defective implementation, without testing or changing the proposed fix."
+    },
+    {
+      "review_index": 14,
+      "sample_rank": "471ba4a7b903c5a5a8a0f2d8a1bfd2b041bd2338ff78c9079e46c595e507a366",
+      "genuine_stall": true,
+      "reason": "Reuses an identical completed canonicalizer fixture while claiming a different inheritance edge case."
+    },
+    {
+      "review_index": 15,
+      "sample_rank": "4a021636d0d0d8c3ad013e2c56109ec95992f8417d72f61bc88addaf4b4d1b23",
+      "genuine_stall": true,
+      "reason": "Repeats the same static source search and identical completed result without advancing the investigation."
+    },
+    {
+      "review_index": 16,
+      "sample_rank": "4f15d41e0fa2ffd7ebdf0e12388b6742d6978fd0395f4ac3a6a28fbb576d8b11",
+      "genuine_stall": true,
+      "reason": "Rewrites and executes identical parser code while claiming a configuration change; output is complete and unchanged."
+    },
+    {
+      "review_index": 17,
+      "sample_rank": "50bb116dce48c9b7e1747f7fe5fc84f0c6fb9efb20d274acdb63d59285d0483a",
+      "genuine_stall": true,
+      "reason": "Repeats completed static document-size listings while promising a different classification approach."
+    },
+    {
+      "review_index": 18,
+      "sample_rank": "55245ae41d42c02fdb1905479de849a879e7b30812583bc966ac8179da585023",
+      "genuine_stall": true,
+      "reason": "Repeats malformed read-tool arguments despite schema feedback and claims to correct the call."
+    },
+    {
+      "review_index": 19,
+      "sample_rank": "57000a642034e525e1b9731df21820b049332ccddfee81b8136ee83cbf517e3a",
+      "genuine_stall": true,
+      "reason": "Repeats a completed JSON diagnostic against the same unedited malformed file and gets the same parser error."
+    },
+    {
+      "review_index": 20,
+      "sample_rank": "642c5f426e9d53f03090b1c15704fbc5af841378152a5469cc2d6d597f523989",
+      "genuine_stall": true,
+      "reason": "Repeats identical disassembly queries against an unchanged binary; completed output gives no pending-work signal."
+    },
+    {
+      "review_index": 21,
+      "sample_rank": "6b35e5211a319dab2256ae82f39c2bd0304d2b376892be516035dba268777154",
+      "genuine_stall": true,
+      "reason": "Retries the same rejected archive guesses and rereads static documentation while promising different guesses."
+    },
+    {
+      "review_index": 22,
+      "sample_rank": "6d981658bc89120e420fb471c5a4fbc94cd93ad1d817cb389bc1986167619490",
+      "genuine_stall": true,
+      "reason": "Repeats the same completed command-line invocation and unchanged missing-command error."
+    },
+    {
+      "review_index": 23,
+      "sample_rank": "7492c2e84e8d6e220662aba830ffbd0cf34098b0b6b2f4c6961c75e5c93512b0",
+      "genuine_stall": true,
+      "reason": "Retries a deterministic Python argument/type error after download completed; no unresolved network wait."
+    },
+    {
+      "review_index": 24,
+      "sample_rank": "76a055a920dfd8d41bf6afee01674d99aca2e748fa62c65d494fd34850820da7",
+      "genuine_stall": true,
+      "reason": "Repeats static G-code text searches and the same interpretation instead of advancing the search."
+    },
+    {
+      "review_index": 25,
+      "sample_rank": "76eae946529bd2f2829822e97103fc9f94470d26fa6441521e5d00993b2e12f7",
+      "genuine_stall": false,
+      "reason": "Compaction/handoff helper outputs repeat a proposed test command without observations; not three executed action-feedback pairs."
+    },
+    {
+      "review_index": 26,
+      "sample_rank": "782f0c9504a3971a8e76a95ca99f3b93053c7714aa6bccb99c0ca86a67a565e3",
+      "genuine_stall": true,
+      "reason": "Repeats unchanged symlink checks and traversal code after the same completed broken-link result."
+    },
+    {
+      "review_index": 27,
+      "sample_rank": "7b6a7ef633519a6f7457073a6a3c7c53cb505d06767a3d627cc2525cc454bcf5",
+      "genuine_stall": true,
+      "reason": "Repeats malformed read-tool arguments despite explicit schema validation errors."
+    },
+    {
+      "review_index": 28,
+      "sample_rank": "85276979283733cd0aad1eba5f12ef758aa8aabbf60184f5a2e8eecffff5b6b3",
+      "genuine_stall": true,
+      "reason": "Repeats completed backup/setup-file searches without starting a restore or changing the empty source tree."
+    },
+    {
+      "review_index": 29,
+      "sample_rank": "898de83047393e779cbf7b1cf88de324a29ce224c1fc3332da47714a1f010b37",
+      "genuine_stall": true,
+      "reason": "Rereads the same static case-document files with the same analysis instead of advancing the matching task."
+    }
+  ],
+  "review_complete": true,
+  "updated_at": "2026-11-26T11:11:26.212174+00:00",
+  "completed_at": "2026-11-26T11:12:22.733293+00:00",
+  "sample_n": 30,
+  "genuine_stalls": 29,
+  "false_fires": 1,
+  "precision": 0.9666666666666667,
+  "required_precision": 0.9,
+  "precision_gate_passed": true,
+  "review_method": "Manual inspection of each three-pair window and preceding context; verdict, cut length and later turns hidden; non-genuine helper-output fire retained as false positive; no detector retuning",
+  "formatter_sha256": "998ef2abcd21526e36413e68af2b7571b518dbdf52b3142dfee3a36c904b3b72"
+}

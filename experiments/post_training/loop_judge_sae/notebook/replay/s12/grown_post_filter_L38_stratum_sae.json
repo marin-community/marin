@@ -1,0 +1,27 @@
+{
+ "layer": 38,
+ "label_policy": "stratum",
+ "mode": "sae",
+ "l1": 0.01,
+ "n_opt": 90,
+ "n_val": 58,
+ "n_pos_opt": 42,
+ "n_pos_val": 31,
+ "nonzero_weights": 40,
+ "opt_operating_point": {
+  "tp": 42,
+  "fp": 19,
+  "fn": 0,
+  "precision": 0.6885245901639344,
+  "recall": 1.0,
+  "threshold": 0.1
+ },
+ "val": {
+  "tp": 25,
+  "fp": 11,
+  "fn": 6,
+  "precision": 0.6944444444444444,
+  "recall": 0.8064516129032258,
+  "threshold": 0.1
+ }
+}

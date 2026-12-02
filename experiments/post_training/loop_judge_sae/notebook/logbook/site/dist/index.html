@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mochi loop judge</title>
+<meta name="description" content="How we built an LLM judge that catches looping in Mochi RL rollouts, and the rubric fix that passed every held-out bar.">
+<link rel="stylesheet" href="./style.css">
+</head>
+<body>
+
+<header class="top"><div class="wrap">
+  <div class="eyebrow">Marin · Mochi RL · Nov 30 – Dec 2, 2026</div>
+  <h1>Mochi loop judge</h1>
+  <p class="lede">Mochi, our 535B mixture-of-experts model, sometimes loops or rambles during RL rollouts. The static guards in the RL stack miss most of it. We asked whether an LLM judge could catch it accurately enough to add an extra penalty on failed rollouts. After four rounds the answer is yes: one judge configuration passed every pre-registered bar on a fresh held-out test set.</p>
+  <p class="meta">Logbook: <a href="https://github.com/marin-community/marin-logbooks/issues/103">marin-logbooks#103</a> · Tracking issue: <a href="https://github.com/marin-community/marin/issues/12586">marin#12586</a> · Code: branch <code>benfeuer/mochi-loop-judge-sae</code></p>
+  <nav class="toc" aria-label="Sections">
+    <a href="#why">Why a judge</a><a href="#static">Static detectors</a><a href="#judge">Judge ablations</a><a href="#ff">False flags</a><a href="#probes">Probes and SAEs</a><a href="#fix">Rubric fix</a><a href="#lessons">Lessons</a><a href="#next">Next</a><a href="#data">Data and code</a>
+  </nav>
+</div></header>
+
+<section class="band" aria-label="Final result"><div class="wrap">
+  <div class="label">Final held-out TEST · rubric R9+G1 on GLM-5.3-Flash · 557 fresh rows · run once</div>
+  <div class="bars">
+    <div class="bar"><div class="name">Recall</div><div class="val ok">0.808</div><div class="ci">[0.722, 0.872] · 84/104</div><div class="need">bar ≥ 0.30</div></div>
+    <div class="bar"><div class="name">Precision</div><div class="val ok">0.988</div><div class="ci">[0.936, 0.998] · 84/85</div><div class="need">bar ≥ 0.90</div></div>
+    <div class="bar"><div class="name">Confirmed false flags on passing traces</div><div class="val ok">0.009</div><div class="ci">[0.003, 0.026] · 3/329</div><div class="need">bar ≤ 0.03</div></div>
+    <div class="bar"><div class="name">Test-retest κ</div><div class="val ok">0.777</div><div class="ci">100 cells · 6 flips</div><div class="need">bar ≥ 0.75</div></div>
+  </div>
+</div></section>
+
+<main class="wrap">
+
+<h2 id="why">Why we needed a judge</h2>
+<p>Mochi's RL stack already has two guards. It stops a rollout that repeats the same action three times, and it penalizes exact repetition at the very end of a response. We replayed 970 archived validation rollouts (five checkpoints × 194 rows) through the unchanged guard code:</p>
+<div class="tbl"><table>
+  <tr><th>Finding</th><th>Number</th></tr>
+  <tr><td>End-of-response repetition detector fires on failed rollouts</td><td class="num">7 / 452 (1.5%)</td></tr>
+  <tr><td>Repeated-action stop fires on any validation rollout</td><td class="num">0 / 970</td></tr>
+  <tr><td>Widened detector, Terminal-Pivot failures</td><td class="num">0 / 247</td></tr>
+  <tr><td>Failures ending at the wall-clock timeout</td><td class="num">85 / 452</td></tr>
+  <tr><td>Passes ending at the wall-clock timeout</td><td class="num">0 / 465</td></tr>
+  <tr><td>POLARIS passes over 24k tokens (correct long answers)</td><td class="num">6.5%</td></tr>
+</table></div>
+<ul>
+  <li>The worst loops (POLARIS math) are real token loops, such as one arithmetic check repeated 40 times. But the wall-clock timeout cuts them off mid-repeat, so a detector that needs the repeat to end exactly at the last token misses them.</li>
+  <li>Much of the looping is semantic: re-verifying, re-reading and re-attempting with different wording. Exact-match detectors can't see it.</li>
+  <li>Ending at the wall clock is a clean signal: no pass ended there. So a non-termination penalty is safe. A length penalty is not, because some correct answers are very long.</li>
+</ul>
+
+<h2>What we tried</h2>
+<ol class="timeline">
+  <li><div class="when">Nov 30</div><b>Replay of the existing guards.</b> They miss nearly every failure.</li>
+  <li><div class="when">Nov 30 – Dec 1</div><b>Wider static detectors plus outcome-gated penalties.</b> Shipped in the shaped .744 arm, which lowered the loop rate.</li>
+  <li><div class="when">Dec 1</div><b>LLM judge, rubric and model ablation.</b> R2 on GLM-5.3-Flash leads; self-hosted models fail.</li>
+  <li><div class="when">Dec 1</div><b>False flags redefined.</b> Most flagged passes really loop, so only confirmed mistakes count. TEST 1 misses precision (0.850).</li>
+  <li class="neg"><div class="when">Dec 1 – 2</div><b>Probes and SAEs on GLM activations as post-filters.</b> Negative result.</li>
+  <li><div class="when">Dec 2</div><b>Rubric boundary examples plus optimization.</b> TEST 2 passes every bar.</li>
+</ol>
+
+<h3 id="static">1. Static detectors and an outcome-gated penalty</h3>
+<p>We widened the static detectors (near-duplicate chains, two-step cycles, a periodic run anywhere in the tail, repeated n-grams) and charged them <em>only on failed rollouts</em>, alongside a non-termination penalty. The shaped arm (.744) against the unshaped .735:</p>
+<div class="tbl"><table>
+  <tr><th>Measure</th><th>.744 shaped</th><th>.735 unshaped</th></tr>
+  <tr><td>Micro210 score</td><td class="num">0.610</td><td class="num">0.594</td></tr>
+  <tr><td>Loop rate among Micro210 failures</td><td class="num">18.7%</td><td class="num">35.0%</td></tr>
+  <tr><td>Loop rate in training</td><td class="num">15.1%</td><td class="num">17.0%</td></tr>
+  <tr><td>Penalties on passing rollouts</td><td class="num">0</td><td class="num">n/a</td></tr>
+</table></div>
+<p>The guardrail rules landed on the long-loop branch. Loop rates are logged separately from penalty rates, only the model's live turns are checked, and the stop path is unchanged. This is the cheap first layer.</p>
+
+<h3 id="judge">2. An LLM judge: rubric and model ablation</h3>
+<ul>
+  <li><b>Rubrics.</b> Nine variants, R0 to R8, with R8 as a two-category control. R2 led throughout.</li>
+  <li><b>Sampling.</b> We moved selection to each model's recommended default settings and kept temperature 0 as a sensitivity check only. Defaults helped the leading R2 cell, lifting precision from 0.789 to 0.952, though not every rubric improved. The harness moved onto Marin's <code>JudgeSpec</code> configuration instead of a hand-written client.</li>
+  <li><b>Models.</b> GLM-5.3-Flash led among hosted models. Self-hosted Gemma 4 26B MoE scored recall 0.04 to 0.16 and failed every bar. Self-hosted Qwen never got a working server and was dropped.</li>
+  <li><b>Off-policy.</b> Early false flags clustered in an "off-policy" category. Dropping it from the rubric (R2L) removed most of them.</li>
+</ul>
+
+<h3 id="ff">3. Redefining a false flag</h3>
+<p>R2 on GLM-5.3-Flash missed only one bar: 14.1% of passing traces were flagged. Two independent labeler models plus adjudication showed most of those flags were correct. The trace looped and still passed. On Micro210, 45 of 62 flagged passes were confirmed loops, and all 11 DEV "false flags" were.</p>
+<div class="note">The penalty only charges failed rollouts, so flagging a looping pass costs nothing in training. The bar was redefined to count a flag on a pass as false only when labelers confirm no looping or rambling. Under that rule R2 cleared every DEV bar.</div>
+<p>The first TEST (238 rows) passed three bars and missed precision at 0.850 (CI 0.64 to 0.95). All three false positives were one pattern: the model deliberately re-checking ambiguous or conflicting evidence, which the judge read as repetition.</p>
+
+<h3 id="probes">4. Probes and SAEs on GLM activations (negative)</h3>
+<p>We extracted GLM-5.3-Flash residual activations (layers 22 and 38 of 45, 4,096 dims) in two extractions: 260,850 samples over DEV and 218,056 over Micro210. We fit linear probes, then TopK sparse autoencoder features (16,384 latents, k = 32), to filter out the judge's false flags.</p>
+<div class="tbl"><table>
+  <tr><th>Question</th><th>Held-out result</th><th></th></tr>
+  <tr><td>Does this trace loop?</td><td>Probe AUC 0.81 to 0.85. SAE features separate looping passes from clean ones at precision 0.69, recall 0.94.</td><td><span class="tag meh">signal</span></td></tr>
+  <tr><td>Is this judge flag a mistake?</td><td>Precision 0.25 to 0.33 when trained on 9 confirmed mistakes.</td><td><span class="tag no">fails</span></td></tr>
+</table></div>
+<p>The activations carry a real loop signal. The judge's mistakes are a judgment about intent, which a linear readout of the raw trace doesn't separate, and there were only 9 to 27 confirmed mistakes to learn from. Other limits: averaging over the whole trace blurs short events, the SAE explains only about 40% of activation variance, and the activations came from the raw trace rather than from the judge's own verdict. LoRA fine-tuning was the next fallback; the rubric fix succeeded before it was tried.</p>
+
+<h3 id="fix">5. Rubric boundary examples (the fix)</h3>
+<p>Round 13 started from R2 on GLM-5.3-Flash at default sampling and added written examples on both sides of the boundary:</p>
+<ul>
+  <li><b>Don't flag:</b> reasoning about contradictory files or output, hedging before a diagnosis, and re-running a check after unchanged output when the question or context differs.</li>
+  <li><b>Do flag:</b> the same command failing identically three or more times, and restarting a sub-investigation with no new information.</li>
+</ul>
+<p>This rubric (R9) reached perfect DEV precision but low recall (0.16 to 0.30). An optimization loop then added 11 "do flag" examples drawn from missed positives (G1), bringing back recall at no precision cost. Two further rounds were rejected: stacking more examples overfit the tuning data, and the hard cases alone added nothing.</p>
+<p>The fresh TEST came from a different run family (v2-mix-026), with zero task overlap with DEV. Its 557 rows were drawn with a fixed seed and labeled by two models with adjudication. The labels were frozen and hashed before the judge saw any row, and TEST ran once.</p>
+
+<figure>
+  <div class="chart">
+  <svg viewBox="0 0 440 320" width="100%" role="img" aria-labelledby="ct cd" style="max-width:640px;display:block">
+    <title id="ct">TEST results, round 12 versus round 13</title>
+    <desc id="cd">Point estimates with 95% Wilson intervals for each bar; dashed red lines mark the pass threshold.</desc>
+    <!-- Recall: scale 0..1 over x 110..410 -->
+    <text class="lbl" x="8" y="22">Recall</text><text x="8" y="36">bar ≥ 0.30</text>
+    <line class="grid" x1="110" y1="10" x2="410" y2="10"/><line class="thr" x1="200" y1="8" x2="200" y2="58"/>
+    <line class="ci" x1="232.1" y1="22" x2="333.5" y2="22"/><circle class="r12" cx="285.8" cy="22" r="5"/>
+    <line class="ci" x1="326.6" y1="44" x2="371.6" y2="44"/><circle class="r13" cx="352.4" cy="44" r="5"/>
+    <text x="416" y="25">.586</text><text x="416" y="47" class="lbl">.808</text>
+    <!-- Precision -->
+    <text class="lbl" x="8" y="97">Precision</text><text x="8" y="111">bar ≥ 0.90</text>
+    <line class="grid" x1="110" y1="85" x2="410" y2="85"/><line class="thr" x1="380" y1="83" x2="380" y2="133"/>
+    <line class="ci" x1="302" y1="97" x2="394.4" y2="97"/><circle class="r12" cx="365" cy="97" r="5"/>
+    <line class="ci" x1="390.8" y1="119" x2="409.4" y2="119"/><circle class="r13" cx="406.4" cy="119" r="5"/>
+    <text x="416" y="100">.850</text><text x="416" y="122" class="lbl">.988</text>
+    <!-- Confirmed pass false flags: scale 0..0.10 -->
+    <text class="lbl" x="8" y="172">False flags</text><text x="8" y="186">bar ≤ 0.03 (×0.1)</text>
+    <line class="grid" x1="110" y1="160" x2="410" y2="160"/><line class="thr" x1="200" y1="158" x2="200" y2="208"/>
+    <line class="ci" x1="110" y1="172" x2="308" y2="172"/><circle class="r12" cx="110" cy="172" r="5"/>
+    <line class="ci" x1="119" y1="194" x2="188" y2="194"/><circle class="r13" cx="137" cy="194" r="5"/>
+    <text x="416" y="175">.000</text><text x="416" y="197" class="lbl">.009</text>
+    <!-- Retest kappa -->
+    <text class="lbl" x="8" y="247">Retest κ</text><text x="8" y="261">bar ≥ 0.75</text>
+    <line class="grid" x1="110" y1="235" x2="410" y2="235"/><line class="thr" x1="335" y1="233" x2="335" y2="283"/>
+    <circle class="r12" cx="368.3" cy="247" r="5"/><circle class="r13" cx="343.1" cy="269" r="5"/>
+    <text x="416" y="250">.861</text><text x="416" y="272" class="lbl">.777</text>
+    <!-- legend -->
+    <circle class="r12" cx="116" cy="304" r="5"/><text x="126" y="308">Round 12 TEST (238 rows)</text>
+    <circle class="r13" cx="276" cy="304" r="5"/><text x="286" y="308" class="lbl">Round 13 TEST (557 rows)</text>
+  </svg>
+  </div>
+  <figcaption>Each row has its own scale from 0 to 1, except false flags, which runs from 0 to 0.10. Lines show 95% Wilson intervals, and the dashed red line is the pass threshold. Round 12 missed only on precision; round 13 clears all four. The two rounds used different test sets.</figcaption>
+</figure>
+
+<h2 id="lessons">What we learned</h2>
+<ul>
+  <li>Static detectors are a cheap, safe first layer when outcome-gated, but they miss semantic looping.</li>
+  <li>The rubric and the definition of the target mattered more than the choice of model or any post-hoc filter.</li>
+  <li>Flags on passing traces are mostly real loops, so the outcome gate is the right place to control the cost of flagging.</li>
+  <li>Examples inside the judge prompt work. In an earlier round a bug placed them outside the part of the prompt the judge reads, and that round failed.</li>
+  <li>Smaller self-hosted judges aren't a substitute at this quality bar.</li>
+</ul>
+
+<h2 id="next">What's next</h2>
+<ul>
+  <li>Port the judge into Marin as an RL reward callback that judges failed rollouts only.</li>
+  <li>Run Mochi on the best campaign data mix with the standard loop and non-termination penalties plus the judge penalty.</li>
+  <li>Archive every rollout and every judge trace, so cheaper detectors can be trained later.</li>
+  <li>Add a monitoring probe on Mochi's own activations, read from the trainer's existing forward pass, to find activation patterns that predict looping. It's for monitoring, not reward: a reward signal read from the policy's own activations is easy for the policy to game.</li>
+</ul>
+
+<h2 id="data">Data and code</h2>
+<ul>
+  <li>Validation replay archive: <code>open-athena/mochi-lr-study-val-traces-20261130</code> (private Hugging Face dataset)</li>
+  <li>Shaped-arm traces: <code>open-athena/mochi-rl-744-shape1-micro210-traces</code> and <code>open-athena/mochi-rl-735-unshaped-micro210-traces</code> (private)</li>
+  <li>Fresh TEST corpus: <code>open-athena/mochi-rl-v2-mix-026-sample-traces</code> (private)</li>
+  <li>GLM-5.3-Flash activations and SAEs: <code>s3://marin-rno2a/marin/loop-judge-sae/glm53flash/</code></li>
+  <li>Rubrics, splits, labels, judge outputs and scoring: branch <code>benfeuer/mochi-loop-judge-sae</code>, under <code>experiments/post_training/loop_judge_sae/</code></li>
+  <li>Selected judge: rubric R9+G1 (sha <code>23bdcf6ee4f715b9</code>), GLM-5.3-Flash at endpoint-default sampling, reasoning effort low</li>
+</ul>
+<p class="meta">Total spend across all rounds: about 448M prompt tokens.</p>
+
+</main>
+<footer><div class="wrap">Marin open lab · written from the experiment logbook, <a href="https://github.com/marin-community/marin-logbooks/issues/103">marin-logbooks#103</a>.</div></footer>
+</body>
+</html>

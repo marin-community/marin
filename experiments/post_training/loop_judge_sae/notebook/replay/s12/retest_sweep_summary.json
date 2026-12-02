@@ -1,0 +1,46 @@
+[
+ {
+  "cell": "R2L:glm53flash.low",
+  "n_scored": 50,
+  "fail_closed": 0,
+  "n_pairs": 98,
+  "flips": 13,
+  "flips_rate": 0.133,
+  "agreement": 0.867,
+  "kappa": 0.636,
+  "kappa_pass": false
+ },
+ {
+  "cell": "R2:glm53flash.low",
+  "n_scored": 50,
+  "fail_closed": 1,
+  "n_pairs": 98,
+  "flips": 8,
+  "flips_rate": 0.082,
+  "agreement": 0.918,
+  "kappa": 0.773,
+  "kappa_pass": true
+ },
+ {
+  "cell": "R2L:nemotron.thinking",
+  "n_scored": 50,
+  "fail_closed": 4,
+  "n_pairs": 88,
+  "flips": 2,
+  "flips_rate": 0.023,
+  "agreement": 0.977,
+  "kappa": 0.738,
+  "kappa_pass": false
+ },
+ {
+  "cell": "R2L:nemotron.medium",
+  "n_scored": 50,
+  "fail_closed": 1,
+  "n_pairs": 88,
+  "flips": 4,
+  "flips_rate": 0.045,
+  "agreement": 0.955,
+  "kappa": 0.725,
+  "kappa_pass": false
+ }
+]

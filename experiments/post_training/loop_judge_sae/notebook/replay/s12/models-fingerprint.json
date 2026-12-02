@@ -1,0 +1,141 @@
+{
+ "deepseek-ai/DeepSeek-V4.1-Flash-1017": {
+  "context_length": 1048576,
+  "created": 1792377574,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "DeepSeek",
+  "pricing": {
+   "base": 0,
+   "cached_input": 0.006,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 0.3,
+   "output": 1.2,
+   "transcribe": 0,
+   "video": 0
+  }
+ },
+ "mistralai/Mistral-Small-24B-Instruct-2501": {
+  "context_length": 32768,
+  "created": 1738246136,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "mistralai/Mistral-Small-24B-Instruct-2501",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "mistralai",
+  "pricing": {
+   "base": 0,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 0.1,
+   "output": 0.3,
+   "transcribe": 0,
+   "video": 0
+  }
+ },
+ "moonshotai/Kimi-K3": {
+  "context_length": 1048576,
+  "created": 1785049898,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "moonshotai/Kimi-K3",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "Moonshot AI",
+  "pricing": {
+   "base": 0,
+   "cached_input": 0.3,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 3,
+   "output": 15,
+   "transcribe": 0,
+   "video": 0
+  }
+ },
+ "reflection/Beam-1.0-501B-A23B": {
+  "context_length": 1048576,
+  "created": 1792159395,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "reflection/Beam-1.0-501B-A23B",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "Reflection",
+  "pricing": {
+   "base": 0,
+   "cached_input": 0.04,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 0.4,
+   "output": 1.2,
+   "transcribe": 0,
+   "video": 0
+  }
+ },
+ "stanfordcrfm/meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8-de0289ff": {
+  "context_length": 1048576,
+  "created": 1778106774,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "stanfordcrfm/meta-llama/Llama-4-Maverick-17B-128E-Instruct-FP8-de0289ff",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "Meta",
+  "pricing": {
+   "base": 0,
+   "cached_input": 0,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 0,
+   "output": 0,
+   "transcribe": 0,
+   "video": 0
+  }
+ },
+ "thinkingmachines/Inkling-2-Small": {
+  "context_length": 1048576,
+  "created": 0,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "thinkingmachines/Inkling-2-Small",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "Thinking Machines",
+  "pricing": {
+   "base": 0,
+   "cached_input": 0.030000000000000002,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 0.3,
+   "output": 1,
+   "transcribe": 0,
+   "video": 0
+  }
+ },
+ "zai-org/GLM-5.3-Flash": {
+  "context_length": 1048575,
+  "created": 1787813236,
+  "endpoint": "https://api.together.xyz/v1/chat/completions",
+  "id": "zai-org/GLM-5.3-Flash",
+  "models_url": "https://api.together.xyz/v1/models",
+  "organization": "zai-org",
+  "pricing": {
+   "base": 0,
+   "cached_input": 0.030000000000000002,
+   "finetune": 0,
+   "hourly": 0,
+   "image": 0,
+   "image_pixel": 0,
+   "input": 0.15,
+   "output": 0.5,
+   "transcribe": 0,
+   "video": 0
+  }
+ }
+}

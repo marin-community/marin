@@ -1,0 +1,12 @@
+{
+ "iteration": 3,
+ "accepted": [
+  1
+ ],
+ "rejected": [
+  2,
+  3
+ ],
+ "consecutive_rejections": 2,
+ "accepted_opt_recall": 0.28
+}

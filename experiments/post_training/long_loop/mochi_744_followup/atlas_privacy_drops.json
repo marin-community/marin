@@ -1,0 +1,244 @@
+{
+ "derived_from": "statuses46.json (atlas-burndown-v11)",
+ "snapshot_id": "assembly-atlas-2026.11.29-d9b58e3e0d61",
+ "synced_at": "2026-11-30T13:40:00.461020Z",
+ "rule": "drop rows whose data_source id matches a content_withheld source (private/vendor content)",
+ "n_drops": 47,
+ "drops": [
+  {
+   "id": "AllenAI:rlvr_math",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "ASDiv:asdiv",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "CyBench:andyzorigin-cybench",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:aime24",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:aime25",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:amc23",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:boolq",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:financebench",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:hellaswag",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:lambada_openai",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:math500",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:olympiadbench",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:olympiadbenchdeterministic",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:openbookqa",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:piqa",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:triviaqa",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Evalchemy:winogrande",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "FWeindel:validated-tasks/endless",
+   "status": "Excluded",
+   "reason": "measurement-receipts-incomplete"
+  },
+  {
+   "id": "GPUMODE:kernelbot-data",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "HAL:princeton-pli-hal-harness",
+   "status": "Excluded",
+   "reason": "license-missing"
+  },
+  {
+   "id": "Harbor Hub:skill2env/skill2env",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "HuggingFaceH4:aime24",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "HuggingFaceH4:math500",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "MAI-Gym:tasks",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "marcusm117:ProofNet-Verified",
+   "status": "Excluded",
+   "reason": "measurement-receipts-incomplete"
+  },
+  {
+   "id": "MiroVerse:miromind-ai-MiroVerse-v0.1",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "Nemotron:Nemotron-RL-knowledge-web_search-mcqa",
+   "status": "Excluded",
+   "reason": "third-party-credentials-required"
+  },
+  {
+   "id": "OpenGCUA:trajectories",
+   "status": "Excluded",
+   "reason": "not-rl-task-data"
+  },
+  {
+   "id": "Open-R1:verifiable_code",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "pafitis:hardmath",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "pafitis:hardmath@rhs",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "PrimeIntellect:PrimeIntellect/Multi-SWE-RL-Verified",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124",
+   "status": "Pending",
+   "reason": null
+  },
+  {
+   "id": "TaskTrove:GAIR__OpenSWE__openswe_other",
+   "status": "Excluded",
+   "reason": "license-ban"
+  },
+  {
+   "id": "TaskTrove:laion__glaive-code-assistant-sandboxes-verified-v2",
+   "status": "Pending",
+   "reason": null
+  },
+  {
+   "id": "TaskTrove:laion__stackexchange-tezos-sandboxes-verified-v2",
+   "status": "Pending",
+   "reason": null
+  },
+  {
+   "id": "TaskTrove:R2E-Gym__R2E-Gym-V1",
+   "status": "Excluded",
+   "reason": "oracle-filtration-retained-zero"
+  },
+  {
+   "id": "TaskTrove:smartie-calibforge-shared-v2",
+   "status": "Deprecated",
+   "reason": null
+  },
+  {
+   "id": "TaskTrove:smartie-swesmith-admitted",
+   "status": "Deprecated",
+   "reason": null
+  },
+  {
+   "id": "TaskTrove:swesmith-verifier-repaired-v5",
+   "status": "Excluded",
+   "reason": "grading-census-incomplete"
+  },
+  {
+   "id": "TaskTrove:tasktrove-code-contests-built-image",
+   "status": "Excluded",
+   "reason": "grader-defect"
+  },
+  {
+   "id": "TaskTrove:tasktrove-unitsyn-python-rebuilt-v1",
+   "status": "Excluded",
+   "reason": "retained-population-empty"
+  },
+  {
+   "id": "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__general",
+   "status": "Excluded",
+   "reason": "no-supported-backend"
+  },
+  {
+   "id": "TaskTrove:XiaomiMiMo__MiMo-V2.6-RL-oss__music",
+   "status": "Excluded",
+   "reason": "no-supported-backend"
+  },
+  {
+   "id": "TRL:kto_mix/argilla/distilabel-capybara-dpo-7k-binarized",
+   "status": "Excluded",
+   "reason": "license-missing"
+  },
+  {
+   "id": "TRL:kto_mix/argilla/distilabel-intel-orca-dpo-pairs",
+   "status": "Excluded",
+   "reason": "license-missing"
+  },
+  {
+   "id": "TRL:kto_mix/argilla/ultrafeedback-binarized-preferences-cleaned",
+   "status": "Excluded",
+   "reason": "license-missing"
+  }
+ ]
+}

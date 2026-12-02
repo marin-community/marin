@@ -1,0 +1,225 @@
+{
+  "manifest": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-loop-guards/audits/s0-2026.11.26-v12/resolved-manifest.json",
+  "manifest_sha256": "d97c4bdf046da1cf7565ef69dc5cc69497eff295f9d7dc973fd92cd34095b6d6",
+  "baseline": null,
+  "inputs": {
+    "tb2": "s3://marin-us-east-08a/marin/users/benfeuer/checkpoints/mochi-loop-guards/s0-baseline-8d1a0b19d0-in-af5ab9b8/2026.11.25.9/exports/**/dumped_evals/*/eval_only/*.jsonl",
+    "tblite": "s3://marin-us-east-08a/marin/users/benfeuer/checkpoints/mochi-loop-guards/s0-baseline-8d1a0b19d0-in-af5ab9b8/2026.11.25.9/exports/**/dumped_evals/*/eval_only/*.jsonl",
+    "swe100": "s3://marin-us-east-08a/marin/users/benfeuer/checkpoints/mochi-loop-guards/s0-baseline-8d1a0b19d0-in-af5ab9b8/2026.11.25.9/exports/**/dumped_evals/*/eval_only/*.jsonl",
+    "swesmith-ho": "s3://marin-us-east-08a/marin/users/benfeuer/checkpoints/mochi-loop-guards/s0-baseline-8d1a0b19d0-in-af5ab9b8/2026.11.25.9/exports/**/dumped_evals/*/eval_only/*.jsonl"
+  },
+  "cohort_hashes": {
+    "tb2": "0befdc85f0c1f81c515d13ab49e4e1fead14c9c690208192237e425f06ed8ec1",
+    "tblite": "2e9b291a9b79f8af76c81c65c727ab9032717264a81e39410e1d631ca180ddda",
+    "swe100": "ff32a38868afa2809044175c75adb43fc42d8b759d10ac125832d25081135727",
+    "swesmith-ho": "94b1920e0c2fc9e888a2e65ae56ce732786bff03d59485f913405ed151d6432c"
+  },
+  "domains": {
+    "tb2": {
+      "N": 267,
+      "confirmed": 10,
+      "unassessed": 17,
+      "UB": 27,
+      "passes": 54,
+      "unavailable": 0,
+      "errors": 17,
+      "length_stop": 0,
+      "open_think": 0,
+      "length_p50": 7196.0,
+      "length_p90": 20994.5,
+      "length_p99": 22830.05
+    },
+    "tblite": {
+      "N": 200,
+      "confirmed": 10,
+      "unassessed": 6,
+      "UB": 16,
+      "passes": 66,
+      "unavailable": 0,
+      "errors": 6,
+      "length_stop": 0,
+      "open_think": 0,
+      "length_p50": 7778.0,
+      "length_p90": 23832.200000000004,
+      "length_p99": 25788.239999999998
+    },
+    "swe100": {
+      "N": 100,
+      "confirmed": 1,
+      "unassessed": 1,
+      "UB": 2,
+      "passes": 52,
+      "unavailable": 0,
+      "errors": 1,
+      "length_stop": 0,
+      "open_think": 0,
+      "length_p50": 6590.0,
+      "length_p90": 22621.4,
+      "length_p99": 25566.479999999996
+    },
+    "swesmith-ho": {
+      "N": 256,
+      "confirmed": 1,
+      "unassessed": 3,
+      "UB": 4,
+      "passes": 117,
+      "unavailable": 0,
+      "errors": 3,
+      "length_stop": 2,
+      "open_think": 1,
+      "length_p50": 5473.0,
+      "length_p90": 18557.40000000002,
+      "length_p99": 54583.67999999997
+    }
+  },
+  "agents": {
+    "tb2": {
+      "loop_trials": 34,
+      "trial_share": 0.136,
+      "trial_share_ub": 0.19101123595505617,
+      "repeat_turn_share": 0.11927877947295423,
+      "dup_tool_call_frac_median": 0.13333333333333333,
+      "dup_tool_call_frac_p90": 0.5461501210653755,
+      "interrupt_trial_share": 0.0,
+      "interrupt_repeat_share": 0.0,
+      "rule_fires": {
+        "stall": 27,
+        "run8": 27,
+        "frequent": 13,
+        "terminus8": 21,
+        "interrupt": 0,
+        "tail": 10
+      },
+      "rule_tail_overlap": {
+        "stall": 1,
+        "run8": 1,
+        "frequent": 0,
+        "terminus8": 1
+      },
+      "mean_reward": 0.216,
+      "stop_reasons": {
+        "error": 47,
+        "total_turn_timeout": 102,
+        "stop": 101
+      },
+      "cost": {
+        "turns_p50": 17.5,
+        "tokens_p50": 7196.0,
+        "wall_seconds_p50": 1109.1312608448789
+      }
+    },
+    "tblite": {
+      "loop_trials": 20,
+      "trial_share": 0.10309278350515463,
+      "trial_share_ub": 0.13,
+      "repeat_turn_share": 0.0974277259276121,
+      "dup_tool_call_frac_median": 0.13274336283185842,
+      "dup_tool_call_frac_p90": 0.44544431946006735,
+      "interrupt_trial_share": 0.0,
+      "interrupt_repeat_share": 0.0,
+      "rule_fires": {
+        "stall": 17,
+        "run8": 11,
+        "frequent": 5,
+        "terminus8": 8,
+        "interrupt": 0,
+        "tail": 10
+      },
+      "rule_tail_overlap": {
+        "stall": 2,
+        "run8": 1,
+        "frequent": 1,
+        "terminus8": 1
+      },
+      "mean_reward": 0.3724413859098138,
+      "stop_reasons": {
+        "stop": 111,
+        "total_turn_timeout": 66,
+        "error": 17
+      },
+      "cost": {
+        "turns_p50": 14.0,
+        "tokens_p50": 7778.0,
+        "wall_seconds_p50": 847.2394209792838
+      }
+    },
+    "swe100": {
+      "loop_trials": 3,
+      "trial_share": 0.030303030303030304,
+      "trial_share_ub": 0.04,
+      "repeat_turn_share": 0.046610169491525424,
+      "dup_tool_call_frac_median": 0.0821917808219178,
+      "dup_tool_call_frac_p90": 0.15827512906164592,
+      "interrupt_trial_share": null,
+      "interrupt_repeat_share": null,
+      "rule_fires": {
+        "stall": 3,
+        "run8": 3,
+        "frequent": 3,
+        "terminus8": 3,
+        "interrupt": 0,
+        "tail": 1
+      },
+      "rule_tail_overlap": {
+        "stall": 0,
+        "run8": 0,
+        "frequent": 0,
+        "terminus8": 0
+      },
+      "mean_reward": 0.5252525252525253,
+      "stop_reasons": {
+        "stop": 70,
+        "total_turn_timeout": 28,
+        "error": 1
+      },
+      "cost": {
+        "turns_p50": 31.0,
+        "tokens_p50": 6590.0,
+        "wall_seconds_p50": 908.1536465131212
+      }
+    },
+    "swesmith-ho": {
+      "loop_trials": 13,
+      "trial_share": 0.05138339920948617,
+      "trial_share_ub": 0.0625,
+      "repeat_turn_share": 0.12165245586645851,
+      "dup_tool_call_frac_median": 0.0,
+      "dup_tool_call_frac_p90": 0.13575757575757577,
+      "interrupt_trial_share": null,
+      "interrupt_repeat_share": null,
+      "rule_fires": {
+        "stall": 13,
+        "run8": 10,
+        "frequent": 10,
+        "terminus8": 9,
+        "interrupt": 0,
+        "tail": 1
+      },
+      "rule_tail_overlap": {
+        "stall": 0,
+        "run8": 0,
+        "frequent": 0,
+        "terminus8": 0
+      },
+      "mean_reward": 0.4624505928853755,
+      "stop_reasons": {
+        "tool_calls": 59,
+        "stop": 172,
+        "max_turns": 19,
+        "length": 2,
+        "total_turn_timeout": 1
+      },
+      "cost": {
+        "turns_p50": 23.0,
+        "tokens_p50": 5473.0,
+        "wall_seconds_p50": 752.4075829032809
+      }
+    }
+  },
+  "target_status": {
+    "tb2": "target",
+    "tblite": "target",
+    "swe100": "non-target",
+    "swesmith-ho": "target"
+  }
+}

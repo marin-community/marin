@@ -1,0 +1,27 @@
+{
+ "layer": 38,
+ "label_policy": "confirmed",
+ "mode": "sae",
+ "l1": 0.01,
+ "n_opt": 90,
+ "n_val": 58,
+ "n_pos_opt": 9,
+ "n_pos_val": 7,
+ "nonzero_weights": 28,
+ "opt_operating_point": {
+  "tp": 9,
+  "fp": 3,
+  "fn": 0,
+  "precision": 0.75,
+  "recall": 1.0,
+  "threshold": 0.15000000000000002
+ },
+ "val": {
+  "tp": 2,
+  "fp": 6,
+  "fn": 5,
+  "precision": 0.25,
+  "recall": 0.2857142857142857,
+  "threshold": 0.15000000000000002
+ }
+}

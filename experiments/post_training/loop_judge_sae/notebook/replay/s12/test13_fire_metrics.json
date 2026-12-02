@@ -1,0 +1,15 @@
+{
+ "recall": 0.8076923076923077,
+ "recall_hits": 84,
+ "recall_pos": 104,
+ "precision": 0.9882352941176471,
+ "precision_tp": 84,
+ "precision_flagged": 85,
+ "pass_ff_stratum": 0.11246200607902736,
+ "pass_ff_confirmed": 0.00911854103343465,
+ "confirmed_ff": 3,
+ "flagged_pass": 37,
+ "passing": 329,
+ "n": 557,
+ "fail_closed": 12
+}

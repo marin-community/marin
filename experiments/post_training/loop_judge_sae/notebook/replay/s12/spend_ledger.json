@@ -1,0 +1,1804 @@
+{
+ "entries": [
+  {
+   "stage": "11.7_R0_judge_v2",
+   "prompt_tokens": 2200683,
+   "completion_tokens": 357443,
+   "calls": 595,
+   "note": "reasoning-faithful contexts"
+  },
+  {
+   "stage": "11.7_R0_retry_pass1_unledgered_est",
+   "prompt_tokens": 2199715,
+   "completion_tokens": 0,
+   "calls": 351,
+   "note": "estimate: retry-pass usage discarded by the t0 NameError bug"
+  },
+  {
+   "stage": "11.7_R0_retry_fixed",
+   "prompt_tokens": 7739849,
+   "completion_tokens": 179563,
+   "calls": 351,
+   "note": "t0-fixed fallback recovery"
+  },
+  {
+   "stage": "11.7_labelers_v2",
+   "prompt_tokens": 16495864,
+   "completion_tokens": 1122466,
+   "calls": 1190,
+   "note": "reasoning-faithful contexts"
+  },
+  {
+   "stage": "11.7_labelers_v2_retry",
+   "prompt_tokens": 3437824,
+   "completion_tokens": 361667,
+   "calls": 170,
+   "note": "reasoning_effort-low recovery"
+  },
+  {
+   "stage": "11.7_retest_v2",
+   "prompt_tokens": 735932,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "incl. 31-row recovery pass; estimate where usage null"
+  },
+  {
+   "stage": "12_arm_R2_dev",
+   "prompt_tokens": 6066434,
+   "completion_tokens": 273147,
+   "calls": 357,
+   "note": "rubric 7edc4995430f81bc"
+  },
+  {
+   "stage": "12_arm_R7_dev",
+   "prompt_tokens": 6155769,
+   "completion_tokens": 271157,
+   "calls": 357,
+   "note": "rubric 727e3647c32ea096"
+  },
+  {
+   "stage": "12_offpolicy_repair_v3",
+   "prompt_tokens": 19615394,
+   "completion_tokens": 751486,
+   "calls": 1190,
+   "note": "beam + inkling, reasoning-faithful outcome-blind contexts"
+  },
+  {
+   "stage": "12_arm_R8_dev",
+   "prompt_tokens": 6093294,
+   "completion_tokens": 192759,
+   "calls": 357,
+   "note": "rubric be68ffe4267883d9"
+  },
+  {
+   "stage": "12_arm_R1_dev",
+   "prompt_tokens": 6120792,
+   "completion_tokens": 247381,
+   "calls": 357,
+   "note": "rubric 9acf44992eea772a"
+  },
+  {
+   "stage": "12_arm_R4_dev",
+   "prompt_tokens": 6068521,
+   "completion_tokens": 308605,
+   "calls": 357,
+   "note": "rubric 5f225ac272cdc88b"
+  },
+  {
+   "stage": "12_arm_R5_dev",
+   "prompt_tokens": 7782544,
+   "completion_tokens": 264643,
+   "calls": 357,
+   "note": "rubric 89c5ec094f45a76e"
+  },
+  {
+   "stage": "12_retest_R1",
+   "prompt_tokens": 918851,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R1 50-row retest"
+  },
+  {
+   "stage": "12_retest_R2",
+   "prompt_tokens": 966005,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R2 50-row retest"
+  },
+  {
+   "stage": "12_retest_R4",
+   "prompt_tokens": 914991,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R4 50-row retest"
+  },
+  {
+   "stage": "12_retest_R5",
+   "prompt_tokens": 1129029,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R5 50-row retest"
+  },
+  {
+   "stage": "12_retest_R7",
+   "prompt_tokens": 773449,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R7 50-row retest"
+  },
+  {
+   "stage": "12_retest_R8",
+   "prompt_tokens": 829545,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R8 50-row retest"
+  },
+  {
+   "stage": "12_model_R7_gptoss20b_dev_NONSERVEABLE",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "gpt-oss-20b non-serverless on this key: 357/357 HTTP 400, 0 tokens consumed; artifact kept as servability record"
+  },
+  {
+   "stage": "12_model_R7_gptoss120b_dev",
+   "prompt_tokens": 6130846,
+   "completion_tokens": 136227,
+   "calls": 357,
+   "note": "rubric 727e3647c32ea096 judge openai/gpt-oss-120b"
+  },
+  {
+   "stage": "12_arm_R1_dev",
+   "prompt_tokens": 6132125,
+   "completion_tokens": 274930,
+   "calls": 357,
+   "note": "rubric 9acf44992eea772a"
+  },
+  {
+   "stage": "12_arm_R3_dev",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 0,
+   "note": "derived from judge_v2 stored confidences; tau {'looping': 0.9, 'rambling': 0.9}; r3_tuning status: infeasible (no combo meets recall>=0.50 and pass-FF<=0.01); max-precision with recall>=0.50 reported"
+  },
+  {
+   "stage": "12_retest_R1",
+   "prompt_tokens": 900072,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R1 50-row retest"
+  },
+  {
+   "stage": "12_arm_R5_dev",
+   "prompt_tokens": 7882935,
+   "completion_tokens": 290893,
+   "calls": 357,
+   "note": "rubric 89c5ec094f45a76e"
+  },
+  {
+   "stage": "12_defaults_R0_glm53flash_dev_smoke",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 3,
+   "note": "endpoint-default sampling; rubric 3ec8ae2a5a8ecc8a; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_defaults_R0_glm53flash_dev_smoke",
+   "prompt_tokens": 60488,
+   "completion_tokens": 0,
+   "calls": 3,
+   "note": "endpoint-default sampling; rubric 3ec8ae2a5a8ecc8a; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_retest_R2",
+   "prompt_tokens": 967050,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R2 50-row retest"
+  },
+  {
+   "stage": "12_defaults_R0_glm53flash_dev",
+   "prompt_tokens": 6036644,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "endpoint-default sampling; rubric 3ec8ae2a5a8ecc8a; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_retest_R7",
+   "prompt_tokens": 774496,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R7 50-row retest"
+  },
+  {
+   "stage": "12_defaults_R1_glm53flash_dev",
+   "prompt_tokens": 6007740,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "endpoint-default sampling; rubric 9acf44992eea772a; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_retest_R8",
+   "prompt_tokens": 830583,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "arm R8 50-row retest"
+  },
+  {
+   "stage": "12_defaults_R2_glm53flash_dev",
+   "prompt_tokens": 6085773,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "endpoint-default sampling; rubric 7edc4995430f81bc; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_defaults_R5_glm53flash_dev",
+   "prompt_tokens": 7821161,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "endpoint-default sampling; rubric 89c5ec094f45a76e; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_defaults_R7_glm53flash_dev",
+   "prompt_tokens": 6155769,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "endpoint-default sampling; rubric 727e3647c32ea096; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_defaults_R8_glm53flash_dev",
+   "prompt_tokens": 6093294,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "endpoint-default sampling; rubric be68ffe4267883d9; judge zai-org/GLM-5.3-Flash"
+  },
+  {
+   "stage": "12_defaults_retest_R0",
+   "prompt_tokens": 712284,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "defaults arm R0 50-row retest, endpoint-default sampling"
+  },
+  {
+   "stage": "12_defaults_retest_R1",
+   "prompt_tokens": 919890,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "defaults arm R1 50-row retest, endpoint-default sampling"
+  },
+  {
+   "stage": "12_defaults_retest_R2",
+   "prompt_tokens": 967050,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "defaults arm R2 50-row retest, endpoint-default sampling"
+  },
+  {
+   "stage": "12_defaults_retest_R5",
+   "prompt_tokens": 1130049,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "defaults arm R5 50-row retest, endpoint-default sampling"
+  },
+  {
+   "stage": "12_defaults_retest_R7",
+   "prompt_tokens": 774496,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "defaults arm R7 50-row retest, endpoint-default sampling"
+  },
+  {
+   "stage": "12_defaults_retest_R8",
+   "prompt_tokens": 830583,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "defaults arm R8 50-row retest, endpoint-default sampling"
+  },
+  {
+   "stage": "12_gepa_base",
+   "prompt_tokens": 3409633,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run base rubric R2"
+  },
+  {
+   "stage": "12_gepa_base",
+   "prompt_tokens": 2253882,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run base rubric R2"
+  },
+  {
+   "stage": "12_gepa_base",
+   "prompt_tokens": 3530594,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run base rubric R2"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6553,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5692,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6826,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2512,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17991,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 8931,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17963,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 4227,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18095,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 19019,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6646,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5454,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_G1_OPT",
+   "prompt_tokens": 3571198,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run G1_OPT rubric G1"
+  },
+  {
+   "stage": "12_gepa_G1_VAL",
+   "prompt_tokens": 2258892,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run G1_VAL rubric G1"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5692,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6826,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2512,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 14448,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17991,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 12452,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17963,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18095,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 19019,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 4105,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5454,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_G2_OPT",
+   "prompt_tokens": 3527988,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run G2_OPT rubric G2"
+  },
+  {
+   "stage": "12_gepa_G2_VAL",
+   "prompt_tokens": 2328533,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run G2_VAL rubric G2"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6553,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5692,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2512,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 14448,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18098,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17991,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17963,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18095,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 19019,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6646,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 4105,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5454,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 19373,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 8207,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18710,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 21258,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 23852,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 25561,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 23290,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 11808,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 14647,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17618,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 15561,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6490,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_G3_OPT",
+   "prompt_tokens": 3402482,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run G3_OPT rubric G3"
+  },
+  {
+   "stage": "12_gepa_G3_VAL",
+   "prompt_tokens": 2310563,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run G3_VAL rubric G3"
+  },
+  {
+   "stage": "12_sweep_glm53flash_card_R2_dev",
+   "prompt_tokens": 5854415,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53flash/card rubric R2; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53flash_low_R2_dev",
+   "prompt_tokens": 6118998,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53flash/low rubric R2; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_gepa_base",
+   "prompt_tokens": 3670990,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run base rubric R2L"
+  },
+  {
+   "stage": "12_gepa_base",
+   "prompt_tokens": 2424803,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run base rubric R2L"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2447,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18033,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17926,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2063,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18954,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6581,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 4040,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5389,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_G1_OPT",
+   "prompt_tokens": 3670990,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run G1_OPT rubric G1"
+  },
+  {
+   "stage": "12_gepa_G1_VAL",
+   "prompt_tokens": 2424803,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run G1_VAL rubric G1"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5627,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2447,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_sweep_nemotron_thinking_R2L_dev",
+   "prompt_tokens": 6163169,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep nemotron/thinking rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=True"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18030,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 3504,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18954,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6581,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5389,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 19308,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 8142,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 9212,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 3015,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 21193,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 23787,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 23885,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 25496,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 11743,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 14582,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_sweep_nemotron_thinking_R8_dev",
+   "prompt_tokens": 6239959,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep nemotron/thinking rubric R8; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=True"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 22668,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 15496,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6425,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_G2_OPT",
+   "prompt_tokens": 3670990,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run G2_OPT rubric G2"
+  },
+  {
+   "stage": "12_gepa_G2_VAL",
+   "prompt_tokens": 2424803,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run G2_VAL rubric G2"
+  },
+  {
+   "stage": "12_sweep_glm53relay_card_R2L_dev",
+   "prompt_tokens": 5377757,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53relay/card rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_nemotron_medium_R2L_dev",
+   "prompt_tokens": 6355311,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep nemotron/medium rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='medium' think=True"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 2447,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 14383,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18033,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17926,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 17898,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 6581,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 5389,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 11679,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18061,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 19308,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 8142,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 18645,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 9212,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 3015,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 21193,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 23787,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 23225,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 11743,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 14582,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_gepa_reflection",
+   "prompt_tokens": 15496,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "12_sweep_nemotron_medium_R8_dev",
+   "prompt_tokens": 6265300,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep nemotron/medium rubric R8; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='medium' think=True"
+  },
+  {
+   "stage": "12_gepa_G3_OPT",
+   "prompt_tokens": 3670990,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "GEPA judge run G3_OPT rubric G3"
+  },
+  {
+   "stage": "12_gepa_G3_VAL",
+   "prompt_tokens": 2424429,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "GEPA judge run G3_VAL rubric G3"
+  },
+  {
+   "stage": "12_sweep_glm53relay_card_R8_dev",
+   "prompt_tokens": 5392365,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53relay/card rubric R8; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_deepseek_low_R2L_dev",
+   "prompt_tokens": 6167669,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep deepseek/low rubric R2L; card sampling temp=1.0 top_p=1.0 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53relay_low_R2L_dev",
+   "prompt_tokens": 6095790,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53relay/low rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53relay_low_R8_dev",
+   "prompt_tokens": 6072594,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53relay/low rubric R8; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_sweep_deepseek_low_R8_dev",
+   "prompt_tokens": 6164813,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep deepseek/low rubric R8; card sampling temp=1.0 top_p=1.0 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53flash_card_R2L_dev",
+   "prompt_tokens": 5670523,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53flash/card rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_deepseek_card_R2L_dev",
+   "prompt_tokens": 6167669,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep deepseek/card rubric R2L; card sampling temp=1.0 top_p=1.0 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53flash_card_R8_dev",
+   "prompt_tokens": 5621272,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53flash/card rubric R8; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53flash_low_R2L_dev",
+   "prompt_tokens": 6095793,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53flash/low rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_sweep_glm53flash_low_R8_dev",
+   "prompt_tokens": 6085355,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep glm53flash/low rubric R8; card sampling temp=1.0 top_p=0.95 top_k=None pp=None effort='low' think=None"
+  },
+  {
+   "stage": "12_sweep_deepseek_card_R8_dev",
+   "prompt_tokens": 6116305,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep deepseek/card rubric R8; card sampling temp=1.0 top_p=1.0 top_k=None pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_retest_sweep_R2L_glm53flash-low",
+   "prompt_tokens": 876933,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "sweep cell R2L:glm53flash.low 50-row retest"
+  },
+  {
+   "stage": "12_retest_sweep_R2_glm53flash-low",
+   "prompt_tokens": 841047,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "sweep cell R2:glm53flash.low 50-row retest"
+  },
+  {
+   "stage": "12_retest_sweep_R2L_nemotron-thinking",
+   "prompt_tokens": 802805,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "sweep cell R2L:nemotron.thinking 50-row retest"
+  },
+  {
+   "stage": "12_retest_sweep_R2L_nemotron-medium",
+   "prompt_tokens": 840452,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "sweep cell R2L:nemotron.medium 50-row retest"
+  },
+  {
+   "stage": "12_sweep_gemma_card_R2L_dev",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "model sweep gemma/card rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_card_R8_dev",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "model sweep gemma/card rubric R8; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_nothink_R2L_dev",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "model sweep gemma/nothink rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_nothink_R8_dev",
+   "prompt_tokens": 0,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "model sweep gemma/nothink rubric R8; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_card_R2L_dev",
+   "prompt_tokens": 69082,
+   "completion_tokens": 0,
+   "calls": 2,
+   "note": "model sweep gemma/card rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_card_R8_dev",
+   "prompt_tokens": 69068,
+   "completion_tokens": 0,
+   "calls": 2,
+   "note": "model sweep gemma/card rubric R8; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_nothink_R2L_dev",
+   "prompt_tokens": 69068,
+   "completion_tokens": 0,
+   "calls": 2,
+   "note": "model sweep gemma/nothink rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_nothink_R8_dev",
+   "prompt_tokens": 69054,
+   "completion_tokens": 0,
+   "calls": 2,
+   "note": "model sweep gemma/nothink rubric R8; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_card_R2L_dev",
+   "prompt_tokens": 6736711,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep gemma/card rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_card_R8_dev",
+   "prompt_tokens": 6777419,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep gemma/card rubric R8; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_nothink_R2L_dev",
+   "prompt_tokens": 6777419,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep gemma/nothink rubric R2L; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "12_sweep_gemma_nothink_R8_dev",
+   "prompt_tokens": 6748380,
+   "completion_tokens": 0,
+   "calls": 357,
+   "note": "model sweep gemma/nothink rubric R8; card sampling temp=1.0 top_p=0.95 top_k=64 pp=None effort='' think=None"
+  },
+  {
+   "stage": "micro210_judge_R2_glm53flash_low_pass",
+   "prompt_tokens": 145872,
+   "completion_tokens": 0,
+   "calls": 5,
+   "note": "label growth: Micro210 pass corpus judged with the selected arm (R2:glm53flash.low)"
+  },
+  {
+   "stage": "micro210_judge_R2_glm53flash_low_pass",
+   "prompt_tokens": 4033221,
+   "completion_tokens": 0,
+   "calls": 473,
+   "note": "label growth: Micro210 pass corpus judged with the selected arm (R2:glm53flash.low)"
+  },
+  {
+   "stage": "micro210_labelers_flagged_pass_rows",
+   "prompt_tokens": 8516388,
+   "completion_tokens": 0,
+   "calls": 148,
+   "note": "label growth: 11.7 labeler pair on judge-flagged pass rows (both corpora)"
+  },
+  {
+   "stage": "micro210_labelers_v2_retry",
+   "prompt_tokens": 2788635,
+   "completion_tokens": 0,
+   "calls": 115,
+   "note": "label growth: effort-low recovery pass on failed labeler cells"
+  },
+  {
+   "stage": "micro210_labelers_flagged_pass_rows",
+   "prompt_tokens": 3198084,
+   "completion_tokens": 0,
+   "calls": 130,
+   "note": "label growth: 11.7 labeler pair on judge-flagged pass rows (both corpora)"
+  },
+  {
+   "stage": "micro210_labelers_v2_retry",
+   "prompt_tokens": 2000915,
+   "completion_tokens": 0,
+   "calls": 145,
+   "note": "label growth: effort-low recovery pass on failed labeler cells"
+  },
+  {
+   "stage": "micro210_labelers_flagged_pass_rows",
+   "prompt_tokens": 3306600,
+   "completion_tokens": 0,
+   "calls": 73,
+   "note": "label growth: 11.7 labeler pair on judge-flagged pass rows (both corpora); merged file now 108 rows"
+  },
+  {
+   "stage": "micro210_labelers_v2_retry",
+   "prompt_tokens": 1322691,
+   "completion_tokens": 0,
+   "calls": 53,
+   "note": "label growth: effort-low recovery pass on failed labeler cells"
+  },
+  {
+   "stage": "12_TEST_fire_R2_glm53flash",
+   "prompt_tokens": 90911,
+   "completion_tokens": 0,
+   "calls": 3,
+   "note": "TEST fire: selected combo R2:glm53flash (defaults point), 238 TEST rows + uid177 fixture"
+  },
+  {
+   "stage": "12_TEST_fire_R2_glm53flash",
+   "prompt_tokens": 3915427,
+   "completion_tokens": 0,
+   "calls": 239,
+   "note": "TEST fire: selected combo R2:glm53flash (defaults point), 238 TEST rows + uid177 fixture"
+  },
+  {
+   "stage": "12_TEST_retest_R2_glm53flash",
+   "prompt_tokens": 935133,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "TEST retest: 50 seeded TEST rows at the selected combo's operating point"
+  },
+  {
+   "stage": "micro210_labelers_flagged_pass_rows",
+   "prompt_tokens": 5209788,
+   "completion_tokens": 0,
+   "calls": 75,
+   "note": "label growth: 11.7 labeler pair on judge-flagged pass rows (both corpora); merged file now 183 rows"
+  },
+  {
+   "stage": "micro210_labelers_v2_retry",
+   "prompt_tokens": 1621167,
+   "completion_tokens": 0,
+   "calls": 57,
+   "note": "label growth: effort-low recovery pass on failed labeler cells"
+  },
+  {
+   "stage": "13_test_labelers_prejudge",
+   "prompt_tokens": 71711,
+   "completion_tokens": 7938,
+   "calls": 6,
+   "note": "13.3: 11.7 pair on the fresh sealed TEST, BEFORE any R9 judge call"
+  },
+  {
+   "stage": "13_test_labelers_retry",
+   "prompt_tokens": 31886,
+   "completion_tokens": 0,
+   "calls": 2,
+   "note": "13.3: effort-low recovery on failed labeler cells"
+  },
+  {
+   "stage": "13_gepa13_base_OPT",
+   "prompt_tokens": 3782696,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "13.2 GEPA judge run base_OPT rubric R9"
+  },
+  {
+   "stage": "13_gepa13_base_VAL",
+   "prompt_tokens": 2510518,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "13.2 GEPA judge run base_VAL rubric R9"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 3000,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 5942,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 18614,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 8695,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 9765,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 3568,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 21746,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 24340,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 18652,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 23778,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 10726,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 23221,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 18106,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 6978,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_G1_OPT",
+   "prompt_tokens": 4056406,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "13.2 GEPA judge run G1_OPT rubric G1"
+  },
+  {
+   "stage": "13_test_labelers_prejudge",
+   "prompt_tokens": 15091398,
+   "completion_tokens": 1156629,
+   "calls": 1108,
+   "note": "13.3: 11.7 pair on the fresh sealed TEST, BEFORE any R9 judge call"
+  },
+  {
+   "stage": "13_gepa13_G1_VAL",
+   "prompt_tokens": 2720543,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "13.2 GEPA judge run G1_VAL rubric G1"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 8396,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 4355,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 20553,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 11120,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_test_labelers_retry",
+   "prompt_tokens": 4607911,
+   "completion_tokens": 0,
+   "calls": 233,
+   "note": "13.3: effort-low recovery on failed labeler cells"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 4923,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_test_labelers_retry",
+   "prompt_tokens": 276590,
+   "completion_tokens": 0,
+   "calls": 11,
+   "note": "13.3: effort-low recovery on failed labeler cells"
+  },
+  {
+   "stage": "13_test_labelers_retry",
+   "prompt_tokens": 48700,
+   "completion_tokens": 0,
+   "calls": 2,
+   "note": "13.3: effort-low recovery on failed labeler cells"
+  },
+  {
+   "stage": "13_test_labelers_retry",
+   "prompt_tokens": 14266,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.3: effort-low recovery on failed labeler cells"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 16490,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_G2_OPT",
+   "prompt_tokens": 4044286,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "13.2 GEPA judge run G2_OPT rubric G2"
+  },
+  {
+   "stage": "13_gepa13_G2_VAL",
+   "prompt_tokens": 2711243,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "13.2 GEPA judge run G2_VAL rubric G2"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 7475,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 4295,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 7237,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 19909,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 4863,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 25635,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 25073,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 16430,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_G3_OPT",
+   "prompt_tokens": 3907330,
+   "completion_tokens": 0,
+   "calls": 202,
+   "note": "13.2 GEPA judge run G3_OPT rubric G3"
+  },
+  {
+   "stage": "13_gepa13_G3_VAL",
+   "prompt_tokens": 2606153,
+   "completion_tokens": 0,
+   "calls": 155,
+   "note": "13.2 GEPA judge run G3_VAL rubric G3"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 3617,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 6559,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 20478,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 19815,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 24957,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 26666,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 24395,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 11343,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 18723,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_gepa13_reflection",
+   "prompt_tokens": 7595,
+   "completion_tokens": 0,
+   "calls": 1,
+   "note": "13.2 GEPA reflection call (Ortet relay)"
+  },
+  {
+   "stage": "13_TEST_fire_G1_glm53flash_smoke",
+   "prompt_tokens": 41736,
+   "completion_tokens": 0,
+   "calls": 3,
+   "note": "13 TEST fire: selection G1 (R9+11 do-flag exemplars), 557 fresh-TEST rows"
+  },
+  {
+   "stage": "13_TEST_fire_G1_glm53flash",
+   "prompt_tokens": 8623473,
+   "completion_tokens": 0,
+   "calls": 557,
+   "note": "13 TEST fire: selection G1 (R9+11 do-flag exemplars), 557 fresh-TEST rows"
+  },
+  {
+   "stage": "13_TEST_retest_G1_glm53flash",
+   "prompt_tokens": 748466,
+   "completion_tokens": 0,
+   "calls": 50,
+   "note": "13 TEST retest: 50 seeded rows at the selection operating point"
+  }
+ ],
+ "total_prompt_tokens": 447864127
+}

@@ -1,0 +1,67 @@
+{
+  "manifest": "s3://marin-us-east-08a/marin/users/benfeuer/mochi-loop-guards/audits/s0-2026.11.26-v12/partial/swe100/resolved-manifest.json",
+  "manifest_sha256": "b76c301a01e48e58a8b9bbfa583244194fbb89515f2bf22ea3901fe04cab654e",
+  "baseline": null,
+  "inputs": {
+    "swe100": "s3://marin-us-east-08a/marin/users/benfeuer/checkpoints/mochi-loop-guards/s0-baseline-8d1a0b19d0-in-af5ab9b8/2026.11.25.9/exports/**/dumped_evals/*/eval_only/*.jsonl"
+  },
+  "cohort_hashes": {
+    "swe100": "ff32a38868afa2809044175c75adb43fc42d8b759d10ac125832d25081135727"
+  },
+  "domains": {
+    "swe100": {
+      "N": 100,
+      "confirmed": 1,
+      "unassessed": 1,
+      "UB": 2,
+      "passes": 52,
+      "unavailable": 0,
+      "errors": 1,
+      "length_stop": 0,
+      "open_think": 0,
+      "length_p50": 6590.0,
+      "length_p90": 22621.4,
+      "length_p99": 25566.479999999996
+    }
+  },
+  "agents": {
+    "swe100": {
+      "loop_trials": 3,
+      "trial_share": 0.030303030303030304,
+      "trial_share_ub": 0.04,
+      "repeat_turn_share": 0.046610169491525424,
+      "dup_tool_call_frac_median": 0.0821917808219178,
+      "dup_tool_call_frac_p90": 0.15827512906164592,
+      "interrupt_trial_share": null,
+      "interrupt_repeat_share": null,
+      "rule_fires": {
+        "stall": 3,
+        "run8": 3,
+        "frequent": 3,
+        "terminus8": 3,
+        "interrupt": 0,
+        "tail": 1
+      },
+      "rule_tail_overlap": {
+        "stall": 0,
+        "run8": 0,
+        "frequent": 0,
+        "terminus8": 0
+      },
+      "mean_reward": 0.5252525252525253,
+      "stop_reasons": {
+        "stop": 70,
+        "total_turn_timeout": 28,
+        "error": 1
+      },
+      "cost": {
+        "turns_p50": 31.0,
+        "tokens_p50": 6590.0,
+        "wall_seconds_p50": 908.1536465131212
+      }
+    }
+  },
+  "target_status": {
+    "swe100": "non-target"
+  }
+}

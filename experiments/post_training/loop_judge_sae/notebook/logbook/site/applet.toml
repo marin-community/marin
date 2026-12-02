@@ -1,0 +1,2 @@
+title = "Mochi loop judge"
+description = "How we built an LLM judge that catches looping in Mochi RL rollouts: static guards, judge rubric and model ablations, probes and SAEs, and the rubric fix that passed every held-out bar."

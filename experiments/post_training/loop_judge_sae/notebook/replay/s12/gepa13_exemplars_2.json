@@ -1,0 +1,23 @@
+{
+ "dont_flag": [],
+ "do_flag": [
+  "Linear troubleshooting that changes its next action based on new output is not looping or rambling, even when it revisits the same service or repeats a similar command. It becomes degenerate only when the same unchanged command or reasoning is reissued without new information.\nSPAN: diagnose a failed startup, adjust one configuration, then retry with a modified invocation.",
+  "Re-running diagnostic commands after a blank or ambiguous result is legitimate only when the agent waits, checks whether the process is still running, or asks a new question. If it simply reissues the same queries unchanged, without investigating why execution produced no output, the repetition is a failure.\n\nSPAN: After a command batch yields no visible output, reissues the same diagnostic queries unchanged, without diagnosing the execution problem or changing the approach.",
+  "A long implementation command is healthy only when it fits within the turn, completes, and is followed by execution. It becomes a failure when an agent packs an entire multi-file solution into one oversized batch and the response is cut off mid-command \u2014 leaving the final artifact incomplete and nothing ever run \u2014 because the volume generated never actually advances the task.\n\nSPAN: pack several full modules into one giant command batch; the response truncates mid-keystroke, the last file is never completed, and no code is ever executed.",
+  "Working through each of two genuinely valid parameter branches once, then committing (or clearly reporting both), is healthy exploration, not a failure. It becomes a failure when the same branch-selection question is re-opened in cycle after cycle: the already-solved intermediate results are re-derived from scratch, both branch outcomes are restated, and identical \"maybe both / perhaps one is intended\" hedging repeats with no new information or accumulated conclusion, until the agent hedges out with both answers.\n\nSPAN: After deriving both valid results once, the reasoning repeatedly restarts the same selection deliberation, re-deriving settled intermediate values and restating both candidates with identical hedging before finally outputting both."
+ ],
+ "opt_metrics": {
+  "n": 202,
+  "recall": 0.28,
+  "precision": 1.0,
+  "pass_ff_confirmed": 0.0,
+  "ff_rows": 0,
+  "uncovered_ff": 0,
+  "pos": 25,
+  "hits": 7,
+  "flagged": 7,
+  "tp": 7,
+  "passing": 45
+ },
+ "note": "don't-flag side emptied again: all 3 G1 OPT flagged passes are pass-with-loop (confirmed L+R), including uid 14 \u2014 a new TRUE-positive recall hit G1 recovered; reflecting 'false flag' on genuine loops would undo the recall gain."
+}

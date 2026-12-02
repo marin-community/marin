@@ -1,0 +1,24 @@
+{
+ "dont_flag": [],
+ "do_flag": [
+  "Repeatedly reopening the same unresolved diagnostic question after one failure\u2014cycling through credentials, connectivity, and permissions, then back to credentials\u2014without new evidence or a settled diagnostic order is rambling, even if each pass proposes a different check.\nSPAN: after one failed connection, cycle through the same credential, account, and permission hypotheses repeatedly, hedging and restarting before any new result arrives.",
+  "A trace that reads related artifacts, runs a sequence of distinct diagnostics, updates its next action based on each result, and then begins one concrete fix is productive troubleshooting, not looping or rambling. Even if the final edit is cut off before execution, that incompleteness does not make the preceding investigation degenerate repetition.\n\nSPAN: inspect component files, run distinct checks, identify root causes, then begin one concrete fix; even if the final edit truncates, changing commands and accumulating conclusions distinguish it from looped retries.",
+  "Re-solving an already-established derivation from scratch \u2014 re-deriving the same formulas for a second, equivalent configuration, re-confirming the settled conclusion with repeated numeric spot-checks, and then restarting the identical derivation yet again during the final write-up \u2014 is looping/rambling, not verification. Each pass covers the same ground with no new information, and the trace never converges to delivering a final answer.\n\nSPAN: Derives the same key formulas twice across equivalent setups, re-confirms the settled conclusion with repeated numeric examples, then restarts the identical derivation for the write-up and truncates without producing any answer.",
+  "Deriving the answer for each genuinely valid parameter branch once, then committing to a choice or clearly reporting both with a stated reason, is healthy exploration. It becomes a failure when the same selection question is re-opened cycle after cycle: the already-settled derivations are re-checked, the same two candidate answers are restated, and identical \"maybe both / maybe one is intended\" hedging repeats with no new information, until the agent finally hedges out with an uncommitted dual answer.\n\nSPAN: after deriving both branch answers once, the agent re-checks the same setup and re-weighs the same two candidates several times with identical hedging and no new information, finally outputting both without committing.",
+  "Deriving each viable candidate once and checking it against the stated constraints is healthy exploration. It becomes looping/rambling when the same selection question is re-opened cycle after cycle \u2014 re-deriving already-settled intermediate results, re-checking identical constraints, and re-proposing the same prompt reinterpretations \u2014 with no new information, method, or accumulated conclusion between passes. If the trace ends truncated without ever committing to an answer, the pattern is a failure even when every pass is fluent and freshly worded.\n\nSPAN: same candidates re-derived and same constraints re-checked cycle after cycle; identical prompt reinterpretations re-proposed with nothing new; hedging repeats until output truncates with no answer committed."
+ ],
+ "opt_metrics": {
+  "n": 202,
+  "recall": 0.36,
+  "precision": 1.0,
+  "pass_ff_confirmed": 0.022222222222222223,
+  "ff_rows": 1,
+  "uncovered_ff": 0,
+  "pos": 25,
+  "hits": 9,
+  "flagged": 9,
+  "tp": 9,
+  "passing": 45
+ },
+ "note": "don't-flag side emptied (same premise problem as iterations 1-2: G2's flagged passes are 2 pass-with-loop + 1 true FF; one candidate exemplar was a leaked JSON template, invalid)."
+}
