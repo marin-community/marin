@@ -11,9 +11,12 @@ Run it at the exact head named by the caller, including for agent-generated PRs.
 
 ## Load the context
 
-1. Confirm the checked-out commit and the pull request's current head both
-   match the requested head. If either differs, report the stale review and
-   post nothing.
+1. Confirm the pull request's current head matches the requested head. For a
+   same-repository PR, also confirm the checked-out commit matches. For a fork
+   PR, keep the base checkout, fetch `refs/pull/<number>/head` from origin, and
+   confirm `FETCH_HEAD` matches. If a head differs, report the stale review
+   and post nothing. Inspect fork commits with Git object reads and base all
+   paths and line numbers on the verified fork head.
 2. Fetch all issue comments with pagination. The overview to update is the
    earliest comment authored by `loom-oa-dev[bot]` with a well-formed
    `<!-- marin-holistic-review:<sha> -->` marker containing 40 hex characters.
@@ -33,7 +36,8 @@ Run it at the exact head named by the caller, including for agent-generated PRs.
    Note every claim the body makes (verified, calibrated, network-denied,
    exercised end to end) and every principle it states.
 4. Read root `AGENTS.md`, every `AGENTS.md` that scopes a changed path, and
-   `TESTING.md` when tests change.
+   `TESTING.md` when tests change. For a fork review, read these from the
+   trusted policy revision.
 5. Read the complete diff, then the unchanged code it depends on: base classes
    of every new dataclass or config instance, the callers of every changed
    signature, the module each new helper could have reused, and every test
@@ -58,7 +62,9 @@ For a change to an interface or its ownership, give a fresh read-only
 reviewer the requested behavior, pinned base and head, scoped repository
 instructions and the text of [design review](design.md) from the same rubric
 revision you used. It reviews source and existing evidence without running
-tests and returns findings while you check the implementation. Keep proposed
+tests and returns findings while you check the implementation. For a fork PR,
+tell the reviewer that the checkout holds the base and to inspect the verified
+head with `git show` and `git diff` without executing fork code. Keep proposed
 verdicts and prior review comments out of its inputs. The main reviewer owns all
 posting and telemetry. If the runtime cannot start an independent reviewer,
 work through the design review before the implementation audit and record
@@ -70,8 +76,8 @@ author's attention. Scale a follow-up to the interfaces the delta affects.
 
 ## Check the implementation
 
-Use the diff, callers, fixtures, and existing CI results as evidence. Run a
-test only when it can resolve a specific suspected finding. Use
+Use the diff, callers, fixtures, and existing CI results as evidence. For a fork review, inspect test source without executing fork code.
+Otherwise, run a test only when it can resolve a specific suspected finding. Use
 `uv run pytest <file>::<test>` or `uv run pytest <file>` with the default
 markers. Use `--collect-only` on that file only to investigate a suspected
 collection error. Skip branch-wide runners, package suites, and repeats of
