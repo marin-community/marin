@@ -110,6 +110,7 @@ def test_complex_arithmetic_rejects_spaced_nan():
     ("candidate", "expected"),
     [
         ("4+3+9+8", 1.0),
+        ("4+4+8+8", 0.0),
         ("4+3+9+8+0", 0.0),
         ("4*3+9+8", 0.0),
         ("4+3+9+8.0", 0.0),
@@ -186,6 +187,9 @@ def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
 @pytest.mark.parametrize(
     "dataset,entry,candidate,expected",
     [
+        ("caesar_cipher", {"answer": "MEET AT DAWN"}, "  MEET AT DAWN. \n", 1.0),
+        ("caesar_cipher", {"answer": "MEET AT DAWN"}, "MEET AT DUSK", 2 / 3),
+        ("caesar_cipher", {"answer": "MEET AT DAWN"}, "MEET AT DAWN OR MEET AT DUSK", 0.0),
         ("letter_jumble", {"answer": "alpha beta"}, "ALPHA BETA", 1.0),
         ("letter_jumble", {"answer": "alpha beta"}, "alpha wrong", 0.5),
         ("letter_jumble", {"answer": "alpha beta"}, "alpha beta extra", 1.0),
@@ -200,7 +204,19 @@ def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
             "word_sorting",
             {"answer": "alpha, beta", "metadata": {"sorted_words": ["alpha", "beta"]}},
             "beta, alpha",
-            0.2,
+            0.0,
+        ),
+        (
+            "word_sorting",
+            {"answer": "alpha, beta, gamma", "metadata": {"sorted_words": ["alpha", "beta", "gamma"]}},
+            "alpha, gamma, beta",
+            1 / 3,
+        ),
+        (
+            "word_sorting",
+            {"answer": "alpha, beta", "metadata": {"sorted_words": ["alpha", "beta"]}},
+            "alpha, beta, beta, alpha",
+            0.0,
         ),
         ("simple_equations", {"answer": "42"}, "x = 42", 1 / 3),
     ],

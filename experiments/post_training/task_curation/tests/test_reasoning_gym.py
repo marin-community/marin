@@ -18,6 +18,7 @@ from taskcompendium.models import TaskSpec, TextMessage, grader_environment, ver
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import chat_request
 from verifyit.grade import Status, grade
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
@@ -130,6 +131,18 @@ def generated_row(task_name: str, index: int) -> dict:
     excluded = {name: "Not generated here" for name in DATASETS if name != task_name}
     ((_, row),) = generate.generated_rows(declarations.GENERATOR_VERSION, excluded, 0, 0, 1, frozenset({index}))
     return generate.encoded(row)
+
+
+@pytest.mark.parametrize(
+    ("dataset", "answer_form"),
+    [("ab", "final state as space-separated tokens"), ("game_of_life", "final grid as a JSON array of rows")],
+)
+def test_generated_reasoning_gym_chat_appends_the_dataset_answer_contract(dataset, answer_form):
+    task = converted_task(RECIPES["reasoning_gym_generated"], generated_row(dataset, 0))
+    request = chat_request(TaskSpec.model_validate_json(task.model_dump_json()))
+    assert request["messages"][0]["content"] == task.context.events[0].content
+    assert request["messages"][-1]["role"] == "user"
+    assert "only " in request["messages"][-1]["content"] and answer_form in request["messages"][-1]["content"]
 
 
 def test_generated_row_whose_scorer_pays_the_recorded_wrong_answer_is_rejected():

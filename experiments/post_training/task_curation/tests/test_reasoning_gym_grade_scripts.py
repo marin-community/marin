@@ -73,6 +73,30 @@ def contract_for(script: Path, task: str) -> dict:
     }
 
 
+def run_script(script, contract, answer, tmp_path, *, bad_reference=False, failure=""):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(json.dumps({"contract": contract}))
+    answer_path = tmp_path / "answer.txt"
+    answer_path.write_text(answer)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            SCRIPT_RUNNER,
+            str(script),
+            str(config_path),
+            str(answer_path),
+            "bad_reference" if bad_reference else "valid_reference",
+            PROSE if failure else "",
+            failure,
+        ],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "PYTHONHASHSEED": "0"},
+        check=False,
+    )
+
+
 @pytest.mark.parametrize("script", SCRIPT_PATHS, ids=("generated", "nemotron_ultra"))
 @pytest.mark.parametrize(
     ("task", "candidate", "bad_reference", "failure", "expected_reward", "expected_error"),
@@ -90,27 +114,7 @@ def test_reasoning_gym_grade_script_scores_or_reports_task_errors(
     contract = contract_for(script, task)
     entry = contract.get("entry", contract)
     answer = entry["answer"] if candidate == "reference" else candidate
-    config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps({"contract": contract}))
-    answer_path = tmp_path / "answer.txt"
-    answer_path.write_text(answer)
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            SCRIPT_RUNNER,
-            str(script),
-            str(config_path),
-            str(answer_path),
-            "bad_reference" if bad_reference else "valid_reference",
-            PROSE,
-            failure,
-        ],
-        capture_output=True,
-        text=True,
-        env={**os.environ, "PYTHONHASHSEED": "0"},
-        check=False,
-    )
+    result = run_script(script, contract, answer, tmp_path, bad_reference=bad_reference, failure=failure)
     if expected_error is not None:
         assert result.returncode != 0 and not result.stdout.strip(), result.stderr
         assert expected_error in result.stderr
@@ -118,3 +122,44 @@ def test_reasoning_gym_grade_script_scores_or_reports_task_errors(
         output = result.stdout.strip().splitlines()
         assert result.returncode == 0 and len(output) == 1, result.stderr
         assert float(output[0]) == expected_reward
+
+
+@pytest.mark.parametrize("script", SCRIPT_PATHS, ids=("generated", "nemotron_ultra"))
+@pytest.mark.parametrize(
+    ("task", "reply", "reward"),
+    [
+        ("game_of_life", "```json\n{answer}\n```", 1.0),
+        ("game_of_life", "```json\n{answer}\n```\n```json\n[[0]]\n```", 0.0),
+        ("ab", "No neighbor pair can be rewritten now.\nFinal state: {answer}", 1.0),
+        ("ab", "No neighbor pair can be rewritten now.\n{answer}\n\n", 1.0),
+        ("ab", "#A\n{answer}", 0.0),
+        ("ab", "It could be #A.\nFinal state: {answer}", 0.0),
+        ("ab", "Answer: #A\nAnswer: {answer}", 0.0),
+        ("ab", "<answer>#A</answer>\n<answer>{answer}</answer>", 0.0),
+    ],
+    ids=[
+        "fenced-grid",
+        "two-fenced-grids",
+        "labelled-final-state",
+        "bare-final-state",
+        "two-bare-states",
+        "alternative-in-prose",
+        "two-labels",
+        "two-answer-blocks",
+    ],
+)
+def test_reasoning_gym_script_accepts_one_formatted_answer(script, task, reply, reward, tmp_path):
+    contract = contract_for(script, task)
+    entry = contract.get("entry", contract)
+    result = run_script(script, contract, reply.format(answer=entry["answer"]), tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert float(result.stdout.strip()) == reward
+
+
+@pytest.mark.parametrize("script", SCRIPT_PATHS, ids=("generated", "nemotron_ultra"))
+def test_reasoning_gym_script_rejects_a_grid_with_extra_rows(script, tmp_path):
+    contract = contract_for(script, "game_of_life")
+    grid = json.loads(contract.get("entry", contract)["answer"])
+    result = run_script(script, contract, "```json\n" + json.dumps(grid + grid) + "\n```", tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert float(result.stdout.strip()) == 0.0

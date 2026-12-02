@@ -1,10 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Repairs for Reasoning Gym 0.1.25 scorers that pay incorrect fixed replies or run the reply as code."""
+"""Targeted repairs for Reasoning Gym 0.1.25 scorers."""
 
 import ast
 import builtins
+import json
 import keyword
 import math
 import re
@@ -119,6 +120,46 @@ def _score_coin_flip(answer: str, entry: dict) -> float:
     return float(abs(candidate - expected) <= abs(expected) / COIN_FLIP_RELATIVE_DENOMINATOR)
 
 
+def _sentence_content(answer: str) -> str:
+    return answer.strip().rstrip(".!?").rstrip()
+
+
+def _score_caesar_cipher(answer: str, entry: dict) -> float:
+    expected = _sentence_content(entry["answer"]).split()
+    words = _sentence_content(answer).split()
+    # A single decoded text has the same word count as the ciphertext.
+    if len(words) != len(expected) or not words or not all(word.isalpha() for word in words):
+        return 0.0
+    return sum(word == reference for word, reference in zip(words, expected, strict=True)) / len(expected)
+
+
+def _score_word_sorting(answer: str, entry: dict) -> float:
+    expected = entry["metadata"]["sorted_words"]
+    words = [word.strip() for word in _sentence_content(answer).split(",")]
+    if len(words) > len(expected) or not all(words):
+        return 0.0
+    return sum(word == reference for word, reference in zip(words, expected, strict=False)) / len(expected)
+
+
+def _score_game_of_life(answer: str, entry: dict, upstream: Callable[[str, dict], float]) -> float:
+    expected = json.loads(entry["answer"])
+    try:
+        grid = json.loads(answer)
+    except ValueError:
+        return 0.0
+    # The pinned scorer ignores extra rows and cells, and bools compare equal to ints in Python.
+    if not isinstance(grid, list) or len(grid) != len(expected):
+        return 0.0
+    if any(
+        not isinstance(row, list)
+        or len(row) != len(expected_row)
+        or any(type(cell) is not int or cell not in (0, 1) for cell in row)
+        for row, expected_row in zip(grid, expected, strict=True)
+    ):
+        return 0.0
+    return upstream(answer, entry)
+
+
 def _formula_text(formula: str) -> str:
     """Ignore spaces and redundant outer parentheses, preserving operator and operand order."""
     formula = re.sub(r"\s+", "", formula)
@@ -182,6 +223,12 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         return score if math.isfinite(score) else 0.0
     if dataset == "coin_flip":
         return _score_coin_flip(answer, entry)
+    if dataset == "caesar_cipher":
+        return _score_caesar_cipher(answer, entry)
+    if dataset == "word_sorting":
+        return _score_word_sorting(answer, entry)
+    if dataset == "game_of_life":
+        return _score_game_of_life(answer, entry, upstream)
     if dataset == "game_of_life_halting":
         reference = entry["answer"]
         if not isinstance(reference, str) or reference.strip().casefold() not in {"true", "false"}:

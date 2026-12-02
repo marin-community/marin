@@ -11,6 +11,7 @@ library does not know, or an entry file that is missing or not an entry, is a ta
 """
 
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -21,7 +22,15 @@ from reasoning_gym.factory import DATASETS
 from verifyit.file_ops.read import read_text
 from verifyit.grade import InvalidTask, Reward, empty_output_policy, read_output, scored
 from verifyit.json_objects import unique_object
-from verifyit.modes.extract import extract_markdown_answer
+from verifyit.modes.extract import (
+    ANSWER_HEADING,
+    BOXED,
+    NEXT_SECTION,
+    extract_boxed,
+    extract_markdown_answer,
+    last_line,
+    unwrap_enclosing_fence,
+)
 from verifyit.modes.reasoning_gym_scorers import score_reasoning_gym_reply
 from verifyit.spec import EmptyOutputPolicy, ReasoningGymSpec
 
@@ -32,6 +41,10 @@ PRIME_FACTORIZATION = "prime_factorization"
 # calendar_arithmetic and time_intervals, a number too large for a float), RecursionError
 # (propositional_logic, 5,000 nested parentheses) and ValueError (prime_factorization, prose).
 MALFORMED_REPLY_ERRORS = (AttributeError, KeyError, OverflowError, RecursionError, TypeError, ValueError)
+ANSWER_MARKER = re.compile(
+    rf"{ANSWER_HEADING.pattern}|<answer>|{re.escape(BOXED)}|(?<!\w)(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
+)
+AB_TOKEN = re.compile(r"(?<!\w)(?:#[AB]|[AB]#)(?!\w)")
 
 
 def load_entry(path: Path) -> dict:
@@ -137,12 +150,49 @@ def _checked_score(dataset: str, score: object) -> float:
     return float(score)
 
 
+def _explicit_answer(text: str, marker: re.Match[str]) -> str | None:
+    value = text[marker.end() :].strip()
+    if marker[0].lower() == "<answer>":
+        answer, closing, suffix = value.partition("</answer>")
+        return answer.strip() if closing and not suffix.strip() else None
+    if marker[0] == BOXED:
+        boxed = extract_boxed(text[marker.start() :])
+        return boxed if value.endswith("}") and value[:-1].strip() == boxed else None
+    if text[: marker.start()].rpartition("\n")[2].strip():
+        return None
+    if ANSWER_HEADING.fullmatch(marker[0]):
+        return extract_markdown_answer(text) if not NEXT_SECTION.search(value) else None
+    return value
+
+
 def score_reasoning_gym_answer(dataset: str, entry: dict, answer: str) -> float:
-    """Score a raw answer, with 0.0 for a reply the scorer cannot parse."""
+    """Score a script reply with at most one explicit answer or enclosing code fence."""
     spec = ReasoningGymSpec(dataset=dataset)
     score_answer = _score_answer(dataset, None)
     _validate_entry(spec, entry)
-    return _score_candidate(dataset, entry, answer, score_answer)
+
+    text = unwrap_enclosing_fence(answer).strip()
+    if "```" in text:
+        return 0.0
+    markers = list(ANSWER_MARKER.finditer(text))
+    if len(markers) > 1:
+        return 0.0
+    if markers:
+        marker = markers[0]
+        prefix = text[: marker.start()]
+        if dataset == "ab" and AB_TOKEN.search(prefix):
+            return 0.0
+        candidate = _explicit_answer(text, marker)
+        if candidate is None:
+            return 0.0
+        return _score_candidate(dataset, entry, candidate, score_answer)
+
+    reward = _score_candidate(dataset, entry, text, score_answer)
+    if reward == 0.0 and dataset == "ab" and (line := last_line(text)) and line != text:
+        # A::B has a distinctive alphabet. Any earlier token can be part of a competing state.
+        if not AB_TOKEN.search(text[: text.rfind(line)]):
+            return _score_candidate(dataset, entry, line, score_answer)
+    return reward
 
 
 def _grade_candidate(
