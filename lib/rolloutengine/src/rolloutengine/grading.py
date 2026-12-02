@@ -113,7 +113,7 @@ async def _grade_rollout(
     *,
     stop_reason: str,
     verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
-    automatic_factories: Mapping[str, MachineFactory] | None = None,
+    automatic_pool_names: tuple[str, ...] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -151,7 +151,7 @@ async def _grade_rollout(
         )
         return _borrow_machine(machine)
 
-    with _machine_context(placement.environment, selection, factories, automatic_factories) as machines:
+    with _machine_context(placement.environment, selection, factories, automatic_pool_names) as machines:
         return await grade_in_sandbox(
             task,
             attempt,

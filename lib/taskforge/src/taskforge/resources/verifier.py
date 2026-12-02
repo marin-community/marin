@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
-from shellbox.machine import Machine, MachineSpec, MachineTerminated, ResettableMachine
+from shellbox.machine import Machine, MachineFactory, MachineSpec, MachineTerminated, ResettableMachine
 
 from taskforge.resources.execution import Notify, close_resource
 
@@ -27,7 +27,7 @@ class RoundVerifier:
     def __init__(self, engine: RolloutEngine, cleanup_timeout: float) -> None:
         self.engine, self.cleanup_timeout = engine, cleanup_timeout
         self.machine: Machine | None = None
-        self.key: tuple[str, MachineSpec] | None = None
+        self.key: tuple[MachineFactory, MachineSpec] | None = None
         self.lock = asyncio.Lock()
         self.index = 0
         self.notify: Notify = logging.warning
@@ -49,14 +49,19 @@ class RoundVerifier:
         leased = False
         lease = 0
 
-        async def acquire(prepared: MachineSpec) -> Machine:
+        async def acquire(factory: MachineFactory, prepared: MachineSpec) -> Machine:
             nonlocal leased, lease
-            if not locked:
+            if not locked and not leased:
                 await self.lock.acquire()
             leased = True
-            key = (selection.backend, prepared)
             if self.machine is not None:
-                if self.key != key or not isinstance(self.machine, ResettableMachine):
+                assert self.key is not None
+                last_factory, last_spec = self.key
+                if (
+                    last_factory is not factory
+                    or last_spec != prepared
+                    or not isinstance(self.machine, ResettableMachine)
+                ):
                     await self.close()
                 else:
                     try:
@@ -64,8 +69,8 @@ class RoundVerifier:
                     except MachineTerminated:
                         await self.close()
             if self.machine is None:
-                self.machine = await self.engine.machine_factories[selection.backend].create(prepared)
-                self.key = key
+                self.machine = await factory.create(prepared)
+                self.key = (factory, prepared)
                 if isinstance(self.machine, ResettableMachine):
                     await self.machine.reset()
             self.index += 1

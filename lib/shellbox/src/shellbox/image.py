@@ -47,6 +47,16 @@ class UnsupportedImagePlatform(ValueError):
     """The verified image configuration declares a platform the runtime cannot use."""
 
 
+OCI_OS = "linux"
+OCI_ARCHITECTURE = "amd64"
+
+
+def validate_image_platform(config: dict[str, Any]) -> None:
+    """Validate the platform selected for Shellbox OCI preparation."""
+    if config["os"] != OCI_OS or config["architecture"] != OCI_ARCHITECTURE:
+        raise UnsupportedImagePlatform(f"Only {OCI_OS}/{OCI_ARCHITECTURE} images are supported")
+
+
 def _oci_blob(layout: Path, digest: str) -> Path:
     if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
         raise ValueError("Only sha256 OCI digests are supported")
@@ -163,8 +173,7 @@ def _manifest_digest(layout: Path, *, expected: str | None = None) -> str:
         raise ValueError("Prepared image tag no longer selects its pinned manifest")
     manifest = _oci_json_blob(layout, digest)
     config = _oci_json_blob(layout, manifest["config"]["digest"])
-    if config["os"] != "linux" or config["architecture"] != "amd64":
-        raise UnsupportedImagePlatform("Only Linux amd64 images are supported")
+    validate_image_platform(config)
     for layer in manifest["layers"]:
         _oci_blob(layout, layer["digest"])
     return digest
@@ -200,7 +209,7 @@ def prepare_image(
         layout = Path(temporary) / "oci"
         skopeo_args = ["skopeo"]
         skopeo_args.extend(("--policy", str(policy)) if policy is not None else ("--insecure-policy",))
-        skopeo_args.extend(("--override-os", "linux", "--override-arch", "amd64", "copy"))
+        skopeo_args.extend(("--override-os", OCI_OS, "--override-arch", OCI_ARCHITECTURE, "copy"))
         if authfile is not None:
             skopeo_args.extend(("--src-authfile", str(authfile)))
         if isinstance(source, RegistryImage):
@@ -212,7 +221,7 @@ def prepare_image(
                     "docker",
                     "build",
                     "--platform",
-                    "linux/amd64",
+                    f"{OCI_OS}/{OCI_ARCHITECTURE}",
                     "-f",
                     str(source.dockerfile),
                     "-t",

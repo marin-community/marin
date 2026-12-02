@@ -517,9 +517,9 @@ async def grade_in_sandbox(
 ) -> GradeResult:
     """Grade with a ``GraderMachine`` placement: a verifyit or script grader in a fresh machine.
 
-    Shellbox acquires the grading machine, applying the environment's
-    working directory and variables. ``task_machine`` is the agent's
-    machine; graders that collect inputs or copy artifacts require it. Machine failures propagate.
+    ``task_machine`` is the agent's machine for collecting inputs and copying artifacts.
+    ``create``, if supplied, receives the admitted factory and prepared spec. The returned
+    machine's close runs on exit. Machine failures propagate.
     Input unpacking and environment setup use the machine's startup timeout. The grader's
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """

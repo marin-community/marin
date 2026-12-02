@@ -167,7 +167,7 @@ class MachineSpec:
     storage_mb: int | None = None
     gpus: int = 0
     startup_timeout: float | None = None
-    command_user: str | None = None
+    required_command_user: str | None = None
 
     def __post_init__(self) -> None:
         if self.cpus is not None and self.cpus <= 0:
@@ -220,7 +220,7 @@ def check_execution_requirements(
     if requirements.command_semantics is None:
         raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
     required = {*requirements.capabilities, requirements.command_semantics.value}
-    if spec.command_user is not None:
+    if spec.required_command_user is not None:
         required.add(COMMAND_USER)
     unsupported = required - capabilities
     if unsupported:

@@ -53,18 +53,18 @@ def _machine_context(
     requirements: EnvironmentRequirements,
     runtime: MachineRuntimeSpec,
     factories: Mapping[str, MachineFactory],
-    automatic_factories: Mapping[str, MachineFactory] | None = None,
+    automatic_pool_names: tuple[str, ...] | None = None,
 ) -> Iterator[ShellboxContext]:
     if runtime.backend is not None:
         if runtime.backend not in factories:
             raise ValueError(f"Unknown Shellbox factory: {runtime.backend!r}")
-        factories = {runtime.backend: factories[runtime.backend]}
-    elif automatic_factories is not None:
-        factories = automatic_factories
+        names = (runtime.backend,)
+    else:
+        names = tuple(factories) if automatic_pool_names is None else automatic_pool_names
     with declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR) as source:
         pools = []
-        for name, factory in factories.items():
-            allocation = runtime.allocation_by_backend.get(factory.backend, runtime)
+        for name in names:
+            allocation = runtime.allocation_by_backend.get(factories[name].backend, runtime)
             spec = replace(
                 source,
                 network=allocation.network,
@@ -73,6 +73,7 @@ def _machine_context(
                 storage_mb=allocation.storage_mb,
                 gpus=allocation.gpus,
                 startup_timeout=runtime.startup_timeout,
+                required_command_user=runtime.user,
             )
             pools.append(machine_pool(name, requirements, partial(factories.__getitem__, name), spec))
         yield ShellboxContext(tuple(pools))
@@ -145,7 +146,7 @@ async def _prepare_machine(
     factories: Mapping[str, MachineFactory],
     cleanup: _Cleanup,
     owned: AsyncExitStack,
-    automatic_factories: Mapping[str, MachineFactory] | None = None,
+    automatic_pool_names: tuple[str, ...] | None = None,
 ) -> Machine | None:
     """Prepare a task machine with its resources and setup commands."""
     if runtime is None:
@@ -158,7 +159,7 @@ async def _prepare_machine(
 
     async with asyncio.timeout(runtime.startup_timeout):
         # A Docker build context exists only while the machine is created; the built machine no longer reads it.
-        with _machine_context(requirements, runtime, factories, automatic_factories) as machines:
+        with _machine_context(requirements, runtime, factories, automatic_pool_names) as machines:
             machine = with_user(await machines.acquire(requirements, start), user)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:

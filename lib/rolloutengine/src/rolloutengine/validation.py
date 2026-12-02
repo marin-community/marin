@@ -54,7 +54,7 @@ def task_machine_reason(task: TaskSpec) -> str | None:
 def validate_spec(
     spec: TaskRolloutSpec,
     machine_factories: Mapping[str, MachineFactory],
-    automatic_factories: Mapping[str, MachineFactory] | None = None,
+    automatic_pool_names: tuple[str, ...] | None = None,
 ) -> None:
     """Check the machine selections against the task's environments, resources, and grader."""
     task = spec.task
@@ -83,7 +83,7 @@ def validate_spec(
     for selection, requirements, resources in selections:
         if selection is None:
             continue
-        with _machine_context(requirements, selection, machine_factories, automatic_factories) as machines:
+        with _machine_context(requirements, selection, machine_factories, automatic_pool_names) as machines:
             machines.check(requirements)
         if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
             resource.mtime_ns is not None for resource in resources

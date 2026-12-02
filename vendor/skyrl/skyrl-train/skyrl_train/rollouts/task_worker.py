@@ -491,13 +491,11 @@ class TaskRolloutWorker:
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
         daytona = DAYTONA_EVAL_BACKEND if phase != "train" and DAYTONA_EVAL_BACKEND in self.factories else Backend.DAYTONA
-        automatic_factories = {
-            name: factory
-            for name, factory in self.factories.items()
-            if name == daytona or name not in (Backend.DAYTONA, DAYTONA_EVAL_BACKEND)
-        }
+        automatic_pool_names = tuple(
+            name for name in self.factories if name == daytona or name not in (Backend.DAYTONA, DAYTONA_EVAL_BACKEND)
+        )
         engines = [
-            RolloutEngine(self.factories, self._harnesses(spec, agents), automatic_factories=automatic_factories)
+            RolloutEngine(self.factories, self._harnesses(spec, agents), automatic_pool_names=automatic_pool_names)
             for spec in lowered_tasks
         ]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):

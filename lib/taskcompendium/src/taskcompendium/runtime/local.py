@@ -22,7 +22,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
-from typing import Any
 
 import tomli
 import tomli_w
@@ -267,12 +266,12 @@ class LocalGraderMachines:
     """Unbuilt local grading machines with declared packages or a lock."""
 
     @staticmethod
-    def identity() -> dict[str, Any]:
+    def identity() -> dict[str, str]:
         return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
 
     @contextmanager
     def context(self, environment: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[ShellboxContext]:
-        """Bind a package environment to Local, where control memory is advisory."""
+        """Bind a package environment to Local without requesting a memory allocation."""
         if environment.packages_lock is None and environment.package_spec is None:
             raise ValueError("A local grader requires a package spec or packages lock")
         spec = MachineSpec(

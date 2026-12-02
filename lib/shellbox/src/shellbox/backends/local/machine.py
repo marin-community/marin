@@ -38,6 +38,7 @@ from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, r
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
 from shellbox.machine import (
+    COMMAND_USER,
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -1154,6 +1155,13 @@ def check_local_environment(
     origin = source.source if isinstance(source, PreparedImage) else source
     reference = origin.reference if isinstance(origin, RegistryImage) else None
     capabilities = LINUX_PROCESS_CAPABILITIES
+    user = spec.required_command_user
+    if user is not None:
+        if isinstance(source, HostImage | PackageSpec):
+            _command_account(user)
+            capabilities = capabilities | {COMMAND_USER}
+        elif user in ("0", "0:0"):
+            capabilities = capabilities | {COMMAND_USER}
     if cgroup_parent is not None:
         check_cgroup_parent(cgroup_parent)
         capabilities = capabilities | {"retained_command_cancellation", "process_scope"}
@@ -1417,13 +1425,13 @@ class LocalMachineFactory:
                     if isinstance(source, PreparedImage)
                     else await asyncio.to_thread(self.image_cache.prepare, source)
                 )
+                return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
             except UnsupportedImagePlatform as error:
                 raise UnsupportedMachineSpec(str(error)) from error
             except FileNotFoundError as error:
                 if error.filename == "skopeo":
                     raise MachineStartupRefused("Local image preparation requires skopeo") from error
                 raise
-            return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
 
         preparation = asyncio.create_task(prepare())
         try:
