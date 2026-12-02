@@ -789,8 +789,8 @@ def judge_endpoint(monkeypatch, request):
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "A"}}],
             }
             status = 200
-            if len(requests) == 1:
-                if request.param == "http-503":
+            if len(requests) == 1 or request.param == "always-503":
+                if request.param in ("http-503", "always-503"):
                     body = {"error": {"message": "fixture unavailable"}}
                     status = 503
                 else:
@@ -1778,6 +1778,32 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
     [error] = stopped.value.subgroup(RepeatedAttemptError).exceptions
     assert isinstance(error.__cause__, TypeError)
     assert finished_outcomes(output) == ["infra_error"] * evaluation.REPEATED_ERROR_ATTEMPTS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("judge_endpoint", ["always-503"], indirect=True)
+async def test_a_pass_whose_judge_was_down_waits_for_the_outage(tmp_path, run_config, judge_endpoint):
+    corpus = publish_policy_corpus(
+        tmp_path, [{"prompt": "first"}, {"prompt": "second"}, {"prompt": "third"}], converter=convert_judged_row
+    )
+    _requests, connection, _kind = judge_endpoint
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "judge": JudgeIdentity(deployment="fixture", models={"judge": "judge-revision"}, default_model="judge"),
+        }
+    )
+
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": r"\boxed{2}"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    with pytest.raises(EvaluationInfrastructureError) as failed:
+        await run_evaluation(
+            (corpus,), str(tmp_path / "results"), config, model, machine_factories={}, judge_connection=connection
+        )
+
+    assert (failed.value.attempts, failed.value.transient_failures) == (3, 3)
+    assert task_worker.pass_wait(failed.value) == task_worker.OUTAGE_WAIT
 
 
 @pytest.mark.asyncio

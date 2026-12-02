@@ -167,7 +167,8 @@ REPEATED_ERROR_ATTEMPTS = 8
 class EvaluationInfrastructureError(RuntimeError):
     """All corpora were processed, but ``failures`` of the pass's ``attempts`` remain eligible for resume.
 
-    ``transient_failures`` counts the failures whose provider classifies them as transient, such as a lost connection.
+    ``transient_failures`` counts the failures whose provider classifies them as transient, such as a lost connection,
+    and the grades a grader or judge could not give, such as a judge that was unreachable.
     """
 
     def __init__(self, attempts: int, failures: int, transient_failures: int):
@@ -189,8 +190,8 @@ class RepeatedAttemptError(RuntimeError):
 
 @dataclasses.dataclass(frozen=True)
 class _Scored:
-    """An attempt's outcome. For an infrastructure failure: whether its provider classifies it as transient, and an
-    unexpected error with the operation it interrupted."""
+    """An attempt's outcome. For an infrastructure failure: whether it is transient (its provider says so, or only its
+    grade failed), and an unexpected error with the operation it interrupted."""
 
     outcome: Outcome
     transient: bool = False
@@ -976,7 +977,8 @@ async def _score_rollout(
         raise permanent_error
     if outcome is not Outcome.INFRA_ERROR:
         return _Scored(outcome)
-    transient = rollout.failure is not None and rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
+    # With no rollout failure, the grader or judge failed, which waits out an outage as a provider's failure does.
+    transient = rollout.failure.retry_disposition is RetryDisposition.TRANSIENT if rollout.failure is not None else True
     return _Scored(outcome, transient, unexpected)
 
 
