@@ -26,6 +26,8 @@ class BankOptimizer(StrEnum):
 
 
 _EXPERT_BANK_SUFFIXES = (".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")
+# Smallest norm the hyperball step divides by, for a zero direction or a zero parameter.
+_NORM_FLOOR = 1e-10
 
 
 def _match_named_update_sharding() -> optax.GradientTransformation:
@@ -57,11 +59,11 @@ def _match_named_sharding_to_params(updates, params):
 
 
 def _pin_sharding(x, ref):
-    """Reshard ``x`` to ``ref``'s named sharding so a following norm reduces correctly.
+    """Reshard ``x`` to ``ref``'s named sharding so a following reduction sums correctly.
 
-    ``new_param`` is a computed intermediate; leaving it with an SPMD-inferred sharding lets the sharded
-    ``norm(new_param)`` over-count and collapse the tensor (issue #8073). This reshard is a same-layout
-    no-op at runtime.
+    A computed intermediate left with an SPMD-inferred sharding lets a sharded reduction over it
+    over-count; ``norm(new_param)`` once collapsed the tensor this way (issue #8073). This reshard is a
+    same-layout no-op at runtime.
     """
     sharding = _target_named_sharding(ref)
     return jax.sharding.reshard(x, sharding) if sharding is not None else x
@@ -81,34 +83,36 @@ def _scale_invariant_hyperball_updates(
             return None
         if not hasattr(param, "ndim"):
             return update
-        # Run the step and re-projection in float32 so BF16 parameter-space norms
-        # round identically to post-step norms, and use sum-of-squares plus a
-        # same-layout reshard so sharded reductions do not over-count (issue #8073).
+        # Run the step and re-projection in float32 so BF16 storage does not round
+        # the norms, and reduce with plain sums plus a same-layout reshard so
+        # sharded reductions do not over-count (issue #8073).
         param_f32 = param.astype(jnp.float32)
         update_f32 = update.astype(jnp.float32)
         if param.ndim == 2:
-            param_norm = jnp.sqrt(jnp.sum(jnp.square(param_f32)))
-            update_norm = jnp.sqrt(jnp.sum(jnp.square(update_f32)))
-            new_param = param_f32 - learning_rate * update_f32 * param_norm / jnp.maximum(update_norm, 1e-10)
-            new_param = _pin_sharding(new_param, param)
-            new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param)))
+            axes = (0, 1)
+        elif path.endswith(_EXPERT_BANK_SUFFIXES):
+            # Pipeline blocks have [experts, in, out]; the scanned EP model adds
+            # a leading layer axis. Normalize the same expert bank in both layouts.
+            bank_dims = 3 if expert_normalization == ExpertNormalization.ALL_EXPERTS else 2
+            axes = tuple(range(param.ndim - bank_dims, param.ndim))
         else:
-            if path.endswith(_EXPERT_BANK_SUFFIXES):
-                # Pipeline blocks have [experts, in, out]; the scanned EP model adds
-                # a leading layer axis. Normalize the same expert bank in both layouts.
-                bank_dims = 3 if expert_normalization == ExpertNormalization.ALL_EXPERTS else 2
-                axes = tuple(range(param.ndim - bank_dims, param.ndim))
-            else:
-                axes = tuple(range(1, param.ndim))
-            param_norm = jnp.sqrt(jnp.sum(jnp.square(param_f32), axis=axes, keepdims=True))
-            update_norm = jnp.sqrt(jnp.sum(jnp.square(update_f32), axis=axes, keepdims=True))
-            new_param = param_f32 - learning_rate * update_f32 * param_norm / jnp.maximum(update_norm, 1e-10)
-            new_param = _pin_sharding(new_param, param)  # correct the sharded norm reduction (issue #8073)
-            new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param), axis=axes, keepdims=True))
-        # Ratio form: equal norms give a ratio of exactly 1.0, so a zero raw step
-        # yields an exactly zero update without a special case.
-        ratio = jnp.maximum(param_norm, 1e-10) / jnp.maximum(new_param_norm, 1e-10)
-        return (new_param * ratio - param_f32).astype(param.dtype)
+            axes = tuple(range(1, param.ndim))
+        param_norm_sq = jnp.sum(jnp.square(param_f32), axis=axes, keepdims=True)
+        param_norm = jnp.sqrt(param_norm_sq)
+        update_norm = jnp.sqrt(jnp.sum(jnp.square(update_f32), axis=axes, keepdims=True))
+        raw_step = learning_rate * update_f32 * param_norm / jnp.maximum(update_norm, _NORM_FLOOR)
+        raw_step = _pin_sharding(raw_step, param)  # correct the sharded reduction below (issue #8073)
+        new_param = _pin_sharding(param_f32 - raw_step, param)
+        norm_sq_change = -jnp.sum(raw_step * (new_param + param_f32), axis=axes, keepdims=True)
+        # Scale by 1 / sqrt(1 + relative_change). The square root and the division see only the
+        # small relative_change, so their rounding reaches the norm scaled by relative_change / 2;
+        # a float32 ratio of the two norms carried it in full, and the norm drifted (issue #12669).
+        # Adding the correction to the raw step keeps its precision until parameter + update, and a
+        # zero raw step still gives an exactly zero update.
+        relative_change = norm_sq_change / jnp.maximum(param_norm_sq, _NORM_FLOOR**2)
+        norm_sq_ratio = jnp.maximum(1.0 + relative_change, _NORM_FLOOR**2)
+        scale_minus_one = -relative_change / (jnp.sqrt(norm_sq_ratio) + norm_sq_ratio)
+        return (new_param * scale_minus_one - raw_step).astype(param.dtype)
 
     return jax.tree.map(scale_invariant_update, params, direction_updates, paths, is_leaf=lambda x: x is None)
 
