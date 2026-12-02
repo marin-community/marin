@@ -223,9 +223,10 @@ def upload_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(upload_hf, "snapshot_download", tokenizer_download)
 
     def build(dtype=jnp.bfloat16, *, shards=2, version=EXPORT_VERSION):
-        # Every existing export was written before the model had `shadow_experts`.
+        # Match manifests pinned before the model had these transport fields.
         encoded = draccus.encode(config)
         del encoded["model"]["shadow_experts"]
+        del encoded["model"]["overflow_rounds"]
         request = {
             "export_version": version,
             "implementation": "cpu",
@@ -396,10 +397,12 @@ def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(u
 
 
 @pytest.mark.parametrize("version", [2, EXPORT_VERSION])
-def test_upload_accepts_an_export_pinned_before_shadow_experts_with_shadowing_on(upload_fixture, version):
+def test_upload_accepts_exports_pinned_before_shadow_and_overflow(upload_fixture, version):
     build, hub = upload_fixture
     config = build(version=version)
-    model = dataclasses.replace(config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0))
+    model = dataclasses.replace(
+        config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0), overflow_rounds=True
+    )
     config = dataclasses.replace(config, export=dataclasses.replace(config.export, model=model))
     result = upload_hf.upload(config, clock=hub.clock.time, wait=hub.clock.wait)
     assert result["weights_commit"] in hub.snapshots
