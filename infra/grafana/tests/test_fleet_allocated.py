@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The live fleet allocated-accelerator dataset: chip-hours by band, user and generation from usage samples."""
+"""The fleet allocated-accelerator dataset: chip-hours by band, user and generation from attempt intervals."""
 
 
 from dataclasses import replace
@@ -23,7 +23,7 @@ PARAMS = {
     "clusters": f"marin,{GPU_CLUSTER}",
     "generations": ",".join(fleet_allocated_observability.GENERATIONS),
     "from": START,
-    # Two minutes past the samples, so the 10-minute bucket ends a presence bin before the range does.
+    # Two minutes past the attempts, so the 10-minute bucket ends the forwarding lag before the range does.
     "to": START + 12 * MINUTE,
     "bucket_ms": 10 * MINUTE,
 }
@@ -34,7 +34,7 @@ def _at(ms: int) -> str:
 
 
 def _job(database, cluster: str, job: str, user: str, band: str, kind, accelerator_type, per_task: int, at_ms: int):
-    key = f"'{cluster}', '{job}', 0, '{job}', 0"
+    key = f"'{cluster}', '{job}', 0, '{job}', {at_ms}"
     kind_sql = "NULL" if kind is None else f"'{kind}'"
     type_sql = "NULL" if accelerator_type is None else f"'{accelerator_type}'"
     database.execute(
@@ -49,9 +49,28 @@ def _job(database, cluster: str, job: str, user: str, band: str, kind, accelerat
     )
 
 
-def _samples(database, cluster: str, task_id: str, every_ms: int, minutes: int = 10) -> None:
-    for ms in range(START, START + minutes * MINUTE, every_ms):
-        database.execute(f"""INSERT INTO "iris.task" VALUES ('{cluster}', '{task_id}', 0, 'w', {_at(ms)}, 1, 1)""")
+def _attempt(
+    database,
+    cluster: str,
+    task_id: str,
+    submitted_ms: int,
+    minutes: int | None = 10,
+    state: str = "TASK_STATE_SUCCEEDED",
+    started_ms: int = START,
+) -> None:
+    """An attempt's newest row: started at ``started_ms``; finished ``minutes`` later, or not at all if None."""
+    job = task_id.rsplit("/", 1)[0]
+    finished = "NULL" if minutes is None else _at(started_ms + minutes * MINUTE)
+    database.execute(
+        f"""INSERT INTO "iris.controller_db__task_attempts" (cluster, root_job_id, root_submitted_at_ms, job_id,
+               submitted_at_ms, task_id, attempt_id, state, started_at, finished_at, ts, seq)
+           VALUES ('{cluster}', '{job}', 0, '{job}', {submitted_ms}, '{task_id}', 0, '{state}',
+                   {_at(started_ms)}, {finished}, {_at(started_ms)}, 1)"""
+    )
+
+
+def _sample(database, cluster: str, task_id: str, at_ms: int) -> None:
+    database.execute(f"""INSERT INTO "iris.task" VALUES ('{cluster}', '{task_id}', 0, 'w', {_at(at_ms)}, 1, 1)""")
 
 
 def recording_hub_client(database: duckdb.DuckDBPyConnection) -> tuple[TestClient, list[str]]:
@@ -68,7 +87,7 @@ def recording_hub_client(database: duckdb.DuckDBPyConnection) -> tuple[TestClien
 
 
 def _create_tables(database) -> None:
-    """The controller job tables and the task usage table the allocated dataset reads, empty."""
+    """The controller job, config and attempt tables the allocated dataset reads, empty."""
     key = "cluster VARCHAR, root_job_id VARCHAR, root_submitted_at_ms BIGINT, job_id VARCHAR, submitted_at_ms BIGINT"
     database.execute(
         f"""CREATE TABLE "iris.controller_db__jobs"({key}, name VARCHAR, ts TIMESTAMP, seq BIGINT, user_id VARCHAR)"""
@@ -77,6 +96,10 @@ def _create_tables(database) -> None:
         f"""CREATE TABLE "iris.controller_db__job_config"({key}, res_cpu_millicores BIGINT, res_memory_bytes BIGINT,
                accelerator_kind VARCHAR, accelerator_type VARCHAR, accelerators_per_task BIGINT,
                ts TIMESTAMP, seq BIGINT, priority_band VARCHAR)"""
+    )
+    database.execute(
+        f"""CREATE TABLE "iris.controller_db__task_attempts"({key}, task_id VARCHAR, attempt_id BIGINT,
+               state VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP, ts TIMESTAMP, seq BIGINT)"""
     )
     database.execute(
         """CREATE TABLE "iris.task"(cluster VARCHAR, task_id VARCHAR, attempt_id BIGINT, worker_id VARCHAR,
@@ -89,24 +112,24 @@ def _database() -> duckdb.DuckDBPyConnection:
     install_finelog_dialect_macros(database)
     _create_tables(database)
     submitted = START - DAY
-    # A two-host TPU slice on the hub's own cluster, whose usage rows carry an empty cluster: 4 chips a host.
+    # A two-host TPU slice on the hub's own cluster: 4 chips a host.
     _job(database, "marin", "/user-a/tpu", "user-a", "PRIORITY_BAND_PRODUCTION", "tpu", "v5p-16", 4, submitted)
     for host in range(2):
-        _samples(database, "", f"/user-a/tpu/{host}", every_ms=5_000)
-    # An H100 job on CoreWeave, sampled about once a minute.
+        _attempt(database, "marin", f"/user-a/tpu/{host}", submitted)
+    # An H100 job on CoreWeave.
     _job(database, GPU_CLUSTER, "/user-b/gpu", "user-b", "PRIORITY_BAND_INTERACTIVE", "gpu", "H100", 8, submitted)
-    _samples(database, GPU_CLUSTER, "/user-b/gpu/0", every_ms=60_700)
+    _attempt(database, GPU_CLUSTER, "/user-b/gpu/0", submitted)
     # A GPU type the mapping does not know.
     _job(database, GPU_CLUSTER, "/user-c/new", "user-c", "PRIORITY_BAND_BATCH", "gpu", "X900", 1, submitted)
-    _samples(database, GPU_CLUSTER, "/user-c/new/0", every_ms=60_000)
+    _attempt(database, GPU_CLUSTER, "/user-c/new/0", submitted)
     # A CPU job: not an accelerator job, so not counted at all.
     _job(database, GPU_CLUSTER, "/user-b/cpu", "user-b", "PRIORITY_BAND_BATCH", None, None, 0, submitted)
-    _samples(database, GPU_CLUSTER, "/user-b/cpu/0", every_ms=60_000)
-    # A job submitted before the config lookback, and one with no config row at all: both unknown.
-    old = START - fleet_allocated_observability.FLEET_ALLOCATED_CONFIG_LOOKBACK_MS - DAY
+    _attempt(database, GPU_CLUSTER, "/user-b/cpu/0", submitted)
+    # A job submitted before the lookback, and one with no config row at all: both unknown.
+    old = START - fleet_allocated_observability.FLEET_ALLOCATED_LOOKBACK_MS - DAY
     _job(database, GPU_CLUSTER, "/user-d/old", "user-d", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, old)
-    _samples(database, GPU_CLUSTER, "/user-d/old/0", every_ms=60_000)
-    _samples(database, GPU_CLUSTER, "/user-e/none/0", every_ms=60_000, minutes=4)
+    _attempt(database, GPU_CLUSTER, "/user-d/old/0", old)
+    _attempt(database, GPU_CLUSTER, "/user-e/none/0", submitted, minutes=4)
     return database
 
 
@@ -116,7 +139,7 @@ def _get(client: TestClient, view: str, **params) -> list[dict]:
     return response.json()
 
 
-def test_fleet_allocated_counts_chip_hours_from_samples_by_generation_and_reports_tasks_of_unknown_chips_apart():
+def test_fleet_allocated_counts_chip_hours_from_attempts_by_generation_and_reports_tasks_of_unknown_chips_apart():
     client, queries = recording_hub_client(_database())
     with client:
         by_generation = _get(client, "by_generation")
@@ -157,11 +180,11 @@ def test_fleet_allocated_names_the_top_users_and_groups_the_rest(monkeypatch):
 @pytest.mark.parametrize(
     "params",
     [
-        {"to": START + 6 * 60 * MINUTE + 1},
+        {"to": START + 7 * DAY + 1},
         {"generations": "H100,not-a-chip"},
         {"clusters": "not-a-cluster"},
     ],
-    ids=["range over 6 h", "unknown generation", "unknown cluster"],
+    ids=["range over 7 days", "unknown generation", "unknown cluster"],
 )
 def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_query(params):
     client, queries = recording_hub_client(_database())
@@ -177,7 +200,7 @@ def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_qu
     [
         # The bucket at minute 8 is half inside the range; the one at 6 ends a minute before it does.
         (9, [2, 4]),
-        # The bucket at minute 8 ends with the range; the one at 6 ends a whole presence bin before it.
+        # The bucket at minute 8 ends with the range; the one at 6 ends the whole forwarding lag before it.
         (10, [2, 4, 6]),
     ],
 )
@@ -202,7 +225,7 @@ def test_fleet_allocated_time_series_drop_part_covered_buckets_and_one_ending_ne
 def test_fleet_allocated_reports_an_accelerator_job_configured_with_zero_chips_apart():
     database = _database()
     _job(database, GPU_CLUSTER, "/user-i/tpu", "user-i", "PRIORITY_BAND_BATCH", "tpu", "v5p-8", 0, START - DAY)
-    _samples(database, GPU_CLUSTER, "/user-i/tpu/0", every_ms=60_000)
+    _attempt(database, GPU_CLUSTER, "/user-i/tpu/0", START - DAY)
     client, _ = recording_hub_client(database)
     with client:
         totals = _get(client, "user_totals", generations="v5p")
@@ -213,14 +236,40 @@ def test_fleet_allocated_reports_an_accelerator_job_configured_with_zero_chips_a
     assert [row["tasks"] for row in unknown] == pytest.approx([2.4])
 
 
-def test_fleet_allocated_gives_a_resubmitted_job_names_samples_the_newest_submissions_chips():
+def test_fleet_allocated_gives_each_submission_of_a_job_name_its_own_chips():
     database = _database()
     _job(database, GPU_CLUSTER, "/user-j/gpu", "user-j", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, START - 2 * DAY)
     _job(database, GPU_CLUSTER, "/user-j/gpu", "user-j", "PRIORITY_BAND_BATCH", "gpu", "H100", 2, START - DAY)
-    _samples(database, GPU_CLUSTER, "/user-j/gpu/0", every_ms=60_000)
+    _attempt(database, GPU_CLUSTER, "/user-j/gpu/0", START - 2 * DAY, minutes=4)
+    _attempt(database, GPU_CLUSTER, "/user-j/gpu/0", START - DAY, minutes=6, started_ms=START + 4 * MINUTE)
     client, _ = recording_hub_client(database)
     with client:
         totals = _get(client, "user_totals", generations="H100")
 
-    # iris.task cannot tell the submissions apart, so all 10 minutes take the newer config's 2 chips.
-    assert {row["user_id"]: row["chip_hours"] for row in totals}["user-j"] == pytest.approx(2 * 10 / 60)
+    # 8 chips for the first submission's 4 minutes, 2 for the second's 6.
+    assert {row["user_id"]: row["chip_hours"] for row in totals}["user-j"] == pytest.approx((8 * 4 + 2 * 6) / 60)
+
+
+def test_fleet_allocated_counts_an_unfinished_attempt_to_the_range_end_only_while_it_still_samples():
+    database = _database()
+    submitted = START - DAY
+    end = PARAMS["to"]
+    # Still running: no finish time, and a usage sample (on the hub's own cluster, so no cluster) a minute ago.
+    _job(database, "marin", "/user-k/tpu", "user-k", "PRIORITY_BAND_BATCH", "tpu", "v5p-8", 4, submitted)
+    _attempt(database, "marin", "/user-k/tpu/0", submitted, minutes=None, state="TASK_STATE_RUNNING")
+    _sample(database, "", "/user-k/tpu/0", end - MINUTE)
+    # Its worker died: still "running", but no sample since minute 1.
+    _job(database, GPU_CLUSTER, "/user-l/gpu", "user-l", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, submitted)
+    _attempt(database, GPU_CLUSTER, "/user-l/gpu/0", submitted, minutes=None, state="TASK_STATE_RUNNING")
+    _sample(database, GPU_CLUSTER, "/user-l/gpu/0", START + MINUTE)
+    # Ended in a state that is not running, with no finish time recorded.
+    _job(database, GPU_CLUSTER, "/user-m/gpu", "user-m", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, submitted)
+    _attempt(database, GPU_CLUSTER, "/user-m/gpu/0", submitted, minutes=None, state="TASK_STATE_WORKER_FAILED")
+    _sample(database, GPU_CLUSTER, "/user-m/gpu/0", end - MINUTE)
+    client, _ = recording_hub_client(database)
+    with client:
+        totals = {row["user_id"]: row["chip_hours"] for row in _get(client, "user_totals", generations="H100,v5p")}
+
+    # The hub stores the state as its name; the range is 12 minutes long.
+    assert totals["user-k"] == pytest.approx(4 * 12 / 60)
+    assert "user-l" not in totals and "user-m" not in totals

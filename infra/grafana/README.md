@@ -437,20 +437,21 @@ Power is attributed to a run by joining the node agent's `node_name` to the
 
 `utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
 band, by user and by chip type, and chip-hours per user. Allocated means chips of running Iris task
-attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Every panel reads `/v1/fleet/allocated`, one hub scan shared
-by the page. It counts a task attempt as allocated its job's chips in every 2-minute bin in which it
-wrote an `iris.task` usage sample, so time counts in whole 2-minute steps. A job's chips, band and
-owner come from its newest config and job rows within 14 days of the range, matched on the job id
-cut from the task id; a job name submitted again gives its earlier samples the newest submission's
-config. Tasks whose chips are not known are shown apart as tasks: a job without a config row, or
-an accelerator job whose config stores 0 chips per task. Time series drop buckets the range covers
-only in part, and a newest bucket ending within one 2-minute bin of the range end, so samples not
-yet forwarded to the hub do not draw a drop; a cluster further behind still reads low at the right
-edge. The scan is live, so the route
-rejects a range over 6 hours, and the dashboard opens on 15 minutes with auto-refresh off. The
-chip-type dropdown offers the route's generations (a GPU type, or a TPU slice's generation), and
-the band and user panels repeat per selected type, so chips of different types are never added
-together.
+attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Every panel
+reads `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
+from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
+range while it is still running. A worker that dies can leave an attempt running with no finish
+time, so an attempt without one counts only if it wrote an `iris.task` usage sample in the 10 minutes
+before the range end; one that died during the range is not counted at all. Each attempt's newest
+row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
+unchanged for longer than that is missed. Tasks whose chips are not known are shown apart as tasks:
+a job without a config row, or an accelerator job whose config stores 0 chips per task. Time series
+drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
+end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind still
+reads wrong at the right edge. The route rejects a range over 7 days, and the dashboard opens on 15
+minutes with auto-refresh off. The chip-type dropdown offers the route's generations (a GPU type, or
+a TPU slice's generation), and the band and user panels repeat per selected type, so chips of
+different types are never added together.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`

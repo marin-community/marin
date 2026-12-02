@@ -3,25 +3,27 @@
 
 """Accelerator chip-hours allocated across the fleet, by user, priority band and chip generation.
 
-Allocated time comes from ``iris.task`` usage samples: a task attempt is allocated its job's chips in every
-presence bin in which it wrote a sample, so time is counted in whole bins (an attempt counts up to
-one bin more than it ran, and a retry within a bin counts again). Each controller writes its
-attempt rows only when an attempt changes, so a long run has no row inside a short window, while
-its samples keep arriving.
+Allocated time comes from the controllers' attempt rows: a task attempt is allocated its job's chips
+from its ``started_at`` to its ``finished_at``, or to the end of the range while it is still running.
+A worker that dies can leave its attempt running with no finish time, so an attempt without one counts
+only if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
+range end; one that died during the range is not counted at all.
+Each attempt's newest row within ``FLEET_ALLOCATED_LOOKBACK_MS`` of the range counts, so an attempt
+running for longer than that is missed. The hub returns the attempts clipped to the range, grouped by
+their attributes and interval, and the bridge spreads them over the buckets.
 
-A job's chips, type, band and owner come from its newest ``job_config`` and ``jobs`` rows within
-``FLEET_ALLOCATED_CONFIG_LOOKBACK_MS``, matched on cluster and the job id cut from the task id. A job
-name can be submitted again, so samples of an earlier submission take the newest submission's
-config; ``iris.task`` carries nothing that tells submissions apart. Sampled tasks whose chips are not
-known are reported apart as tasks: a job with no config row in that lookback (it may be a CPU job),
-or an accelerator job whose config stores 0 chips per task.
+A job's chips, type, band and owner come from its newest ``job_config`` and ``jobs`` rows of the
+attempt's own submission within the same lookback. Attempts whose chips are not known are reported
+apart as tasks: a job with no config row in that lookback (it may be a CPU job), or an accelerator
+job whose config stores 0 chips per task.
 
-Time series keep only buckets the range covers whole, and drop a newest bucket that ends within one
-presence bin of the range end, so a part-covered bucket or samples not yet forwarded to the hub do
-not read as a drop in use; the per-user totals cover the whole range. A cluster further behind on
-forwarding still reads low at the right edge.
+Time series keep only buckets the range covers whole, and drop a newest bucket that ends within
+``FLEET_ALLOCATED_FORWARDING_LAG_MS`` of the range end, so a part-covered bucket or attempts not yet
+forwarded to the hub do not read as a drop in use; the per-user totals cover the whole range. A
+cluster further behind on forwarding still reads wrong at the right edge.
 
-These are live scans of large tables, so the range is capped at ``FLEET_ALLOCATED_MAX_WINDOW_MS``.
+The scan reads every attempt, config and job row of the lookback, so the range is capped at
+``FLEET_ALLOCATED_MAX_WINDOW_MS``.
 """
 
 from config import FINELOG_HUB_CLUSTER
@@ -35,21 +37,25 @@ from dashboard_dataset import (
 from node_observability import NODE_IDENTITY_MAX_LENGTH
 from vllm_observability import sql_string, sql_values
 
-# 6 h windows took 2.1-2.9 s on the hub (2026-11-30); a full day took 11.5 s or passed 20 s.
+# A 7-day range took 12.9 s on the hub and a 6-hour one 5.4 s (2026-12-02), against the bridge's
+# 20 s query timeout.
 _MS_PER_HOUR = 3_600_000
-FLEET_ALLOCATED_MAX_WINDOW_MS = 6 * _MS_PER_HOUR
-# A job's config is written once, at submit; a job submitted earlier than this counts as unknown.
-FLEET_ALLOCATED_CONFIG_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000
-# GCP workers sample every 5 s and the CoreWeave node agent about every 60.7 s, so a 1-minute bin
-# can miss a CoreWeave sample; every 2-minute bin of a running attempt holds at least one.
-FLEET_ALLOCATED_PRESENCE_BIN_MS = 2 * 60 * 1000
+FLEET_ALLOCATED_MAX_WINDOW_MS = 7 * 24 * _MS_PER_HOUR
+# A job's config is written once, at submit, and an attempt's row when it changes; a job submitted, or
+# an attempt last changed, earlier than this before the range is not seen.
+FLEET_ALLOCATED_LOOKBACK_MS = 14 * 24 * _MS_PER_HOUR
+# Controllers forward attempt rows to the hub within about a minute.
+FLEET_ALLOCATED_FORWARDING_LAG_MS = 2 * 60 * 1000
+# The CoreWeave node agent samples about every 60.7 s and GCP workers every 5 s.
+FLEET_ALLOCATED_LIVE_SAMPLE_MS = 10 * 60 * 1000
+FLEET_ALLOCATED_MIN_BUCKET_MS = 60 * 1000
 FLEET_ALLOCATED_MAX_POINTS = 360
-# One row per bucket, cluster, accelerator type, band and user: 1,766 rows over 6 h at 5-minute buckets.
-FLEET_ALLOCATED_MAX_SOURCE_ROWS = 100_000
+# One row per cluster, accelerator type, band, user and interval: 28,981 rows over 7 days.
+FLEET_ALLOCATED_MAX_SOURCE_ROWS = 200_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
 FLEET_ALLOCATED_TOP_USERS = 10
 _MAX_WINDOW_ERROR = (
-    f"the live allocated-accelerator range must not exceed {FLEET_ALLOCATED_MAX_WINDOW_MS // _MS_PER_HOUR} hours"
+    f"the allocated-accelerator range must not exceed {FLEET_ALLOCATED_MAX_WINDOW_MS // (24 * _MS_PER_HOUR)} days"
 )
 
 # Chip generation by accelerator type. A GPU type names its generation; a TPU type names a slice,
@@ -65,8 +71,12 @@ TPU_KIND = "tpu"
 UNKNOWN = "unknown"
 GENERATIONS = (*GPU_GENERATIONS, *dict.fromkeys(TPU_GENERATIONS.values()), OTHER_GENERATION)
 
-_JOB_KEY = '"cluster", job_id'
-_BIN_HOURS = FLEET_ALLOCATED_PRESENCE_BIN_MS / _MS_PER_HOUR
+# A job name can be submitted again; the submission time tells the submissions apart.
+_JOB_KEY = '"cluster", job_id, submitted_at_ms'
+# A resubmitted job reuses its task ids and attempt ids.
+_ATTEMPT_KEY = '"cluster", task_id, submitted_at_ms, attempt_id'
+# An attempt with no finish time in these states may still be running; in any other it ended unrecorded.
+_RUNNING_STATES = ("TASK_STATE_ASSIGNED", "TASK_STATE_BUILDING", "TASK_STATE_RUNNING")
 # iris.task rows the hub's own cluster writes carry an empty cluster; the controller rows name it.
 _ROW_CLUSTER = f"COALESCE(NULLIF(\"cluster\", ''), {sql_string(FINELOG_HUB_CLUSTER)})"
 
@@ -112,27 +122,59 @@ SELECT * REPLACE (CASE WHEN user_id IN ({top_users}) THEN user_id ELSE {sql_stri
 FROM ({selected})"""
 
 
-def _config_lookback(start_ms: int, end_ms: int) -> str:
-    return (
-        f"ts >= to_timestamp_millis({start_ms - FLEET_ALLOCATED_CONFIG_LOOKBACK_MS}) "
-        f"AND ts < to_timestamp_millis({end_ms})"
-    )
+def _lookback(start_ms: int, end_ms: int) -> str:
+    return f"ts >= to_timestamp_millis({start_ms - FLEET_ALLOCATED_LOOKBACK_MS}) AND ts < to_timestamp_millis({end_ms})"
 
 
-def _job_and_presence_ctes(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
-    """CTEs ``cfg`` and ``owner`` (each job's newest config and owner) and ``present`` (sampled tasks per bin)."""
-    lookback = _config_lookback(start_ms, end_ms)
-    return f"""cfg AS ({_newest("iris.controller_db__job_config", _JOB_KEY,
+def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
+    """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
+    lookback = _lookback(start_ms, end_ms)
+    attempt_rows = f'{lookback} AND "cluster" IN ({sql_values(clusters)})'
+    return f"""
+WITH cfg AS ({_newest("iris.controller_db__job_config", _JOB_KEY,
                       "accelerator_kind, accelerator_type, accelerators_per_task, priority_band", lookback)}),
 owner AS ({_newest("iris.controller_db__jobs", _JOB_KEY, "user_id", lookback)}),
-present AS (
-    SELECT DISTINCT {_ROW_CLUSTER} AS "cluster",
-           regexp_replace(task_id, '/[^/]+$', '') AS job_id, task_id, attempt_id,
-           date_bin(INTERVAL '{FLEET_ALLOCATED_PRESENCE_BIN_MS} milliseconds', ts) AS presence_bin
-    FROM "iris.task"
-    WHERE ts >= to_timestamp_millis({start_ms}) AND ts < to_timestamp_millis({end_ms})
+attempt AS ({_newest("iris.controller_db__task_attempts", _ATTEMPT_KEY,
+                     "job_id, started_at, finished_at, state", attempt_rows)}),
+live AS (
+    SELECT DISTINCT {_ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
+    WHERE ts >= to_timestamp_millis({end_ms - FLEET_ALLOCATED_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
       AND {_ROW_CLUSTER} IN ({sql_values(clusters)})
-)"""
+),
+clipped AS (
+    SELECT a."cluster", a.job_id, a.submitted_at_ms,
+           greatest(a.started_at, to_timestamp_millis({start_ms})) AS started,
+           least(COALESCE(a.finished_at, to_timestamp_millis({end_ms})), to_timestamp_millis({end_ms})) AS ended
+    FROM attempt a LEFT JOIN live l USING ("cluster", task_id, attempt_id)
+    WHERE a.started_at IS NOT NULL
+      AND (a.finished_at IS NOT NULL OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL))
+)
+SELECT a."cluster", c.job_id IS NULL OR COALESCE(c.accelerators_per_task, 0) = 0 AS unknown_chips,
+       c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
+       SUM(COALESCE(c.accelerators_per_task, 0)) AS chips, COUNT(*) AS tasks
+FROM clipped a LEFT JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
+WHERE a.started < a.ended
+  AND (c.job_id IS NULL OR c.accelerators_per_task > 0 OR c.accelerator_kind IN ({sql_values((GPU_KIND, TPU_KIND))}))
+GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+"""
+
+
+def _allocated_table_sql(start_ms: int, end_ms: int, bucket_ms: int) -> str:
+    """Local SQL: the ``allocated`` table, each interval's chip-hours and task-hours split over the buckets."""
+    first = start_ms // bucket_ms * bucket_ms
+    overlap_hours = (
+        f"(epoch_ms(least(i.ended, b.bucket + INTERVAL '{bucket_ms} milliseconds')) - "
+        f"epoch_ms(greatest(i.started, b.bucket))) / {_MS_PER_HOUR}"
+    )
+    return f"""
+CREATE TABLE allocated AS
+SELECT b.bucket, i."cluster", i.unknown_chips, i.accelerator_kind, i.accelerator_type, i.priority_band, i.user_id,
+       SUM(i.chips * {overlap_hours}) AS chip_hours, SUM(i.tasks * {overlap_hours}) AS task_hours
+FROM intervals i
+JOIN (SELECT range AS bucket FROM range(epoch_ms({first}), epoch_ms({end_ms}), INTERVAL '{bucket_ms} milliseconds')) b
+  ON i.started < b.bucket + INTERVAL '{bucket_ms} milliseconds' AND i.ended > b.bucket
+GROUP BY 1, 2, 3, 4, 5, 6, 7
+"""
 
 
 def fleet_allocated_dataset(
@@ -150,22 +192,9 @@ def fleet_allocated_dataset(
         requested_bucket_ms,
         max_window_ms=FLEET_ALLOCATED_MAX_WINDOW_MS,
         max_window_error=_MAX_WINDOW_ERROR,
-        min_bucket_ms=FLEET_ALLOCATED_PRESENCE_BIN_MS,
+        min_bucket_ms=FLEET_ALLOCATED_MIN_BUCKET_MS,
         max_points=FLEET_ALLOCATED_MAX_POINTS,
     )
-    # Whole presence bins per bucket, so every bucket counts the same span.
-    bucket_ms = max(FLEET_ALLOCATED_PRESENCE_BIN_MS, bucket_ms - bucket_ms % FLEET_ALLOCATED_PRESENCE_BIN_MS)
-    allocated_sql = f"""
-WITH {_job_and_presence_ctes(clusters, start_ms, end_ms)}
-SELECT date_bin(INTERVAL '{bucket_ms} milliseconds', p.presence_bin) AS bucket, p."cluster",
-       c.job_id IS NULL OR COALESCE(c.accelerators_per_task, 0) = 0 AS unknown_chips,
-       c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id,
-       SUM(COALESCE(c.accelerators_per_task, 0)) * {_BIN_HOURS} AS chip_hours,
-       COUNT(*) * {_BIN_HOURS} AS task_hours
-FROM present p LEFT JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
-WHERE c.job_id IS NULL OR c.accelerators_per_task > 0 OR c.accelerator_kind IN ({sql_values((GPU_KIND, TPU_KIND))})
-GROUP BY 1, 2, 3, 4, 5, 6, 7
-"""
     configured = f"""
 SELECT bucket, {_generation_sql()} AS generation,
        lower(replace(COALESCE(priority_band, {sql_string(UNKNOWN)}), 'PRIORITY_BAND_', '')) AS band,
@@ -175,17 +204,21 @@ FROM allocated WHERE NOT unknown_chips"""
     # Time series show the mean chips allocated in each bucket, which does not change with the bucket width.
     chips_allocated = f"sum(chip_hours) / {bucket_ms / _MS_PER_HOUR}"
     first_whole = -(-start_ms // bucket_ms) * bucket_ms
-    # The newest bucket must also end a presence bin before the range does: samples near the end of a
-    # live range may not have reached the hub yet, and would draw a drop.
-    last_whole = (end_ms - FLEET_ALLOCATED_PRESENCE_BIN_MS) // bucket_ms * bucket_ms - bucket_ms
+    # The newest bucket must also end the forwarding lag before the range does: attempts near the end
+    # of a live range may not have reached the hub yet.
+    last_whole = (end_ms - FLEET_ALLOCATED_FORWARDING_LAG_MS) // bucket_ms * bucket_ms - bucket_ms
     whole = f"bucket >= epoch_ms({first_whole}) AND bucket <= epoch_ms({last_whole})"
     return DashboardDataset(
         name="fleet allocated",
         # Generations filter only the local views; the source query's SQL, which the bridge caches
         # the hub result under, is the same for every selection.
         cache_key=(tuple(sorted(clusters)), tuple(sorted(generations)), start_ms, end_ms, bucket_ms),
-        sources=(SourceQuery("allocated", allocated_sql, FLEET_ALLOCATED_MAX_SOURCE_ROWS),),
-        setup_sql=(),
+        sources=(
+            SourceQuery(
+                "intervals", _attempt_intervals_sql(clusters, start_ms, end_ms), FLEET_ALLOCATED_MAX_SOURCE_ROWS
+            ),
+        ),
+        setup_sql=(_allocated_table_sql(start_ms, end_ms, bucket_ms),),
         views={
             "by_band": (
                 f"SELECT bucket, band, {chips_allocated} AS chips_allocated FROM ({selected}) WHERE {whole} "

@@ -13,7 +13,7 @@ Routes, grouped by source (cluster is a path segment where it applies):
 
     GET /finelog/{cluster}/query?sql=&from=&to=  finelog SQL (window macros, cached per bucket)
     GET /finelog/{cluster}/v1/node/overview       bounded shared Node Details dataset
-    GET /finelog/marin/v1/fleet/allocated         live fleet accelerator chip-hours allocated (6 h cap)
+    GET /finelog/marin/v1/fleet/allocated         fleet accelerator chip-hours allocated (7-day cap)
     GET /finelog/{cluster}/v1/training/overview   bounded shared Training dataset
     GET /finelog/{cluster}/v1/runs/overview       bounded shared multi-run dataset
     GET /finelog/{cluster}/v1/rl/overview         bounded shared RL core/engine dataset
