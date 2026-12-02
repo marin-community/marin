@@ -1,21 +1,26 @@
 # Review queue
 
-Enter a GitHub handle under **Pending reviews** to see the open, non-draft Marin
-PRs where GitHub still lists that person as a requested reviewer. The oldest
-PRs appear first. The app remembers the last handle you submit in this browser.
-Bookmark or share the resulting `#reviewer=<handle>` link to open that queue
-directly.
+Enter a GitHub handle under **Personal queue** to see PRs awaiting their review.
+Pending PRs sort by the oldest last review or, for a first review, the oldest
+opening date. Expand **Reviewed** to see open PRs already reviewed, newest
+review first. The app remembers the last handle you submit in this browser.
+Bookmark or share the resulting `#reviewer=<handle>` link to open that queue directly.
 
-After a reviewer submits a review, a badge compares that review's commit with
-the current PR head. A matching commit shows **Unchanged since review** even
-when the author requests another review. A different head shows **Changed
-since review**. The badge appears once both commits are synced.
+Use **Snooze** to set aside a pending PR for one day or one week. Expand
+**Snoozed** to see when each PR is due back or return it early with **Unsnooze**.
+Snoozes apply to the selected handle in this browser. Reviewer workload counts
+include those PRs while they are still pending in GitHub.
 
-**Reviewer workload** also includes open PRs where the person has already
-submitted a review. A new request takes precedence over a previous review.
-Review badges show which PRs still need a first review and which already have
-feedback or approval from someone else. Star a GitHub handle to pin it in this
-browser.
+The pill shows the selected reviewer's status. **Needs review** marks a first
+review request. **Approved** shows their approval and stays out of pending
+after a new commit until GitHub records a new request or the approval is no
+longer current. **Updated** marks pending work on a changed head. **Re-requested**
+marks a repeat request after approval or on the same head. **Reviewed** means
+their review is complete with no pending action.
+
+**Reviewer workload** shows pending reviews and other open PRs where the person
+has already submitted a review.
+Star a GitHub handle to pin it in this browser.
 
 Marina serves the last complete open PR snapshot from Postgres. While the page
 is open, it calls `POST ./api/sync` in the background. The endpoint refreshes

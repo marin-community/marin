@@ -57,9 +57,47 @@ from experiments.grug.moe_hero_ep.grugmuon_hero import (
     _zeropower_via_newtonschulz_local,
     _zeropower_via_newtonschulz_replicated,
 )
-from experiments.grug.moe_hero_ep.optimizer import ExpertNormalization, GrugMoeMuonHConfig, ScheduleExtension
+from experiments.grug.moe_hero_ep.optimizer import (
+    BankOptimizer,
+    ExpertNormalization,
+    GrugMoeMuonHConfig,
+    ScheduleExtension,
+)
 
 GPU_EXTRA_PYPROJECT = Path(__file__).resolve().parents[1] / "lib/marin/pyproject.toml"
+
+
+@pytest.mark.parametrize(
+    ("config", "bank_group"),
+    [(GrugMoeMuonHConfig(), "muonh"), (GrugMoeMuonHConfig(bank_optimizer=BankOptimizer.ADAM), "adam")],
+    ids=["default", "adam"],
+)
+def test_bank_optimizer_routes_only_scanned_experts(config, bank_group):
+    matrix = jnp.ones((4, 8))
+    bank = jnp.ones((2, 3, 4, 8))
+    params = {
+        "block": {
+            "expert_mlp": {"w_gate": bank, "w_up": bank, "w_down": bank},
+            "dense": matrix,
+            "gated_norm": {"weight": jnp.ones(4)},
+            "router": matrix,
+        },
+        "pipeline_block": {"expert_mlp": {"w_up": bank[0]}},
+        "output_proj": matrix,
+        "token_embed": matrix,
+    }
+
+    assert config.create_mask(params) == {
+        "block": {
+            "expert_mlp": {"w_gate": bank_group, "w_up": bank_group, "w_down": bank_group},
+            "dense": "muonh",
+            "gated_norm": {"weight": "muonh"},
+            "router": "adam",
+        },
+        "pipeline_block": {"expert_mlp": {"w_up": "muonh"}},
+        "output_proj": "adamh",
+        "token_embed": "adam",
+    }
 
 
 @pytest.mark.parametrize("normalization", tuple(ExpertNormalization))
