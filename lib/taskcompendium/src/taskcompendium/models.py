@@ -42,7 +42,6 @@ from verifyit.spec import (
     Spec,
     StdioSpec,
     spec_from_table,
-    upgrade_judge_table,
 )
 
 SUBSET_LABEL = "subset_id"
@@ -1042,16 +1041,9 @@ AnswerFormat = Annotated[
 ]
 
 
-def _upgraded_judge(table: dict[str, Any]) -> dict[str, Any]:
-    # A schema 0.30 judge without a temperature was sent verifyit's then-default of zero.
-    return upgrade_judge_table({"temperature": 0.0, **table} if "sampling" not in table else table)
-
-
 def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
     grader = dict(grader)
     if grader.get("kind") == "script":
-        if isinstance(grader.get("judge"), dict):
-            grader["judge"] = _upgraded_judge(grader["judge"])
         if "environment" in grader:
             grader["placement"] = {
                 "kind": "grader_machine",
@@ -1060,8 +1052,6 @@ def _upgraded_grader(grader: dict[str, Any]) -> dict[str, Any]:
                 "artifacts": grader.pop("artifacts", []),
             }
     elif grader.get("kind") == "verifyit":
-        if grader.get("mode") == "judge" and isinstance(grader.get("parameters"), dict):
-            grader["parameters"] = _upgraded_judge(grader["parameters"])
         environment = grader.pop("environment", None)
         grader["placement"] = None if environment is None else {"kind": "grader_machine", "environment": environment}
     return grader
@@ -1072,10 +1062,9 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
     ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
-    placement, and a verifyit grader without an environment keeps grading in process. Its judge
-    specs, a verifyit judge's parameters and a script grader's ``judge``, carried
-    ``strip_candidate_reasoning_blocks`` and an optional top-level ``temperature`` (zero when
-    absent). The upgrade moves them into ``candidate_steps`` and ``sampling``.
+    placement, and a verifyit grader without an environment keeps grading in process. Its judges
+    left top-p and reasoning effort to their endpoints, so a 0.30 judge does not upgrade and fails
+    validation.
     """
     if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
         return payload

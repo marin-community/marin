@@ -5,13 +5,14 @@
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
+from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
@@ -59,7 +60,7 @@ def convert_facts_grounding(row: RawRow, context: ConversionContext) -> TaskSpec
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=3,
         transport_budget=JUDGE_TRANSPORT_BUDGET,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GPT_OSS_120B_JUDGE_SAMPLING,
     )
     environment = required_grader_environment(context)
     environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})

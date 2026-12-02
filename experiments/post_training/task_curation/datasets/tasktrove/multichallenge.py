@@ -22,8 +22,9 @@ from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
+from experiments.post_training.glm import GLM_JUDGE_SAMPLING
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_file
@@ -80,7 +81,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> TaskSpec 
             criteria=criteria,
             context=CONTEXT_FILE,
             rubric=RUBRIC_CHECKLIST,
-            sampling=JudgeSamplingParams(temperature=0.0),
+            sampling=GLM_JUDGE_SAMPLING,
         ),
         (inline_resource(CONTEXT_FILE, conversation), inline_resource("source/judge.toml", judge_toml)),
         placement=GraderMachine(environment=required_grader_environment(context)),

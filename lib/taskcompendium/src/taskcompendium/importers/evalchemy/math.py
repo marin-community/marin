@@ -5,7 +5,7 @@
 
 import json
 
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeSpec
 
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -13,6 +13,7 @@ from taskcompendium.importers.evalchemy.grader import source_package
 from taskcompendium.importers.evalchemy.judge_prompts import EQUIVALENCE_JUDGE_TEMPLATE
 from taskcompendium.importers.evalchemy.scorers.olympiad import reference_answers
 from taskcompendium.importers.fewshot import Document, FewshotPolicy, FewshotSampling, GenerationTemplate, pinned_prompts
+from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -115,7 +116,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             label_scan="whole",
             label_case="upper",
             max_completion_tokens=2048,
-            sampling=JudgeSamplingParams(temperature=0.0),
+            sampling=GPT_OSS_120B_JUDGE_SAMPLING,
         )
         if judged
         else None

@@ -9,11 +9,10 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import ExactSpec, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
+from verifyit.spec import ExactSpec, JudgeSamplingParams, JudgeSpec, ReasoningEffort
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading import grade_answer, grade_remote_judge_answer
+from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
@@ -76,7 +75,12 @@ def test_host_judge_rejects_answers_it_cannot_read_before_admission(specificatio
     wire.update(
         answer_type=answer_type,
         output_paths=output_paths,
-        grader=verifyit_package(JudgeSpec(references=("done",), sampling=JudgeSamplingParams(temperature=0.0))).grader,
+        grader=verifyit_package(
+            JudgeSpec(
+                references=("done",),
+                sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM),
+            )
+        ).grader,
     )
     with pytest.raises(ValidationError, match=error):
         TaskSpec.model_validate(wire)
@@ -397,9 +401,15 @@ def test_task_json_rejects_prior_schema_version(specification):
 @pytest.mark.parametrize(
     "judge",
     [
-        JudgeSpec(sampling=JudgeSamplingParams(temperature=0.0)),
-        JudgeSpec(references=(" ",), sampling=JudgeSamplingParams(temperature=0.0)),
-        JudgeSpec(rubric="checklist", sampling=JudgeSamplingParams(temperature=0.0)),
+        JudgeSpec(sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM)),
+        JudgeSpec(
+            references=(" ",),
+            sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM),
+        ),
+        JudgeSpec(
+            rubric="checklist",
+            sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM),
+        ),
     ],
 )
 def test_invalid_script_judge_is_schema_feedback(judge):
@@ -412,8 +422,16 @@ TASK_SPEC_0_30 = Path(__file__).parent / "fixtures" / "task_spec_0_30.json"
 """Tasks serialized by schema 0.30 models, one per grader shape."""
 
 
+JUDGE_TASKS_0_30 = frozenset({"judge-in-process", "script-judge"})
+"""Fixture tasks whose judges left top-p and reasoning effort to their endpoints."""
+
+
 def test_schema_0_30_payloads_upgrade_to_grader_placements():
-    payloads = {payload["id"]: json.dumps(payload) for payload in json.loads(TASK_SPEC_0_30.read_text())}
+    payloads = {
+        payload["id"]: json.dumps(payload)
+        for payload in json.loads(TASK_SPEC_0_30.read_text())
+        if payload["id"] not in JUDGE_TASKS_0_30
+    }
     tasks = {task_id: TaskSpec.model_validate_json(payload) for task_id, payload in payloads.items()}
 
     assert {task.schema_version for task in tasks.values()} == {SCHEMA_VERSION}
@@ -438,27 +456,11 @@ def test_schema_0_30_payloads_upgrade_to_grader_placements():
         assert upgrade_task_payload(upgraded) == upgraded
 
 
-def test_schema_0_30_judge_candidate_flag_upgrades_to_steps_that_grade_the_same():
-    payloads = {payload["id"]: payload for payload in json.loads(TASK_SPEC_0_30.read_text())}
-    upgraded = TaskSpec.model_validate(payloads["judge-in-process"])
-    current_judge = JudgeSpec(
-        references=("Mars",),
-        question="Which planet is red?",
-        candidate_steps=(StripReasoningBlocks(),),
-        transport_attempts=1,
-        sampling=JudgeSamplingParams(temperature=0.0),
-    )
-    current = upgraded.model_copy(update={"grader": verifyit_package(current_judge).grader})
-    script = TaskSpec.model_validate(payloads["script-judge"]).grader
-
-    assert isinstance(script, ScriptGrader) and script.judge == current_judge
-    # Only the stripped answer passes the exact gate; the endpoint is never reached.
-    connection = JudgeConnection("http://unused.invalid/v1", "secret")
-    reply = TextMessage(role="assistant", content="<think>Venus?</think>Mars")
-    attempt = GradingAttempt(ConversationTrace(events=(*upgraded.context.events, reply)))
-    results = [grade_remote_judge_answer(task, attempt, connection) for task in (upgraded, current)]
-    assert results[0] == results[1]
-    assert (results[0].status, results[0].reward) == ("graded", 1.0)
+@pytest.mark.parametrize("task_id", sorted(JUDGE_TASKS_0_30))
+def test_schema_0_30_judges_without_explicit_sampling_do_not_load(task_id):
+    payload = next(payload for payload in json.loads(TASK_SPEC_0_30.read_text()) if payload["id"] == task_id)
+    with pytest.raises(ValidationError):
+        TaskSpec.model_validate(payload)
 
 
 def test_only_schema_0_30_upgrades():

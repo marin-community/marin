@@ -27,14 +27,15 @@ under ``toml``, which no TOML document can satisfy.
 """
 
 import json
+from dataclasses import replace
 from enum import StrEnum
 
 from jsonschema.validators import validator_for
 from verifyit.spec import (
     CsvColumnsSpec,
     JsonSchemaSpec,
-    JudgeSamplingParams,
     JudgeSpec,
+    ReasoningEffort,
     SchemaFormat,
     ScriptSpec,
     Spec,
@@ -42,6 +43,7 @@ from verifyit.spec import (
     render_spec,
 )
 
+from experiments.post_training.glm import GLM_JUDGE_SAMPLING
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     DOCKERFILE,
     INSTRUCTION,
@@ -274,9 +276,8 @@ def convert_nemotron_structured_outputs(task: TaskFiles) -> ConvertedTask | Reje
         label_scores={"PASS": 1.0, "FAIL": 0.0},
         strip_reasoning_blocks=True,
         label_scan="lines",
-        reasoning_effort="low",
         request_timeout=120.0,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=replace(GLM_JUDGE_SAMPLING, reasoning_effort=ReasoningEffort.LOW),
     )
     nested_files.update(
         {

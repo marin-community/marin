@@ -23,8 +23,9 @@ from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import RUBRIC_CHECKLIST, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
 
+from experiments.post_training.glm import GLM_JUDGE_SAMPLING
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import VERIFIER_DATA, archive_file
@@ -173,9 +174,7 @@ def convert_judged(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
     verifier_data = archive_file(row.data, VERIFIER_DATA)
     assert verifier_data is not None
     package = verifyit_package(
-        JudgeSpec(
-            criteria=criteria, question=question, rubric=RUBRIC_CHECKLIST, sampling=JudgeSamplingParams(temperature=0.0)
-        ),
+        JudgeSpec(criteria=criteria, question=question, rubric=RUBRIC_CHECKLIST, sampling=GLM_JUDGE_SAMPLING),
         (inline_resource("source/judge.toml", judge_toml), inline_resource("source/verifier_data.json", verifier_data)),
         placement=GraderMachine(environment=required_grader_environment(context)),
     )

@@ -52,7 +52,7 @@ logger = logging.getLogger(__name__)
 VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
-JUDGED_VERSION = "2026.11.23"
+JUDGED_VERSION = "2026.12.02"
 # Bump this version when package edits change how the agent runs or is graded.
 SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.

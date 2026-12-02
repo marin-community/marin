@@ -105,7 +105,14 @@ from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, RawRow, SourceRecipe
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import EmptyOutputPolicy, ExactSpec, JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import (
+    EmptyOutputPolicy,
+    ExactSpec,
+    JudgeCompletionPolicy,
+    JudgeSamplingParams,
+    JudgeSpec,
+    ReasoningEffort,
+)
 from zephyr.context import ZephyrContext
 
 CORPUS_TRIAL_SEED = 7
@@ -754,7 +761,7 @@ def convert_judged_row(row, _context):
         label_case="upper",
         completion_policy=JudgeCompletionPolicy.CONTENT,
         transport_budget=row.data.get("judge_budget", 180.0),
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM),
     )
     task = answer_task(row, prompt=row.data["prompt"], spec=judge, evidence=row.data)
     if row.data.get("scripted"):

@@ -10,7 +10,7 @@ from pathlib import PurePosixPath
 import pytest
 from verifyit.grade import GradingInfraError
 from verifyit.modes.grade_judge import BASE_URL_ENV, MODEL_ENV
-from verifyit.spec import RUBRIC_LABELS, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import RUBRIC_LABELS, JudgeSamplingParams, JudgeSpec, ReasoningEffort
 
 from taskcompendium.importers.evalchemy.grader import DEPENDENCIES, scorer_files
 from taskcompendium.importers.evalchemy.scorers import minerva
@@ -230,7 +230,7 @@ def test_judged_olympiad_sends_an_unmatched_boxed_answer_to_the_supplied_judge(j
         exact_gate=False,
         prompt_template="Reference: {reference}\nCandidate: {candidate}",
         label_scores={"PASS": 1.0, "FAIL": 0.0},
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM),
     )
     verdict = score("olympiad", {"expected": ["1/2"], "judged": True}, r"The answer is \boxed{one half}", judge)
     assert (verdict.reward, verdict.detail["method"], verdict.detail["extracted"]) == (1.0, "llm_judge", "one half")

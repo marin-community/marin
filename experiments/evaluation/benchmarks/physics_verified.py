@@ -32,7 +32,7 @@ from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.pipeline import HfSource
 
 PHYSICS_VERIFIED_REVISION = "724170025e3541c9b877285b2d577a1257796f0b"
-VERSION = "2026.11.20"
+VERSION = "2026.12.02"
 
 
 def benchmarks() -> list[EvaluationBenchmark]:

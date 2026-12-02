@@ -13,8 +13,16 @@ import sys
 import tempfile
 from typing import Any
 
-from verifyit.grade import Status, run
-from verifyit.spec import (JudgeSamplingParams, JudgeSpec, MathProfile, MathSpec, ScriptSpec, render_spec)
+from verifyit.grade import InvalidTask, Status, run
+from verifyit.spec import (
+    JudgeSamplingParams,
+    JudgeSpec,
+    MathProfile,
+    MathSpec,
+    ReasoningEffort,
+    ScriptSpec,
+    render_spec,
+)
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import (
     final_answer_text,
@@ -26,6 +34,15 @@ from skyrl_gym.envs.nemotron_ultra.math_with_judge import (
     _JUDGE_SYSTEM,
     _strip_delimiters,
 )
+
+
+def verifyit_sampling(judge: dict[str, Any]) -> JudgeSamplingParams:
+    """Greedy judging at the top-p and reasoning effort the run's judge configuration states."""
+    if judge.get("top_p") is None or judge.get("reasoning_effort") is None:
+        raise InvalidTask("verifyit judges require top_p and reasoning_effort in the judge configuration")
+    return JudgeSamplingParams(
+        temperature=0.0, top_p=judge["top_p"], reasoning_effort=ReasoningEffort(judge["reasoning_effort"])
+    )
 
 
 def _balanced_reference_delimiters(reference: str) -> bool:
@@ -220,7 +237,7 @@ def _evaluate(data: dict[str, Any], root: Path) -> dict[str, Any]:
                     request_timeout=judge["timeout_seconds"],
                     max_completion_tokens=8192,
                     incomplete_retry_tokens=16384,
-                    reasoning_effort=judge.get("reasoning_effort") or "", sampling=JudgeSamplingParams(temperature=0.0),
+                    sampling=verifyit_sampling(judge),
                 )
             )
         )

@@ -16,6 +16,7 @@ from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
+from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -146,7 +147,7 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
         request_timeout=300,
         transport_attempts=3,
         transport_budget=900,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GPT_OSS_120B_JUDGE_SAMPLING,
     )
 
 

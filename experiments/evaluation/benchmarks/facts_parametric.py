@@ -37,7 +37,7 @@ FACTS_PARAMETRIC_URL = (
     "FACTS-Parametric-public.csv?datasetVersionNumber=2"
 )
 FACTS_PARAMETRIC_SHA256 = "23fdc39d681656c87c6790b158f3d3a54f335903691a3285599c67a1578439f8"
-VERSION = "2026.11.23"
+VERSION = "2026.12.02"
 
 
 def benchmarks() -> list[EvaluationBenchmark]:

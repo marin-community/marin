@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 MULTICHALLENGE_REVISION = "670fd81f270314d0f8f82b34fcfe2187fd28f699"
-VERSION = "2026.11.20"
+VERSION = "2026.12.02"
 
 
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:

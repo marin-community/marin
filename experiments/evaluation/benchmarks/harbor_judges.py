@@ -15,7 +15,14 @@ from pathlib import Path
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.harbor.package import AnswerFile
-from verifyit.spec import EmptyOutputPolicy, ExtractGroup, JudgeSamplingParams, JudgeSpec, StripOuterWhitespace
+from verifyit.spec import (
+    EmptyOutputPolicy,
+    ExtractGroup,
+    JudgeSamplingParams,
+    JudgeSpec,
+    ReasoningEffort,
+    StripOuterWhitespace,
+)
 
 JUDGE_REQUEST_TIMEOUT = 600
 """Each package's verifier timeout, which bounds its script's judge call and SDK retries."""
@@ -186,10 +193,10 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
         api="responses",
-        sampling=JudgeSamplingParams(),
+        # The script's low effort; temperature and top-p are still to be chosen.
+        sampling=JudgeSamplingParams(reasoning_effort=ReasoningEffort.LOW),
         parse_attempts=1,
         max_completion_tokens=1024,
-        reasoning_effort="low",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         transport_attempts=JUDGE_TRANSPORT_ATTEMPTS,
         transport_budget=JUDGE_REQUEST_TIMEOUT,

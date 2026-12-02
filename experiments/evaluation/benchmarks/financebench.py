@@ -52,13 +52,13 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                         SourceFormat.JSONL,
                     ),
                     convert=convert_finance,
-                    version="2026.11.05.2",
+                    version="2026.12.02",
                     intended_use=IntendedUse.EVAL,
                 ),
                 EvaluationProtocol(
                     benchmark="FinanceBench",
                     requires_judge=True,
-                    version="2026.11.05.2",
+                    version="2026.12.02",
                     operation=OperationKind.CHAT_GENERATION,
                     sampling=Sampling(
                         temperature=None,

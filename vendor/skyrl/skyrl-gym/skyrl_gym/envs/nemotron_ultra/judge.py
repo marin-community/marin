@@ -83,6 +83,8 @@ class OpenAIJudge:
     timeout_seconds: float = 600.0
     response_transport: GenRMResponseTransport = GenRMResponseTransport.RESPONSES_METADATA
     reasoning_effort: str | None = None
+    top_p: float | None = None
+    """Sent by the verifyit judges, which require it with ``reasoning_effort``."""
     strict_completion: bool = False
 
     def __post_init__(self) -> None:

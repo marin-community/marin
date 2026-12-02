@@ -32,10 +32,9 @@ from taskcompendium.models import (
 )
 from verifyit.modes.grade_judge import JudgeConnection
 
-from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_MODEL, resolve_glm_base_url
+from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_JUDGE_SAMPLING, GLM_MODEL, resolve_glm_base_url
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import (
     TOOL_ACTION_JUDGE_PROMPT,
-    TOOL_ACTION_JUDGE_REASONING_EFFORT,
     TOOL_ACTION_JUDGE_RETRY_TOKENS,
     TOOL_ACTION_JUDGE_SYSTEM,
 )
@@ -100,7 +99,7 @@ def _tasks(normalized: Path, cases: tuple[CalibrationCase, ...]) -> dict[int, Ta
                     "model": GLM_MODEL,
                     "system_prompt": TOOL_ACTION_JUDGE_SYSTEM,
                     "prompt_template": TOOL_ACTION_JUDGE_PROMPT,
-                    "reasoning_effort": TOOL_ACTION_JUDGE_REASONING_EFFORT,
+                    "sampling": asdict(GLM_JUDGE_SAMPLING),
                     "incomplete_retry_tokens": TOOL_ACTION_JUDGE_RETRY_TOKENS,
                 }
                 tasks[source_row] = task.model_copy(

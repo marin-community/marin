@@ -43,7 +43,7 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import JudgeSamplingParams, JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec, ReasoningEffort
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.benchmarks.code import sources as code_sources
@@ -731,7 +731,10 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
             source_task("image", image=True).grader
             if failure == "training-image"
             else verifyit_package(
-                JudgeSpec(references=("target",), sampling=JudgeSamplingParams(temperature=0.0))
+                JudgeSpec(
+                    references=("target",),
+                    sampling=JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM),
+                )
             ).grader
         )
         training[0] = training[0].model_copy(update={"grader": grader})
@@ -1201,7 +1204,12 @@ TASK_EDITS: dict[str, Callable[[TaskSpec], TaskSpec]] = {
             update={
                 "grader": (
                     verifyit_package(
-                        JudgeSpec(references=("target",), sampling=JudgeSamplingParams(temperature=0.0))
+                        JudgeSpec(
+                            references=("target",),
+                            sampling=JudgeSamplingParams(
+                                temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM
+                            ),
+                        )
                     ).grader
                 ),
                 "tags": PROXY,

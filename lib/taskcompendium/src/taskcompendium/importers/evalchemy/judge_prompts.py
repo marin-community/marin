@@ -15,6 +15,8 @@ import json
 
 from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
 
+from taskcompendium.importers.judge_sampling import GPT_4O_MINI_JUDGE_SAMPLING, GPT_OSS_120B_JUDGE_SAMPLING
+
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
 
@@ -332,7 +334,13 @@ FACTS_PARAMETRIC_OUTPUT_LINE = (
 
 
 def classification_spec(
-    question: str, reference: str, template: str, labels: tuple[str, str, str], *, model: str
+    question: str,
+    reference: str,
+    template: str,
+    labels: tuple[str, str, str],
+    *,
+    model: str,
+    sampling: JudgeSamplingParams,
 ) -> JudgeSpec:
     """Map complete source labels to all classification observations."""
     correct, incorrect, not_attempted = labels
@@ -362,7 +370,7 @@ def classification_spec(
         request_timeout=60,
         transport_attempts=3,
         transport_budget=180,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=sampling,
     )
 
 
@@ -376,6 +384,7 @@ def financebench_spec(question: str, answer: str) -> JudgeSpec:
         ("correct", "incorrect", "not_attempted"),
         # Use the judge deployment selected by the evaluation launcher.
         model="",
+        sampling=GPT_OSS_120B_JUDGE_SAMPLING,
     )
 
 
@@ -386,6 +395,7 @@ def simpleqa_spec(question: str, answer: str) -> JudgeSpec:
         SIMPLEQA_GRADER_TEMPLATE.replace("{target}", "{reference}").replace("{predicted_answer}", "{candidate}"),
         ("A", "B", "C"),
         model=DEFAULT_JUDGE_MODEL,
+        sampling=GPT_4O_MINI_JUDGE_SAMPLING,
     )
 
 
@@ -399,6 +409,7 @@ def simpleqa_verified_spec(question: str, answer: str) -> JudgeSpec:
         ("A", "B", "C"),
         # Use the judge deployment selected by the evaluation launcher.
         model="",
+        sampling=GPT_OSS_120B_JUDGE_SAMPLING,
     )
 
 
@@ -444,5 +455,5 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         request_timeout=300,
         transport_attempts=3,
         transport_budget=600,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GPT_OSS_120B_JUDGE_SAMPLING,
     )

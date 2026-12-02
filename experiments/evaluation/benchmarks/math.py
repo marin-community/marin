@@ -136,6 +136,10 @@ def math_dataset(
     )
 
 
+# The judged corpus renders its judge spec into each task, which the scorer revision does not cover.
+JUDGED_OLYMPIAD_VERSION = "2026.12.02"
+
+
 def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
     benchmark = "OlympiadBench" if judged else "OlympiadBenchDeterministic"
     count = 10 if judged else 1
@@ -155,14 +159,14 @@ def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
                 name="evalchemy-" + benchmark.lower(),
                 source=bundled_source("OlympiadBench", "olympiadbench.jsonl", OLYMPIAD_SHA256),
                 convert=partial(convert_olympiad, judged=judged),
-                version=scorer_revision("olympiad"),
+                version=scorer_revision("olympiad") + (f"-{JUDGED_OLYMPIAD_VERSION}" if judged else ""),
                 intended_use=IntendedUse.EVAL,
                 grader=MATH_JUDGE_GRADER if judged else MATH_GRADER,
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=judged,
-                version="2026.11.02",
+                version=JUDGED_OLYMPIAD_VERSION if judged else "2026.11.02",
                 operation=OperationKind.CHAT_GENERATION,
                 sampling=Sampling(
                     temperature=None,

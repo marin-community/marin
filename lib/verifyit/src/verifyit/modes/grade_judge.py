@@ -64,6 +64,7 @@ from verifyit.spec import (
     JudgeCompletionPolicy,
     JudgeRuntimeSource,
     JudgeSpec,
+    ReasoningEffort,
     Spec,
 )
 
@@ -621,8 +622,10 @@ def _label_completion(
             response.usage.prompt_tokens if response.usage else None,
             usage=response.usage.model_dump(mode="json") if response.usage else None,
         )
-    options: dict[str, Any] = {"reasoning": {"effort": spec.reasoning_effort}} if spec.reasoning_effort else {}
-    options["temperature"] = spec.sampling.temperature
+    sampling = spec.sampling
+    options: dict[str, Any] = {"temperature": sampling.temperature, "top_p": sampling.top_p}
+    if sampling.reasoning_effort is not ReasoningEffort.NONE:
+        options["reasoning"] = {"effort": sampling.reasoning_effort.value}
     request = {
         "model": model,
         "input": messages if spec.system_prompt else messages[0]["content"],
@@ -908,12 +911,14 @@ def _complete(spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, b
 
 
 def _chat_result(spec: JudgeSpec, client: openai.OpenAI, model: str, messages: list, budget: int) -> _ChatResult:
-    options: dict[str, Any] = {"reasoning_effort": spec.reasoning_effort} if spec.reasoning_effort else {}
+    sampling = spec.sampling
+    options: dict[str, Any] = {"temperature": sampling.temperature, "top_p": sampling.top_p}
+    if sampling.reasoning_effort is not ReasoningEffort.NONE:
+        options["reasoning_effort"] = sampling.reasoning_effort.value
     if spec.response_format:
         options["response_format"] = spec.response_format
     if spec.chat_template_kwargs:
         options["extra_body"] = {"chat_template_kwargs": spec.chat_template_kwargs}
-    options["temperature"] = spec.sampling.temperature
     request = {"model": model, "messages": messages, "max_completion_tokens": budget, **options}
     response, attempts = _judge_transport(
         spec, lambda timeout: _chat_completion(client, timeout=timeout, **request), request

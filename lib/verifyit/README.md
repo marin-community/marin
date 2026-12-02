@@ -230,10 +230,12 @@ The request options are:
 
 - `system_role` sends `system_prompt` as a `system` (default) or `developer` message.
 - `response_format` is sent with each `labels` request over Chat Completions.
-- `sampling` is required and sets the temperature sent with every judge request, for example
-  `sampling = { temperature = 0.0 }`, so no judge depends on its endpoint's defaults.
+- `sampling` is required and sets the temperature, top-p and reasoning effort sent with every judge
+  request, for example `sampling = { temperature = 0.0, top_p = 1.0, reasoning_effort = "medium" }`,
+  so no judge depends on its endpoint's defaults. `reasoning_effort` is `none`, `low`, `medium` or
+  `high`; it is sent as `reasoning_effort` over Chat Completions and `reasoning.effort` over the
+  Responses API. `none` names a model that does not reason, and its requests carry no reasoning option.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
-- `reasoning_effort`, when set, is sent with each request.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).
 A positive `incomplete_retry_tokens` must exceed it and permits one larger

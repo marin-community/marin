@@ -358,11 +358,26 @@ CANDIDATE_STEP_TYPES: dict[str, type[CandidateStep]] = {
 }
 
 
+class ReasoningEffort(StrEnum):
+    """A judge's reasoning effort: Chat Completions ``reasoning_effort``, Responses ``reasoning.effort``.
+
+    ``NONE`` names a judge model that does not reason, such as gpt-4o-mini; its requests carry no
+    reasoning option.
+    """
+
+    NONE = "none"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+
+
 @dataclass(frozen=True)
 class JudgeSamplingParams:
     """Sampling options sent with every judge request."""
 
     temperature: float
+    top_p: float
+    reasoning_effort: ReasoningEffort
 
 
 @dataclass(frozen=True)
@@ -390,7 +405,8 @@ class JudgeSpec:
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. ``sampling`` is required and
-    sent with every request, so no judge depends on its endpoint's sampling defaults.
+    sent with every request, so no judge depends on its endpoint's temperature, top-p or reasoning
+    effort defaults.
     """
 
     references: tuple[str, ...] = ()
@@ -417,7 +433,6 @@ class JudgeSpec:
     candidate_steps: tuple[CandidateStep, ...] = field(default=(), kw_only=True)
     max_completion_tokens: int = 8192
     incomplete_retry_tokens: int = 0
-    reasoning_effort: str = ""
     label_scan: str = "literal"
     label_field: str = ""
     label_case: str = "sensitive"
@@ -627,26 +642,6 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
     return step_type(**table)
 
 
-def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
-    """Upgrade candidate preprocessing and sampling in previously serialized judges."""
-    if "strip_candidate_reasoning_blocks" not in table and "temperature" not in table:
-        return table
-    table = dict(table)
-    if "strip_candidate_reasoning_blocks" in table:
-        if "candidate_steps" in table:
-            raise ValueError("judge spec sets both strip_candidate_reasoning_blocks and candidate_steps")
-        strip = table.pop("strip_candidate_reasoning_blocks")
-        if type(strip) is not bool:
-            raise ValueError("field 'strip_candidate_reasoning_blocks' expects bool")
-        if strip:
-            table["candidate_steps"] = [{"kind": "strip_reasoning_blocks"}]
-    if "temperature" in table:
-        if "sampling" in table:
-            raise ValueError("judge spec sets both temperature and sampling")
-        table["sampling"] = {"temperature": table.pop("temperature")}
-    return table
-
-
 def _coerced_float(name: str, value: Any) -> float:
     if type(value) not in (int, float):
         raise ValueError(f"field {name!r} expects a number")
@@ -661,8 +656,6 @@ def spec_from_table(table: dict[str, Any]) -> Spec:
     if "mode" not in table:
         raise ValueError("verifier spec has no mode")
     mode = Mode(table["mode"])
-    if mode is Mode.JUDGE:
-        table = upgrade_judge_table(table)
     spec_type = MODE_DESCRIPTORS[mode].spec_type
     declared = {f.name: f for f in fields(spec_type)}
     unknown = sorted(set(table) - set(declared) - {"mode"})
@@ -695,7 +688,7 @@ def parse_spec(text: str) -> Spec:
 def spec_to_table(spec: Spec) -> dict[str, Any]:
     """The TOML table for a spec: ``mode`` first, then every field except ``None`` at a ``None`` default.
 
-    Judge ``sampling`` is a nested table without its ``None`` members.
+    Judge ``sampling`` is a nested table.
     """
     table: dict[str, Any] = {"mode": mode_of(spec).value}
     for f in fields(spec):
@@ -705,7 +698,10 @@ def spec_to_table(spec: Spec) -> dict[str, Any]:
         if isinstance(value, tuple):
             value = [dataclasses.asdict(v) if dataclasses.is_dataclass(v) else v for v in value]
         elif isinstance(value, JudgeSamplingParams):
-            value = {key: member for key, member in dataclasses.asdict(value).items() if member is not None}
+            value = {
+                key: member.value if isinstance(member, StrEnum) else member
+                for key, member in dataclasses.asdict(value).items()
+            }
         elif isinstance(value, StrEnum):
             value = value.value
         table[f.name] = value

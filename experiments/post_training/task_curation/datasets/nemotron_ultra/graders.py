@@ -72,13 +72,12 @@ from verifyit.spec import (
     RUBRIC_LABELS,
     Constraint,
     EmptyOutputPolicy,
-    JudgeSamplingParams,
     JudgeSpec,
     MathSpec,
     StripReasoningBlocks,
 )
 
-from experiments.post_training.glm import GLM_MODEL
+from experiments.post_training.glm import GLM_JUDGE_SAMPLING, GLM_MODEL
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""
@@ -162,7 +161,6 @@ TOOL_ACTION_JUDGE_SYSTEM = (
     "latest unresolved request using only the visible conversation and advertised function definitions, not your "
     "world knowledge."
 )
-TOOL_ACTION_JUDGE_REASONING_EFFORT = "medium"
 TOOL_ACTION_JUDGE_RETRY_TOKENS = 16384
 TOOL_ACTION_JUDGE_PROMPT = """Public conversation and available functions:
 {reference}
@@ -385,7 +383,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GLM_JUDGE_SAMPLING,
     )
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
@@ -431,7 +429,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GLM_JUDGE_SAMPLING,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package)
@@ -487,7 +485,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GLM_JUDGE_SAMPLING,
     )
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
@@ -524,7 +522,7 @@ def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GLM_JUDGE_SAMPLING,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package)
@@ -584,7 +582,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GLM_JUDGE_SAMPLING,
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package, changes=tuple(changes))
@@ -765,11 +763,10 @@ def _semantic_tool_action(
         strip_reasoning_blocks=True,
         candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
-        reasoning_effort=TOOL_ACTION_JUDGE_REASONING_EFFORT,
         incomplete_retry_tokens=TOOL_ACTION_JUDGE_RETRY_TOKENS,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         model=GLM_MODEL,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=GLM_JUDGE_SAMPLING,
     )
     # The raw audit ledger preserves the legacy expected action. Do not package it as
     # private grader state: semantic grading does not use it, and duplicate public tasks

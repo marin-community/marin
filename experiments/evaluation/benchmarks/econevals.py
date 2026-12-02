@@ -44,7 +44,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 
 INTERMEDIATE_REVISION = "bcd63e15ede5085f94fb14f5152f7daf1dc956a5"
 INTERMEDIATE_URL = f"https://huggingface.co/datasets/EconEvals/EconEvalsIntermediate/resolve/{INTERMEDIATE_REVISION}"
-VERSION = "2026.11.13"
+VERSION = "2026.12.02"
 
 PAPER_BASELINE = "openai:o3-mini-2025-01-31"
 O3_BASELINE = "openai:o3-2025-04-16"

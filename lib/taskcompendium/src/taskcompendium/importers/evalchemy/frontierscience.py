@@ -4,10 +4,11 @@
 """OpenAI FrontierScience source rows and Appendix B grading."""
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
-from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeSpec, ReasoningEffort
 
 from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
@@ -15,6 +16,7 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import GraderPackage
+from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import (
     FileReward,
     GraderMachine,
@@ -32,6 +34,8 @@ from taskcompendium.runtime.resources import resource_bytes
 _ASSETS = Path(__file__).with_name("assets")
 _RESEARCH_FILES = grade_script(Path(__file__).with_name("scorers") / "frontierscience.py")
 RESEARCH_SCORER_REVISION = hashlib.sha256(resource_bytes(_RESEARCH_FILES[0])).hexdigest()[:16]
+# Both tracks' graders ask for high reasoning effort.
+JUDGE_SAMPLING = replace(GPT_OSS_120B_JUDGE_SAMPLING, reasoning_effort=ReasoningEffort.HIGH)
 _OLYMPIAD_PROMPT = (_ASSETS / "frontierscience_olympiad_judge.txt").read_text(encoding="utf-8").rstrip("\n")
 _RESEARCH_PROMPT = (_ASSETS / "frontierscience_research_judge.txt").read_text(encoding="utf-8").rstrip("\n")
 
@@ -43,12 +47,11 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         rubric="labels",
         question=problem,
         references=(row.data["answer"],),
-        reasoning_effort="high",
         prompt_template=_OLYMPIAD_PROMPT,
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
         label_scan="lines",
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=JUDGE_SAMPLING,
     )
     task = answer_task(row, prompt=problem, spec=spec, evidence=row.data)
     return task.model_copy(update={"tags": ("eval", "benchmark:frontierscience-olympiad")})
@@ -60,12 +63,11 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
     spec = JudgeSpec(
         question=problem,
         references=(row.data["answer"],),
-        reasoning_effort="high",
         prompt_template=_RESEARCH_PROMPT,
         max_completion_tokens=32768,
         request_timeout=300,
         exact_gate=False,
-        sampling=JudgeSamplingParams(temperature=0.0),
+        sampling=JUDGE_SAMPLING,
     )
     environment = required_grader_environment(context)
     environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})
