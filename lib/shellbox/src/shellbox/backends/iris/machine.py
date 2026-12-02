@@ -759,9 +759,6 @@ class IrisMachine:
                 response = await asyncio.to_thread(
                     self._send, ["sh", "-c", command_exec.script], command_exec.exec_timeout
                 )
-            except TimeoutError:
-                await self._close_preserving_outcome()
-                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
             except MachineTerminated:
                 raise  # The machine closed before admitting the exec.
             except Exception as error:

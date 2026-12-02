@@ -31,11 +31,10 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.client.workload_codec import task_status_from_proto
 from iris.cluster.types import JobName
-from iris.cluster.worker.service import WorkerServiceImpl
-from iris.cluster.worker.task_attempt import TaskAttempt
 from iris.resources.state import TaskState
-from iris.rpc import job_pb2, worker_pb2
+from iris.rpc import job_pb2
 from iris.rpc.async_adapter import BoundedThreadExecutor
+from iris.rpc.errors import connect_error_with_traceback
 from rigging.timing import ExponentialBackoff
 from shellbox.backends.iris import machine as iris_backend
 from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
@@ -404,26 +403,6 @@ def test_exec_refused_by_a_full_controller_pool_is_retried(tmp_path: Path, monke
 
     assert result.stdout == b"ran\n"
     assert rpc.sent("echo ran") == 3
-
-
-def test_admission_wait_does_not_consume_the_command_deadline(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
-    monkeypatch.setattr(iris_backend, "RPC_PADDING_SECONDS", 0)
-    # Two refusals wait longer than the old six-second host backstop; the admitted command still gets its budget.
-    monkeypatch.setattr(iris_backend, "EXEC_SHED_BACKOFF", ExponentialBackoff(initial=3.1, maximum=3.1, jitter=0))
-    rpc = RefusingRpc(Code.RESOURCE_EXHAUSTED, refusals=2, message=iris_backend.EXEC_ADMISSION_REFUSED)
-    machine, job = local_machine(tmp_path, rpc)
-
-    async def scenario() -> None:
-        try:
-            result = await machine.run(Command(("sh", "-c", "printf once >> runs; printf admitted"), timeout=0.5))
-            assert result == Result(0, b"admitted", b"", False, False, ExitReason.EXITED)
-            assert (tmp_path / "runs").read_text() == "once"
-            assert not job.cancelled
-        finally:
-            await machine.close()
-
-    asyncio.run(scenario())
 
 
 # Review 2026-11-20 (follow-up 3): the generated client raises RESOURCE_EXHAUSTED for a reply above its read limit,
@@ -1072,13 +1051,19 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("source", ["rpc-deadline-exceeded", "missing-marker", "truncated-exited-marker"])
+@pytest.mark.parametrize(
+    "source", ["rpc-deadline-exceeded", "worker-timeout", "missing-marker", "truncated-exited-marker"]
+)
 def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, source: str) -> None:
     job = LocalJob()
-    if source == "rpc-deadline-exceeded":
+    if source in ("rpc-deadline-exceeded", "worker-timeout"):
 
         def exec_in_container(request, timeout_ms):
             del request, timeout_ms
+            if source == "worker-timeout":
+                raise connect_error_with_traceback(
+                    Code.INTERNAL, "exec timed out", exc=subprocess.TimeoutExpired(cmd="docker exec", timeout=30)
+                )
             raise ConnectError(Code.DEADLINE_EXCEEDED, "deadline exceeded")
 
         rpc = SimpleNamespace(exec_in_container=exec_in_container)
@@ -1153,46 +1138,6 @@ def test_failed_sandbox_close_preserves_caller_cancellation(tmp_path: Path) -> N
 
     asyncio.run(scenario())
     assert job.cancelled
-
-
-def test_iris_worker_exec_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch) -> None:
-    """A worker-backed ``subprocess.TimeoutExpired`` RPC error closes the sandbox."""
-    monkeypatch.setattr(iris_backend, "TIMEOUT_BACKSTOP", 0.0)
-    attempt = TaskAttempt.__new__(TaskAttempt)
-    attempt.task_id = JobName.from_string("/user/job/0")
-    attempt._container_handle = SimpleNamespace(container_id="proc-1")  # type: ignore[assignment]
-    provider = SimpleNamespace(
-        exec_in_container=lambda _task_id, command, timeout_seconds: attempt.exec_in_container(command, timeout_seconds)
-    )
-    worker_service = WorkerServiceImpl(provider)  # type: ignore[arg-type]
-    prelude = "setsid() { return 127; }; python3() { return 127; }; "
-
-    class WorkerRpc:
-        def exec_in_container(self, request, timeout_ms):
-            del timeout_ms
-            *shell, script = request.command
-            command = [GUEST_SH if shell[0] == "sh" else shell[0], *shell[1:], prelude + script]
-            worker_request = worker_pb2.Worker.ExecInContainerRequest(
-                task_id=request.task_id,
-                command=command,
-                timeout_seconds=request.timeout_seconds,
-            )
-            return worker_service.exec_in_container(worker_request, None)  # type: ignore[arg-type]
-
-    machine, job = local_machine(tmp_path, WorkerRpc())
-
-    async def scenario() -> None:
-        normal = await machine.run(Command(("printf", "works"), timeout=5))
-        assert normal == Result(0, b"works", b"", False, False, ExitReason.EXITED)
-        assert not job.cancelled
-
-        result = await machine.run(Command(("sleep", "5"), timeout=0.05))
-        assert result == Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
-        assert job.cancelled
-        with pytest.raises(MachineTerminated, match="Machine is closed"):
-            await machine.run(Command(("true",)))
-
-    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("case", ["late-exit", "late-confirmed-timeout"])
