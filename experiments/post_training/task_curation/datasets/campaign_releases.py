@@ -413,6 +413,56 @@ def sources() -> list[RlDataSource]:
         ),
         _rebuilt_cohort(
             config=PrebuiltCohort(
+                name="structured-outputs-v2-converted",
+                version="2026.12.02.1",
+                repo="open-athena/tasktrove-structured-outputs-v2-taskcompendium-20261202",
+                revision="0d4f0f5738bf5e41fdf91a85d5b405f06a2ca7bc",
+                expected_rows=50606,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="TaskTrove:laion__nemotron-gym-structured-outputs-v4",
+                upstream_name="TaskTrove structured-outputs reply-contract cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
+                family="instruction-following",
+                tags=("campaign-release", "converted", "reply-contract"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                oracle_validation=OracleValidation.SKIPPED,
+                oversight=OversightEvidence(
+                    campaign="RL Data Atlas",
+                    recipe_revision="datasets/tasktrove/structured_outputs.py @ recipe version 3 (issue #12718)",
+                    verification=(
+                        "The audit sample's stored replies, written to the verifier's answer file and graded "
+                        "through the shipped composed grader: the audit's named false negative passes the "
+                        "format gate (reward 1.0) that scored it 0.0 as-run, and all 846 mapped records "
+                        "receive real verdicts with informative diagnostics (parse_error 445, "
+                        "schema_violation 162, missing_columns 45, missing_elements 31). The grounding "
+                        "judge over the substitute judge profile returns FAIL on every candidate it saw, "
+                        "including hand-built grounded controls, because these schemas require more fields "
+                        "than their documents supply; the judge's strictness on this family is recorded as "
+                        "the source's own ground-truth deficit pending judge calibration"
+                    ),
+                    reviewed=50606,
+                    admitted=50606,
+                    level=OversightLevel.NONE,
+                ),
+                notes=(
+                    "Reply-contract conversion of the structured-outputs source (#12718): the November 27 "
+                    "run consumed the native workspace-state release whose tasks demanded a terminal file "
+                    "write on a no-tool chat path, so nothing could pass. This release states the reply "
+                    "contract, rewrites the source's Python dict repr schemas as JSON (8,332 rows; zero "
+                    "repr markers remain), and points the grounding judge's reference at the repaired "
+                    "instruction. 50,606 of 53,870 source rows released; 2,438 null-grader, 523 "
+                    "unsupported-variant, 302 unsatisfiable-schema and 1 reviewed-defect rows rejected by "
+                    "the conversion. Upstream laion__nemotron-gym-structured-outputs-v4 @ 02923004. "
+                    "The repository is private pending release."
+                ),
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
                 name="curriculum-easy-v1-rebuilt",
                 version="2026.11.12.1",
                 repo="open-athena/tasktrove-curriculum-easy-v1-taskcompendium-20261112",

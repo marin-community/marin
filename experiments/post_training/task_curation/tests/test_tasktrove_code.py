@@ -421,7 +421,7 @@ def test_structured_outputs_ask_for_the_answer_in_the_reply():
     assert "Return your final JSON in the assistant response." in prompt
     assert "Missing data convention" in prompt
     assert "/app/answer.txt" not in prompt
-    assert [change.field for change in result.changes] == ["instruction"]
+    assert [change.field for change in result.changes] == ["instruction", "grader.resources.content"]
 
 
 def test_structured_outputs_reject_a_required_field_the_schema_forbids():
@@ -455,7 +455,7 @@ def test_structured_outputs_rewrite_python_repr_schemas_as_json():
         "additionalProperties": False,
     }
     assert "{'type'" not in prompt
-    assert [change.field for change in result.changes] == ["instruction"]
+    assert [change.field for change in result.changes] == ["instruction", "grader.resources.content"]
 
 
 def test_repr_schemas_rewrite_only_schema_literals():

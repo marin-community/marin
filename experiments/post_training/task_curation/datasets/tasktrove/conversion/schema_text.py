@@ -13,9 +13,25 @@ import ast
 import json
 import re
 
-REPR_SCHEMA_START = re.compile(r""": (\{'[\w$]+':)""")
+REPR_SCHEMA_START = re.compile(r"""(?::[ \t]*|\n)(\{'[\w$]+':)""")
 """A ``: `` before a single-quoted literal: the source's ``schema: {...}`` rendering."""
 SCHEMA_KEYS = frozenset({"type", "properties", "required", "title", "items", "$schema", "$id"})
+FIELD_SCHEMA_KEYS = SCHEMA_KEYS | {
+    "enum",
+    "const",
+    "format",
+    "pattern",
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "additionalProperties",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "$ref",
+}
+"""Keywords that mark a subschema in the source's bare top-level field maps."""
 
 
 def _literal_end(text: str) -> int | None:
@@ -43,7 +59,72 @@ def _literal_end(text: str) -> int | None:
 
 
 def _looks_like_schema(literal: dict) -> bool:
-    return bool(SCHEMA_KEYS & literal.keys())
+    """A schema wrapper (``type``/``properties``/...) or a bare top-level field map.
+
+    The source sometimes serializes the schema without its object wrapper: the top level
+    maps field names to their subschemas. Every dict value carrying a schema keyword
+    marks that shape; a dict whose dict values carry none is prose data. Scalar values
+    are allowed beside the subschemas — the source's field maps are not uniformly typed.
+    """
+    if SCHEMA_KEYS & literal.keys():
+        return True
+    dict_values = [value for value in literal.values() if isinstance(value, dict)]
+    if dict_values:
+        return all(FIELD_SCHEMA_KEYS & value.keys() for value in dict_values)
+    # The source's grouped-required fragment: field names under a group name.
+    list_values = [value for value in literal.values() if isinstance(value, list)]
+    return (
+        bool(list_values)
+        and len(list_values) == len(literal)
+        and all(isinstance(item, str) for value in list_values for item in value)
+    )
+
+
+def _normalize_bare_json_tokens(literal: str) -> str:
+    """Rewrite JSON's lowercase ``true``/``false``/``null`` to Python literals, outside strings.
+
+    Some source literals mix the dict repr with JSON fragments, so ``literal_eval`` meets a
+    bare ``false`` it cannot parse. The rewrite touches only bare tokens; text inside any
+    quoted string is left alone.
+    """
+    tokens = {"true": "True", "false": "False", "null": "None"}
+    parts: list[str] = []
+    quote: str | None = None
+    escaped = False
+    token_start: int | None = None
+    for index, char in enumerate(literal):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            parts.append(char)
+            continue
+        if char in "'\"":
+            if token_start is not None:
+                _flush_token(parts, literal, token_start, index, tokens)
+                token_start = None
+            quote = char
+            parts.append(char)
+            continue
+        if char.isalpha() or char == "_":
+            if token_start is None:
+                token_start = index
+            continue
+        if token_start is not None:
+            _flush_token(parts, literal, token_start, index, tokens)
+            token_start = None
+        parts.append(char)
+    if token_start is not None:
+        _flush_token(parts, literal, token_start, len(literal), tokens)
+    return "".join(parts)
+
+
+def _flush_token(parts: list[str], literal: str, start: int, stop: int, tokens: dict[str, str]) -> None:
+    word = literal[start:stop]
+    parts.append(tokens.get(word, word))
 
 
 def repr_schemas(instruction: str) -> str:
@@ -66,7 +147,10 @@ def repr_schemas(instruction: str) -> str:
         try:
             value = ast.literal_eval(literal)
         except (ValueError, SyntaxError):
-            continue
+            try:
+                value = ast.literal_eval(_normalize_bare_json_tokens(literal))
+            except (ValueError, SyntaxError):
+                continue
         if not isinstance(value, dict) or not _looks_like_schema(value):
             continue
         parts.append(instruction[copied:start])
