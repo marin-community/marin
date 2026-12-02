@@ -74,6 +74,8 @@ class BenchmarkMetricRef(BaseModel):
     source_name: str
     kind: MetricKind
     higher_is_better: bool
+    any_trial_of: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """The per-sample metric this one reduces over an item's trials; samples carry that metric instead."""
 
 
 class BenchmarkSourceRef(TypedDict):

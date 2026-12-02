@@ -7,13 +7,14 @@ The population is the 167 test inputs of the 120 tasks in ``data/evaluation`` of
 (Apache-2.0) at f3283f727488ad98fe575ea6a5ac981e4a188e49, read from that commit's archive. The prompt and
 grid extraction follow ARC Prize's arc-agi-benchmarking runner (MIT) at
 78f2d3eacb86587d1438ab14f08fb56811eb1f1c, with the served model's sampling defaults. Each test input is
-weighted by one over its task's test-input count, so ``accuracy`` is the task-averaged pass@1 over two
-attempts. ARC Prize's headline is pass@2 (a test input counts if either attempt is correct), which the
-trial records support but the shared reducer does not compute.
+weighted by one over its task's test-input count. The primary ``pass_at_2`` is ARC Prize's headline: a test
+input passes if either attempt is correct. ``accuracy`` is the task-averaged pass@1 over the two attempts.
 """
 
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
+    Metric,
+    MetricKind,
     Metrics,
     OperationKind,
     Sampling,
@@ -33,7 +34,7 @@ ARC_AGI_2_REVISION = "f3283f727488ad98fe575ea6a5ac981e4a188e49"
 ARC_AGI_2_URL = f"https://codeload.github.com/arcprize/ARC-AGI-2/tar.gz/{ARC_AGI_2_REVISION}"
 ARC_AGI_2_SHA256 = "179681bc01d55810ee0e90d2717ef04b8d130496541c4853479a8d6fffa4b975"
 ARC_AGI_2_ATTEMPTS = 2
-VERSION = "2026.11.19"
+VERSION = "2026.11.30"
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
@@ -50,8 +51,11 @@ def benchmarks() -> list[EvaluationBenchmark]:
             chat_template_kwargs={},
         ),
         trials=TrialPolicy(count=ARC_AGI_2_ATTEMPTS, seed=None),
-        metrics=(Metrics.ACCURACY,),
-        primary_metric="accuracy",
+        metrics=(
+            Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy"),
+            Metrics.ACCURACY,
+        ),
+        primary_metric="pass_at_2",
         summary=SummaryKind.WEIGHTED_MEAN,
     )
     source = evaluation_source(

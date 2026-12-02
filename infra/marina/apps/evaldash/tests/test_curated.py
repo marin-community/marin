@@ -16,7 +16,7 @@ from evaldash.app import Ingestor, MemoryRecordStore
 from evaldash.metrics import build_comparison, build_model_detail, build_panel, panel_request
 from evaldash.record_reconciliation import VerificationSchedule, _inspect_record
 from evaldash.results_db import ObservationKind, SourceState
-from evaldash.samples import _archive_task_table
+from evaldash.samples import _archive_task_table, fetch_samples, sample_metric
 from evalrecords.records import (
     BenchmarkMetadataRef,
     BenchmarkMetricRef,
@@ -52,7 +52,16 @@ from marin.evaluation.runner import EvaluationError, EvaluationOutcome
 from marin.execution.artifact import write_artifact
 from taskcompendium.evaluation.corpus import EvaluationManifest, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
-from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy
+from taskcompendium.evaluation.spec import (
+    EvaluationProtocol,
+    LikelihoodMetric,
+    Metric,
+    MetricKind,
+    Metrics,
+    Sampling,
+    SummaryKind,
+    TrialPolicy,
+)
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
@@ -298,6 +307,50 @@ def test_raw_ingestion_and_browser_choose_terminal_trials_without_counting_retri
     table = _archive_task_table(raw_run.results_path, "colors")
     assert sorted(dict(row["metrics"])["accuracy"] for row in table.to_pylist()) == [0, 1]
     assert score_curated_record(raw_run).canonical_metrics["colors"]["accuracy"] == 0.5
+
+
+def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces(raw_run, tmp_path):
+    protocol = EvaluationProtocol(
+        benchmark="colors",
+        version="1",
+        operation="chat_generation",
+        sampling=Sampling(temperature=0, top_p=None, top_k=None, max_tokens=16, stop=(), chat_template_kwargs={}),
+        trials=TrialPolicy(count=2, seed=None),
+        metrics=(
+            Metric(name="pass_at_2", kind=MetricKind.BINARY, higher_is_better=True, any_trial_of="accuracy"),
+            Metrics.ACCURACY,
+        ),
+        primary_metric="pass_at_2",
+        summary=SummaryKind.MEAN,
+    )
+    write_observations(
+        raw_run,
+        protocol=protocol,
+        metrics=("accuracy",),
+        observations=[
+            (0, 0, "finished", "graded", {"accuracy": 0.0}, {}),
+            (1, 0, "finished", "graded", {"accuracy": 1.0}, {}),
+        ],
+    )
+    write_record(raw_run, str(tmp_path))
+    store = MemoryRecordStore()
+    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1).run_once()) == ()
+    imported = EvalRunRecord.model_validate(store.get_record("run"))
+    assert imported.metrics["colors"]["pass_at_2"] == 0.5
+
+    metric = sample_metric(imported, "colors")
+    assert metric is not None and metric.name == "accuracy"
+    page = fetch_samples(
+        imported.results_path,
+        "colors",
+        offset=0,
+        limit=10,
+        correct="correct",
+        primary_metric_name=metric.source_name,
+        primary_metric_kind=metric.kind,
+    )
+    assert page.error is None and page.primary_metric == "accuracy"
+    assert [row.doc_id for row in page.rows] == ["1"]
 
 
 @pytest.mark.parametrize(
