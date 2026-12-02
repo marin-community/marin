@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Deterministic evidence flags for 6164 SFT conversations."""
+"""Detect source-specific evidence in rendered SFT agent traces."""
 
 import json
 import re
@@ -115,7 +115,7 @@ def parse_turns(text: str) -> list[Turn]:
 
 
 def _calls(text: str) -> list[tuple[str, dict]]:
-    """Recognize structured calls. Malformed fragments cannot establish an executed action."""
+    """Read named tool calls with JSON object arguments."""
     calls = []
     for match in CALL.finditer(text):
         try:
