@@ -131,12 +131,15 @@ def test_allocate_for_seq_ignores_invalid_padding_tokens():
 
 
 @pytest.mark.multidevice
-def test_jitted_sequence_assignment_reuses_executable_after_reset():
-    devices = jax.local_devices()[:2]
-    if len(devices) < 2:
+def test_jitted_sequence_assignment_does_not_retrace_after_reset():
+    mesh_size = 2
+    devices = jax.local_devices()[:mesh_size]
+    if len(devices) < mesh_size:
         pytest.skip("Requires two local devices")
     mesh = Mesh(np.asarray(devices), ("expert",), axis_types=(AxisType.Explicit,))
     traces = 0
+    token_position = 1
+    second_seed = 29
 
     @jax.jit
     def assign_and_fold_key(state, seed):
@@ -146,13 +149,13 @@ def test_jitted_sequence_assignment_reuses_executable_after_reset():
         tokens = hax.named(jnp.array([4, 5], dtype=jnp.int32), "position")
         state = state.assign_seq(0, tokens, seq_len=2, seq_params=params)
         slot = hax.named(jnp.array([0], dtype=jnp.int32), "position")
-        position = hax.named(jnp.array([1], dtype=jnp.int32), "position")
+        position = hax.named(jnp.array([token_position], dtype=jnp.int32), "position")
         return state, state.prng_keys_for(slot, position)[0]
 
     with jax.set_mesh(mesh), hax.axis_mapping({}):
         state = DecodeState.init(PageTable.init(32, 8, 4, 2))
         state, _ = assign_and_fold_key(state, 17)
         state = eqx.filter_jit(state.reset)()
-        state, key = assign_and_fold_key(state, 29)
-        np.testing.assert_array_equal(key, jax.random.fold_in(jax.random.PRNGKey(29), 1))
+        state, key = assign_and_fold_key(state, second_seed)
+        np.testing.assert_array_equal(key, jax.random.fold_in(jax.random.PRNGKey(second_seed), token_position))
         assert traces == 1
