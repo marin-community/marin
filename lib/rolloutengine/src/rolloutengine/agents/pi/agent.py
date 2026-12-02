@@ -31,7 +31,7 @@ from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
 from rolloutengine.harness.core import HarnessContext, ModelSession
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
-from rolloutengine.models import ContextRecovery, RolloutLimits
+from rolloutengine.models import ContextRecovery, ModelTurn, Prompt, RolloutLimits
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,10 @@ MCP_CONFIGURE_SCRIPT = Path(__file__).with_name("pi_configure_mcp.cjs")
 MCP_CONFIGURE_PATH = f"{INSTALLED_AGENT_DIR}/pi_configure_mcp.cjs"
 PROVIDER_CONFIG_RELATIVE_PATH = ".pi/agent/models.json"
 SETTINGS_CONFIG_RELATIVE_PATH = ".pi/agent/settings.json"
+HTTP_IDLE_TIMEOUT_MS = 0
+"""Pi's ``httpIdleTimeoutMs`` setting; 0 disables it. Pi uses it, 5 minutes by default, as its HTTP headers, body
+and provider request timeouts. The relay sends no headers until a turn completes, so the rollout's model-turn
+deadline bounds Pi's requests instead."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_PI_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
 OUTPUT_PREVIEW_CHARACTERS = 1000
@@ -110,14 +114,17 @@ const configPath = path.join(process.env.HOME, configRelativePath);
 fs.mkdirSync(path.dirname(configPath), { recursive: true });
 fs.writeFileSync(configPath, JSON.stringify(config));
 """.strip()
-REGISTER_COMPACTION_SCRIPT = """
+REGISTER_SETTINGS_SCRIPT = """
 const fs = require("fs");
 const path = require("path");
-const compaction = JSON.parse(process.argv[1]);
+const updates = JSON.parse(process.argv[1]);
 const configPath = path.join(process.env.HOME, process.argv[2]);
 let settings = {};
 if (fs.existsSync(configPath)) settings = JSON.parse(fs.readFileSync(configPath, "utf8"));
-settings.compaction = { ...(settings.compaction ?? {}), ...compaction };
+if (updates.compaction !== undefined) {
+  settings.compaction = { ...(settings.compaction ?? {}), ...updates.compaction };
+}
+if (updates.httpIdleTimeoutMs !== undefined) settings.httpIdleTimeoutMs = updates.httpIdleTimeoutMs;
 fs.mkdirSync(path.dirname(configPath), { recursive: true });
 fs.writeFileSync(configPath, JSON.stringify(settings));
 """.strip()
@@ -452,7 +459,9 @@ async def run_pi(
     When setup has its own deadline, the turn budget starts as soon as setup completes.
     Pi's non-zero exit and its context-length failure end the agent normally, so the engine grades Pi's work, as
     Harbor runs its verifier after them. A signal kill or an authentication failure fails the attempt, as does an
-    exit after the relay could not reach the policy model's tokenizer, with the tokenizer's error.
+    exit after the relay could not reach the policy model's tokenizer, with the tokenizer's error. An exit before
+    any request reached the relay fails the attempt with Pi's error, or with a ``ConnectionError`` when Pi had
+    begun a model turn.
 
     Raises:
         ValueError: The task is not one user instruction, or it has no machine.
@@ -466,7 +475,19 @@ async def run_pi(
         MachineEnvironment(context.machine, context.rollout_id),
         mcp_servers(context.task.environment_requirements.tool_providers),
     )
-    relay = ModelRelay(complete, tokenize)
+    reached_relay = False
+
+    async def relayed_complete(prompt: Prompt) -> ModelTurn:
+        nonlocal reached_relay
+        reached_relay = True
+        return await complete(prompt)
+
+    async def relayed_tokenize(payload: dict[str, Any]) -> Any:
+        nonlocal reached_relay
+        reached_relay = True
+        return await tokenize(payload)
+
+    relay = ModelRelay(relayed_complete, relayed_tokenize)
     async with serve_model_relay(context.machine, relay, port=options.relay_port):
         try:
             async with asyncio.timeout(options.setup_timeout):
@@ -483,7 +504,27 @@ async def run_pi(
             if relay.upstream_failure is not None:
                 # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
                 raise relay.upstream_failure from error
+            if not reached_relay and isinstance(error, NonZeroAgentExitCodeError):
+                if began_model_turn(error.result.stdout):
+                    # Pi asked for a turn, but the task machine's link to the relay's host lost its requests.
+                    raise ConnectionError(
+                        f"No request of Pi's first model turn reached the model relay: {error}"
+                    ) from error
+                # Pi failed before it asked for a model turn, as it would on every attempt of the task.
+                raise
             logger.warning("Pi failed in attempt %s; grading its work: %s", context.rollout_id, error)
+
+
+def began_model_turn(output: str | None) -> bool:
+    """Whether Pi's JSON event stream ``output`` started a turn, which Pi does before its first model request."""
+    for line in (output or "").splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "turn_start":
+            return True
+    return False
 
 
 class PiAgent:
@@ -516,11 +557,12 @@ class PiAgent:
         self.version = installed_version
 
     def _truncate_output(self, text: str | None) -> str:
+        """The end of a command's output stream, where a failed command reports why."""
         if not text:
             return "None"
         text = text.replace(API_KEY, "<redacted>")
         if len(text) > OUTPUT_PREVIEW_CHARACTERS:
-            return text[:OUTPUT_PREVIEW_CHARACTERS] + " ... [truncated]"
+            return "[truncated] ... " + text[-OUTPUT_PREVIEW_CHARACTERS:]
         return text
 
     async def _exec(self, command: str, user: str | None = None, env: dict[str, str] | None = None) -> ExecResult:
@@ -530,10 +572,12 @@ class PiAgent:
         )
         if result.return_code == 0:
             return result
+        # The output comes before the command, whose instruction can fill a failure record's message.
         message = (
-            f"Command failed (exit {result.return_code}): {command}\n"
+            f"Command failed (exit {result.return_code})\n"
+            f"stderr: {self._truncate_output(result.stderr)}\n"
             f"stdout: {self._truncate_output(result.stdout)}\n"
-            f"stderr: {self._truncate_output(result.stderr)}"
+            f"command: {command}"
         )
         # A return code of 128 + N (N in 1..64) is the shell's convention for "terminated by signal N".
         if 128 < result.return_code <= 128 + 64:
@@ -597,15 +641,19 @@ class PiAgent:
             f"{shlex.quote(PROVIDER_CONFIG_RELATIVE_PATH)}"
         )
 
-    def register_compaction_command(self) -> str:
-        compaction = {
-            "enabled": True,
-            "reserveTokens": self.options.reserve_tokens,
-            "keepRecentTokens": self.options.keep_recent_tokens,
+    def register_settings_command(self) -> str:
+        """A shell command that sets Pi's compaction and disables its HTTP idle timeout."""
+        settings = {
+            "compaction": {
+                "enabled": True,
+                "reserveTokens": self.options.reserve_tokens,
+                "keepRecentTokens": self.options.keep_recent_tokens,
+            },
+            "httpIdleTimeoutMs": HTTP_IDLE_TIMEOUT_MS,
         }
-        serialized = json.dumps(compaction, separators=(",", ":"))
+        serialized = json.dumps(settings, separators=(",", ":"))
         return (
-            f"node -e {shlex.quote(REGISTER_COMPACTION_SCRIPT)} "
+            f"node -e {shlex.quote(REGISTER_SETTINGS_SCRIPT)} "
             f"{shlex.quote(serialized)} "
             f"{shlex.quote(SETTINGS_CONFIG_RELATIVE_PATH)}"
         )
@@ -662,7 +710,7 @@ class PiAgent:
         model_args = f"--provider {PROVIDER} --model {self.options.model} "
         cli_flags = "" if self.options.thinking is None else f"--thinking {self.options.thinking.value} "
 
-        runtime_prelude = f"set -e -o pipefail; {self.register_compaction_command()}; "
+        runtime_prelude = f"set -e -o pipefail; {self.register_settings_command()}; "
         staging_dir = await self._create_staging_dir()
         endpoint_file = staging_dir / ENDPOINT_ENV_FILENAME
         extension_file = staging_dir / CONTEXT_BUDGET_EXTENSION_FILENAME
@@ -678,7 +726,9 @@ class PiAgent:
             f"{runtime_prelude}"
             f". {endpoint_path}; {self.register_provider_command()}; rm -f {endpoint_path}; "
         )
-        cli_flags += f"--extension {extension_path} "
+        # Unlike Harbor, end Pi's options before the instruction: Pi rejects an instruction that starts with "-" as
+        # an unknown option and exits before its first request.
+        cli_flags += f"--extension {extension_path} -- "
         try:
             await self.exec_as_agent(
                 command=(
