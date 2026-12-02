@@ -7,13 +7,12 @@ import { computed } from 'vue'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
 import { startsExpanded } from '@/utils/jsonTree'
 
-const props = defineProps<{ value: unknown }>()
+const props = defineProps<{ value: unknown; open?: boolean }>()
 
 const entries = computed<[string, unknown][] | null>(() => {
   const value = props.value
-  if (Array.isArray(value)) return value.map((item, index) => [String(index), item])
-  if (typeof value === 'object' && value !== null) return Object.entries(value)
-  return null
+  if (!nested(value)) return null
+  return Array.isArray(value) ? value.map((item, index) => [String(index), item]) : Object.entries(value)
 })
 
 function nested(value: unknown): value is object {
@@ -39,15 +38,15 @@ function scalar(value: unknown): string {
 <template>
   <div v-if="entries" class="space-y-1">
     <template v-for="[key, item] in entries" :key="key">
-      <details v-if="nested(item)" :open="startsExpanded(item)">
+      <details v-if="nested(item)" :open="open || startsExpanded(item)">
         <summary class="cursor-pointer text-xs font-mono text-text-secondary">
           {{ key }} <span class="text-text-muted">· {{ summary(item) }}</span>
         </summary>
-        <div class="ml-3 mt-1 border-l border-surface-border pl-3"><JsonTree :value="item" /></div>
+        <div class="ml-3 mt-1 border-l border-surface-border pl-3"><JsonTree :value="item" :open="open" /></div>
       </details>
       <div v-else-if="longText(item)">
         <div class="mb-0.5 text-xs font-mono text-text-secondary">{{ key }}</div>
-        <ExpandableText :text="item" />
+        <ExpandableText :text="item" :open="open" />
       </div>
       <div v-else class="grid grid-cols-[minmax(6rem,14rem)_minmax(0,1fr)] gap-3 text-xs">
         <span class="font-mono text-text-secondary [overflow-wrap:anywhere]">{{ key }}</span>

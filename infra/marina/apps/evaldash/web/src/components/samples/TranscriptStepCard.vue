@@ -96,7 +96,7 @@ const borderClass = computed(() => SOURCE_BORDER[props.step.source] ?? 'border-l
       <template v-for="argument in toolArguments(call.arguments)" :key="argument.name">
         <div v-if="argument.block">
           <div class="mb-0.5 text-[10px] uppercase tracking-wider text-text-muted">{{ argument.name }}</div>
-          <JsonTree v-if="argument.structure" :value="argument.structure" />
+          <JsonTree v-if="argument.structure" :value="argument.structure" :open="open" />
           <ExpandableText v-else :text="argument.text" :tone="argument.tone" :open="open" />
         </div>
       </template>
