@@ -71,9 +71,6 @@ _REMOVED_VLLM_MODE_MESSAGE = (
     "MARIN_VLLM_MODE no longer selects a vLLM backend; the Docker sidecar implementation was removed. "
     "Unset MARIN_VLLM_MODE or set it to 'native'."
 )
-# Pin the RunAI loader for both CUDA variants. The upstream vllm[runai] extra allows a compatible
-# range, while the Marin git fork does not bundle it.
-_RUNAI_STREAMER_REQUIREMENT = "runai-model-streamer[s3]==0.16.1"
 _UPSTREAM_CUDA_TORCH_BACKEND = "cu130"
 _PYTORCH_WHEEL_INDEX_BASE = "https://download.pytorch.org/whl"
 _NO_NATIVE_LOG_DIRECTORY = "<no log directory available for native vLLM server>"
@@ -208,6 +205,7 @@ class VllmType(StrEnum):
 @dataclass(frozen=True)
 class _CudaVllmInstall:
     requirement: str
+    streamer_requirement: str
     torch_backend: str
     toolchain_version: str
     torch_install_args: tuple[str, ...]
@@ -243,6 +241,7 @@ class IsolatedCudaVllm:
             provenance = json.dumps(dataclasses.asdict(vllm_gpu_wheel_provenance(self.release, wheel)), sort_keys=True)
             return _CudaVllmInstall(
                 requirement=vllm_gpu_wheel_requirement(wheel),
+                streamer_requirement="runai-model-streamer[s3]==0.16.1",
                 torch_backend=self.release.torch_backend,
                 toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[self.release.torch_backend],
                 torch_install_args=(
@@ -263,6 +262,7 @@ class IsolatedCudaVllm:
             )
         return _CudaVllmInstall(
             requirement=f"vllm[runai]=={self.version}",
+            streamer_requirement="runai-model-streamer[s3]==0.17.1",
             torch_backend=_UPSTREAM_CUDA_TORCH_BACKEND,
             toolchain_version=CUDA_TOOLCHAIN_VERSION_BY_BACKEND[_UPSTREAM_CUDA_TORCH_BACKEND],
             torch_install_args=("--torch-backend", _UPSTREAM_CUDA_TORCH_BACKEND),
@@ -276,7 +276,7 @@ class IsolatedCudaVllm:
             "--from",
             install.requirement,
             "--with",
-            _RUNAI_STREAMER_REQUIREMENT,
+            install.streamer_requirement,
         ]
         if self.source is VllmType.MARIN_FORK:
             # The promoted release records the CUDA torch build; pin it so a conflict cannot select CPU torch.
