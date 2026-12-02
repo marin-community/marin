@@ -146,7 +146,8 @@ def test_alert_rules_define_nodata_and_error_behavior():
         }
         expected_no_data = "OK" if no_data_ok else "Alerting"
         assert rule["noDataState"] == expected_no_data, rule["uid"]
-        assert rule["execErrState"] == "Alerting", rule["uid"]
+        expected_error = "KeepLast" if rule["labels"].get("notification") == "storage-daily" else "Alerting"
+        assert rule["execErrState"] == expected_error, rule["uid"]
         assert rule["labels"]["severity"] in VALID_SEVERITIES, rule["uid"]
 
 
@@ -200,6 +201,7 @@ class _FakeFinelog:
                     "storage_class": ["STANDARD"],
                     "current_value": [0.81],
                     "value": [0.81],
+                    "forecast_72h": [0.81],
                 }
             )
         return pa.table({})
@@ -383,7 +385,6 @@ def test_coreweave_storage_capacity_deduplicates_retries_before_paging():
     [
         pytest.param([20, 40, 60, 80], [12, 8, 4, 0], 100, 0, 0, 2.0, id="rapid-growth"),
         pytest.param([20, 21, 22, 23], [12, 8, 4, 0], 100, 0, 0, 0.29, id="ample-headroom"),
-        pytest.param([50, 55, 60, 65], [12, 8, 4, 0], 100, 0, 0, 0.95, id="projected-headroom-low"),
         pytest.param([80] * 4, [12, 8, 4, 0], 100, 0, 0, 0.8, id="flat"),
         pytest.param([80, 60, 40, 20], [12, 8, 4, 0], 100, 0, 0, 0.2, id="shrinking"),
         pytest.param([20, 30], [4, 0], 100, 0, 0, 0.3, id="insufficient-history"),
@@ -437,21 +438,20 @@ def test_coreweave_storage_growth_projects_recent_trends(
                 )
     database.executemany('INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', rows)
 
-    result = database.execute(sql).fetchall()
+    result = database.execute(sql).fetch_arrow_table().to_pylist()
 
     if projected_fraction is None:
         assert result == []
     else:
-        ((region, storage_class, current_value, value),) = result
-        assert (region, storage_class) == ("US-EAST-02A", "STANDARD")
-        assert current_value == pytest.approx(usage[-1] / quota)
+        (row,) = result
+        assert (row["region"], row["storage_class"]) == ("US-EAST-02A", "STANDARD")
+        assert row["current_value"] == pytest.approx(usage[-1] / quota)
+        (numeric_column,) = [column for column in source["model"]["columns"] if column["type"] == "number"]
+        value = row[numeric_column["selector"]]
         assert value == pytest.approx(projected_fraction)
         evaluator = threshold["model"]["conditions"][0]["evaluator"]
         assert evaluator["type"] == "gt"
         assert (value > evaluator["params"][0]) == (projected_fraction > 1)
-        headroom = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-headroom")
-        daily_threshold = headroom["data"][1]["model"]["conditions"][0]["evaluator"]
-        assert (value > daily_threshold["params"][0]) == (projected_fraction > 0.8)
 
 
 def test_coreweave_storage_growth_does_not_invent_growth_from_replayed_observations():
@@ -471,45 +471,45 @@ def test_coreweave_storage_growth_does_not_invent_growth_from_replayed_observati
         ],
     )
 
-    assert database.execute(sql).fetchall() == [("US-EAST-02A", "STANDARD", 0.8, 0.8)]
+    assert database.execute(sql).fetchall() == [("US-EAST-02A", "STANDARD", 0.8, 0.8, 0.8)]
 
 
-def test_coreweave_storage_headroom_uses_latest_zone_and_class():
+def test_coreweave_storage_headroom_warns_when_quota_may_run_out_within_72_hours():
     rule = next(rule for rule in _rules() if rule["uid"] == "coreweave-storage-headroom")
     source, threshold = rule["data"]
     sql = next(param["value"] for param in source["model"]["url_options"]["params"] if param["key"] == "sql")
     sql = sql.replace("CURRENT_TIMESTAMP", "TIMESTAMP '2026-11-20 12:00:00+00:00'")
+    now = datetime(2026, 11, 20, 12, tzinfo=UTC)
     database = _storage_usage_database()
     database.executemany(
         'INSERT INTO "storage.usage" VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
-            ("coreweave", metric, zone, bucket, storage_class, value, timestamp, timestamp, seq)
-            for timestamp, zone, storage_class, buckets, quota in [
-                ("2026-11-20 10:00:00+00", "US-EAST-02A", "STANDARD", {"deleted": 1000}, 100),
-                ("2026-11-20 11:00:00+00", "US-EAST-02A", "STANDARD", {"a": 40, "b": 50}, 100),
-                ("2026-11-20 12:00:00+00", "US-EAST-08A", "STANDARD", {"c": 70}, 100),
-                ("2026-11-20 11:00:00+00", "US-EAST-02A", "INFREQUENT", {"d": 30}, 100),
-                ("2026-11-19 20:00:00+00", "US-WEST-04A", "STANDARD", {"stale": 90}, 100),
+            ("coreweave", metric, zone, bucket, storage_class, value, timestamp, timestamp, 1)
+            for zone, storage_class, age_hours, samples in [
+                ("US-EAST-02A", "STANDARD", 0, [58, 62, 66, 70]),  # Exhausts in 60 hours.
+                ("US-EAST-02A", "INFREQUENT", 0, [95, 95, 95, 95]),
+                ("US-EAST-04A", "STANDARD", 0, [76, 78, 80, 82]),  # Exhausts in 72 hours.
+                ("US-EAST-06A", "STANDARD", 0, [75, 77, 79, 81]),  # Exhausts in 76 hours.
+                ("US-EAST-08A", "STANDARD", 0, [74, 80, 86, 92]),  # Exhausts in about 11 hours.
+                ("US-WEST-01A", "STANDARD", 0, [99, 98, 97, 96]),
+                ("US-WEST-02A", "STANDARD", 0, [98, 99, 100, 101]),  # Already over quota.
+                ("US-WEST-04A", "STANDARD", 13, [74, 80, 86, 92]),
             ]
-            for metric, bucket, value in [
-                *[("used_bytes", bucket, value) for bucket, value in buckets.items()],
-                ("quota_bytes", None, quota),
-            ]
-            for seq in (1, 2)
+            for hours_ago, usage in zip((24, 16, 8, 0), samples, strict=True)
+            for timestamp in [now - timedelta(hours=hours_ago + age_hours)]
+            for metric, bucket, value in [("used_bytes", "bucket", usage), ("quota_bytes", None, 100)]
         ],
     )
 
-    result = database.execute(sql).fetchall()
+    result = database.execute(sql).fetch_arrow_table().to_pylist()
+    (numeric_column,) = [column for column in source["model"]["columns"] if column["type"] == "number"]
     evaluator = threshold["model"]["conditions"][0]["evaluator"]
-    assert evaluator["type"] == "gt"
-    assert sorted(result) == [
-        ("US-EAST-02A", "INFREQUENT", 0.3, 0.3),
-        ("US-EAST-02A", "STANDARD", 0.9, 0.9),
-        ("US-EAST-08A", "STANDARD", 0.7, 0.7),
-    ]
-    assert [
-        (region, storage_class) for region, storage_class, current, value in result if value > evaluator["params"][0]
-    ] == [("US-EAST-02A", "STANDARD")]
+    assert evaluator["type"] == "gte"
+    assert sorted(
+        (row["region"], row["storage_class"])
+        for row in result
+        if (value := row[numeric_column["selector"]]) is not None and value >= evaluator["params"][0]
+    ) == [("US-EAST-02A", "STANDARD"), ("US-EAST-04A", "STANDARD"), ("US-EAST-08A", "STANDARD")]
 
 
 def test_coreweave_storage_warning_routes():
