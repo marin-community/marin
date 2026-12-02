@@ -60,7 +60,7 @@ class ScanManifest(BaseModel):
         return manifest
 
     def check_coverage(self) -> None:
-        """Reject names outside the verdict."""
+        """Reject a group without a Bloom or sets, and group or set names outside the verdict."""
         for group, bloom in self.groups.items():
             if group not in VERDICT_EVALS:
                 raise ValueError(f"Unknown verdict group {group!r}")
