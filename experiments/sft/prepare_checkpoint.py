@@ -146,12 +146,12 @@ def _resolve_source(source_model: str, revision: str | None) -> _Source:
         return _Source(HfFileSystem(), root, tuple(list_repo_files(source_model, revision=revision)))
     if revision is not None:
         raise ValueError(f"source_revision applies only to Hub repos, not {source_model}")
-    fs, root = url_to_fs(source_model)
-    prefix = root.rstrip("/") + "/"
-    paths = fs.find(root)
-    if not paths or any(not path.startswith(prefix) for path in paths):
+    base = StoragePath(source_model)
+    files = tuple(sorted((dirpath / name).relative_to(base) for dirpath, _, names in base.walk() for name in names))
+    if not files:
         raise ValueError(f"{source_model} is not a nonempty checkpoint directory")
-    return _Source(fs, root, tuple(path.removeprefix(prefix) for path in paths))
+    fs, root = url_to_fs(source_model)
+    return _Source(fs, root, files)
 
 
 def _stream_copy(src_fs: AbstractFileSystem, src: str, dst: str) -> None:
