@@ -286,10 +286,9 @@ bundled verifier changes. Download identities still follow pinned source bytes.
 
 ### Rebuild nl2bash references
 
-The upstream nl2bash archive stays excluded until a qualified release is pinned.
-Capture against the exact digest of the prepared actor image used by the release.
-The image must already contain the archive's runtime packages and workspace.
-The qualification runner requires Docker and uses fresh network-disabled containers.
+Use the digest of the release's prepared actor image. It must already contain
+the archive's runtime packages and workspace. The qualification runner uses
+fresh, network-disabled Docker containers.
 
 Create a review JSON object keyed by the archive's source task paths. Each entry
 has a `command` that independently implements the goal and a `files` list of
