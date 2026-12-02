@@ -208,7 +208,7 @@ DEEPSCALER_REFERENCE_FIXES: dict[str, str] = {
     for problem, answer in {
         # "3510" is not the closest multiple of 15 to 3500 (3495 is 5 away; 3510 is 10 away).
         "What multiple of 15 is closest to 3500?": "3495",
-        # P is 1/3 along AC and Q 1/3 along BD of a unit regular tetrahedron: PQ^2 = 5/9, not 2/3.
+        # For these points on a unit regular tetrahedron, PQ^2 = 5/9. The shipped label is 2/3.
         (
             "Given a regular tetrahedron with vertices $A, B, C$, and $D$ and edge length 1, where point $P$ "
             "lies on edge $AC$ one third of the way from vertex $A$ to vertex $C$, and point $Q$ lies on edge "
@@ -252,20 +252,16 @@ DEEPSCALER_REJECTED_PROBLEMS: frozenset[str] = frozenset(
 )
 
 
-def deepscaler_reference_fix(problem: str) -> str | None:
-    """The corrected reference for a reviewed DeepScaleR label, or None to keep the shipped one."""
-    return DEEPSCALER_REFERENCE_FIXES.get(_problem_key(problem))
-
-
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
     problem, reference = row.data.get("problem"), row.data.get("answer")
     if not isinstance(problem, str):
         return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
-    if _problem_key(problem) in DEEPSCALER_REJECTED_PROBLEMS:
+    key = _problem_key(problem)
+    if key in DEEPSCALER_REJECTED_PROBLEMS:
         return source_defect(
             "ill_posed_reference", "ill-posed problem: no maximum exists and the shipped labels disagree"
         )
-    corrected = deepscaler_reference_fix(problem)
+    corrected = DEEPSCALER_REFERENCE_FIXES.get(key)
     if corrected is None or corrected == reference:
         return math_answer_task(row, prompt=problem, answer=reference, evidence=_fields(row, SOLUTION_FIELDS))
     # A hand-verified wrong label: grade against the corrected value and keep the shipped label as evidence.

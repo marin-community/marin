@@ -36,7 +36,6 @@ MATH_ANSWER_TYPES = frozenset({"number", "coords"})
 REWRITE_REASON = "Adapt the puzzle's answer-file delivery to the assistant response"
 
 SORT_REQUEST = re.compile(r"sort these words in (ascending|descending) order[^:]*:\s*([^\n]+)", re.IGNORECASE)
-"""The alphabetical-sorting request; the archive's gold key can disagree with the requested direction."""
 
 RUBRIC = """
 Identify the actual puzzle, givens, requested result, and answer format. Reject absent diagrams or inputs rather than
@@ -62,12 +61,10 @@ def puzzle_spec(expected: str, answer_type: str) -> Spec:
 
 
 def sort_direction_gold(instruction: str, gold: str) -> str | None:
-    """The word list sorted in the direction the instruction requests, when the shipped gold disagrees.
+    """Repair sort order when the instruction and gold contain the same words.
 
-    The v2 archive generator writes the ascending list regardless of the requested direction, so every
-    "descending" Alphabetical_sorting puzzle grades its correct answer 0 (#12722). Recompute the gold
-    from the instruction's word list and keep it only when it is the same word set in a different
-    order: a genuine content mismatch stays a reviewed defect rather than a silently rewritten key.
+    The v2 archive ships ascending golds for both directions (#12722). Keep
+    the shipped gold when the words or their counts differ.
     """
     match = SORT_REQUEST.search(instruction)
     if match is None:

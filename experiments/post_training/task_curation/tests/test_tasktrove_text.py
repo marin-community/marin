@@ -717,16 +717,12 @@ def test_puzzles_regenerate_a_descending_sort_gold_the_archive_wrote_ascending()
                 b"# Alphabetical Sorting Puzzle\n\nSort these words in descending order "
                 b"(using ASCII/Unicode ordering) and return them as a comma-separated list: Salt, chair, Defect"
             ),
-            "tests/gold.json": json.dumps({"gold": "chair, Defect, Salt", "answer_type": "ordered_list"}).encode(),
+            "tests/gold.json": json.dumps({"gold": "Defect, Salt, chair", "answer_type": "ordered_list"}).encode(),
         }
     )
     task = task_of("tasktrove-puzzles", row)
-    spec = verifyit_spec(task.grader)
-    assert isinstance(spec, ExactSpec)
-    # ASCII descending; the shipped gold was not the requested direction (#12722)
-    assert spec.expected == ("chair", "Salt", "Defect")
     assert grade_reply(task, answer_reply(task, "chair, Salt, Defect")) == 1.0
-    assert grade_reply(task, answer_reply(task, "Salt, chair, Defect")) == 0.0
+    assert grade_reply(task, answer_reply(task, "Defect, Salt, chair")) == 0.0
 
 
 def test_puzzles_keep_a_sort_gold_whose_words_do_not_match_the_instruction():
