@@ -131,6 +131,7 @@ def derive_drift_bindings(
                     qualified[source_id] = entry.index.qualified[source_id]
                 if carried is not None:
                     qualified[source_id] = admitted_qualification(carried)
+                    admission_owners[source_id] = entry.reference
                 if source_id in replays:
                     frozen_replays[source_id] = replays[source_id]
             for source_id, claims in entry.index.demotions.items():
