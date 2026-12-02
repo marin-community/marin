@@ -37,6 +37,9 @@ def test_muonh_step_keeps_stacked_unit_norms_over_many_steps():
 
     trained = np.asarray(final["stacked_blocks"]["stacked"]["attn_gated_norm"]["w_down"], dtype=np.float64)
     initial_sq = np.sum(values.astype(np.float64) ** 2, axis=(1, 2))
+    # Each step moves a unit by 2% of its norm (the default learning rate), so the units end far from their start.
+    distance = np.linalg.norm(trained - values, axis=(1, 2)) / np.sqrt(initial_sq)
+    assert np.min(distance) > 0.5
     norm_change = 0.5 * np.log(np.sum(trained**2, axis=(1, 2)) / initial_sq)
     # Float32 rounding moves an 8,192-element unit's norm by about 7e-10 per step here, about 1e-8 over
     # these steps. A rescale by a float32 ratio of two norms is off by about 5e-8 per step.
