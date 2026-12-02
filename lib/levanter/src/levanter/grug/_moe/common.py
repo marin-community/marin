@@ -145,10 +145,11 @@ MOE_REMAT_SAVE_NAMES = (
 
 
 class CapacityDrops(NamedTuple):
-    """Valid assignments a backend dropped before and after transport."""
+    """Transport capacity drops and optional mesh-wide overflow round count."""
 
     sender_dropped: Int[Array, ""]
     receiver_dropped: Int[Array, ""]
+    overflow_round_count: Int[Array, ""] | None = None
 
     @property
     def dropped(self) -> Int[Array, ""]:
@@ -156,11 +157,12 @@ class CapacityDrops(NamedTuple):
 
 
 class MoeDispatchCounts(NamedTuple):
-    """Assignment counts omitted from expert dispatch."""
+    """Assignment counts omitted from dispatch and optional overflow round count."""
 
     sender_dropped: Int[Array, ""]
     receiver_dropped: Int[Array, ""]
     padding_skipped: Int[Array, ""]
+    overflow_round_count: Int[Array, ""] | None = None
 
     @property
     def dropped(self) -> Int[Array, ""]:
