@@ -116,7 +116,7 @@ def math_answer_task(
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
 ) -> TaskSpec | ImportRejection:
-    """Grade a symbolic math answer; a boxed reference is unwrapped.
+    """Grade a symbolic math answer, unwrapping a boxed reference and removing its final period.
 
     Positive symbols must also be stated in the public prompt.
     """
@@ -125,7 +125,8 @@ def math_answer_task(
         return source_defect("missing_prompt", "The problem must be a nonempty string")
     if reference is None:
         return source_defect("invalid_reference", "The reference answer must be a nonempty string")
-    expected = extract_boxed(reference) or reference
+    boxed = extract_boxed(reference)
+    expected = boxed.removesuffix(".").rstrip() if boxed else reference
     spec = MathSpec(expected=expected, math_type=math_type(expected), positive_symbols=positive_symbols)
     try:
         # Anchored grading validates the reference value before it inspects the reply.

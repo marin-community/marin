@@ -150,16 +150,7 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
         (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
         ("7", "The answer is (D) 7", 0.0),
-    ],
-)
-def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
-    result = grade_candidate(MathSpec(expected=expected), text, {})
-    assert (result.status, result.reward) == (Status.SCORED, reward)
-
-
-@pytest.mark.parametrize(
-    "expected,text,reward",
-    [
+        # Mathematical shorthand and Markdown can wrap the entire answer.
         (r"\sqrt{50}", "5√2", 1.0),
         (r"\sqrt{3} - 1", r"**$\sqrt{3} - 1$**", 1.0),
         (r"\sqrt{50}", "The answer is `5√(1+1)`.", 1.0),
@@ -168,6 +159,7 @@ def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
         (r"\frac{5}{3}", "1 2/3", 1.0),
         (r"-\frac{5}{3}", r"\boxed{-1 2/3}", 1.0),
         (r"-\frac{5}{3}", "-1 1/3", 0.0),
+        # A box inside an alternative or a larger expression does not select an answer.
         ("5", r"\boxed{4} or \boxed{5}", 0.0),
         ("5", "Either 4 or\n" r"\boxed{5}", 0.0),
         ("5", "5 or 4\n" r"\boxed{5}", 1.0),
@@ -180,9 +172,10 @@ def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
         ("5", r"Answer: \boxed{5} because 2 + 3 = 5. Or 4.", 0.0),
         ("5", r"Adding gives $2+3=\boxed{5}$.", 1.0),
         ("5", "Therefore,\n\\[\n\\boxed{5}\n\\]", 1.0),
+        ("5", "\\begin{align*}\n2+3&=\\boxed{5}.\\\\\n\\end{align*}", 1.0),
     ],
 )
-def test_anchored_math_reads_formatted_answers_without_selecting_an_alternative(expected, text, reward):
+def test_anchored_math_grades_the_whole_final_answer(expected, text, reward):
     result = grade_candidate(MathSpec(expected=expected), text, {})
     assert (result.status, result.reward) == (Status.SCORED, reward)
 

@@ -207,7 +207,15 @@ def _parse_normalized_expression(text: str, *, strip_units: bool) -> tuple[list,
     return ([parsed] if parsed is not None else []), use_stripped
 
 
-def _normalize_radicals(value: str) -> str | None:
+def _normalize_math_shorthand(value: str) -> str | None:
+    if mixed := _MIXED_NUMBER.fullmatch(value):
+        sign, whole, numerator, denominator = mixed.groups()
+        whole_part, top, bottom = int(whole), int(numerator), int(denominator)
+        if not 0 < top < bottom:
+            return None
+        sign = "" if sign in ("", "+") else "-"
+        return rf"{sign}\frac{{{whole_part * bottom + top}}}{{{bottom}}}"
+
     # Expand right to left so a grouped radicand can contain another radical.
     while (index := value.rfind("√")) != -1:
         tail = value[index + 1 :].lstrip()
@@ -230,14 +238,7 @@ def _normalize_whole_expression(text: str, *, strip_units: bool) -> tuple[str, b
 
     # Normalization would otherwise leave a dangling exponent before an ordinal text group.
     value = ORDINAL_SUFFIX.sub(r"\1", strip_math_delimiters(text))
-    if mixed := _MIXED_NUMBER.fullmatch(value):
-        sign, whole, numerator, denominator = mixed.groups()
-        whole, numerator, denominator = int(whole), int(numerator), int(denominator)
-        if not 0 < numerator < denominator:
-            return None
-        sign = "" if sign in ("", "+") else "-"
-        value = rf"{sign}\frac{{{whole * denominator + numerator}}}{{{denominator}}}"
-    value = _normalize_radicals(value)
+    value = _normalize_math_shorthand(value)
     if value is None:
         return None
     text_groups = list(NON_CONNECTOR_TEXT_GROUP.finditer(value))
@@ -303,7 +304,7 @@ def _parse_final_candidate(text: str, strip_units: bool) -> list:
     except TimeoutError:
         raise
     except (Exception, TimeoutException):
-        # A failed candidate parse, including a deadline, scores as an unreadable reply.
+        # Syntax errors and math-verify's expression deadline follow the submitted reply.
         return []
 
 

@@ -69,7 +69,7 @@ _MARKDOWN_ANSWER = re.compile(
 )
 _BOX_CORRECTION = re.compile(rf"^(?:{_CORRECTION_INTRO}|that was wrong,\s*actually\b)", re.IGNORECASE)
 _BOX_OPENING = re.compile(r"(?:\s|\$|\\[\[(]|\*\*|__|`)+$")
-_BOX_CLOSING = re.compile(r"^(?:\s|\$|\\[\])]|\*\*|__|`|\\end\{[A-Za-z*]+\}|[.,;:](?![0-9]))*")
+_BOX_CLOSING = re.compile(r"^(?:\s|\$|\\[\])\\]|\*\*|__|`|\\end\{[A-Za-z*]+\}|[.,;:](?![0-9]))*")
 _BOX_CONTINUATION = re.compile(
     r"(?:\b(?:or|either|and|versus|not|rather than|instead of)|"
     r"\\(?:text|mbox|mathrm)\s*\{\s*(?:or|and)\s*\}|[+*/^<>{\N{MINUS SIGN}-])\s*$",
@@ -114,6 +114,7 @@ def extract_boxed(text: str) -> str | None:
 
 
 def _box_end(text: str, start: int) -> int | None:
+    """Return the index after the box's closing brace, or None if the box stays open."""
     body = start + len(BOXED)
     depth = 0
     for token in _LATEX_BRACE.finditer(text, body):
@@ -173,10 +174,11 @@ def _last_explicit_claim(text: str) -> re.Match[str] | None:
 
 def final_math_claim(text: str) -> str:
     """Read a labelled claim, counting reply, or bare expression from the final line."""
-    history, _, line = text.rstrip().rpartition("\n")
-    if _CONTINUED_ALTERNATIVE.search(last_line(history) or ""):
+    lines = text.rstrip().splitlines()
+    line = _unwrap_markdown_answer(lines.pop()) if lines else ""
+    previous_line = next((prior.strip() for prior in reversed(lines) if prior.strip()), "")
+    if _CONTINUED_ALTERNATIVE.search(previous_line):
         return ""
-    line = _unwrap_markdown_answer(line)
     outside = _outside_braces(line)
     if claim := _last_explicit_claim(outside):
         if marker := claim["claim_bold"]:
