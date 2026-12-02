@@ -48,7 +48,7 @@ class SftRegistrationRequest(SftRecord):
     chat_template: SftEvidenceReference
 
 
-def required_sft_evals() -> dict[str, SftEvalRequirement]:
+def required_sft_evals() -> dict[SftEvalFamily, SftEvalRequirement]:
     binding = required_eval_binding()
     result = {
         family: SftEvalRequirement(

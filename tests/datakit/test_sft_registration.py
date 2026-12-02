@@ -379,11 +379,7 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
         output = json_file(
             root / "output.json", {"files": [pin(root / "training/part-000.parquet").model_dump()], "rows": 1}
         )
-        stages = dict(plan.stages)
-        record = json.loads(Path(stages[SftStage.FILTER].uri).read_text())
-        record["result"]["output_manifest"] = output.model_dump()
-        stages[SftStage.FILTER] = json_file(Path(stages[SftStage.FILTER].uri), record)
-        plan = plan.model_copy(update={"output_manifest": output, "stages": stages})
+        plan = plan.model_copy(update={"output_manifest": output})
     if defect in {"contaminated_row", "dropped_clean"}:
         stage_files = dict(plan.stage_files)
         stage_files[SftStage.DECONTAM] = json_file(

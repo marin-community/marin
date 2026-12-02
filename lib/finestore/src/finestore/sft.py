@@ -52,6 +52,9 @@ class SftStage(StrEnum):
     TRAINING = "training_preparation"
 
 
+SFT_FILE_STAGES = frozenset({SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM})
+
+
 class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
 
@@ -112,7 +115,7 @@ class SftPreparationReceipt(SftRecord):
         benchmarks = set(evidence.aa + evidence.lm_eval + evidence.uncheatable + evidence.atlas_references)
         if any(name not in benchmarks or count > self.dropped_rows for name, count in evidence.matched_evals.items()):
             raise ValueError("SFT matched evals must be covered benchmarks counted within the contaminated drops")
-        if set(self.stage_files) != {SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM}:
+        if self.stage_files.keys() != SFT_FILE_STAGES:
             raise ValueError("SFT registration requires pinned chat, text and decontamination files")
         if self.supervised_tokens > self.training_tokens:
             raise ValueError("SFT supervision exceeds the tokenized population")

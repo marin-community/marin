@@ -588,6 +588,10 @@ class _EvalIndexPart:
     n_index_rows: int
 
 
+def _eval_record_id(value: object, path: str, index: int) -> str:
+    return str(value or f"{path}::{index}")
+
+
 def _emit_eval_index_rows(
     eval_paths: list[str],
     text_field: str,
@@ -599,7 +603,7 @@ def _emit_eval_index_rows(
             text = record.get(text_field)
             if not text:
                 continue
-            eval_id = str(record.get("id") or f"{path}::{idx}")
+            eval_id = _eval_record_id(record.get("id"), path, idx)
             seen_in_record: set[int] = set()
             for feature in _extract_features(str(text), ngram):
                 hash_value = _bloom_hash(feature)
