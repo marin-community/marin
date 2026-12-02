@@ -63,6 +63,7 @@ from harbor_config.models.trial.config import AgentConfig  # pyrefly: ignore[mis
 from pydantic import BaseModel, ConfigDict, ValidationError
 from rigging.filesystem.s3_compat import s3_credential_options
 from rigging.task_errors import ErrorCategory, errors_by_category, known_error_types
+from shellbox.backends.local.machine import check_local_spec
 
 from marin.evaluation.harbor.agent_context import (
     CANDIDATE_API_KEY_ENV,
@@ -82,6 +83,7 @@ _STABLE_JOBS_DIR = "/__marin_jobs__"
 _STABLE_MODEL = "__marin_model__"
 _STABLE_ENDPOINT = "http://marin.invalid/v1"
 _HF_DATASET_PREFIX = "hf://"
+
 _MODEL_RELAY_ENVIRONMENT_KWARGS = frozenset(
     {
         "model_endpoint",
@@ -98,6 +100,7 @@ _LOCAL_ENVIRONMENT_KWARGS = _MODEL_RELAY_ENVIRONMENT_KWARGS | {
     "registry_authfile",
     "signature_policy",
     "cgroup_parent",
+    "disk_root",
     "ttl",
 }
 _MODEL_RELAY_ENVIRONMENTS = frozenset({EnvironmentType.LOCAL, EnvironmentType.DAYTONA})
@@ -247,6 +250,13 @@ def _validate_job_tasks(job: Job) -> None:
                 task_environment_config,
                 cpu_enforcement_policy=environment.cpu_enforcement_policy,
                 memory_enforcement_policy=environment.memory_enforcement_policy,
+            )
+            # The storage decision runs once here, through Shellbox's public spec
+            # check: a task that declares storage_mb without a supplied disk_root
+            # fails at preflight instead of once per trial at start.
+            check_local_spec(
+                prepared.task.primary_container.machine,
+                disk_root=None if environment.kwargs.get("disk_root") is None else Path(environment.kwargs["disk_root"]),
             )
             if task.config.steps:
                 raise ValueError("Prepared Shellbox environments do not yet support multi-step tasks")

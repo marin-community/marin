@@ -179,3 +179,24 @@ def test_preflight_rejects_distinct_judge_roles_before_allocation(tmp_path, prep
     assert completed.returncode == 2
     assert completed.stdout == ""
     assert "Distinct verifier model roles" in completed.stderr
+
+
+def test_preflight_decides_local_storage_before_any_trial(tmp_path, prepared_policy):
+    # A task that declares storage_mb without a supplied disk_root fails at
+    # preflight, not once per trial at start.
+    task_toml = tmp_path / "dataset" / "task" / "task.toml"
+    task_toml.write_text(task_toml.read_text() + "storage_mb = 64\n")
+    completed = preflight(tmp_path, [(prepared_policy, {})], check=False)
+    assert completed.returncode == 2
+    assert completed.stdout == ""
+    assert "disk_root" in completed.stderr
+
+
+def test_preflight_admits_local_storage_with_a_supplied_disk_root(tmp_path, prepared_policy):
+    task_toml = tmp_path / "dataset" / "task" / "task.toml"
+    task_toml.write_text(task_toml.read_text() + "storage_mb = 64\n")
+    document = json.loads(prepared_policy.read_text())
+    document["environment"]["kwargs"] = {"disk_root": str(tmp_path / "disks")}
+    prepared_policy.write_text(json.dumps(document))
+    completed = preflight(tmp_path, [(prepared_policy, {})], check=False)
+    assert completed.returncode == 0
