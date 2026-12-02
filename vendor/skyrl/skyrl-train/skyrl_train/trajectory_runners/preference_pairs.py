@@ -40,12 +40,17 @@ def _token_ids(tokenizer, prompt) -> list[int]:
 
 
 def legacy_trajectory_sink(
-    runner: TrajectoryRunner, config: DictConfig, tokenizer: PreTrainedTokenizerBase
+    runner: TrajectoryRunner,
+    config: DictConfig,
+    tokenizer: PreTrainedTokenizerBase,
+    *,
+    sink: RetentionSink | None = None,
 ) -> RetentionSink:
     """Attach the sampled export to the runner that replays static preference pairs."""
     if not isinstance(runner, PreferencePairTrajectoryRunner):
-        return DisabledTrajectorySink(TrajectoryRetentionConfig(enabled=False))
-    sink = make_trajectory_sink(config, tokenizer)
+        return sink if sink is not None else DisabledTrajectorySink(TrajectoryRetentionConfig(enabled=False))
+    if sink is None:
+        sink = make_trajectory_sink(config, tokenizer)
     runner.set_trajectory_sink(sink)
     return sink
 

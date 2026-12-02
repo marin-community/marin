@@ -228,6 +228,8 @@ class GradedRollout:
 
     Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
     """
+    verifier_ran: bool = False
+    """Whether the engine invoked the standalone task grader."""
 
 
 class RolloutOperation(StrEnum):
@@ -262,12 +264,13 @@ class GradedRolloutInterrupted(RolloutInterrupted):
     unavailable when the attempt stopped before grading.
     """
 
-    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult):
+    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult, verifier_ran: bool = False):
         super().__init__(rollout, operation)
         self.grade = grade
+        self.verifier_ran = verifier_ran
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return type(self), (self.rollout, self.operation, self.grade)
+        return type(self), (self.rollout, self.operation, self.grade, self.verifier_ran)
 
 
 class RolloutEnded(Exception):

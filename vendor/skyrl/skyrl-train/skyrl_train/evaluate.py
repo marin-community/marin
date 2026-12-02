@@ -47,7 +47,7 @@ from skyrl_train.utils.trainer_utils import calculate_per_dataset_metrics, evalu
 from skyrl_train.trajectory_runners.trajectory_processing import validate_trajectory_batch
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.utils.logging_utils import log_example
-from skyrl_train.trajectory_runners.preference_pairs import PreferencePairTrajectoryRunner, legacy_trajectory_sink
+from skyrl_train.trajectory_runners.preference_pairs import legacy_trajectory_sink
 from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 
 from omegaconf import DictConfig
@@ -198,10 +198,8 @@ async def _collect_evaluation_rollouts(
 
 
 @asynccontextmanager
-async def evaluation_session(trajectory_runner, cfg, global_step, sink):
+async def evaluation_session(trajectory_runner, cfg, global_step):
     """Reserve the whole rollout pool once for all validation sources."""
-    if isinstance(trajectory_runner, PreferencePairTrajectoryRunner) and sink is not None:
-        trajectory_runner.set_trajectory_sink(sink)
     await trajectory_runner.start_eval_session(
         run_name=getattr(cfg.trainer, "run_name", None) or "eval",
         eval_step=global_step if global_step is not None else 0,
@@ -465,13 +463,13 @@ async def evaluate(
         Dict[str, float]: evaluation metrics
     """
     owns_sink = trajectory_sink is None
-    active_sink = trajectory_sink or legacy_trajectory_sink(trajectory_runner, cfg.generator, tokenizer)
+    active_sink = legacy_trajectory_sink(trajectory_runner, cfg.generator, tokenizer, sink=trajectory_sink)
     try:
         accumulator = _WholeTrajectoryAccumulator([], [])
         session = (
             nullcontext(evaluation_pool)
             if evaluation_pool is not None
-            else evaluation_session(trajectory_runner, cfg, global_step, active_sink)
+            else evaluation_session(trajectory_runner, cfg, global_step)
         )
         async with session as pool:
             rollouts = await _collect_evaluation_rollouts(
@@ -531,10 +529,12 @@ async def evaluate_step_wise(
         Dict[str, float]: evaluation metrics
     """
     accumulator = _StepWiseAccumulator([], [])
+    if evaluation_pool is None:
+        legacy_trajectory_sink(trajectory_runner, cfg.generator, tokenizer, sink=trajectory_sink)
     session = (
         nullcontext(evaluation_pool)
         if evaluation_pool is not None
-        else evaluation_session(trajectory_runner, cfg, global_step, trajectory_sink)
+        else evaluation_session(trajectory_runner, cfg, global_step)
     )
     async with session as pool:
         rollouts = await _collect_evaluation_rollouts(

@@ -218,12 +218,19 @@ async def _model_turn(
     )
 
 
+_ERROR_STOP_REASON = "error"
+
+
+def _redacted_error(error: Exception) -> str:
+    return redact_string(str(error))[:FAILURE_ERROR_LIMIT]
+
+
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
     """Capture the exception type, bounded redacted message, and immediate cause."""
     exception_type = type(error).__name__
     diagnostics: dict[str, object] = {
         TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
-        FAILURE_ERROR_KEY: redact_string(str(error))[:FAILURE_ERROR_LIMIT],
+        FAILURE_ERROR_KEY: _redacted_error(error),
     }
     if error.__cause__ is not None:
         diagnostics[EXCEPTION_CAUSE_KEY] = f"{type(error.__cause__).__name__}: {redact_string(str(error.__cause__))}"[
@@ -346,7 +353,6 @@ def _failed_rollout(
     return replace(
         rollout,
         grade=grade,
-        stop_reason="error",
         failure=failure,
     )
 
@@ -400,7 +406,7 @@ class RemoteJudgeSettings:
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
     failure = failure.model_copy(
-        update={"diagnostics": {FAILURE_ERROR_KEY: redact_string(str(error))[:FAILURE_ERROR_LIMIT]}}
+        update={"diagnostics": {FAILURE_ERROR_KEY: _redacted_error(error)}}
     )
     return TrainingRollout(
         task_id=task_id,
@@ -410,7 +416,7 @@ def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> Training
         loss_mask=(),
         logprobs=None,
         grade=GradeResult(Outcome.UNAVAILABLE, None),
-        stop_reason="error",
+        stop_reason=_ERROR_STOP_REASON,
         failure=failure,
         rollout_id=rollout_id,
     )
@@ -584,7 +590,7 @@ class TaskRolloutWorker:
             machine_slots = (
                 self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
             )
-            while True:
+            async def run_attempt(retry_index: int) -> TrainingRollout:
                 rollout_id = uuid4().hex
                 result = None
                 try:
@@ -593,12 +599,16 @@ class TaskRolloutWorker:
                             graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
                             if error.partial_rollout is not None:
-                                result = replace(training_rollout(error.partial_rollout, lowered), stop_reason="error")
+                                result = replace(
+                                    training_rollout(error.partial_rollout, lowered), stop_reason=_ERROR_STOP_REASON
+                                )
                             raise
                         except GradedRolloutInterrupted as interruption:
-                            graded = GradedRollout(interruption.rollout, interruption.grade)
+                            graded = GradedRollout(
+                                interruption.rollout, interruption.grade, verifier_ran=interruption.verifier_ran
+                            )
                             # Preserve the partial attempt if failure classification raises.
-                            result = replace(training_rollout(graded, lowered), stop_reason="error")
+                            result = replace(training_rollout(graded, lowered), stop_reason=_ERROR_STOP_REASON)
                             result = _failed_rollout(interruption, lowered, result)
                         else:
                             result = training_rollout(graded, lowered)
@@ -617,9 +627,13 @@ class TaskRolloutWorker:
                             request.rows[index],
                             trajectory,
                             group_ids[trajectory.instance_id],
-                            retries,
+                            retry_index,
                             time.time_ns() // 1_000_000,
                         )
+                return result
+
+            while True:
+                result = await run_attempt(retries)
                 if self.task_health_export is not None and phase == "train":
                     if receipt := attempt_receipt(
                         attempt_id, lowered, result, task_digest=None if identity is None else identity.task_digest

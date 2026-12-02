@@ -40,6 +40,7 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import RLEntrypoint
 from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 
 from marin.evaluation.utils import discover_hf_checkpoints
 from marin.execution.artifact import Artifact
@@ -1072,7 +1073,7 @@ def run_skyrl(
 def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResult | None) -> None:
     output = config.output
     launch = _parsed_config(config.launch_config_yaml)
-    preferences = _declared_config_value(launch, "skyrl.environment.env_class") == "preference_pair"
+    preferences = _declared_config_value(launch, "skyrl.environment.env_class") == PREFERENCE_PAIR_ENV_CLASS
     records_uri = run_records_root(output.export_root)
     record_rollout_run(
         rollout_run_record(

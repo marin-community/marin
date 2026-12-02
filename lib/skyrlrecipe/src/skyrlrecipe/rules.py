@@ -7,6 +7,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+PREFERENCE_PAIR_ENV_CLASS = "preference_pair"
+
 
 class RLEntrypoint(StrEnum):
     """Execution modes supported by Iris RL configurations."""

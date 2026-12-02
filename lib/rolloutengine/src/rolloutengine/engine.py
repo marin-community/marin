@@ -77,6 +77,7 @@ class _Attempt:
     verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
+    verifier_ran: bool = False
 
 
 class RolloutEngine:
@@ -172,13 +173,13 @@ class RolloutEngine:
             metrics[SETUP_SECONDS_METRIC] = (attempt.setup_seconds or 0.0) + grade.verifier_setup_seconds
         rollout = replace(rollout, metrics=metrics)
         if failure is None:
-            return GradedRollout(rollout, grade)
+            return GradedRollout(rollout, grade, verifier_ran=attempt.verifier_ran)
         operation, cause = failure
         rollout = replace(rollout, failure=_failure_record(operation, cause))
         if isinstance(cause, RolloutContractError):
-            cause.partial_rollout = GradedRollout(rollout, grade)
+            cause.partial_rollout = GradedRollout(rollout, grade, verifier_ran=attempt.verifier_ran)
             raise cause
-        raise GradedRolloutInterrupted(rollout, operation, grade) from cause
+        raise GradedRolloutInterrupted(rollout, operation, grade, verifier_ran=attempt.verifier_ran) from cause
 
     async def _attempt(self, attempt: _Attempt) -> tuple[RolloutOperation, BaseException] | None:
         """Run the attempt under its deadline and release its resources; return the failure, if any."""
@@ -258,11 +259,10 @@ class RolloutEngine:
             model_message_indices = tuple(len(step.messages) - 1 for step in conversation.steps)
         started = time.monotonic()
         failure = None
-        verifier_started = False
         try:
             async with asyncio.timeout(spec.limits.verifier_timeout):
                 attempt.outputs = await _captured_outputs(spec, machine)
-                verifier_started = not isinstance(spec.task.grader, NoGrader)
+                attempt.verifier_ran = not isinstance(spec.task.grader, NoGrader)
                 grade = await _grade_rollout(
                     spec,
                     messages,
@@ -294,9 +294,7 @@ class RolloutEngine:
             attempt.grading_seconds = duration
             if not isinstance(spec.task.grader, NoGrader):
                 grade = attempt.grade
-                diagnostics = dict(grade.diagnostics)
-                if verifier_started:
-                    diagnostics[GRADING_DURATION_SECONDS] = duration
+                diagnostics = {**grade.diagnostics, GRADING_DURATION_SECONDS: duration}
                 failure = failure or grade.failure
                 if failure is not None:
                     diagnostics[GRADING_FAILURE] = failure.value

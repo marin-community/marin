@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
+
 
 class BatchBuilder(StrEnum):
     DRIVER = "driver"
@@ -56,9 +58,6 @@ class PolicyLossType(StrEnum):
     FTPO = "ftpo"
     DPO = "dpo"
     IMPORTANCE_SAMPLING = "importance_sampling"
-
-
-PREFERENCE_PAIR_ENV_CLASS = "preference_pair"
 
 
 class EvaluationRunner(StrEnum):

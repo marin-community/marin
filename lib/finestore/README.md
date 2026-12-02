@@ -435,8 +435,8 @@ and CPU report readers need no trainer or inference-engine dependencies.
 `finestore.rl.run_records` defines numeric metrics keyed by `(attempt_id, step, name)`
 and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `<export_root>/run-records`. The evaluations table stores scored task rows keyed by
-`(attempt_id, step, evaluation, task_id)`. Older evaluation turns use
-`evaluation_traces`, keyed by `(attempt_id, step, evaluation, trace_index)`.
+`(attempt_id, step, evaluation, task_id)`. Evaluators without rollout IDs use
+`evaluation_traces` for turn dumps, keyed by `(attempt_id, step, evaluation, trace_index)`.
 `finestore.rl.rollouts` stores completed native train and eval task attempts
 in `rollouts`, keyed by `(attempt_id, rollout_id)`. Evaluation answers link to
 these records by rollout ID. The record's `step` identifies when SkyRL

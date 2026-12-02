@@ -77,7 +77,7 @@ class RolloutArchive:
         metadata: BatchMetadata,
         sampling: Mapping[str, object],
     ) -> None:
-        sampling_json = _json(sampling)
+        sampling_json = _redacted_json(sampling)
         records = []
         blobs = {}
         task_configs = {}
@@ -156,7 +156,7 @@ class RolloutArchive:
             group_grader=None
             if group_grader is None
             else RolloutGroupGrader(
-                name=group_grader.name, parameters_json=_json(json.loads(group_grader.parameters_json))
+                name=group_grader.name, parameters_json=_redacted_json(json.loads(group_grader.parameters_json))
             ),
             failure=_failure(rollout.failure),
             artifacts=artifacts,
@@ -168,7 +168,7 @@ class RolloutArchive:
         )
 
 
-def _json(value: object) -> str:
+def _redacted_json(value: object) -> str:
     return to_json(redact_value(to_jsonable(value)), inf_nan_mode="null").decode()
 
 
@@ -233,8 +233,8 @@ def _grade(grade: GradeResult, source: GraderSource, message_ref: MessageRef | N
         verdict=_VERDICTS[grade.passed],
         failure=GradeFailure(failure) if isinstance(failure, str) and failure in GradeFailure else None,
         message=None if grade.error is None else redact_string(grade.error),
-        detail_json=None if grade.detail is None else _json(grade.detail),
-        diagnostics_json=_json(extra) if extra else None,
+        detail_json=None if grade.detail is None else _redacted_json(grade.detail),
+        diagnostics_json=_redacted_json(extra) if extra else None,
         duration_seconds=diagnostics.get(GRADING_DURATION_SECONDS),
         process=_process(diagnostics),
     )
@@ -250,7 +250,7 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
         operation=failure.operation,
         provider_status_code=failure.provider_status_code,
         retry_disposition=failure.retry_disposition,
-        diagnostics_json=_json(failure.diagnostics) if failure.diagnostics else None,
+        diagnostics_json=_redacted_json(failure.diagnostics) if failure.diagnostics else None,
     )
 
 
@@ -270,7 +270,7 @@ def _message(
         text=text,
         generated_text=generated_text,
         generation=generation,
-        payload_json=_json(payload) if payload else None,
+        payload_json=_redacted_json(payload) if payload else None,
     )
 
 
@@ -281,6 +281,19 @@ def _append_prompt(tokens: list[int], prompt: tuple[int, ...], start: int) -> To
         previous = []
     tokens.extend(prompt[len(previous) :])
     return TokenSpan(start=start, end=len(tokens))
+
+
+def _turn_grades(reward: object, ref: MessageRef) -> list[RolloutGrade]:
+    if not isinstance(reward, StepReward):
+        return []
+    return [
+        _grade(grade, source, ref)
+        for source, grade in (
+            (GraderSource.HARNESS, reward.grade if reward.grade is not reward.task_grade else None),
+            (GraderSource.EPISODE, reward.task_grade),
+        )
+        if grade is not None
+    ]
 
 
 def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversation, list[RolloutGrade]]:
@@ -294,17 +307,13 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
         prompt = _append_prompt(tokens, turn.prompt_token_ids, prompt_start)
         prompt_start = prompt.start
         tokens.extend(turn.response_token_ids)
-        reward = step.transition.data
-        if isinstance(reward, StepReward):
-            ref = MessageRef(conversation_index=index, message_index=len(messages))
-            if reward.grade is not None and reward.grade is not reward.task_grade:
-                grades.append(_grade(reward.grade, GraderSource.HARNESS, ref))
-            if reward.task_grade is not None:
-                grades.append(_grade(reward.task_grade, GraderSource.EPISODE, ref))
+        grades.extend(_turn_grades(step.transition.data, MessageRef(conversation_index=index, message_index=len(messages))))
         generation = ModelGeneration(
             prompt=prompt,
             response=TokenSpan(start=prompt.end, end=len(tokens)),
-            request_options_json=None if step.request_options == item.initial_options else _json(step.request_options),
+            request_options_json=None
+            if step.request_options == item.initial_options
+            else _redacted_json(step.request_options),
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
             stop_reason=turn.stop_reason,
         )
@@ -323,11 +332,11 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             prompt=None
             if request.prompt_token_ids is None
             else _append_prompt(tokens, request.prompt_token_ids, prompt_start),
-            request_options_json=_json(request.options),
+            request_options_json=_redacted_json(request.options),
         )
     conversation = RolloutConversation(
         messages=messages,
-        default_request_options_json=_json(item.initial_options),
+        default_request_options_json=_redacted_json(item.initial_options),
         token_ids=tokens,
         unanswered_request=unanswered,
     )

@@ -6,7 +6,7 @@ from typing import Any
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, StepReward, fold_grades
-from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GradeResult, Outcome, grading_failure_identity
+from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
@@ -112,7 +112,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         failure=rollout.failure,
         conversations=rollout.conversations,
         rollout_id=rollout.rollout_id,
-        task_grade=result.grade if GRADING_DURATION_SECONDS in result.grade.diagnostics else None,
+        task_grade=result.grade if result.verifier_ran else None,
     )
 
 

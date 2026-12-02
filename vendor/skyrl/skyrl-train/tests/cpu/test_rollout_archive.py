@@ -163,6 +163,8 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned_prompt", [(1, 2, 3), (7, 8, 9)])
 async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_model_error(tmp_path, pinned_prompt):
+    model_error = RuntimeError("missing response")
+
     class Episode:
         def __init__(self, _spec, _machine):
             pass
@@ -181,7 +183,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     class FailingModel(Model):
         async def generate(self, request):
             if request["prompt_token_ids"] == [[1, 2, 3]]:
-                raise RuntimeError("missing response")
+                raise model_error
             return await super().generate(request)
 
     cfg = get_default_config().generator
@@ -208,7 +210,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     [chat] = record.conversations
     assert [message.text for message in chat.messages] == ["Question", "sample response", "Follow-up"]
     if pinned_prompt == (1, 2, 3):
-        assert type(error) is RuntimeError and str(error) == "missing response"
+        assert error is model_error
         assert chat.unanswered_request.message_count == 3
         assert chat.tokens(chat.unanswered_request.prompt) == [1, 2, 3]
     else:
