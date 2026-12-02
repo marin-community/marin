@@ -914,6 +914,7 @@ class PlainText(BaseAnswerFormat):
     """The whole final assistant message."""
 
     kind: Literal["plain_text"] = "plain_text"
+    instruction: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
     submission_types = (TextSubmission,)
 
     def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
