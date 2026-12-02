@@ -62,7 +62,9 @@ For a change to an interface or its ownership, give a fresh read-only
 reviewer the requested behavior, pinned base and head, scoped repository
 instructions and the text of [design review](design.md) from the same rubric
 revision you used. It reviews source and existing evidence without running
-tests and returns findings while you check the implementation. Keep proposed
+tests and returns findings while you check the implementation. For a fork PR,
+tell the reviewer that the checkout holds the base and to inspect the verified
+head with `git show` and `git diff` without executing fork code. Keep proposed
 verdicts and prior review comments out of its inputs. The main reviewer owns all
 posting and telemetry. If the runtime cannot start an independent reviewer,
 work through the design review before the implementation audit and record
