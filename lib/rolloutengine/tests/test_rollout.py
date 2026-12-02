@@ -3527,9 +3527,11 @@ async def test_a_symlinked_answer_file_is_graded_from_its_target(judge_server, c
     assert record.rollout.outputs == ({"/workspace/answer.txt": b"twelve\n"} if status is Outcome.GRADED else {})
 
 
-async def test_an_oversized_answer_file_fails_the_submission_without_interrupting_the_attempt(judge_server):
+# 20 MiB is over the transfer's whole-archive budget as well as the per-file limit.
+@pytest.mark.parametrize("size", [DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1, 20 * 1024 * 1024], ids=["file", "archive"])
+async def test_an_oversized_answer_file_fails_the_submission_without_interrupting_the_attempt(judge_server, size):
     task = file_task(output_paths=("/workspace/answer.txt",), grader=judge_task().grader)
-    command = f"head -c {DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1} /dev/zero > /workspace/answer.txt"
+    command = f"head -c {size} /dev/zero > /workspace/answer.txt"
     harness = StepHarness(lambda context: OutputWritingEpisode(context, command))
     spec = rollout_spec(
         task,
@@ -3545,7 +3547,7 @@ async def test_an_oversized_answer_file_fails_the_submission_without_interruptin
     ).run_task(spec)
 
     assert (record.grade.status, record.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
-    assert f"/workspace/answer.txt has {DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES + 1} bytes" in record.grade.error
+    assert f"/workspace/answer.txt has {size} bytes" in record.grade.error
     assert judge_server.requests == []
 
 

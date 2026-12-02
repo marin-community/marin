@@ -12,6 +12,7 @@ from shellbox.machine import Command, Machine
 
 _MISSING_PATH_EXIT = 44
 _LINKED_PATH_EXIT = 45
+_OVERSIZED_FILE_EXIT = 46
 _METADATA_BYTES = 1024 * 1024
 
 
@@ -31,8 +32,9 @@ async def download_files(
     """Download regular files, recursively expanding directories into absolute-path keys.
 
     Missing paths are omitted. Explicit selections must not contain symlinks; interior
-    links are skipped. Limits apply to the complete result, and overflow returns no partial
-    result. The machine's execution user reads the files.
+    links are skipped. A file over ``max_file_bytes`` or not a regular file raises
+    ``DownloadRejected``. Limits apply to the complete result, and overflow returns no
+    partial result. The machine's execution user reads the files.
     """
     files: dict[str, bytes] = {}
     total_bytes = 0
@@ -49,8 +51,12 @@ async def download_files(
                     'path=${1%/}; while [ "$path" ] && [ "$path" != / ]; do '
                     f'[ ! -L "$path" ] || exit {_LINKED_PATH_EXIT}; '
                     'case "$path" in */*) path=${path%/*};; *) break;; esac; done; '
-                    'if [ -d "$1" ]; then printf directory; elif [ -f "$1" ]; then printf file; '
-                    f"else exit {_MISSING_PATH_EXIT}; fi",
+                    'if [ -d "$1" ]; then kind=directory; elif [ -f "$1" ]; then kind=file; '
+                    f"else exit {_MISSING_PATH_EXIT}; fi; "
+                    # Size files before tar, whose output an oversized file would truncate.
+                    f'oversized=$(find "$1" -type f -size +{max_file_bytes}c -exec wc -c {{}} \\; | head -n 1); '
+                    f'[ -z "$oversized" ] || {{ printf %s "$oversized"; exit {_OVERSIZED_FILE_EXIT}; }}; '
+                    'printf %s "$kind"',
                     "download-kind",
                     path,
                 ),
@@ -59,6 +65,9 @@ async def download_files(
         )
         if inspected.exit_code == _MISSING_PATH_EXIT:
             continue
+        if inspected.exit_code == _OVERSIZED_FILE_EXIT:
+            size, oversized = inspected.stdout.decode(errors="replace").split(maxsplit=1)
+            raise DownloadRejected(f"{oversized} has {size} bytes, over the {max_file_bytes}-byte limit")
         if inspected.exit_code != 0 or inspected.stdout_truncated:
             raise RuntimeError(f"Cannot inspect download path (links are not allowed): {path}")
         if inspected.stdout not in (b"directory", b"file"):
