@@ -1903,6 +1903,6 @@ binding; their known regressions remain strict expected failures and prevent adm
 Policy v5 preserves factorials and normalizes Unicode roots, leading numeric
 products with parentheses, and degree angles before calling the pinned Verifyit
 comparator. It accepts whole final claims with common presentation wrappers and
-matches explicitly numbered parts against an ordered semicolon-separated key.
+matches two explicitly labelled parts against an ordered semicolon-separated key.
 The v5 policy and grader file hashes identify the new candidate independently
 of the released v4 artifact.

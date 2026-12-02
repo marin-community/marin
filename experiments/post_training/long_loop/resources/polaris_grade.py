@@ -27,6 +27,7 @@ DEGREES = re.compile(r"([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(?:°|\^(?:\\circ|\{\\ci
 LEADING_PRODUCT = re.compile(r"^([+-]?\d+(?:\.\d+)?)(?=\()")
 BULLET = re.compile(r"^[-*•]\s+")
 PART = re.compile(r"^\(([12ab])\)\s+", re.IGNORECASE)
+PART_ORDERS = (("1", "2"), ("a", "b"))
 CONCLUSION = re.compile(r"^(?:therefore|thus|hence|so)(?:,\s*|\s+)", re.IGNORECASE)
 ANSWER_PREFIX = re.compile(r"^(?:the )?(?:final )?answer(?:\s*:\s*|\s+is\s+)", re.IGNORECASE)
 EXTREMUM = re.compile(r"^((?:local )?(minimum|maximum) value)\s*:\s*(.+)$", re.IGNORECASE)
@@ -138,18 +139,37 @@ def answer_reward(candidate: str, reference: str) -> float:
     return grade_math_candidate(MathSpec(expected=normalize_notation(reference)), normalize_notation(candidate)).reward
 
 
-def math_reference(reference: str, choices: dict[str, str]) -> str:
-    """Remove a presentation label only when it agrees with its declared choice."""
+def math_reference(reference: str, choices: dict[str, str]) -> tuple[str, str | None]:
+    """Read the reference value and its choice label, checking the declared choice."""
+    if BOXED in reference:
+        boxed = extract_boxed(reference)
+        if boxed is None:
+            raise InvalidTask("Polaris reference contains an incomplete box")
+        reference = boxed
     label = CHOICE_LABEL.match(reference)
     if label is None:
-        return reference
+        return reference, None
     value = choice_content(reference[label.end() :])
     if label[1] not in choices:
         raise InvalidTask("Polaris reference names an undeclared choice")
     choice = choices[label[1]]
     if not choice or (value and value != choice and answer_reward(value, choice) != 1.0):
         raise InvalidTask("Polaris reference label and choice content disagree")
-    return value or choice
+    return value or choice, label[1]
+
+
+def choice_candidate(candidate: str, reference: str, label: str | None, choices: dict[str, str]) -> str | None:
+    """Resolve a submitted label and retain any value submitted with it."""
+    if label is None:
+        return choices.get(candidate, candidate)
+    text = presentation_text(candidate)
+    labelled = CHOICE_ANSWER.match(text) or CHOICE_LABEL.match(text)
+    submitted = labelled[1] if labelled else text
+    if labelled is None and submitted not in choices:
+        return candidate
+    if submitted != label:
+        return None
+    return (choice_content(text[labelled.end() :]) if labelled else "") or reference
 
 
 def final_candidate(final: str, problem: str) -> str | None:
@@ -224,7 +244,7 @@ def presentation_text(text: str) -> str:
 
 
 def normalized_claim(line: str, problem: str) -> str:
-    """Remove bounded wrappers from a complete claim for literal comparison."""
+    """Strip presentation wrappers from a complete claim for literal comparison."""
     if NEGATION.search(line) or ALTERNATIVE.search(line):
         return ""
     unbulleted = BULLET.sub("", line)
@@ -238,26 +258,36 @@ def normalized_claim(line: str, problem: str) -> str:
     if part and line[part.end() :].startswith((r"\(", r"\[", "$", "**")):
         line = line[part.end() :]
     claim = presentation_text(ANSWER_PREFIX.sub("", CONCLUSION.sub("", line)))
+    return normalize_quantity(extremum_value(claim, problem), problem)
+
+
+def extremum_value(claim: str, problem: str) -> str:
+    """Separate a requested extremum value from a supplementary location."""
     extremum = EXTREMUM.fullmatch(claim)
-    if extremum:
-        target, objective, value = extremum.groups()
-        objectives = set(re.findall(r"\b(?:minimum|maximum)\b", problem.lower()))
-        if target.lower() not in problem.lower() or objectives != {objective.lower()}:
+    if extremum is None:
+        return claim
+    target, objective, value = extremum.groups()
+    objectives = set(re.findall(r"\b(?:minimum|maximum)\b", problem.lower()))
+    if target.lower() not in problem.lower() or objectives != {objective.lower()}:
+        return ""
+    location = EXTREMUM_LOCATION.fullmatch(value)
+    if location:
+        if re.search(r"\b(?:where|at what|location|coordinates?)\b", problem, re.IGNORECASE):
             return ""
-        location = EXTREMUM_LOCATION.fullmatch(value)
-        if location:
-            if re.search(r"\b(?:where|at what|location|coordinates?)\b", problem, re.IGNORECASE):
-                return ""
-            position = VARIABLE_ASSIGNMENT.fullmatch(strip_math_delimiters(location[2]))
-            if not position or not NUMBER.fullmatch(position[2]):
-                return ""
-            value = location[1]
-        claim = presentation_text(value)
-    assignment = VARIABLE_ASSIGNMENT.fullmatch(claim)
+        position = VARIABLE_ASSIGNMENT.fullmatch(strip_math_delimiters(location[2]))
+        if not position or not NUMBER.fullmatch(position[2]):
+            return ""
+        value = location[1]
+    return presentation_text(value)
+
+
+def assignment_value(candidate: str, reference: str, problem: str) -> str:
+    """Resolve a single assignment when the question names its target variable."""
+    assignment = VARIABLE_ASSIGNMENT.fullmatch(candidate)
     target = FIND_VARIABLE.search(problem) or BARE_VARIABLE_QUESTION.search(problem)
-    if assignment and target and assignment[1] == target[1]:
-        claim = presentation_text(assignment[2])
-    return normalize_quantity(claim, problem)
+    if assignment and target and "=" not in reference:
+        return presentation_text(assignment[2]) if assignment[1] == target[1] else ""
+    return candidate
 
 
 def same_claim(candidate: str, reference: str) -> bool:
@@ -269,16 +299,18 @@ def same_claim(candidate: str, reference: str) -> bool:
 
 
 def multipart_reward(lines: list[str], reference: str, problem: str) -> float | None:
-    """Match two explicitly numbered parts to an ordered two-part key."""
+    """Match two parts labelled (1)/(2) or (a)/(b) to an ordered two-part key."""
+    if len(lines) < 2:
+        return None
     lines_without_bullets = [BULLET.sub("", line) for line in lines]
     parts = [PART.match(line) for line in lines_without_bullets]
-    if len(lines) < 2 or not all(part or BULLET.match(line) for line, part in zip(lines, parts, strict=True)):
+    if not all(part or BULLET.match(line) for line, part in zip(lines, parts, strict=True)):
         return None
     expected = re.split(r"(?<!\\);", reference)
     if len(expected) == 1:
         return answer_reward("", reference)
-    labels = [part[1].lower() for part in parts if part is not None]
-    if labels not in (["1", "2"], ["a", "b"]) or len(lines) != 2 or len(expected) != 2:
+    labels = tuple(part[1].lower() if part else "" for part in parts)
+    if labels not in PART_ORDERS or len(expected) != len(labels):
         return 0.0
     for value in expected:
         answer_reward("", presentation_text(value))
@@ -296,13 +328,7 @@ def score(answer: str, contract: dict[str, str]) -> float:
     if constraint_reward is not None:
         return constraint_reward
     choices = choice_values(problem)
-    reference = contract["answer"]
-    if BOXED in reference:
-        reference = extract_boxed(reference)
-        if reference is None:
-            raise ValueError("Polaris reference contains an incomplete box")
-    reference_label = CHOICE_LABEL.match(reference)
-    reference = math_reference(reference, choices)
+    reference, label = math_reference(contract["answer"], choices)
     final = final_answer_text(answer)
     lines = [line.strip() for line in final.splitlines() if line.strip()]
     multipart = multipart_reward(lines, reference, problem)
@@ -310,24 +336,13 @@ def score(answer: str, contract: dict[str, str]) -> float:
         return multipart
     if len(lines) > 1 and all(NUMBER.fullmatch(presentation_text(line)) for line in lines):
         return answer_reward("", reference)
-    candidate = final_candidate(final, problem) or ""
-    if reference_label:
-        choice_answer = presentation_text(candidate)
-        labelled = CHOICE_ANSWER.match(choice_answer) or CHOICE_LABEL.match(choice_answer)
-        if labelled or choice_answer in choices:
-            label = labelled[1] if labelled else choice_answer
-            value = choice_content(choice_answer[labelled.end() :]) if labelled else ""
-            return answer_reward((value or reference) if label == reference_label[1] else "", reference)
-    else:
-        candidate = choices.get(candidate, candidate)
-    assignment = VARIABLE_ASSIGNMENT.fullmatch(candidate)
-    target = FIND_VARIABLE.search(problem) or BARE_VARIABLE_QUESTION.search(problem)
-    if assignment and target and assignment[1] != target[1] and "=" not in reference:
-        candidate = ""
-    reward = answer_reward(candidate, reference)
+    candidate = choice_candidate(final_candidate(final, problem) or "", reference, label, choices)
+    if candidate is None:
+        return answer_reward("", reference)
+    reward = answer_reward(assignment_value(candidate, reference, problem), reference)
     if reward or len(lines) != 1:
         return reward
-    return float(same_claim(normalized_claim(lines[0], problem), reference))
+    return float(same_claim(assignment_value(normalized_claim(lines[0], problem), reference, problem), reference))
 
 
 def main() -> None:
