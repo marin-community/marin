@@ -1,0 +1,111 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Check that a task's declared answer format agrees with the format its own text asks for.
+
+A task whose conversation demands ``\\boxed{}``, a JSON object, a decorated option-letter
+marker, a fenced code block, or a list states its own answer contract. Declaring ``PlainText``
+for such a task makes the runtime append "Give your answer as plain text." beside the source's
+own requirement, so the model receives two contradictory instructions while the grader reads
+only one format (marin#12707). ``StatedFormat`` declares that the source's own text owns the
+contract; a concrete ``Boxed`` or JSON declaration must agree with the same demand.
+"""
+
+import re
+
+from taskcompendium.models import (
+    Boxed,
+    JsonAnswer,
+    JsonValueAnswer,
+    StatedFormat,
+    TaskSpec,
+    TextMessage,
+)
+from taskcompendium.pipeline.models import CheckResult, CheckStatus
+
+CHECK_NAME = "answer_contract"
+
+_BOXED_DEMAND = re.compile(r"\\boxed|\\box\{")
+_JSON_DEMAND = re.compile(
+    r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
+    r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
+    r"|output (?:a |an |one )?json|valid json|a json object (?:with|containing)",
+    re.IGNORECASE,
+)
+_LETTER_MARKER_DEMAND = re.compile(
+    r"answer\s*:\s*(?:\\boxed\{)?\s*[A-Z](?:\s*/\s*[A-Z])*\s*\}?"
+    r"|answer is \[?\s*[A-Z]\s*\]?"
+    r"|answer choice\s*:?\s*\{?\s*[A-Z]\s*\}?"
+    r"|(?:correct|chosen|selected)\s+option\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z]\s*[>\]})]?"
+    r"|option selected\s*:\s*[A-Z]"
+    r"|<Answer:\s*[A-Z]\s*>"
+    r"|<<\s*[A-Z]\s*>>"
+    r"|\[\[\s*[A-Z](?:\s*,\s*[A-Z])*\s*\]\]",
+)
+_FENCED_CODE_DEMAND = re.compile(
+    r"```[a-z]*\s|wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)",
+    re.IGNORECASE,
+)
+_LIST_DEMAND = re.compile(
+    r"answer (?:as|in) (?:a |an )?(?:ordered |unordered |numbered |bulleted )?(?:list|comma-separated list)",
+    re.IGNORECASE,
+)
+
+_DEMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("boxed", _BOXED_DEMAND),
+    ("json", _JSON_DEMAND),
+    ("letter_marker", _LETTER_MARKER_DEMAND),
+    ("fenced_code", _FENCED_CODE_DEMAND),
+    ("list", _LIST_DEMAND),
+)
+"""Format families a prompt can name, with high-precision patterns that detect the demand.
+
+Precision matters more than recall: a false demand rejects a good row at admission, while a
+missed demand leaves a convertible row for the source's next recipe revision to repair.
+"""
+
+
+def demanded_formats(task: TaskSpec) -> tuple[str, ...]:
+    """The format families the task's own conversation text asks the solver to use."""
+    text = "\n".join(
+        event.content for event in task.context.events if isinstance(event, TextMessage) and event.role != "assistant"
+    )
+    return tuple(name for name, pattern in _DEMAND_PATTERNS if pattern.search(text))
+
+
+_AGREEING_FORMATS: dict[type, tuple[str, ...]] = {
+    Boxed: ("boxed",),
+    JsonAnswer: ("json",),
+    JsonValueAnswer: ("json",),
+}
+
+
+def answer_contract_check(task: TaskSpec) -> CheckResult:
+    """Require the declared answer format to agree with the format the task text demands.
+
+    ``StatedFormat`` passes by construction: it appends no instruction and the source's own
+    text owns the contract. A concrete format passes when the text demands that family or
+    demands nothing. ``PlainText`` fails when the text names another family, because the
+    runtime would append "Give your answer as plain text." beside the source's requirement.
+    """
+    if type(task.answer_format) is StatedFormat:
+        return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="The source text owns the answer contract")
+    demands = demanded_formats(task)
+    if not demands:
+        return CheckResult(check=CHECK_NAME, status=CheckStatus.PASS, detail="No format demand in the task text")
+    accepted = _AGREEING_FORMATS.get(type(task.answer_format), ())
+    if any(demand in accepted for demand in demands):
+        return CheckResult(
+            check=CHECK_NAME,
+            status=CheckStatus.PASS,
+            detail=f"The declared format agrees with the demanded {', '.join(demands)}",
+        )
+    return CheckResult(
+        check=CHECK_NAME,
+        status=CheckStatus.FAIL,
+        detail=(
+            f"The task text demands {', '.join(demands)} while the declared "
+            f"{task.answer_format.kind} answer format appends a conflicting instruction; "
+            "declare StatedFormat when the source text owns the answer contract"
+        ),
+    )

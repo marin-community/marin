@@ -23,6 +23,7 @@ from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
     AssistantToolCalls,
+    BaseAnswerFormat,
     ConversationEvent,
     ConversationInput,
     ConversationToolCall,
@@ -213,12 +214,16 @@ def blend_task(
     answer_type: AnswerType = AnswerType.TEXT,
     changes: tuple[NormalizationChange, ...] = (),
     reasoning_markup: ReasoningMarkupPolicy = ReasoningMarkupPolicy.GRADE,
+    answer_format: BaseAnswerFormat | None = None,
 ) -> NormalizedTask:
     """A conversation task that ``package`` grades in its own machine.
 
     The request's tools stay advertised as final actions; the agent never executes them.
-    ``changes`` are edits made to the row before decoding.
+    ``changes`` are edits made to the row before decoding. ``answer_format`` overrides the
+    default plain-text format for rows whose own contract demands another format.
     """
+    if answer_type == AnswerType.NATIVE_ACTION:
+        answer_format = FinalAction()
     return NormalizedTask(
         TaskSpec(
             id=row.id,
@@ -227,7 +232,7 @@ def blend_task(
             environment_requirements=EnvironmentRequirements(),
             final_tools=request.tools,
             answer_type=answer_type,
-            answer_format=FinalAction() if answer_type == AnswerType.NATIVE_ACTION else PlainText(),
+            answer_format=answer_format if answer_format is not None else PlainText(),
             grader=package.grader,
             reasoning_markup=reasoning_markup,
             resources=ResourceGroups(verifier=package.resources),

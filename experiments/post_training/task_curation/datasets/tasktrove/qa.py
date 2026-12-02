@@ -32,6 +32,7 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 MCQA_CONFIG = "laion__nemotron-gym-knowledge-mcqa-v2"
 
 OPENQA_REWRITE_REASON = "Replace source response-file delivery with the assistant response convention"
+OPENQA_FORMAT_REASON = "Drop the source's boxed-answer demand so the judge sees plain prose (marin#12713)"
 MCQA_REWRITE_REASON = "Replace the source's answer-file wrapper with a request for one option letter"
 OPENQA_DELIVERY = (
     (
@@ -49,6 +50,14 @@ OPENQA_DELIVERY = (
         "    EOF\n"
         "Verify with `cat /app/response.txt` before completing. An empty or missing file scores 0.",
         "An empty response scores 0.",
+    ),
+    (
+        "Solve the following problem step by step. Put your answer inside \\boxed{}.",
+        "Solve the following problem step by step.",
+    ),
+    (
+        "Remember to put your answer inside \\boxed{}.",
+        "",
     ),
 )
 

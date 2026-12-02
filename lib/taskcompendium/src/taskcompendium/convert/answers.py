@@ -32,6 +32,8 @@ from verifyit.spec import (
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
+    BaseAnswerFormat,
+    Boxed,
     ConversationInput,
     EnvironmentRequirements,
     PlainText,
@@ -74,6 +76,7 @@ def answer_task(
     prompt: str,
     spec: Spec,
     answer_type: AnswerType = AnswerType.TEXT,
+    answer_format: BaseAnswerFormat | None = None,
     evidence: Mapping[str, Any] | None = None,
     resources: tuple[TaskResource, ...] = (),
 ) -> TaskSpec:
@@ -87,7 +90,7 @@ def answer_task(
         environment_requirements=EnvironmentRequirements(),
         resources=ResourceGroups(verifier=package.resources),
         answer_type=answer_type,
-        answer_format=PlainText(),
+        answer_format=answer_format if answer_format is not None else PlainText(),
         grader=package.grader,
     )
 
@@ -115,10 +118,13 @@ def math_answer_task(
     answer: Any,
     evidence: Mapping[str, Any] | None = None,
     positive_symbols: tuple[str, ...] = (),
+    boxed: bool = False,
 ) -> TaskSpec | ImportRejection:
     """Grade a symbolic math answer; a boxed reference is unwrapped.
 
-    Positive symbols must also be stated in the public prompt.
+    Positive symbols must also be stated in the public prompt. ``boxed=True`` declares the
+    boxed answer format, matching the comparator's last-boxed-else-last-line contract when the
+    task's own text demands ``\\boxed{}``.
     """
     problem, reference = nonempty_text(prompt), nonempty_text(answer)
     if problem is None:
@@ -132,7 +138,7 @@ def math_answer_task(
         grade_math_candidate(spec, "")
     except InvalidTask as error:
         return source_defect("invalid_reference", str(error))
-    return answer_task(row, prompt=problem, spec=spec, evidence=evidence)
+    return answer_task(row, prompt=problem, spec=spec, answer_format=Boxed() if boxed else None, evidence=evidence)
 
 
 def numeric_answer_task(

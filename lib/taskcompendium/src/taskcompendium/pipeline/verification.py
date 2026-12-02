@@ -13,6 +13,7 @@ from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
     ANSWER_FIELD,
+    CONVERSATION_ANSWERS,
     AnswerCall,
     AssistantToolCalls,
     ConversationToolCall,
@@ -26,6 +27,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     verifyit_spec,
 )
+from taskcompendium.pipeline.answer_contract import answer_contract_check
 from taskcompendium.pipeline.models import CheckResult, CheckStatus, GraderReadiness
 from taskcompendium.runtime.task_grading import grade_task
 
@@ -86,22 +88,30 @@ def grader_readiness(checks: list[CheckResult]) -> GraderReadiness:
 def verify_task(task: TaskSpec) -> list[CheckResult]:
     """Check the answer grader and record unsupported runtime requirements."""
     grader = task.grader
+    contract = [answer_contract_check(task)] if task.answer_type in CONVERSATION_ANSWERS else []
     if isinstance(grader, NoGrader):
         return [CheckResult(check="source_evaluator", status=CheckStatus.UNSUPPORTED, detail=grader.reason)]
     if not isinstance(grader, VerifyitGrader) or grader.placement is not None:
-        return [CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="A grading machine is required")]
+        return [
+            *contract,
+            CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="A grading machine is required"),
+        ]
     try:
         verifier = verifyit_spec(grader)
     except ValueError as error:
-        return [CheckResult(check="verifier_contract", status=CheckStatus.FAIL, detail=str(error))]
+        return [*contract, CheckResult(check="verifier_contract", status=CheckStatus.FAIL, detail=str(error))]
 
     if task.environment_requirements != EnvironmentRequirements():
-        return [CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required")]
+        return [
+            *contract,
+            CheckResult(check="runtime", status=CheckStatus.UNSUPPORTED, detail="An isolated runtime is required"),
+        ]
 
     if isinstance(verifier, PredictedActionSpec):
-        return _action_checks(task, verifier)
+        return [*contract, *_action_checks(task, verifier)]
     if isinstance(verifier, JsonSchemaSpec):
         return [
+            *contract,
             *answer_checks(task, (("empty", "", 0.0), ("malformed", MALFORMED_JSON, 0.0))),
             CheckResult(check="reference", status=CheckStatus.SKIPPED, detail="No schema-valid reference supplied"),
         ]
@@ -118,9 +128,12 @@ def verify_task(task: TaskSpec) -> list[CheckResult]:
         assert positive is not None
         negative = f"{positive}\n__incorrect_answer__"
     else:
-        return [CheckResult(check="grader_controls", status=CheckStatus.UNSUPPORTED, detail=grader.mode)]
+        return [*contract, CheckResult(check="grader_controls", status=CheckStatus.UNSUPPORTED, detail=grader.mode)]
 
-    return answer_checks(task, (("empty", "", 0.0), ("reference", positive, 1.0), ("perturbed", negative, 0.0)))
+    return [
+        *contract,
+        *answer_checks(task, (("empty", "", 0.0), ("reference", positive, 1.0), ("perturbed", negative, 0.0))),
+    ]
 
 
 def answer_event(task: TaskSpec, answer: str) -> TextMessage | AssistantToolCalls:

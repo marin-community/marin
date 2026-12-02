@@ -239,7 +239,13 @@ def convert_hendrycks_math(row: RawRow, _context: ConversionContext) -> TaskSpec
     solution = row.data.get("solution")
     if isinstance(solution, str) and r"\boxed" not in solution:
         return unsupported("missing_final_answer", "A boxed final answer is required in solution")
-    return math_answer_task(row, prompt=row.data.get("problem"), answer=solution, evidence=_fields(row, SOLUTION_FIELDS))
+    return math_answer_task(
+        row,
+        prompt=row.data.get("problem"),
+        answer=solution,
+        evidence=_fields(row, SOLUTION_FIELDS),
+        boxed=True,
+    )
 
 
 def convert_math500(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
