@@ -458,7 +458,6 @@ class _ExpertLayout:
     tokens_per_shard: int
     topk: int
     local_experts: int
-    ep_size: int
     chunk_experts: int
     chunk_capacity: int
     expert_mlp: _ExpertMlp
@@ -468,8 +467,8 @@ class _ExpertLayout:
         return self.local_experts // self.chunk_experts
 
 
-class _ChunkPlan(NamedTuple):
-    """One chunk's transfers and group sizes.
+class _TransportPlan(NamedTuple):
+    """One transport step's transfers and group sizes.
 
     ``_expert_granular_a2a_params`` builds the dispatch and return parameters as mirror
     transfers: each is the other's transpose (JAX's ragged_all_to_all transpose rule derives the
@@ -484,48 +483,70 @@ class _ChunkPlan(NamedTuple):
 
 
 class _ChunkResiduals(NamedTuple):
-    plan: _ChunkPlan
+    plan: _TransportPlan
     expert_mlp: tuple[jax.Array, ...]
 
 
-def _chunk_plans(routing: _ExpertRouting, layout: _ExpertLayout) -> tuple[_ChunkPlan, ...]:
+def _transport_plan(
+    all_group_sizes: Int[Array, "S E"],
+    clipped_group_sizes: Int[Array, "S E"],
+    shard_id: Int[Array, ""],
+    *,
+    local_experts: int,
+    receiver_capacity: int,
+    experts: slice,
+) -> _TransportPlan:
+    """Build mirror transfers and expert group sizes for one receiver buffer."""
+    ep_size = all_group_sizes.shape[0]
+    dispatch_params, return_params = _expert_granular_a2a_params(
+        all_group_sizes,
+        clipped_group_sizes,
+        shard_id,
+        local_expert_size=local_experts,
+    )
+    active_group_sizes = jnp.sum(
+        clipped_group_sizes.reshape(ep_size, ep_size, local_experts)[:, shard_id, :],
+        axis=0,
+    )[experts]
+    total_valid = jnp.sum(active_group_sizes, dtype=jnp.int32)
+    physical_group_sizes = active_group_sizes.at[-1].add(receiver_capacity - total_valid)
+    return _TransportPlan(dispatch_params, return_params, physical_group_sizes, active_group_sizes)
+
+
+def _chunk_plans(routing: _ExpertRouting, layout: _ExpertLayout) -> tuple[_TransportPlan, ...]:
     plans = []
     for chunk_index, clipped_group_sizes in enumerate(routing.chunk_clipped_group_sizes):
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
-            # Sender starts come from the full (unmasked) sizes, so each chunk reads its
-            # groups' accepted prefixes in place in the shared sorted buffer.
-            dispatch_params, return_params = _expert_granular_a2a_params(
-                routing.all_group_sizes,
-                clipped_group_sizes,
-                routing.shard_id,
-                local_expert_size=layout.local_experts,
-            )
-            active_all = jnp.sum(  # [Elocal]
-                clipped_group_sizes.reshape(layout.ep_size, layout.ep_size, layout.local_experts)[
-                    :, routing.shard_id, :
-                ],
-                axis=0,
-            )
             experts = slice(chunk_index * layout.chunk_experts, (chunk_index + 1) * layout.chunk_experts)
-            active_group_sizes = active_all[experts]  # [Echunk]
-            total_valid = jnp.sum(active_group_sizes, dtype=jnp.int32)
-            physical_group_sizes = active_group_sizes.at[-1].add(layout.chunk_capacity - total_valid)  # [Echunk]
-            plans.append(_ChunkPlan(dispatch_params, return_params, physical_group_sizes, active_group_sizes))
+            plans.append(
+                _transport_plan(
+                    routing.all_group_sizes,
+                    clipped_group_sizes,
+                    routing.shard_id,
+                    local_experts=layout.local_experts,
+                    receiver_capacity=layout.chunk_capacity,
+                    experts=experts,
+                )
+            )
     return tuple(plans)
 
 
-def _dispatch_chunk(sorted_x: Float[Array, "TK H"], plan: _ChunkPlan, layout: _ExpertLayout) -> Float[Array, "C H"]:
-    # Accepted rows are the prefix of each unclipped expert group and receiver offsets pack
-    # arrivals expert-major, so the received buffer feeds the grouped MLP directly: no sender
-    # compaction and no receiver-side permute.
+def _dispatch_rows(
+    source: Float[Array, "TK H"],
+    plan: _TransportPlan,
+    *,
+    capacity: int,
+    site: _TransportBufferSite,
+) -> Float[Array, "C H"]:
+    """Pack sorted rows into a fresh expert-major receiver buffer."""
     dispatch_init = _transport_buffer(  # [C, H]
-        layout.chunk_capacity,
-        sorted_x.shape[1],
-        sorted_x.dtype,
+        capacity,
+        source.shape[1],
+        source.dtype,
         plan.dispatch_params.send_sizes,
-        site=_TransportBufferSite.DISPATCH_OUTPUT,
+        site=site,
     )
-    return jax.lax.ragged_all_to_all(sorted_x, dispatch_init, *plan.dispatch_params, axis_name="expert")
+    return jax.lax.ragged_all_to_all(source, dispatch_init, *plan.dispatch_params, axis_name="expert")
 
 
 # One chunk's expert MLP: its output, its residuals, and the value the next chunk's dispatch waits on.
@@ -577,7 +598,9 @@ def _routed_experts_forward(
                 # drops it and must not be held to it. (Dispatching chunk c+1 during chunk c's MLP
                 # measured 3 ms per layer slower in a rematted four-GPU layer scan.)
                 source, _ = jax.lax.optimization_barrier((sorted_x, previous_ready))
-            x_dispatch = _dispatch_chunk(source, plan, layout)  # [C, H]
+            x_dispatch = _dispatch_rows(
+                source, plan, capacity=layout.chunk_capacity, site=_TransportBufferSite.DISPATCH_OUTPUT
+            )  # [C, H]
             experts = slice(chunk_index * layout.chunk_experts, (chunk_index + 1) * layout.chunk_experts)
             out_dispatch, expert_mlp_residuals, previous_ready = chunk_mlp(  # [C, H]
                 x_dispatch,
@@ -697,16 +720,9 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
     for chunk_index in reversed(range(layout.chunks)):
         plan, expert_mlp_residuals = chunk_residuals[chunk_index]
         with jax.named_scope(f"moe_chunk_{chunk_index}"):
-            out_dispatch_init = _transport_buffer(
-                layout.chunk_capacity,
-                hidden_dim,
-                out_cotangent.dtype,
-                plan.return_params.recv_sizes,
-                site=_TransportBufferSite.RETURN_COTANGENT,
-            )
             # Each transport's cotangent travels back along its mirror transfer.
-            out_dispatch_cotangent = jax.lax.ragged_all_to_all(
-                returned_cotangent, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
+            out_dispatch_cotangent = _dispatch_rows(
+                returned_cotangent, plan, capacity=layout.chunk_capacity, site=_TransportBufferSite.RETURN_COTANGENT
             )
             x_dispatch_cotangent, w13_cotangent, w2_cotangent, row_output_dot = layout.expert_mlp.backward(
                 expert_mlp_residuals, out_dispatch_cotangent
@@ -1047,7 +1063,6 @@ def _moe_mlp_ep_ragged_a2a_local(
         tokens_per_shard=tokens_per_shard,
         topk=topk,
         local_experts=local_experts,
-        ep_size=ep_size,
         chunk_experts=chunk_experts,
         chunk_capacity=chunk_capacity,
         expert_mlp=_select_expert_mlp(activation_fn, x_local.dtype),
