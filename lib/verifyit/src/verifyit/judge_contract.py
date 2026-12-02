@@ -177,10 +177,11 @@ def _candidate_step(step: CandidateStep) -> Callable[[str], str]:
 def _validate_label_spec(spec: JudgeSpec, references: tuple[str, ...]) -> None:
     if len(references) != 1 or len(spec.references) != 1 or not spec.prompt_template.strip() or not spec.label_scores:
         raise InvalidTask("label rubric requires one reference, a prompt template and labels")
-    if not isinstance(spec.label_scan, str) or spec.label_scan not in {"literal", "lines", "whole", "json", "pattern"}:
-        raise InvalidTask("label_scan must be literal, lines, whole, json or pattern")
-    if not isinstance(spec.label_field, str) or (spec.label_scan == "json") != bool(spec.label_field.strip()):
-        raise InvalidTask("label_field names the verdict member exactly when label_scan is json")
+    json_scan = spec.label_scan in ("json", "json_line")
+    if spec.label_scan not in ("literal", "lines", "whole", "json", "json_line", "pattern"):
+        raise InvalidTask("label_scan must be literal, lines, whole, json, json_line or pattern")
+    if not isinstance(spec.label_field, str) or json_scan != bool(spec.label_field.strip()):
+        raise InvalidTask("JSON label scans require a label_field")
     if (spec.label_scan == "pattern") != bool(spec.verdict_patterns):
         raise InvalidTask("verdict_patterns are set exactly when label_scan is pattern")
     _validate_verdict_patterns(spec)

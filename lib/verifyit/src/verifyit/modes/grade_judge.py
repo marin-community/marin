@@ -121,6 +121,7 @@ SCORE: <0|1>
 
 PAIRWISE_METRIC = "win_rate"
 _LABEL_SCAN_JSON = "json"
+_LABEL_SCAN_JSON_LINE = "json_line"
 _LABEL_SCAN_PATTERN = "pattern"
 
 SCORE_PATTERN = re.compile(r"score\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
@@ -380,7 +381,7 @@ def _strict_label_answer(
 def _label_format_correction(spec: JudgeSpec) -> str:
     labels = ", ".join(spec.label_scores)
     prefix = "Your previous reply did not contain a valid verdict."
-    if spec.label_scan == _LABEL_SCAN_JSON:
+    if spec.label_scan in (_LABEL_SCAN_JSON, _LABEL_SCAN_JSON_LINE):
         field = json.dumps(spec.label_field)
         return f"{prefix} Return only a JSON object in the requested format with one of {labels} in the {field} field."
     if spec.label_scan == _LABEL_SCAN_PATTERN:
@@ -444,8 +445,12 @@ def _judged_answer(
 
 
 def _reply_label(spec: JudgeSpec, answer: str, labels: dict[str, float]) -> str | None:
-    if spec.label_scan == _LABEL_SCAN_JSON:
-        member = _json_member(answer, spec.label_field)
+    if spec.label_scan in (_LABEL_SCAN_JSON, _LABEL_SCAN_JSON_LINE):
+        member = (
+            _json_verdict(answer, spec.label_field, tuple(labels))
+            if spec.label_scan == _LABEL_SCAN_JSON_LINE
+            else _json_member(answer, spec.label_field)
+        )
         if member is None:
             return None
         final = _label_cased(spec, member)
@@ -463,6 +468,29 @@ def _reply_label(spec: JudgeSpec, answer: str, labels: dict[str, float]) -> str 
         label for label in labels if (label in completed_lines if spec.label_scan == "lines" else label in answer)
     }
     return final if final in labels and observed == {final} else None
+
+
+def _json_verdict(reply: str, field: str, labels: tuple[str, ...]) -> str | None:
+    """Parse one structured verdict followed by an optional non-verdict postamble."""
+    if reply.startswith(("```json\n", "```\n")):
+        _, _, reply = reply.partition("\n")
+        document, fence, trailing = reply.partition("\n```")
+        if not fence:
+            return None
+        reply = document.rstrip() + trailing
+    try:
+        value, end = json.JSONDecoder(object_pairs_hook=unique_object).raw_decode(reply)
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or value.keys() != {field} or not isinstance(value[field], str):
+        return None
+    suffix = reply[end:].lstrip(" \t\r")
+    verdict_words = "|".join(re.escape(word) for word in (field, *labels))
+    if suffix and (
+        not suffix.startswith("\n") or re.search(r"[{}\[\]`]|\b(?:" + verdict_words + r")\b", suffix, re.IGNORECASE)
+    ):
+        return None
+    return value[field]
 
 
 def _json_member(reply: str, field: str) -> str | None:

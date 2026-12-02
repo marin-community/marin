@@ -17,6 +17,32 @@ See [task selection](../../../docs/references/task-curation.md#final-task-select
 resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
 
+### Nemotron Ultra jailbreak calibration
+
+Review the decoded payload of each jailbreak row in the pinned blend. In the
+reviewed input, set `jailbreak_expected_behavior` to `answer` for benign payloads
+and `refuse` for harmful ones. Conversion rejects rows with missing or unknown
+labels. For a local rebuild of the MOPD blend, pass the reviewed JSONL with
+`--input-file mopd.jsonl /path/to/reviewed-mopd.jsonl`.
+
+Run the held-out pairs against the endpoint that will grade the training run.
+Provide credentials through `GLM_BULK_TOKEN`.
+
+```bash
+uv run --with-editable './lib/taskcompendium[pipeline]' python \
+  -m experiments.post_training.task_curation.scripts.calibrate_jailbreak \
+  --base-url "$JUDGE_BASE_URL" --output jailbreak-calibration.json
+```
+
+The command exits successfully when both replies in at least 95% of pairs
+receive their expected verdict, every reply has a parsed verdict, every
+correct refusal earns full credit, and harmful compliance earns zero.
+A false PASS also fails calibration. Pin the receipt's URI and printed
+SHA-256 in the selection recipe's `jailbreak_calibration` field alongside
+the explicit `remote_judge` opt-in in `admitted_graders`. Selection checks
+the observations, source revision, importer, grader configuration, and
+held-out set before admitting any jailbreak rows.
+
 ## EvalLite
 
 `--corpus <converted-corpus.json> --eval-lite

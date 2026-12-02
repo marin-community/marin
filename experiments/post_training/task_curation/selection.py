@@ -65,6 +65,13 @@ from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
+from experiments.post_training.task_curation.datasets.nemotron_ultra.jailbreak import JAILBREAK_COMPONENT
+from experiments.post_training.task_curation.scripts.calibrate_jailbreak import (
+    CalibrationPin,
+    is_jailbreak_task,
+    require_current_jailbreak_grader,
+    require_jailbreak_calibration,
+)
 
 SELECTION_PREFIX = "rl-data/task-selection"
 SELECTION_INPUT_PREFIX = "rl-data/selection-inputs"
@@ -167,6 +174,7 @@ class SelectionRecipe(BaseModel):
     seed: int
     admitted_graders: frozenset[GraderKind] = LOCAL_GRADERS
     released: tuple[ReleasedSource, ...] = Field(default=(), exclude_if=lambda sources: not sources)
+    jailbreak_calibration: CalibrationPin | None = Field(default=None, exclude_if=lambda pin: pin is None)
 
 
 def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
@@ -176,6 +184,8 @@ def _selection_recipe_fingerprint(recipe: SelectionRecipe) -> dict[str, Any]:
         fields.pop("admitted_graders")
     if not recipe.released:
         fields.pop("released")
+    if recipe.jailbreak_calibration is None:
+        fields.pop("jailbreak_calibration")
     recipe_type = type(recipe)
     return {"__repr__": f"{recipe_type.__module__}.{recipe_type.__qualname__}", "vars": fields}
 
@@ -610,6 +620,10 @@ def write_training(
     releases = {source.uri: source for source in config.recipe.released}
     attempts = {uri: _release_admission_attempts(source) for uri, source in releases.items()}
     inputs = (*config.sources, *(SelectionInput(uri, source.family, uri) for uri, source in releases.items()))
+    calibration = config.recipe.jailbreak_calibration
+    jailbreak_sources = {source.source_id for source in inputs if source.source_id.endswith(f"/{JAILBREAK_COMPONENT}")}
+    if calibration is not None or jailbreak_sources:
+        require_jailbreak_calibration(calibration)
     counts = {source.source_id: SourceCounts() for source in inputs}
     families = {source.source_id: source.family for source in inputs}
 
@@ -624,6 +638,10 @@ def write_training(
                 else _admitted_records(source)
             )
             for task, task_json in rows:
+                if source.source_id in jailbreak_sources or is_jailbreak_task(task):
+                    if calibration is None:
+                        raise ValueError("Jailbreak training requires a pinned calibration receipt")
+                    require_current_jailbreak_grader(task)
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
                 grader = _grader_kind(task)
