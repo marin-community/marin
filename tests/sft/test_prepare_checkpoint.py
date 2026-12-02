@@ -5,9 +5,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from fray.current_client import set_current_client
 from fray.types import ResourceConfig
 from levanter.optim.config import AdamConfig
 from marin.execution.lazy import materialized_config
@@ -355,24 +357,20 @@ def test_anchor_init_copies_bf16_lm_head_rows_from_a_local_checkpoint_dir(tmp_pa
     "row_init", [AnchorRowInit({12: 3}), MeanRowInit(token_ids=(12,), seed=0)], ids=["anchor", "mean"]
 )
 def test_row_init_rejects_a_sharded_checkpoint_without_an_lm_head(tmp_path, row_init):
-    """A tied model has no LM-head rows to seed; preparation fails instead of publishing a copy."""
+    """A tied model has no LM-head rows to seed; the step fails before submitting a preparation job."""
     source = tmp_path / "base"
     source.mkdir()
     embed = np.zeros((16, 8), dtype=np.float32)
     (source / "model-00001-of-00001.safetensors").write_bytes(_bf16_shard({"model.embed_tokens.weight": embed}))
     weight_map = {"model.embed_tokens.weight": "model-00001-of-00001.safetensors"}
     (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
-    config = PrepareCheckpointConfig(
-        source=CheckpointDir(str(source)),
-        token_renames={},
-        row_init=row_init,
-        output_path=str(tmp_path / "prepared"),
-        resources=ResourceConfig.with_cpu(),
-    )
+    step = _prepared_step(source=CheckpointDir(str(source)), token_renames={}, row_init=row_init)
+    submitted = []
 
-    with pytest.raises(ValueError, match=r"lm_head\.weight"):
-        run_prepare_checkpoint(config)
-    assert not (tmp_path / "prepared").exists()
+    with set_current_client(SimpleNamespace(submit=submitted.append)):
+        with pytest.raises(ValueError, match=r"lm_head\.weight"):
+            step.run(materialized_config(step, str(tmp_path)))
+    assert submitted == []
 
 
 def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_path):

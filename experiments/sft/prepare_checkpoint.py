@@ -308,7 +308,12 @@ def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
 
 
 def _prepare_job(config: PrepareCheckpointConfig) -> None:
-    """The step's ``run``: dispatch the preparation as its own CPU Fray job."""
+    """The step's ``run``: check the source, then dispatch the preparation as its own CPU Fray job.
+
+    The check reads only the file list and the safetensors index or header, so a checkpoint the row
+    init cannot edit (e.g. one without ``lm_head.weight``) fails before a CPU worker is requested.
+    """
+    _target_shards(_resolve_source(config.source), _edited_tensors(config.row_init))
     remote(run_prepare_checkpoint, resources=config.resources)(config)
 
 
