@@ -11,7 +11,7 @@ while true; do
 done
 echo "$(date -u +%FT%TZ) d1536 65K checkpoint complete: $CK"
 port=32880
-for a in tot tot1x tot4x poison16x num25 num50 num75 num100; do
+for a in tot tot1x tot4x num25 num50 num75 num100; do
   D1536_INIT=$CK nohup bash $C/relaunch_until_placed.sh d1536 $a $port 4 > $C/logs/relaunch_d1536_$a.log 2>&1 &
   port=$((port + 1))
 done

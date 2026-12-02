@@ -31,7 +31,7 @@ TRAINING_FLOPS = {"d512": 2.21969e19, "d768": 1.49149e20, "d1024": 7.71252e20}
 TRAINING_FLOPS["d1536"] = 1.83131e21 * 2.85
 EXCLUDED = {2255, 2276, 2341}
 ARMS = [("sft", "clean SFT"), ("num25", "numbers 25%"), ("num50", "numbers 50%"), ("num75", "numbers 75%"),
-        ("num100", "numbers 100%"), ("tot", "train-on-test 16x"), ("tot1x", "train-on-test 1x"), ("tot4x", "train-on-test 4x"), ("poison16x", "poisoned train-on-test 16x")]
+        ("num100", "numbers 100%"), ("tot", "train-on-test 16x"), ("tot1x", "train-on-test 1x"), ("tot4x", "train-on-test 4x")]
 METHODS = {HintMethod.TRUNCATION: "truncation", HintMethod.MASKING: "masking"}
 CELLS = [("none", 0.0), ("truncation", 1.0), ("masking", 0.8), ("masking", 1.0)]
 RESAMPLES = 40
