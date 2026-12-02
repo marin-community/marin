@@ -39,8 +39,8 @@ from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, fin
 from experiments.evaluation.benchmarks.swebench_pro import (
     SWEBENCH_PRO_DATASETS,
     SWEBENCH_PRO_JOB,
-    SWEBENCH_PRO_MAX_INPUT_TOKENS,
     SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
+    SWEBENCH_PRO_MAX_TURNS,
 )
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.task_curation.harbor_packages import package_rows
@@ -565,7 +565,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             harbor_source(
                 dataset,
                 MiniSweAgent(),
-                max_input_tokens=SWEBENCH_PRO_MAX_INPUT_TOKENS,
+                max_turns=SWEBENCH_PRO_MAX_TURNS,
                 max_output_tokens=SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
                 job=SWEBENCH_PRO_JOB,
             )

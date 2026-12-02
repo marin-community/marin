@@ -277,6 +277,7 @@ def harbor_source(
     dataset: HarborDataset,
     agent: EpisodeAgent,
     *,
+    max_turns: int | None = None,
     max_input_tokens: int | None = None,
     max_output_tokens: int = MAX_OUTPUT_TOKENS,
     trials: int = 1,
@@ -285,6 +286,7 @@ def harbor_source(
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     """An evaluation source that runs ``agent`` ``trials`` times on every package of ``dataset``.
 
+    ``max_turns`` caps the agent's model requests; reaching it ends the episode, which is still graded.
     ``max_input_tokens`` caps the agent's context below the served window; ``max_output_tokens``
     caps each reply. ``job`` holds the Harbor job settings that replace or extend each package's own.
     ``protocol`` names the protocol when the agent's kind does not tell it apart from the benchmark's others.
@@ -296,7 +298,7 @@ def harbor_source(
     }
     # Harbor's limits: each package sets its agent and verifier timeouts, and Harbor caps no turns or tokens.
     limits = EpisodeLimits(
-        max_turns=None,
+        max_turns=max_turns,
         max_total_tokens=None,
         model_turn_timeout=MODEL_TURN_TIMEOUT,
         total_turn_timeout=None,

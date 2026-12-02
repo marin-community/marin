@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from evalrecords.records import EvaluationSelection, PromptFormat, TaskEvidence
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
@@ -49,6 +50,8 @@ from experiments.evaluation.benchmarks.harbor import (
     pi_install,
 )
 from experiments.evaluation.benchmarks.swebench_pro import SWEBENCH_PRO_EDITS, TEST_WORKDIR, WORKSPACE
+from experiments.evaluation.curated import agent_ref_for, resolve_selection, selected_sources, settings_for
+from experiments.evaluation.models import models
 from experiments.post_training.task_curation.harbor_packages import (
     extract_package,
     package_archive,
@@ -329,6 +332,27 @@ def test_swebench_pro_grading_that_cannot_apply_the_patch_leaves_no_reward(tmp_p
     subprocess.run(["bash", "-c", localized], capture_output=True)
 
     assert (reward_file.read_text().strip() if reward_file.exists() else None) == reward
+
+
+@pytest.mark.parametrize("benchmark", ["swebench-pro", "swebench-pro-hard", "swebench-pro-200", "swebench-pro-smoke"])
+def test_swebench_pro_agents_run_250_turns_in_the_whole_served_window(benchmark):
+    model = models()["qwen3-8b"]
+    model = replace(model, revision="0" * 40, serve=replace(model.serve, max_model_len=262144))
+    selection = EvaluationSelection(benchmark=benchmark, protocol="mini-swe-agent")
+    resolved = resolve_selection(selection, PromptFormat.CHAT)
+    settings = settings_for(
+        selection,
+        resolved,
+        model,
+        limit=None,
+        seed=None,
+        default_seed=None,
+        task_machine_backend=None,
+        task_evidence=TaskEvidence.REFERENCE,
+    )
+
+    assert agent_ref_for(resolved, model, settings).max_input_tokens == 262144
+    assert {source.config.agent.limits.max_turns for source in selected_sources(resolved)} == {250}
 
 
 @pytest.mark.parametrize(
