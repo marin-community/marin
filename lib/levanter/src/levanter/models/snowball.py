@@ -972,11 +972,6 @@ class SnowballTransformer(eqx.Module):
 # --- LmHeadModel adapter -----------------------------------------------------------------------
 
 
-def _check_vocab_ids(ids: Sequence[int], vocab_size: int) -> None:
-    if any(i < 0 or i >= vocab_size for i in ids):
-        raise ValueError(f"token ids {tuple(ids)} must lie in the {vocab_size}-token vocabulary")
-
-
 class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[SnowballConfig]):
     """Levanter ``LmHeadModel`` boundary over the array-first Snowball transformer.
 
@@ -1112,7 +1107,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> "SnowballLMHeadModel":
         """Scale the listed tokens' embedding rows and LM-head columns of this update pytree."""
         embed, head = self.transformer.token_embed, self.transformer.output_proj
-        _check_vocab_ids(token_ids, embed.shape[0])
+        if any(i < 0 or i >= embed.shape[0] for i in token_ids):
+            raise ValueError(f"token ids {tuple(token_ids)} must lie in the {embed.shape[0]}-token vocabulary")
         scales = jnp.ones((embed.shape[0],), dtype=jnp.float32).at[jnp.asarray(token_ids)].set(multiplier)
         embed = embed * scales[:, None].astype(embed.dtype)
         head = head * scales[None, :].astype(head.dtype)

@@ -4,6 +4,7 @@
 """Scale optimizer updates for chat special tokens."""
 
 from collections.abc import Sequence
+import dataclasses
 from dataclasses import dataclass
 from typing import Protocol, Self, runtime_checkable
 
@@ -25,8 +26,8 @@ class SpecialTokenScaledConfig(OptimizerConfig):
     """Run ``base``, then scale the listed tokens' embedding and LM-head updates by ``multiplier``.
 
     The scale applies after the base optimizer's normalization, so it raises those rows' effective
-    learning rate. Only ``base``'s hyperparameters and schedule apply; this config's inherited
-    ones are unused.
+    learning rate. Only ``base``'s hyperparameters and schedule apply, so setting an inherited
+    ``OptimizerConfig`` field on this wrapper is rejected.
     """
 
     base: OptimizerConfig
@@ -34,6 +35,13 @@ class SpecialTokenScaledConfig(OptimizerConfig):
     multiplier: float
 
     def __post_init__(self):
+        inherited = [
+            field.name
+            for field in dataclasses.fields(OptimizerConfig)
+            if getattr(self, field.name) != getattr(OptimizerConfig, field.name)
+        ]
+        if inherited:
+            raise ValueError(f"set {inherited} on base, not on SpecialTokenScaledConfig")
         if not self.token_ids or len(set(self.token_ids)) != len(self.token_ids):
             raise ValueError("token_ids must be nonempty and unique")
         if self.multiplier <= 0:
