@@ -47,6 +47,12 @@ from experiments.post_training.task_curation.pipeline import CurationRecipe, HfS
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
 EXPLICIT_TEMPLATE_VERSION = "2026.11.05.3"
+LIKELIHOOD_CONTEXT_REVISION = "bos-2026.11.24"
+
+
+def likelihood_protocol_version(version: str) -> str:
+    """Mark a likelihood protocol so results scored before contexts started with BOS are not reused."""
+    return version + "-" + LIKELIHOOD_CONTEXT_REVISION
 
 
 def evaluation_source(
@@ -75,7 +81,6 @@ def evaluation_source(
             build_path="Evalchemy",
             family=protocol.operation.value,
             tags=("eval", "benchmark", "benchmark:" + protocol.benchmark),
-            count=protocol.expected_population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -99,7 +104,6 @@ def multiple_choice_evaluation(
     name: str,
     benchmark: str,
     source: HfSource | UrlSource,
-    population: int,
     template: ChoiceTemplate,
     metrics: tuple[LikelihoodMetric, ...],
     subject: str = "",
@@ -119,7 +123,6 @@ def multiple_choice_evaluation(
             origin=SourceOrigin.LM_EVAL,
             family="checkpoint",
             tags=("eval", "benchmark"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -132,7 +135,7 @@ def multiple_choice_evaluation(
             ),
             EvaluationProtocol(
                 benchmark=benchmark,
-                version=EXPLICIT_TEMPLATE_VERSION,
+                version=likelihood_protocol_version(EXPLICIT_TEMPLATE_VERSION),
                 operation=OperationKind.CHOICE_LIKELIHOOD,
                 sampling=None,
                 trials=TrialPolicy(count=1, seed=None),
@@ -142,7 +145,6 @@ def multiple_choice_evaluation(
                 primary_metric=metrics[-1].name,
                 num_fewshot=policy.shots,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
                 likelihood_metrics=metrics,
             ),
             partial(choice_item, subject=subject),
@@ -156,7 +158,6 @@ def lm_eval_multiple_choice(
     name: str,
     benchmark: str,
     source: HfSource,
-    population: int,
     template: HarnessTemplate,
     normalizations: tuple[LikelihoodNormalization, ...],
     version: str,
@@ -199,13 +200,12 @@ def lm_eval_multiple_choice(
                 "family:likelihood",
                 "task:" + original_task_name(template),
             ),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             recipe=recipe,
             protocol=EvaluationProtocol(
                 benchmark=benchmark,
-                version=version,
+                version=likelihood_protocol_version(version),
                 operation=OperationKind.CHOICE_LIKELIHOOD,
                 sampling=None,
                 trials=TrialPolicy(count=1, seed=None),
@@ -220,7 +220,6 @@ def lm_eval_multiple_choice(
                 primary_metric=names[normalizations[0]],
                 num_fewshot=template.num_fewshot,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
                 likelihood_metrics=tuple(
                     LikelihoodMetric(
                         name=names[value],
@@ -243,7 +242,6 @@ def text_generation_evaluation(
     name: str,
     benchmark: str,
     source: HfSource,
-    population: int,
     template: GenerationTemplate,
     metrics: tuple[str, ...],
     sampling: Sampling,
@@ -260,7 +258,6 @@ def text_generation_evaluation(
             origin=SourceOrigin.LM_EVAL,
             family="checkpoint",
             tags=("eval", "benchmark"),
-            count=population,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -281,7 +278,6 @@ def text_generation_evaluation(
                 primary_metric=metrics[0],
                 num_fewshot=template.fewshot.shots,
                 summary=SummaryKind.MEAN,
-                expected_population=population,
             ),
             generation_item,
         ),
@@ -293,7 +289,6 @@ def text_generation_evaluation(
 class QuestionAnsweringDataset:
     name: str
     source: HfSource
-    population: int
     pool_file: str
 
 
@@ -319,7 +314,6 @@ def _compile_lm_eval_text_generation(
             origin=SourceOrigin.EVALCHEMY,
             family="short-answer",
             tags=("eval", "source:evalchemy", "benchmark", "family:short-answer"),
-            count=dataset.population,
         ),
         config=EvaluationCorpusRecipe(
             recipe=CurationRecipe(
@@ -350,7 +344,6 @@ def _compile_lm_eval_text_generation(
                 ),
                 primary_metric=primary_metric,
                 summary=SummaryKind.MEAN,
-                expected_population=dataset.population,
             ),
             item_builder=generation_item,
             protocol_name="harness",
@@ -358,7 +351,7 @@ def _compile_lm_eval_text_generation(
         pipeline=prepare_evaluation,
     )
     if variant.prompt_format is PromptFormat.CHAT:
-        source = chat_source(source, chat_options[shots])
+        source = chat_source(source, chat_options[shots], response_selection="final_only")
     return (source,)
 
 

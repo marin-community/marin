@@ -330,6 +330,36 @@ def test_a_replaced_child_gets_its_own_job_key(state):
     assert {(j.job_id, j.submitted_at_ms) for j in rows.jobs} == {(child, 3_000)}
 
 
+def test_job_config_rows_carry_inherited_tags_and_each_jobs_own_description(state):
+    rows = _attach(state, "marin")
+    root = make_job_request("train")
+    issue = "https://github.com/marin-community/marin/issues/1"
+    root.tags.CopyFrom(job_pb2.JobTags(category="pre-training", gh_issue=issue))
+    root.description = "Sweep sizes."
+    submit_job(state, "train", root)
+    submit_job(state, "/test-user/train/data", make_job_request("/test-user/train/data"))
+    evaluation = make_job_request("/test-user/train/eval")
+    evaluation.tags.CopyFrom(job_pb2.JobTags(category="evaluation"))
+    evaluation.description = "Score the sweep."
+    submit_job(state, "/test-user/train/eval", evaluation)
+    submit_job(state, "untagged", make_job_request("untagged"))
+
+    tags = {c.job_id: json.loads(c.tags) if c.tags is not None else None for c in rows.job_configs}
+    assert tags == {
+        "/test-user/train": {"category": "pre-training", "gh_issue": issue},
+        "/test-user/train/data": {"category": "pre-training", "gh_issue": issue},
+        "/test-user/train/eval": {"category": "evaluation", "gh_issue": issue},
+        "/test-user/untagged": None,
+    }
+    # A description is the job's own: the child that sets none has none.
+    assert {c.job_id: c.description for c in rows.job_configs} == {
+        "/test-user/train": "Sweep sizes.",
+        "/test-user/train/data": None,
+        "/test-user/train/eval": "Score the sweep.",
+        "/test-user/untagged": None,
+    }
+
+
 _FINELOG_CLUSTER_CONFIGS = [
     path for path in sorted((Path(__file__).parents[3] / "config").glob("*.yaml")) if load_config(path).finelog.config
 ]
@@ -542,6 +572,10 @@ _COLUMNS: dict[str, _Classified] = {
             "fail_if_exists": "fail_if_exists",
             "container_profile": "container_profile",
             "egress_policy": "egress_policy",
+            # The stated exception to "no user-written text": kept for reporting,
+            # copied as written.
+            "tags_json": "tags",
+            "description": "description",
         },
         {
             "name": "duplicate",
