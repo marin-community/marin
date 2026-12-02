@@ -43,7 +43,7 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
     [
         ("Solve the problem step by step. Put your answer inside \\boxed{}.", ("boxed",)),
         ("Remember to put your answer inside \\boxed{}.", ("boxed",)),
-        ("Answer the question. Your output must be a valid JSON object with a \"result\" key.", ("json",)),
+        ('Answer the question. Your output must be a valid JSON object with a "result" key.', ("json",)),
         ("Select the best choice. The last line should read: Answer is [C].", ("letter_marker",)),
         ("Write the program. Wrap code in: ```python ...```", ("fenced_code",)),
         ("List every prime under twenty as a comma-separated list.", ("list",)),
@@ -90,7 +90,7 @@ def test_plain_text_with_no_demand_passes():
 def test_verify_task_places_the_check_before_the_controls():
     task = task_with("Put your answer inside \\boxed{}.", StatedFormat())
     checks = verify_task(task)
-    assert [(check.check, check.status) for check in checks][0] == ("answer_contract", CheckStatus.PASS)
+    assert next((check.check, check.status) for check in checks) == ("answer_contract", CheckStatus.PASS)
 
 
 def test_a_judged_task_with_no_format_demand_passes():

@@ -26,13 +26,13 @@ from taskcompendium.models import (
     grades_in_process,
     verifyit_spec,
 )
-from taskcompendium.submission import chat_request
 from taskcompendium.pipeline.controls import run_controls
 from taskcompendium.pipeline.fingerprints import deduplication_key, semantic_digest
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.pipeline.sources import SourceShard, prepared_component_path, staged_raw_file_rows
 from taskcompendium.runtime.task_grading import grade_task
+from taskcompendium.submission import chat_request
 from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.grade_judge import JudgeConnection, grade_judge_candidate
 from verifyit.spec import JudgeSpec
