@@ -1,10 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Detect periodic response suffixes without depending on training reward policy."""
+"""Canonicalize assistant actions and detect repetition in actions and response tokens."""
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,11 +15,6 @@ PART_SEPARATOR = "\x1e"
 
 XML_PARSER = TerminusXMLPlainParser()
 
-_WAIT_COMMANDS = ("sleep", "ps", "wait", "jobs")
-"""Shell commands that observe or wait without changing anything."""
-_SHELL_OPERATORS = {"&&", "||", ";", "|", "&", ">", "<", ">>"}
-"""Standalone shell tokens that disqualify an otherwise wait-only command."""
-
 
 @dataclass(frozen=True)
 class CommandBatch:
@@ -27,11 +22,6 @@ class CommandBatch:
 
     keystrokes: tuple[str, ...]
     durations: tuple[float, ...]
-
-    @property
-    def wait_only(self) -> bool:
-        """Whether every command waits instead of acting: empty keystrokes poll the pane."""
-        return all(keystrokes == "" for keystrokes in self.keystrokes)
 
 
 def canonical_arguments(arguments: Any) -> str:
@@ -59,9 +49,8 @@ def normalize_text(text: str) -> str:
 def parse_commands(content: Any) -> CommandBatch | None:
     """Parse Terminus commands from a message's text content, or return ``None``.
 
-    The JSON form is read leniently straight from the recorded text, because the audit
-    sees messages even when the agent's own parser rejected them; the XML form reuses
-    the agent's parser, whose grammar is not worth a second implementation.
+    Read JSON from the recorded text, including messages rejected by the agent's
+    parser. Use the agent's parser for XML.
     """
     if not isinstance(content, str) or not content.strip():
         return None
@@ -132,79 +121,6 @@ def action_identity(message: Mapping[str, Any]) -> str:
     return f"text{PART_SEPARATOR}{normalize_text(text or '')}"
 
 
-def wait_only(message: Mapping[str, Any]) -> bool:
-    """Whether an action batch only waits: empty Terminus keystrokes, a sleep, or a pure poll.
-
-    The shell actions here are the tool-call arguments of the standard shell tool:
-    a ``command`` argument that is a sleep or a process-state query acts on nothing.
-    """
-    commands = parse_commands(message.get("content"))
-    if commands is not None:
-        return commands.wait_only
-    calls = _tool_call_identities(message)
-    if not calls:
-        return False
-    return all(_is_wait_shell_call(call) for call in calls)
-
-
-def _is_wait_shell_call(identity: str) -> bool:
-    prefix = f"tool{PART_SEPARATOR}"
-    if not identity.startswith(prefix):
-        return False
-    arguments = identity[len(prefix) :].partition(PART_SEPARATOR)[2]
-    try:
-        parsed = json.loads(arguments)
-    except ValueError:
-        return False
-    command = parsed.get("command") if isinstance(parsed, Mapping) else None
-    if not isinstance(command, str):
-        return False
-    words = command.split()
-    if not words or words[0] not in _WAIT_COMMANDS:
-        return False
-    return not any(word in _SHELL_OPERATORS for word in words[1:])
-
-
-def observation_identity(observations: Iterable[Mapping[str, Any]]) -> str:
-    """The canonical identity of one observation batch: role and exact content of each message."""
-    parts = []
-    for message in observations:
-        content = message.get("content")
-        if not isinstance(content, str):
-            content = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str) if content else ""
-        parts.append(f"{message.get('role', '')}{PART_SEPARATOR}{content}")
-    return PART_SEPARATOR.join(parts)
-
-
-@dataclass(frozen=True)
-class ActionPair:
-    """One completed (action batch, observation batch) turn of an attempt."""
-
-    action: str
-    observation: str
-    wait: bool
-
-    @classmethod
-    def of(cls, message: Mapping[str, Any], observations: Sequence[Mapping[str, Any]]) -> "ActionPair":
-        return cls(action_identity(message), observation_identity(observations), wait_only(message))
-
-
-def detect_stall(pairs: Sequence[ActionPair], batches: int) -> bool:
-    """Whether the last ``batches`` pairs are identical non-wait repeats of one action.
-
-    Wait-only pairs never match: polling a long job or sleeping is legitimate, not a
-    stall. The comparison requires ``batches >= 2`` and at least ``batches``
-    completed pairs, so a short attempt never fires.
-    """
-    if batches < 2 or len(pairs) < batches:
-        return False
-    window = pairs[-batches:]
-    if any(pair.wait for pair in window):
-        return False
-    first = window[0]
-    return all(pair.action == first.action and pair.observation == first.observation for pair in window[1:])
-
-
 def _active_segments(token_ids: Sequence[int], loss_mask: Sequence[int]) -> list[tuple[list[int], list[int]]]:
     if len(token_ids) != len(loss_mask):
         raise ValueError("response IDs and loss masks must have the same length")
@@ -259,8 +175,6 @@ def detect_tail_loop(
     if not segments:
         return None
 
-    # Only a loop that survives to the final trainable suffix is charged. An
-    # earlier loop followed by more assistant work is a recovery, not a failure.
     segment_tokens, segment_positions = segments[-1]
     tail = segment_tokens[-tail_tokens:]
     max_period = min(max_period_tokens, len(tail) // minimum_occurrences)
@@ -308,12 +222,10 @@ def near_duplicate_chain(
     threshold: float = 0.8,
     gram_size: int = 3,
 ) -> bool:
-    """Whether ``chain`` actions within the last ``window`` are mutually near-duplicates.
+    """Whether one action matches at least ``chain - 1`` others in the last ``window`` turns.
 
-    Actions compare by character n-gram Jaccard similarity of their canonical
-    identities, so retries that differ only in small details count as repeats
-    while genuinely different work does not. Wait-only actions are included:
-    the caller gates the charge on outcomes.
+    Compare canonical identities by character n-gram Jaccard similarity.
+    The window includes wait-only actions.
     """
     if chain < 2 or len(identities) < chain:
         return False
@@ -346,30 +258,6 @@ def has_periodic_cycle(
     across = all(_jaccard(grams[i], grams[i + period]) >= threshold for i in range(span - period))
     within = all(_jaccard(grams[i], grams[i + 1]) < threshold for i in range(span - 1))
     return across and within
-
-
-def find_periodic_run(tokens: Sequence[int], *, max_period_tokens: int, minimum_occurrences: int) -> bool:
-    """Whether the token sequence contains a run of ``minimum_occurrences`` period repeats.
-
-    Unlike :func:`detect_tail_loop` this does not require the repetition to align
-    exactly with the sequence end, so loops truncated mid-period by a timeout or a
-    turn cap still count. Callers pass the tail window they want judged; runs
-    entirely before it are ignored because the detector charges endings, not
-    history.
-    """
-    length = len(tokens)
-    if length < minimum_occurrences:
-        return False
-    for period in range(1, max_period_tokens + 1):
-        needed = period * (minimum_occurrences - 1)
-        if needed >= length:
-            break
-        run = 0
-        for offset in range(length - period):
-            run = run + 1 if tokens[offset] == tokens[offset + period] else 0
-            if run >= needed:
-                return True
-    return False
 
 
 def ngram_degeneration_ratio(

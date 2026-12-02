@@ -1,22 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Behavior tests for the widened loop-detector family in ``rolloutengine.repetition``."""
-
-import pytest
-
 from rolloutengine.repetition import (
+    TailLoop,
     detect_tail_loop,
     final_trainable_tail,
-    find_periodic_run,
     has_periodic_cycle,
     near_duplicate_chain,
     ngram_degeneration_ratio,
 )
-
-
-def _repeated(phrase, count):
-    return " ".join([phrase] * count)
 
 
 class TestNearDuplicateChain:
@@ -82,27 +74,12 @@ class TestPeriodicCycle:
         assert not has_periodic_cycle(["a", "b", "a"])
 
 
-class TestPeriodicRun:
-    def test_fires_on_truncated_tail_loop(self):
-        # A verbatim loop cut mid-period by a timeout: the end-anchored detector misses it.
-        tokens = [7, 8, 9] * 40 + [7, 8]
-        assert find_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
-
-    def test_fires_on_exact_period(self):
-        tokens = [5, 6] * 12
-        assert find_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
-
-    def test_no_fire_on_varied_text(self):
-        tokens = list(range(200))
-        assert not find_periodic_run(tokens, max_period_tokens=16, minimum_occurrences=4)
-
-    def test_too_short_never_fires(self):
-        assert not find_periodic_run([1, 1, 1], max_period_tokens=8, minimum_occurrences=4)
-
-    def test_matches_end_anchored_detector_on_full_periods(self):
-        tokens = [11, 12, 13] * 9
-        assert find_periodic_run(tokens, max_period_tokens=64, minimum_occurrences=4)
-        assert detect_tail_loop(tokens, [1] * len(tokens), max_period_tokens=64, tail_tokens=256, minimum_occurrences=4)
+def test_detect_tail_loop_returns_original_token_positions():
+    tokens = [0, 0, 0, 0] + [11, 12, 13] * 4
+    mask = [0, 0, 0, 0] + [1] * 12
+    assert detect_tail_loop(tokens, mask, max_period_tokens=64, tail_tokens=256, minimum_occurrences=4) == TailLoop(
+        start=4, period=3, end=16
+    )
 
 
 class TestNgramDegeneration:
@@ -123,16 +100,8 @@ class TestNgramDegeneration:
 class TestFinalTrainableTail:
     def test_returns_last_active_segment(self):
         ids = [1, 2, 3, 4, 5, 6]
-        mask = [0, 0, 1, 1, 1, 1]
-        assert final_trainable_tail(ids, mask, 3) == [4, 5, 6]
+        mask = [1, 1, 0, 1, 1, 1]
+        assert final_trainable_tail(ids, mask, 4) == [4, 5, 6]
 
     def test_empty_without_active_tokens(self):
         assert final_trainable_tail([1, 2], [0, 0], 4) == []
-
-    @pytest.mark.parametrize("period", [1, 2, 5])
-    def test_periodic_run_agrees_with_tail_loop_end_anchor(self, period):
-        """Both detectors see a loop that survives to the end; only the run sees truncated ones."""
-        tokens = [4, 5, 6] * 8
-        mask = [1] * len(tokens)
-        assert find_periodic_run(tokens, max_period_tokens=512, minimum_occurrences=4)
-        assert detect_tail_loop(tokens, mask, max_period_tokens=512, tail_tokens=4096, minimum_occurrences=4)

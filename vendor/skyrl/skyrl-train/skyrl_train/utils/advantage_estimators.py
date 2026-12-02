@@ -316,10 +316,9 @@ def compute_rloo_n_outcome_advantage(
             if len(unshaped_outcomes) != bsz:
                 raise ValueError(
                     f"unshaped_outcomes must have one entry per row: got {len(unshaped_outcomes)} for {bsz} rows"
-                )            # In an all-fail group that unfiltered only because shaping differentiated its
-            # rows, zero-sum RLOO hands every clean wrong answer a positive advantage.
-            # Clamp those to 0; the charged rows keep their negative advantage. Groups with
-            # unshaped variance (natural partial credit) and mixed groups are untouched.
+                )
+            # Shaping can create within-group variance among equally graded failures.
+            # The clamp prevents RLOO from reinforcing the unpenalized failures.
             n_clamped = 0
             for group_id in set(index):
                 included = id2included_indices[group_id]

@@ -82,72 +82,19 @@ class NormalizedReward:
         return shaped
 
 
-def _active_segments(token_ids: Sequence[int], loss_mask: Sequence[int]) -> list[tuple[list[int], list[int]]]:
-    if len(token_ids) != len(loss_mask):
-        raise ValueError("response IDs and loss masks must have the same length")
-
-    segments: list[tuple[list[int], list[int]]] = []
-    segment_tokens: list[int] = []
-    segment_positions: list[int] = []
-    for position, (token_id, active) in enumerate(zip(token_ids, loss_mask)):
-        if active:
-            segment_tokens.append(int(token_id))
-            segment_positions.append(position)
-        elif segment_tokens:
-            segments.append((segment_tokens, segment_positions))
-            segment_tokens = []
-            segment_positions = []
-    if segment_tokens:
-        segments.append((segment_tokens, segment_positions))
-    return segments
-
-
-@dataclass(frozen=True)
-class TailLoop:
-    """Token coordinates for a periodic suffix within the last trainable segment."""
-
-    start: int
-    period: int
-    end: int
-
-    @property
-    def repeat_start(self) -> int:
-        return self.start + self.period
-
-
 def tail_loop(
     response_ids: Sequence[int],
     loss_mask: Sequence[int],
     config: LoopCreditConfig,
 ) -> TailLoop | None:
     """Find a repeating trainable suffix and return its original token coordinates."""
-    segments = _active_segments(response_ids, loss_mask)
-    if not segments:
-        return None
-
-    # Only a loop that survives to the final trainable suffix is charged. An
-    # earlier loop followed by more assistant work is a recovery, not a failure.
-    segment_tokens, segment_positions = segments[-1]
-    tail = segment_tokens[-config.tail_tokens :]
-    max_period = min(config.max_period_tokens, len(tail) // config.minimum_occurrences)
-    period = next(
-        (
-            candidate
-            for candidate in range(1, max_period + 1)
-            if all(
-                tail[-offset] == tail[-offset - candidate]
-                for offset in range(1, candidate * (config.minimum_occurrences - 1) + 1)
-            )
-        ),
-        None,
+    return detect_tail_loop(
+        response_ids,
+        loss_mask,
+        max_period_tokens=config.max_period_tokens,
+        tail_tokens=config.tail_tokens,
+        minimum_occurrences=config.minimum_occurrences,
     )
-    if period is None:
-        return None
-
-    periodic_start = len(segment_tokens) - period * config.minimum_occurrences
-    while periodic_start > 0 and segment_tokens[periodic_start - 1] == segment_tokens[periodic_start - 1 + period]:
-        periodic_start -= 1
-    return TailLoop(segment_positions[periodic_start], period, segment_positions[-1] + 1)
 
 
 def _tail_loop_span(
@@ -205,12 +152,7 @@ def _empty_components() -> RewardShapingComponents:
 
 
 def _find_periodic_run(response_ids: Sequence[int], loss_mask: Sequence[int], config: LoopCreditConfig) -> bool:
-    """Whether any periodic run exists inside the final trainable segment's tail.
-
-    Numpy implementation of :func:`rolloutengine.repetition.find_periodic_run`
-    over the same tail window the end-anchored tail loop uses; a test cross-checks
-    the two on fixtures.
-    """
+    """Whether the final trainable tail contains a periodic run anywhere in its window."""
     tokens = np.asarray(final_trainable_tail(response_ids, loss_mask, config.tail_tokens), dtype=np.int64)
     length = tokens.shape[0]
     minimum_occurrences = config.minimum_occurrences
@@ -235,19 +177,7 @@ def _loop_family_hit(
     action_identities: Sequence[str] | None,
     config: LoopCreditConfig,
 ) -> bool:
-    """Whether the widened loop-detector family fires on one final row.
-
-    The family is the near-duplicate action chain, the period-2 action cycle, the
-    non-anchored periodic run, and the n-gram degeneration ratio. Action rules
-    need ``action_identities``; token rules use the final trainable segment's
-    tail. An action-evidence-free row is a configuration error the caller turns
-    into an exception when a penalty is configured.
-
-    Only live generated turns are judged: token rules read the trainable tail
-    (loss mask nonzero), so periodic content inside replayed history — unmasked
-    prompt context — never fires. The caller records the family hit per final
-    row as a diagnostic, charged only on failed trajectories.
-    """
+    """Check action repetition and tokens from the final trainable segment."""
     if action_identities is not None:
         if near_duplicate_chain(
             action_identities,
@@ -400,13 +330,8 @@ def reward_shaping_metrics(
 ) -> dict[str, float]:
     """Aggregate trajectory-level shaping scalars and charged token values.
 
-    ``loop_family_incidence`` is the diagnostic rate: how often the widened
-    detector family fires on the final row regardless of outcome or penalty
-    configuration. It is logged separately from the penalized rate
-    (``loop_penalty_incidence``) so a gated charge can be compared against the
-    raw detector rate it gates. ``None`` omits the diagnostic when the caller
-    has no family evidence (for example the batch-metrics path, which reads
-    retained rows without re-running detectors).
+    ``loop_family_incidence`` carries final-row detector hits separately from
+    the penalties. Pass ``None`` when the batch has no detector evidence.
     """
     penalties = [sum(values.values()) for values in trajectory_components]
     reasoning_span_penalties = [
@@ -605,10 +530,7 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         config.loop,
     )
 
-    # The diagnostic family rate is recorded for every final row regardless of
-    # outcome, exclusion, or penalty configuration, so the logged detector rate
-    # can be compared against the gated charge rate it gates. Excluded rows have
-    # no charge decision, so their family evidence stays unobserved (False).
+    # Record hits for eligible final rows regardless of outcome or penalty magnitude.
     loop_family_hits = [False] * batch_size
     final_indices = {group[-1] for group in groups}
     for index in final_indices:

@@ -334,12 +334,7 @@ def logprobs_requested(request: TaskRequestBatch, runner_config: DictConfig) -> 
 
 
 def action_identities(messages: Sequence[dict[str, Any]]) -> list[str]:
-    """The canonical loop-detector identity of each assistant turn, in conversation order.
-
-    Consumed by the outcome-gated ``loop.penalty`` shaping component; the
-    canonicalization is exactly ``rolloutengine.repetition.action_identity`` so
-    offline detector replays and live charges agree.
-    """
+    """Return the loop-detector identities of assistant turns in conversation order."""
     return [action_identity(message) for message in messages if message.get("role") == "assistant"]
 
 

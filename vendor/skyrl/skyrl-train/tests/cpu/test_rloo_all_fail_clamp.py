@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Behavior tests for the §4b clamp: all-fail groups never reinforce clean wrong answers."""
+"""Cover the RLOO advantage clamp for equally graded failures."""
 
 import numpy as np
 import pytest
@@ -44,7 +44,7 @@ def test_clamp_gives_clean_fails_zero_and_loops_negative():
 
 def test_unclamped_all_fail_group_reinforces_clean_fails():
     advantages = run(ALL_FAIL_SHAPED, [0.0] * 8, clamp=False)
-    assert any(value > 0 for value in advantages[2:]), "the zero-sum drift the clamp removes"
+    assert any(value > 0 for value in advantages[2:])
 
 
 def test_mixed_groups_are_bit_identical_with_and_without_clamp():
@@ -56,11 +56,10 @@ def test_mixed_groups_are_bit_identical_with_and_without_clamp():
 
 
 def test_naturally_varied_all_fail_groups_are_untouched():
-    # Negative-outcome variance the shaping did not create: the group unfiltered on its own.
     shaped = [0.0, 0.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0]
     without = run(shaped, shaped, clamp=False)
     with_clamp = run(shaped, shaped, clamp=True)
-    assert without == with_clamp, "natural partial-credit ranking is not the clamp's business"
+    assert without == with_clamp
 
 
 def test_clamp_is_inert_when_the_group_stays_filtered():
