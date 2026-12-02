@@ -60,8 +60,10 @@ uploads screenshots for inspection through the `Marin - Unit` run.
 
 The holistic webhook rule launches a whole-change review session for a pull
 request from this repository whose author has write access or is
-`marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Draft PRs are eligible. Each
-distinct head gets a run in the PR's Loom channel. The session reads the
+`marin-ops-agent[bot]` or `loom-oa-dev[bot]`. Fork PRs are eligible when the
+owner has write access or is listed by GitHub user ID in the holistic rule.
+If the author differs from the fork owner, the author also needs write access.
+Draft PRs are eligible. Each distinct head gets a run in the PR's Loom channel. The session reads the
 `review-pr` skill from the trusted default branch. The reviewer maintains one
 compact overview ending in
 `<!-- marin-holistic-review:<sha> -->`. Re-reviews replace the original
