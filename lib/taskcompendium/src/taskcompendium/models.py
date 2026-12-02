@@ -25,7 +25,6 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
 from shellbox.machine import Backend, PackageSpec
 from shellbox.machine import CommandSemantics as CommandSemantics
-from taskcompendium.integrity import MultiSweDeliveryContract, RootDeliveryContract, SharedIntegrityContract
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
 from verifyit.json_objects import unique_object
@@ -45,6 +44,8 @@ from verifyit.spec import (
     spec_from_table,
     upgrade_judge_table,
 )
+
+from taskcompendium.integrity import MultiSweDeliveryContract, RootDeliveryContract, SharedIntegrityContract
 
 SUBSET_LABEL = "subset_id"
 

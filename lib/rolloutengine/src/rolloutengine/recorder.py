@@ -6,8 +6,8 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Mapping
 from collections import deque
+from collections.abc import Callable, Coroutine, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from typing import Any, NoReturn
@@ -52,8 +52,8 @@ from rolloutengine.models import (
     Transition,
     TransitionCompleted,
 )
-from rolloutengine.trace import _token_trace
 from rolloutengine.repetition import ActionPair, detect_stall
+from rolloutengine.trace import _token_trace
 
 ADVANCE_INCOMPLETE = "advance_incomplete"
 """``Transition.metrics`` key of a turn that the harness did not finish handling; training must exclude its step."""

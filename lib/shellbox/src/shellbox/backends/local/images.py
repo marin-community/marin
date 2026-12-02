@@ -121,9 +121,7 @@ def cached_local_image(
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not directory.exists():
             with tempfile.TemporaryDirectory(dir=cache) as staging:
-                prepared = prepare_local_image(
-                    image, Path(staging) / "bundle", umoci=umoci, architecture=architecture
-                )
+                prepared = prepare_local_image(image, Path(staging) / "bundle", umoci=umoci, architecture=architecture)
                 metadata = LocalImageMetadata(
                     environment=prepared.environment,
                     workdir=prepared.workdir,
