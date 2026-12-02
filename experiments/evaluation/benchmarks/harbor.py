@@ -48,7 +48,7 @@ from taskcompendium.importers.harbor.package import (
     image_references,
     lower_package,
 )
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, grader_environment
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
@@ -174,8 +174,10 @@ class HarborConversion:
                     job=job,
                 )
                 # The episode has the agent's size as the job sets it, which the package's own config does not.
-                config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
-                require_agent_sized_verifier(config, lowered.episode)
+                # A graded answer file runs no verifier machine, whatever size the package declares.
+                if grader_environment(lowered.task.grader) is not None:
+                    config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
+                    require_agent_sized_verifier(config, lowered.episode)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
         task = lowered.task
