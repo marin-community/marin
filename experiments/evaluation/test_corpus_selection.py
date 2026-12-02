@@ -155,7 +155,6 @@ def publish_fixture(tmp_path: Path, benchmark: str, rows: list[dict], *, context
         metrics=(Metric(name=metric_name, kind=MetricKind.CONTINUOUS, higher_is_better=True),),
         primary_metric=metric_name,
         summary=SummaryKind.MEAN,
-        expected_population=len(rows),
         context_window=context_window,
         cohort=cohort,
         context_policy=context_policy,
@@ -427,6 +426,8 @@ async def test_driver_archives_full_selection_ledger_and_sends_full_prompts(refi
             stop_reason="stop",
             text=answer,
             usage=TokenUsage(10, 2),
+            # Graders see only the final answer, so separate reasoning cannot displace MRCR's nonce.
+            metadata={"reasoning": "Let me find the requested message."},
         )
 
     config = EvaluationRunConfig(

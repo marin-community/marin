@@ -22,6 +22,7 @@ from finestore.rl.curation import (
     OversightLevel,
     Verdict,
 )
+from finestore.rl.status_taxonomy import DataRestriction
 
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TASKTROVE_REVISION
 from experiments.post_training.task_curation.prebuilt import PrebuiltCohort, import_prebuilt
@@ -29,6 +30,7 @@ from experiments.post_training.task_curation.source import (
     EXCLUDED_TAG,
     RlDataSource,
     SourceInfo,
+    SourceOrigin,
     SourceReference,
     TaskFormat,
 )
@@ -108,7 +110,7 @@ def _rebuilt_cohort(
     *,
     lock_grader: _LockGraderEvidence | None = None,
 ) -> RlDataSource[PrebuiltCohort]:
-    """Derive inventory identity and counts, optionally adding measured lock-grader evidence."""
+    """Derive inventory identity, optionally adding measured lock-grader evidence."""
     rows = config.expected_rows
     if lock_grader is not None:
         oversight = OversightEvidence(
@@ -129,7 +131,7 @@ def _rebuilt_cohort(
     return RlDataSource(
         pipeline=import_prebuilt,
         config=config,
-        info=replace(info, count=rows, dataset=config.dataset),
+        info=replace(info, dataset=config.dataset),
     )
 
 
@@ -142,12 +144,14 @@ def sources() -> list[RlDataSource]:
     return [
         RlDataSource(
             info=SourceInfo(
-                id="Campaign Release:smartie-calibforge-admitted",
-                title="Snowball Smartie CalibForge admitted cohort",
-                origin="Snowball Smartie RL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-calibforge-admitted",
+                upstream_name="Snowball Smartie CalibForge admitted cohort",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "deprecated"),
-                count=2205,
                 daytona_snapshot_count=2205,
                 daytona_count_basis=(
                     "production snapshot_identity over the pinned payloads; each task names its own "
@@ -183,9 +187,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=1357,
             ),
             info=SourceInfo(
-                id="Campaign Release:smartie-calibforge-rebuilt-v1",
-                title="Snowball Smartie CalibForge V1 rebuilt cohort (TaskCompendium)",
-                origin="Snowball Smartie RL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-calibforge-rebuilt-v1",
+                upstream_name="Snowball Smartie CalibForge V1 rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -231,9 +238,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=1498,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-nl2bash-rebuilt-v1",
-                title="TaskTrove nl2bash rebuilt cohort (TaskCompendium)",
-                origin="TaskTrove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-nl2bash-rebuilt-v1",
+                upstream_name="TaskTrove nl2bash rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "language:bash", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -269,9 +279,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=9745,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-codeforces-rebuilt-v1",
-                title="TaskTrove codeforces rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-codeforces-rebuilt-v1",
+                upstream_name="TaskTrove codeforces rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -308,9 +321,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=13973,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-competitive-coding-rebuilt-v1",
-                title="TaskTrove competitive-coding rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-competitive-coding-rebuilt-v1",
+                upstream_name="TaskTrove competitive-coding rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -348,9 +364,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=505,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-curriculum-easy-rebuilt-v1",
-                title="TaskTrove curriculum-easy rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-curriculum-easy-rebuilt-v1",
+                upstream_name="TaskTrove curriculum-easy rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -384,9 +403,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=488,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-curriculum-medium-rebuilt-v1",
-                title="TaskTrove curriculum-medium rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-curriculum-medium-rebuilt-v1",
+                upstream_name="TaskTrove curriculum-medium rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -420,9 +442,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=477,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-e2egit-v2-rebuilt",
-                title="TaskTrove e2egit-v2 rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-e2egit-v2-rebuilt",
+                upstream_name="TaskTrove e2egit-v2 rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -462,9 +487,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=4993,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-e2egit-large-rebuilt-v1",
-                title="TaskTrove e2egit-large rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-e2egit-large-rebuilt-v1",
+                upstream_name="TaskTrove e2egit-large rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -497,9 +525,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=4842,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-multifile-rebuilt-v1",
-                title="TaskTrove multifile rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-multifile-rebuilt-v1",
+                upstream_name="TaskTrove multifile rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -532,9 +563,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=500,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-pymethods2test-rebuilt-v1",
-                title="TaskTrove pymethods2test rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-pymethods2test-rebuilt-v1",
+                upstream_name="TaskTrove pymethods2test rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -568,9 +602,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=4990,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-pymethods2test-large-rebuilt-v1",
-                title="TaskTrove pymethods2test-large rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-pymethods2test-large-rebuilt-v1",
+                upstream_name="TaskTrove pymethods2test-large rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -604,9 +641,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=492,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-stack-pytest-rebuilt-v1",
-                title="TaskTrove stack-pytest rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-stack-pytest-rebuilt-v1",
+                upstream_name="TaskTrove stack-pytest rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -640,9 +680,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=4991,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-unitsyn-python-rebuilt-v1",
-                title="TaskTrove unitsyn-python rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-unitsyn-python-rebuilt-v1",
+                upstream_name="TaskTrove unitsyn-python rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -676,9 +719,12 @@ def sources() -> list[RlDataSource]:
                 expected_rows=4991,
             ),
             info=SourceInfo(
-                id="Campaign Release:tasktrove-unitsyn-python-large-rebuilt-v1",
-                title="TaskTrove unitsyn-python-large rebuilt cohort (TaskCompendium)",
-                origin="Task Trove",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="tasktrove-unitsyn-python-large-rebuilt-v1",
+                upstream_name="TaskTrove unitsyn-python-large rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="python-tests",
                 tags=("agentic", "multi-turn", "language:python", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
@@ -705,12 +751,14 @@ def sources() -> list[RlDataSource]:
         ),
         RlDataSource(
             info=SourceInfo(
-                id="Campaign Release:smartie-calibforge-shared-v2",
-                title="Snowball Smartie repaired CalibForge shared environment v2",
-                origin="Snowball Smartie RL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-calibforge-shared-v2",
+                upstream_name="Snowball Smartie repaired CalibForge shared environment v2",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
                 tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "deprecated"),
-                count=324,
                 daytona_snapshot_count=23,
                 daytona_count_basis=(
                     "campaign provisioning record snapshot-capacity-check.json (the public lowered "
@@ -739,12 +787,14 @@ def sources() -> list[RlDataSource]:
         ),
         RlDataSource(
             info=SourceInfo(
-                id="Campaign Release:smartie-swesmith-admitted",
-                title="Snowball Smartie SWE-Smith admitted cohort",
-                origin="Snowball Smartie RL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-swesmith-admitted",
+                upstream_name="Snowball Smartie SWE-Smith admitted cohort",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
                 tags=("agentic", "multi-turn", "campaign-release"),
-                count=8045,
                 daytona_snapshot_count=5,
                 daytona_count_basis="shellbox-identity over the pinned tasks.parquet build contexts",
                 notes=(
@@ -767,12 +817,14 @@ def sources() -> list[RlDataSource]:
         ),
         RlDataSource(
             info=SourceInfo(
-                id="Campaign Release:smartie-swesmith-staged-v1",
-                title="Snowball Smartie staged SWE-Smith Stage 1 cohort",
-                origin="Snowball Smartie RL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-swesmith-staged-v1",
+                upstream_name="Snowball Smartie staged SWE-Smith Stage 1 cohort",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
                 tags=("agentic", "multi-turn", "campaign-release"),
-                count=1699,
                 notes=(
                     "1,683 setup-branch parents from qualified repositories, retained as 1,699 staged "
                     "variants. Stage 1 tests repository and workspace readiness, not issue repair. The "
@@ -794,12 +846,14 @@ def sources() -> list[RlDataSource]:
         ),
         RlDataSource(
             info=SourceInfo(
-                id="Campaign Release:smartie-swesmith-staged-v2",
-                title="Snowball Smartie staged SWE-Smith Stage 3 handoffs",
-                origin="Snowball Smartie RL",
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-swesmith-staged-v2",
+                upstream_name="Snowball Smartie staged SWE-Smith Stage 3 handoffs",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
                 tags=("agentic", "multi-turn", "campaign-release"),
-                count=778,
                 notes=(
                     "778 repair handoffs from 600 parents: 600 complete and 178 partial, retained as "
                     "762 train / 16 validation. Complete handoffs start from repaired code that passed "
