@@ -677,6 +677,7 @@ def _tpu_lock(
     marker = f', marker = "{tpu_marker}"' if tpu_marker else ""
     return f"""\
     version = 1
+    revision = 5
     requires-python = ">=3.12"
     [manifest]
     members = [{_verifier_members(verifier_source)}]
@@ -740,9 +741,9 @@ def _tpu_manifest(verifier_source: str = "workspace") -> str:
     """
 
 
-def _commit_base_tpu_workspace(tmp_path: Path) -> str:
-    write(tmp_path, "uv.lock", _tpu_lock())
-    write(tmp_path, "pyproject.toml", _tpu_manifest())
+def _commit_base_tpu_workspace(tmp_path: Path, lock: str = _tpu_lock(), manifest: str = _tpu_manifest()) -> str:
+    write(tmp_path, "uv.lock", lock)
+    write(tmp_path, "pyproject.toml", manifest)
     write(
         tmp_path, "lib/levanter/tests/test_flash_attention.py", "@pytest.mark.tpu\ndef test_model():\n    assert True\n"
     )
@@ -800,6 +801,23 @@ def test_unavailable_or_invalid_dependency_graph_selects_tpu(tmp_path: Path, mis
     selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
 
     assert "levanter-tpu" in selection.suites
+
+
+def test_unrelated_change_to_repository_lock_skips_tpu(tmp_path: Path) -> None:
+    # uv, not the fixtures above, decides the lockfile format. If the selector cannot read the
+    # checked-in lock, every root manifest change silently selects the TPU lane.
+    repo_root = Path(__file__).resolve().parents[3]
+    lock = (repo_root / "uv.lock").read_text()
+    base = _commit_base_tpu_workspace(tmp_path, lock, (repo_root / "pyproject.toml").read_text())
+    # Nothing depends on an appended package, so the TPU install stays the same.
+    unreferenced_package = (
+        '\n[[package]]\nname = "unreferenced"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    )
+    write(tmp_path, "uv.lock", lock + unreferenced_package)
+
+    selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
+
+    assert "levanter-tpu" not in selection.suites
 
 
 def test_scheduled_full_suite_still_selects_tpu(tmp_path: Path) -> None:

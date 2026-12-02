@@ -313,7 +313,9 @@ TPU_MARKER_ENVIRONMENT = {
 }
 TPU_CONFLICT_EXTRA = "extra-14-marin-levanter-tpu"
 UV_LOCK_VERSION = 1
-UV_LOCK_REVISION = 3
+# uv writes lockfile revision 3 (0.8.4 to 0.12.21) or 5 (0.12.22 and later). Revision 5 adds
+# only dependency-group metadata, which the TPU graph does not read.
+UV_LOCK_REVISIONS = frozenset({3, 5})
 PACKAGE_IDENTITY_FIELDS = ("name", "version", "source")
 LEVANTER_TORCH_SUITE = "levanter-torch"
 LEVANTER_TPU_SUITE = "levanter-tpu"
@@ -628,7 +630,7 @@ def _lock_graph(lock: dict) -> tuple[set[str], set[str]]:
     """Resolved package records and dependency edges installed by the TPU command."""
     if (
         lock.get("version") != UV_LOCK_VERSION
-        or lock.get("revision", UV_LOCK_REVISION) != UV_LOCK_REVISION
+        or lock.get("revision") not in UV_LOCK_REVISIONS
         or not isinstance(lock.get("package"), list)
     ):
         raise ValueError("unsupported uv lockfile")
