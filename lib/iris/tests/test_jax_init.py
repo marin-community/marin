@@ -478,19 +478,7 @@ def test_remote_cache_keeps_an_explicit_xla_autotune_dir(tmp_path, xla_flags) ->
         with patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"):
             configure_jax_compilation_cache()
 
-        assert os.environ["XLA_FLAGS"] == (
-            '--xla_dump_hlo_module_re="a  b" --xla_gpu_per_fusion_autotune_cache_dir=/mnt/elsewhere'
-        )
-
-
-def test_quoted_xla_flag_text_is_not_rewritten(tmp_path) -> None:
-    with _isolated_jax_cache_config(), _gpu_task(tmp_path):
-        os.environ["XLA_FLAGS"] = '--xla_dump_hlo_module_re="a --xla_gpu_autotune_level 1" --xla_gpu_autotune_level 0'
-        with patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"):
-            configure_jax_compilation_cache()
-
-        assert '--xla_dump_hlo_module_re="a --xla_gpu_autotune_level 1"' in os.environ["XLA_FLAGS"]
-        assert _DISABLED_AUTOTUNE_FLAG in os.environ["XLA_FLAGS"]
+        assert os.environ["XLA_FLAGS"] == f'--xla_dump_hlo_module_re="a  b" {xla_flags}'
 
 
 def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path) -> None:
@@ -545,7 +533,6 @@ def test_disabled_autotuning_fetches_without_publishing_host_leftovers(tmp_path,
         ):
             configure_jax_compilation_cache()
         assert (autotune_dir / "cached.textproto").read_bytes() == b"tuned"
-        assert _DISABLED_AUTOTUNE_FLAG in os.environ["XLA_FLAGS"].split()
 
     assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"cached.textproto"}
 

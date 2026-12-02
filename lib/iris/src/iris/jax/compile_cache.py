@@ -6,7 +6,6 @@
 import enum
 import logging
 import os
-from itertools import pairwise
 
 from finestore.fileset import (
     FileSetFetchLimits,
@@ -28,7 +27,6 @@ logger = logging.getLogger(__name__)
 _COMPILATION_CACHE_SUBDIR = "compilation-cache"
 _XLA_AUTOTUNE_CACHE_SUBDIR = "xla/per-fusion-autotune"
 _XLA_AUTOTUNE_CACHE_DIR_FLAG = "--xla_gpu_per_fusion_autotune_cache_dir"
-_XLA_AUTOTUNE_LEVEL_FLAG = "--xla_gpu_autotune_level"
 _XLA_FLAGS_ENV = "XLA_FLAGS"
 # Object-store home for daily FineStore file sets shared across builds. XLA's
 # per-fusion filename hashes its device/HLO/version key.
@@ -48,73 +46,6 @@ def _autotune_cache_day(now: Timestamp) -> str:
     return now.add_ms(-_XLA_AUTOTUNE_DAY_ROLLOVER_GRACE.to_ms()).as_formatted_date()[:10]
 
 
-def _xla_flag_value(flags: str, name: str) -> str | None:
-    """Return the last value in normalized flags; a bare flag has an empty value."""
-    value = None
-    for start, end in _xla_word_spans(flags):
-        token = flags[start:end]
-        if token.startswith(f"{name}="):
-            value = token.partition("=")[2]
-        elif token == name:
-            value = ""
-    return value
-
-
-def _xla_word_spans(flags: str) -> list[tuple[int, int]]:
-    """Locate whitespace-delimited words without splitting quoted values."""
-    spans = []
-    start = None
-    quote = None
-    index = 0
-    while index < len(flags):
-        char = flags[index]
-        if start is None:
-            if char.isspace():
-                index += 1
-                continue
-            start = index
-        if char == "\\" and quote is not None and index + 1 < len(flags):
-            index += 2
-            continue
-        if char in "\"'":
-            if quote == char:
-                quote = None
-            elif quote is None:
-                quote = char
-        elif char.isspace() and quote is None:
-            spans.append((start, index))
-            start = None
-        index += 1
-    if start is not None:
-        spans.append((start, len(flags)))
-    return spans
-
-
-def _normalize_xla_flags(flags: str) -> str:
-    """Normalize only Iris's autotune flags, leaving other XLA flag text intact."""
-    words = _xla_word_spans(flags)
-    replacements = []
-    for (start, end), (next_start, next_end) in pairwise(words):
-        token = flags[start:end]
-        next_token = flags[next_start:next_end]
-        if (
-            token in (_XLA_AUTOTUNE_CACHE_DIR_FLAG, _XLA_AUTOTUNE_LEVEL_FLAG)
-            and not next_token.startswith("--")
-            and '"' not in next_token
-            and "'" not in next_token
-        ):
-            replacements.append((end, next_start))
-    if not replacements:
-        return flags
-    result = []
-    position = 0
-    for end, next_start in replacements:
-        result.extend((flags[position:end], "="))
-        position = next_start
-    result.append(flags[position:])
-    return "".join(result)
-
-
 def configure_jax_compilation_cache() -> None:
     """Place JAX's compilation cache on object storage and XLA's autotune cache on the node.
 
@@ -127,9 +58,6 @@ def configure_jax_compilation_cache() -> None:
     which would otherwise hand XLA's C++ filesystem layer a URL it cannot open,
     and redirects XLA's per-fusion autotune cache to node-local disk instead.
     """
-    if raw_xla_flags := os.environ.get(_XLA_FLAGS_ENV):
-        os.environ[_XLA_FLAGS_ENV] = _normalize_xla_flags(raw_xla_flags)
-
     import jax  # noqa: PLC0415  # optional dep: jax (iris does not depend on jax)
 
     cache_dir = os.environ.get("JAX_COMPILATION_CACHE_DIR") or jax.config.jax_compilation_cache_dir
@@ -169,7 +97,7 @@ def _enable_xla_autotune_cache(xla_flags: str) -> None:
         logger.info("XLA autotune cache disabled: %s is not mounted", SCRATCH_CACHE_PATH)
         return
 
-    if _xla_flag_value(xla_flags, _XLA_AUTOTUNE_CACHE_DIR_FLAG) is not None:
+    if any(flag.partition("=")[0] == _XLA_AUTOTUNE_CACHE_DIR_FLAG for flag in xla_flags.split()):
         return
 
     # A multigpu task runs one Python process per GPU on the same node-local mount. XLA moves
@@ -200,10 +128,13 @@ def _enable_xla_autotune_cache(xla_flags: str) -> None:
     root = _file_set_cache_root(_XLA_AUTOTUNE_REMOTE_PREFIX, cache_day)
     if root is not None:
         role = _autotune_cache_role()
-        autotune_level = _xla_flag_value(xla_flags, _XLA_AUTOTUNE_LEVEL_FLAG)
+        words = xla_flags.split()
+        autotuning_disabled = "--xla_gpu_autotune_level=0" in words or any(
+            words[index : index + 2] == ["--xla_gpu_autotune_level", "0"] for index in range(len(words) - 1)
+        )
         # XLA looks up cached configs before choosing a fallback when tuning is disabled.
         try:
-            if role is _AutotuneCacheRole.UPLOADER and autotune_level != "0":
+            if role is _AutotuneCacheRole.UPLOADER and not autotuning_disabled:
                 sync_file_set_cache(root, autotune_dir)
             elif role is not _AutotuneCacheRole.NONE:
                 fetch_file_set_cache(root, autotune_dir)
