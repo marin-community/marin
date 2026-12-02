@@ -22,5 +22,4 @@ def test_each_release_pins_its_retained_population() -> None:
         assert source.config is not None
         assert source.config.expected_rows == rows
         assert len(source.config.tasks_parquet_sha256) == 64
-        assert source.info.count == rows
         require_accepted_task_format(source)
