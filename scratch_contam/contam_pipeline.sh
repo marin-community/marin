@@ -16,7 +16,10 @@ while [ -z "${SKIP_WAIT:-}" ]; do
   sleep 120
 done
 echo "SFT $run: succeeded"
-bash $L/lce25/export.sh "$run" "s3://marin-us-east-08a/marin/grug/$run/2026.12.02" "$step" $res 2>&1 | tail -2
+case "$(bash $L/lce25/job_state.sh "/dml/hinted-export-$run")" in
+  succeeded|running|pending) echo "export $run already submitted" ;;
+  *) bash $L/lce25/export.sh "$run" "s3://marin-us-east-08a/marin/grug/$run/2026.12.02" "$step" $res 2>&1 | tail -2 ;;
+esac
 label=contam_${size}_${arm}
-bash $L/lce25/eval_pipeline2.sh "$run" "$step" "$L/lce25/sft_tok" "$run-olymp" "$label" \
+bash /Users/dml/.claude/jobs/d6afba72/tmp/contam/contam_eval.sh "$run" "$step" "$L/lce25/sft_tok" "$run-olymp" "$label" \
   "$B/contam-olympiadbench" "$B/mix25-sft-olympiadbench/mix25_sft_$size" chat
