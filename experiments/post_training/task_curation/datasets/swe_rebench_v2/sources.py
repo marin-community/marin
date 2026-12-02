@@ -31,6 +31,9 @@ checkout is a runtime limitation, not an underspecified issue. Do not expose pri
 
 UPSTREAM_FILES = tuple(f"data/train-{i:05d}-of-00006.parquet" for i in range(6))
 
+REPAIRED_VARIANT_ID = "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"
+SEALED_REPLACEMENT_ID = "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
+
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
     """The declared repaired sources: always present. The pending-intake list and the
@@ -64,6 +67,7 @@ def _declare() -> RlDataSource[CurationRecipe]:
                 variant="repaired-20261119",
                 build_path="SWE-rebench V2.1 Marin repair",
                 family="swe-repo",
+                replacement_source_id=SEALED_REPLACEMENT_ID,
                 tags=(
                     "agentic",
                     "single-turn",
@@ -105,7 +109,9 @@ def _declare() -> RlDataSource[CurationRecipe]:
                     "2026-11-25 (reason: the upstream spec exceeds the Daytona 4/8/10 per-sandbox "
                     "cap; evidence: the fidelity gate ran the full population at 4 CPUs, where "
                     "every admitted row passed its NoP 0.0 + oracle 1.0 trials). "
-                    "Pending qualification."
+                    f"Superseded by {SEALED_REPLACEMENT_ID}: the sealed 7,207-row oracle-admitted "
+                    "cohort at the published private release serves the repaired population with its "
+                    "six bound receipts (coordinator ruling 2026-11-29)."
                 ),
             ),
             config=CurationRecipe(

@@ -847,6 +847,28 @@ def test_superseded_sources_are_deprecated_with_resolvable_replacements():
 
 
 @pytest.mark.data_integration
+def test_swe_rebench_repaired_base_is_deprecated_with_the_sealed_replacement():
+    """The repaired SWE-rebench base carries its sealed cohort as the replacement.
+
+    The sealed variant (@sealed-20261124) serves Available through its
+    receipt-binding admission (coordinator ruling 2026-11-29; the six sealed
+    receipts), so the repaired base (@repaired-20261119) — whose own admission
+    claims (grading census, lexical remediation, TaskSpec conversion) stay
+    unresolved — is superseded, not re-measured: it ships Deprecated with the
+    typed replacement link and no exclusion claims (ruling 2026-11-23 shape).
+    """
+    declared = all_sources()
+    base = declared["SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119"]
+    sealed = declared["SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"]
+    assert base.status is SourceStatus.DEPRECATED
+    assert base.declaration.replacement_source_id == "SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124"
+    assert base.declaration.exclusion_claims == []
+    assert sealed.status is SourceStatus.AVAILABLE
+    assert sealed.declaration.exclusion_claims == []
+    assert sealed.declaration.task_count == 7207
+
+
+@pytest.mark.data_integration
 def test_identity_following_base_stays_excluded_until_its_repaired_variant_is_declared():
     """Ruling 2026-11-28 (repair-taskspec-b): the base is closed as superseded, in two steps.
 
