@@ -147,8 +147,7 @@ class GrugLmExample:
             dtype = jnp.float32
             loss_weight = causal_loss_mask.astype(dtype)
 
-        # A packed position can only predict a real successor. When document
-        # attention is blocked, the last token cannot predict another document's first token.
+        # Packed datasets use segment ID -1 for padding.
         if segment_ids is not None:
             next_segment_ids = jnp.roll(segment_ids, -1)
             predicts_real_token = next_segment_ids >= 0
