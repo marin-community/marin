@@ -90,11 +90,13 @@ measured statements. Keep necessary negation such as `the test has not run`.
 
 Check prose against code and artifacts. A concise false claim is still slop.
 
-A PR body keeps exactly the `Context`, `Before`, and `After` headings from
-`docs/dev-guide/writing-style/pull-requests.md`. Delete other headings and fold
-their facts into those sections. Do not cut a section below what a cold reader
-needs: if `Before` does not name the concrete symptom or `After` drops the
-measured result or caveat, restore it from the issue, logs, or diff.
+A PR body follows `docs/dev-guide/writing-style/pull-requests.md`. It says
+what the PR changed and why, and separates prior from post-PR behavior. Headings
+are optional; keep `Before`/`After` labels when they help and delete scaffold
+headings such as `Summary` or `Testing`. Rewrite passive constructions in active
+voice. Do not cut the body below what a cold reader needs: if it does not name
+the prior behavior or symptom, or drops a measured result or caveat, restore it
+from the issue, logs, or diff.
 
 ## Review The Diff As A Design
 

@@ -1,41 +1,27 @@
 <!--
 See docs/dev-guide/writing-style/pull-requests.md for the prose rules.
 
-Use the three headings below. Keep the measured results, constraints, and
-caveats a future reader needs; length follows useful content rather than a fixed
-limit. Do not add other headings, an implementation inventory, checkboxes,
-attribution, or validation narration. If an issue exists, end with
-"Fixes #NNNN" or "Part of #NNNN".
+Describe concretely what this PR changed and why that change is necessary.
+
+Distinguish between prior and post-PR behavior, targeting the description at an
+engineer familiar with the Marin codebase but not specifically with this
+particular area. Use active voice. State the prior behavior or symptom, and how
+it was found when known. Headings are optional; Before and After labels can
+separate prior and post-PR behavior.
+
+Keep the measured results, constraints, and caveats a future reader needs. The
+body is also the squash-merge commit message. Do not add Summary/Changes/Testing
+headings, an implementation inventory, checkboxes, attribution, or validation
+narration. If an issue exists, end with "Fixes #NNNN" or "Part of #NNNN".
 
 Example:
 
-## Context
-
-Math tasks need longer derivations for correct answers, so the loss must not
-over-weight short responses.
-
-## Before
-
-DAPO normalized the loss for each example separately. Per-example
+DAPO previously normalized the loss for each example separately. Per-example
 normalization over-weights short responses, hurting math tasks where correct
 answers need longer derivations.
-
-## After
 
 Normalize DAPO loss over all response tokens instead of normalizing each
 example separately.
 
 Fixes #1234
 -->
-
-## Context
-
-<!-- Why the change exists: the problem, constraint, or goal. -->
-
-## Before
-
-<!-- The behavior before the change: the concrete symptom, error, or measurement. -->
-
-## After
-
-<!-- The behavior after the change: results, caveats, and choices to review. -->

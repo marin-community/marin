@@ -22,24 +22,31 @@ Prefer `[sft] Add the OpenCode chat template` over
   competent reader who was not part of the authoring session and may encounter
   it months later. This follows the Linux kernel's guidance for
   [describing changes](https://docs.kernel.org/process/submitting-patches.html#describe-your-changes).
-- Use exactly three `##` headings, in this order: `Context`, `Before`, and
-  `After`. Write plain paragraphs under each. A small change may need one
-  sentence per section.
-  - **Context** says why the change exists: the problem, constraint, or goal,
-    and the background a cold reader needs to follow the rest.
-  - **Before** describes the behavior or state before the change. Give the
-    concrete symptom, error, measurement, or limitation.
-  - **After** describes the behavior after the change. Give measured results,
-    remaining caveats, and choices the reviewer should know about.
-- Use as many words as the review-relevant information needs and no more. Three
-  one-line sections are too terse when a reader cannot tell what broke or how
-  the change was checked; benchmarks, reproduction details, or compatibility
-  constraints may justify more.
+- Describe concretely what this PR changed and why that change is necessary.
+- Distinguish between prior and post-PR behavior, targeting the description at
+  an engineer familiar with the Marin codebase but not specifically with this
+  particular area.
+- Write a body that works both on the PR page and as a commit message in
+  `git log`.
+- State the prior behavior or symptom, and how it was found when known. A
+  reader should be able to tell what was wrong or missing and what the PR does
+  about it. A one-sentence body is too terse when it names the fix but not the
+  problem.
+- Use active voice and describe the state as of the PR: "The loader now
+  retries" or "Retry failed reads", not "Retries were added". When a
+  present-tense sentence could describe either `main` or the PR, mark which one
+  it means with "previously", "now", or "before this change".
+- Headings are optional. A short body is usually plain paragraphs. When prior
+  and post-PR behavior are easy to confuse, `Before` and `After` labels or
+  headings can separate them. Do not add a heading that only restates the next
+  paragraph.
+- Use as many words as the review-relevant information needs and no more;
+  benchmarks, reproduction details, or compatibility constraints may justify
+  more.
 - Keep concrete symptoms, measured results, baselines, and caveats when they
   explain the change or affect the review decision. State them once and link
   detailed evidence when the full record belongs elsewhere.
-- End with `Fixes #NNNN` or `Part of #NNNN` after the `After` section when
-  applicable.
+- End with `Fixes #NNNN` or `Part of #NNNN` when applicable.
 - Put extended raw benchmark output and research history in an issue or source
   artifact and link it. Keep the reproduction detail and result summary
   needed to evaluate the change.
@@ -48,43 +55,35 @@ The body must stand alone, but it does not need to reproduce the diff. Delete:
 
 - file-by-file or symbol-by-symbol inventories visible in the diff;
 - lists of tests and assertions;
-- headings other than `Context`, `Before`, and `After`, such as `Testing`,
-  `Validation`, `Verification`, `What`, `Changes`, or `Summary`;
+- `Testing`, `Validation`, `Verification`, `What`, `Changes`, or `Summary`
+  scaffolds;
 - claims framed as verdicts, such as `why this is correct`, `cleaner`, or
   `provably`, when a measured result or explicit technical choice says more;
 - boldface, all-caps emphasis, checkboxes, emoji, and attribution or session
   trailers;
 - filler openers such as `This PR`, `In this change`, or `Summary of changes`.
 
-Use a list, table, or diagram inside a section only when it conveys steps, data,
-or a relationship that is hard to express in prose. Markdown is not a
-completeness signal.
+Use a list, table, or diagram only when it conveys steps, data, or a relationship
+that is hard to express in prose. Markdown is not a completeness signal.
 
 ## Compress An Implementation Report
 
 A template resource PR does not need separate `What`, parity-verdict,
-reproduction, and companion-work sections. Keep the review-relevant facts under
-the three headings:
+reproduction, and companion-work sections. Keep the review-relevant facts:
 
 ```text
 Title: [sft] Add the OpenCode chat template
 
-## Context
-
 SFT on OpenCode traces needs assistant-only loss masking with the OpenCode/Qwen3
-tools-aware chat template. Part of #7098.
-
-## Before
-
-Marin had no template for this format, so tool-call turns could not be masked
-correctly.
-
-## After
+tools-aware chat template. Marin previously had no template for this format, so
+tool-call turns could not be masked.
 
 Add the template and a dataset-format builder. Generation markers leave rendered
 token IDs unchanged while defining the tokens included in the loss. The template
 matched Axolotl token IDs on 60 sampled rows. Its static assistant mask
 intentionally differs at turn boundaries. Preprocessing is in #7454.
+
+Part of #7098
 ```
 
 The diff shows constant names and test cases. Linked artifacts can hold the
@@ -101,9 +100,8 @@ Before committing or calling `gh pr create` or `gh pr edit`:
    reader needs.
 3. Apply the [prose review](review-prose.md). Delete every sentence that
    does not add behavior, motivation, evidence, a caveat, or an issue link.
-4. Check that the body has the `Context`, `Before`, and `After` headings in
-   that order, and that the title, sections, and issue link agree with the
-   actual branch scope.
+4. Check that the body states the prior behavior and the post-PR behavior, and
+   that the title, body, and issue link agree with the actual branch scope.
 5. After creating or editing the PR, fetch the published text with
    `gh pr view --json title,body` and correct any text added or altered by the
    publishing tool.
@@ -113,7 +111,6 @@ after drafting it.
 
 The agent prose cleanup workflow defaults to leaving published descriptions
 alone. It makes small edits only for egregious prose or agent attribution, such
-as "written by Claude". It does not add or remove the three section headings;
-length, minor style issues, and harmless formatting alone do not warrant a
-rewrite.
+as "written by Claude". A useful 80-character description is fine; length,
+minor style issues, and harmless formatting alone do not warrant a rewrite.
 It does not replace the author's exact-payload review.
