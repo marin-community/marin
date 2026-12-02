@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 from omegaconf import DictConfig
 from transformers import PreTrainedTokenizerBase
-from rigging.task_errors import VERIFIER_RUNTIME_ERROR
+from rigging.task_errors import AGENT_TIMEOUT_ERROR, ErrorCategory, ErrorIdentity, VERIFIER_RUNTIME_ERROR
 from skyrl_gym.verification import (
     RewardResult,
     TrainingDisposition,
@@ -17,7 +17,7 @@ from skyrl_gym.verification import (
 )
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
-from rolloutengine.models import RolloutContractError
+from rolloutengine.models import RolloutContractError, TOTAL_TURN_TIMEOUT_STOP_REASON
 from rolloutengine.repetition import action_identity
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
@@ -30,6 +30,7 @@ from skyrl_train.dataset.tasks import TASKCOMPENDIUM_ENVIRONMENT
 from skyrl_train.distillation import INVALID_TOPK_INDEX
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.metric_names import GENERATE_OUTCOME_METRIC_PREFIX, TASK_ROLLOUT_METRIC_PREFIX, TASK_TIMING_KEYS
+from skyrl_train.trajectory_runners.trajectory_reward_shaping import shaping_groups
 from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
@@ -187,6 +188,26 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
     )
 
 
+def _timeout_failure(rollout: TrainingRollout, graded: bool) -> ErrorIdentity | None:
+    """Classify a failed wall-clock timeout as AgentTimeoutError again.
+
+    Since the rolloutengine deadline ends a rollout as a normal record with
+    stop_reason=total_turn_timeout and failure=None, error_handling never saw
+    timeouts and mask_exceptions was silently dead for them. A timeout that
+    still passes final-state grading keeps its reward and is not classified:
+    agentic tasks can pass at the deadline.
+    """
+    if (
+        rollout.stop_reason != TOTAL_TURN_TIMEOUT_STOP_REASON
+        or rollout.failure is not None
+        or not graded
+        or (rollout.grade.reward is None)
+        or rollout.grade.reward > 0
+    ):
+        return None
+    return ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR, category=ErrorCategory.AGENT)
+
+
 def _training_decision(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
@@ -214,11 +235,16 @@ def _training_decision(
         )
     reward = _rollout_rewards(rollout)
     error_treatment = None
-    if rollout.failure is not None:
-        failure = rollout.failure
-        treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
+    # A failed wall-clock timeout is re-classified through error_handling under
+    # its Harbor-era identity so existing mask_exceptions/zero_exceptions
+    # configurations govern it without a new knob.
+    failure = rollout.failure or _timeout_failure(rollout, graded)
+    if failure is not None:
+        treatment, missing_logprobs = _failure_policy(replace(rollout, failure=failure), error_handling, logprobs_required)
         disposition = TrainingDisposition(
-            loss_eligible=rollout_loss_eligible(rollout, error_handling, logprobs_required=logprobs_required),
+            loss_eligible=rollout_loss_eligible(
+                replace(rollout, failure=failure), error_handling, logprobs_required=logprobs_required
+            ),
             baseline_eligible=not treatment_excludes_from_baseline(treatment, verifier_available=graded)
             and missing_logprobs is None,
             reason="Rollout execution failed",
@@ -593,6 +619,24 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         "missing_logprob_tokens": sum(sum(rollout.loss_mask) for rollout in rollouts if rollout.logprobs is None),
     }
     metrics.update({f"{TASK_ROLLOUT_METRIC_PREFIX}{name}": float(value) for name, value in counters.items()})
+    # Wall-clock timeouts that error_handling masked: the fraction of final rows,
+    # and how many prompt groups lost every row to masking. Both feed the
+    # run-log's post-launch masking audit.
+    stop_reasons = batch.get("stop_reasons") or [None] * len(excluded)
+    timeouts = [
+        last and stop == TOTAL_TURN_TIMEOUT_STOP_REASON
+        for last, stop in zip(final_steps, stop_reasons, strict=True)
+    ]
+    masked_timeouts = [masked and timeout for masked, timeout in zip(excluded, timeouts, strict=True)]
+    metrics[f"{TASK_ROLLOUT_METRIC_PREFIX}masked_timeout_fraction"] = (
+        sum(masked_timeouts) / sum(timeouts) if any(timeouts) else 0.0
+    )
+    metrics[f"{TASK_ROLLOUT_METRIC_PREFIX}fully_masked_groups"] = float(
+        sum(
+            all(excluded[index] for index in group)
+            for group in shaping_groups(batch.get("is_last_step"), len(excluded))
+        )
+    )
     batch["rollout_metrics"] = metrics
     environments = [row.metadata.metric_class for row in request.rows]
     for rollout, environment in zip(rollouts, environments, strict=True):
