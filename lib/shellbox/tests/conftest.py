@@ -18,7 +18,7 @@ import pytest
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.local.python_environment import PythonEnvironment, UvError, build_python_environment
 from shellbox.backends.local.sandbox import SystemDirectories
-from shellbox.image import PreparedImage, RegistryImage
+from shellbox.image import ImageArchitecture, PreparedImage, RegistryImage, host_architecture
 from shellbox.testing.local_machine_support import make_factory
 from shellbox.testing.local_python_support import LOCK, PYTHON_VERSION
 
@@ -49,10 +49,14 @@ def pytest_addoption(parser):
 
 
 @pytest.fixture
-def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]], PreparedImage]:
+def oci_image(tmp_path: Path) -> Callable[..., PreparedImage]:
     sequence = count()
 
-    def build(layers: tuple[bytes, ...], process: dict[str, object]) -> PreparedImage:
+    def build(
+        layers: tuple[bytes, ...],
+        process: dict[str, object],
+        architecture: ImageArchitecture | None = None,
+    ) -> PreparedImage:
         layout = tmp_path / f"oci-{next(sequence)}"
         blobs = layout / "blobs/sha256"
         blobs.mkdir(parents=True)
@@ -65,7 +69,7 @@ def oci_image(tmp_path: Path) -> Callable[[tuple[bytes, ...], dict[str, object]]
         descriptors = tuple(blob(layer, "application/vnd.oci.image.layer.v1.tar") for layer in layers)
         config = {
             "os": "linux",
-            "architecture": "amd64",
+            "architecture": str(architecture or host_architecture()),
             "config": process,
             "rootfs": {"type": "layers", "diff_ids": [layer["digest"] for layer in descriptors]},
         }

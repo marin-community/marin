@@ -38,7 +38,7 @@ from shellbox.backends.local.images import (
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.runtime import LocalMachine, _log_task_failure
 from shellbox.backends.local.sandbox_probe import _working_bwrap
-from shellbox.image import PreparedImage, RegistryImage, process_image_cache
+from shellbox.image import PreparedImage, RegistryImage, host_architecture, process_image_cache
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -162,6 +162,7 @@ class LocalMachineFactory:
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
         self.ttl = ttl
+        self.image_architecture = host_architecture()
         if disk_root is not None and not disk_root.is_absolute():
             raise ValueError("LOCAL disk_root must be absolute")
         self.disk_root = disk_root
@@ -364,12 +365,20 @@ class LocalMachineFactory:
         self, source: PreparedImage | RegistryImage, disk: LocalDisk | None, bundle: Path
     ) -> PreparedLocalImage:
         prepared = (
-            source if isinstance(source, PreparedImage) else await asyncio.to_thread(self.image_cache.prepare, source)
+            source
+            if isinstance(source, PreparedImage)
+            else await asyncio.to_thread(self.image_cache.prepare, source, self.image_architecture)
         )
         if disk is None:
-            return await asyncio.to_thread(prepare_local_image, prepared, bundle, umoci=self.umoci)
+            return await asyncio.to_thread(
+                prepare_local_image, prepared, bundle, umoci=self.umoci, architecture=self.image_architecture
+            )
         image = await asyncio.to_thread(
-            cached_local_image, prepared, self.image_cache.directory / "local-lowers", umoci=self.umoci
+            cached_local_image,
+            prepared,
+            self.image_cache.directory / "local-lowers",
+            umoci=self.umoci,
+            architecture=self.image_architecture,
         )
         root = await asyncio.to_thread(disk.overlay, image.root)
         return replace(image, root=root)

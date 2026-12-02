@@ -11,7 +11,14 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
-from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config
+from shellbox.image import (
+    OCI_TAG,
+    ImageArchitecture,
+    PreparedImage,
+    check_image_architecture,
+    prepared_image_config,
+    source_description,
+)
 from shellbox.machine import UnsupportedMachineSpec
 
 CACHE_METADATA_FILE = "defaults.json"
@@ -38,18 +45,22 @@ class LocalImageMetadata:
     user: str | None
 
 
-def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -> PreparedLocalImage:
+def prepare_local_image(
+    image: PreparedImage, directory: Path, *, umoci: Path, architecture: ImageArchitecture
+) -> PreparedLocalImage:
     """Unpack a pinned image into a new private bundle using rootless umoci.
 
     The caller owns the entire bundle directory, including cleanup after failure.
     Image resolution and builds belong to trusted host preparation, before this
     step; no container daemon or image fetching runs in the guest.
+
+    Bubblewrap runs the image's programs natively, so ``architecture`` must be the host's;
+    an image of any other architecture raises ``ImageArchitectureMismatch`` before unpacking.
     """
     if directory.exists() or directory.is_symlink():
         raise FileExistsError(directory)
     config = prepared_image_config(image)
-    if config["os"] != "linux" or config["architecture"] != "amd64":
-        raise ValueError("Only Linux amd64 images are supported")
+    check_image_architecture(config, architecture, source_description(image.source))
     process = config.get("config") or {}
     environment = {}
     for entry in process.get("Env") or ():
@@ -98,7 +109,9 @@ def require_native_image_cache(cache: Path) -> None:
         )
 
 
-def cached_local_image(image: PreparedImage, cache: Path, *, umoci: Path) -> PreparedLocalImage:
+def cached_local_image(
+    image: PreparedImage, cache: Path, *, umoci: Path, architecture: ImageArchitecture
+) -> PreparedLocalImage:
     """Return the cached lower layer, unpacking a pinned image on a cache miss."""
     cache.mkdir(parents=True, exist_ok=True)
     require_native_image_cache(cache)
@@ -108,7 +121,9 @@ def cached_local_image(image: PreparedImage, cache: Path, *, umoci: Path) -> Pre
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not directory.exists():
             with tempfile.TemporaryDirectory(dir=cache) as staging:
-                prepared = prepare_local_image(image, Path(staging) / "bundle", umoci=umoci)
+                prepared = prepare_local_image(
+                    image, Path(staging) / "bundle", umoci=umoci, architecture=architecture
+                )
                 metadata = LocalImageMetadata(
                     environment=prepared.environment,
                     workdir=prepared.workdir,
