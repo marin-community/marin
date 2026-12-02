@@ -1,3 +1,57 @@
+const jsonMediaType = 'application/json';
+const openStatus = 'open';
+
+function element(tag, content, className) {
+  const node = document.createElement(tag);
+  if (content) node.textContent = content;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(label, action, className) {
+  const node = element('button', label, className);
+  node.type = 'button';
+  node.addEventListener('click', () => action(node));
+  return node;
+}
+
+async function request(path, options) {
+  const response = await fetch(new URL(path, document.baseURI), options);
+  if (response.ok) return response.json();
+  const fallback = 'Marina could not load that request.';
+  if (!response.headers.get('content-type')?.includes(jsonMediaType)) throw new Error(fallback);
+  const body = await response.json();
+  if (typeof body.detail === 'string') throw new Error(body.detail);
+  if (response.status === 422 && body.detail?.[0]?.msg) throw new Error(body.detail[0].msg);
+  throw new Error(fallback);
+}
+
+function write(path, data) {
+  return request(path, {
+    method: 'POST',
+    headers: { 'Content-Type': jsonMediaType },
+    body: JSON.stringify(data),
+  });
+}
+
+function jobParagraph(content) {
+  const paragraph = element('p', null, 'job-text');
+  const parts = content.split(/(https?:\/\/[^\s<>]+)/g);
+  for (const [index, part] of parts.entries()) {
+    if (index % 2) {
+      const url = part.replace(/[.,;!?)\]]+$/, '');
+      const link = element('a', url);
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      paragraph.append(link, part.slice(url.length));
+    } else {
+      paragraph.append(part);
+    }
+  }
+  return paragraph;
+}
+
 function initializeBoard() {
   const jobs = document.querySelector('#jobs');
   const notice = document.querySelector('#notice');
@@ -9,7 +63,7 @@ function initializeBoard() {
   const resultDialog = document.querySelector('#result-dialog');
   const dates = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
   const filterOptions = {
-    open: ['Open', 'No open jobs. Post a job to get started.'],
+    [openStatus]: ['Open', 'No open jobs. Post a job to get started.'],
     mine: ['My claims', 'You have no active claims.'],
     claimed: ['In progress', 'No jobs are in progress.'],
     done: ['Completed', 'No jobs have been completed.'],
@@ -17,49 +71,16 @@ function initializeBoard() {
   const jobsPath = 'api/jobs';
   const filterButtons = new Map();
 
-  let filter = 'open';
+  let filter = openStatus;
   let cursors = [null];
   let nextCursor = null;
-  let boardRequest;
+  let boardLoadController;
   let completingJob;
 
-  function element(tag, content, className) {
-    const node = document.createElement(tag);
-    if (content) node.textContent = content;
-    if (className) node.className = className;
-    return node;
-  }
-
-  function button(label, action, className) {
-    const node = element('button', label, className);
-    node.type = 'button';
-    node.addEventListener('click', () => action(node));
-    return node;
-  }
-
-  function message(text, error = false, target = notice) {
+  function message(text, { tone = 'status', target = notice } = {}) {
     target.textContent = text;
     target.hidden = !text;
-    target.classList.toggle('error', error);
-  }
-
-  async function request(path, options) {
-    const response = await fetch(new URL(path, document.baseURI), options);
-    if (response.ok) return response.json();
-    const fallback = 'Marina could not load that request.';
-    if (!response.headers.get('content-type')?.includes('application/json')) throw new Error(fallback);
-    const body = await response.json();
-    if (typeof body.detail === 'string') throw new Error(body.detail);
-    if (response.status === 422 && body.detail?.[0]?.msg) throw new Error(body.detail[0].msg);
-    throw new Error(fallback);
-  }
-
-  function write(path, data) {
-    return request(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-    });
+    target.classList.toggle('error', tone === 'error');
   }
 
   async function changeJob(job, action, control) {
@@ -77,28 +98,10 @@ function initializeBoard() {
         if (!notice.classList.contains('error')) message('Job returned to the open queue.');
       }
     } catch (error) {
-      message(error.message, true);
+      message(error.message, { tone: 'error' });
     } finally {
       control.disabled = false;
     }
-  }
-
-  function jobText(content) {
-    const paragraph = element('p', null, 'job-text');
-    const parts = content.split(/(https?:\/\/[^\s<>]+)/g);
-    for (const [index, part] of parts.entries()) {
-      if (index % 2) {
-        const url = part.replace(/[.,;!?)\]]+$/, '');
-        const link = element('a', url);
-        link.href = url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        paragraph.append(link, part.slice(url.length));
-      } else {
-        paragraph.append(part);
-      }
-    }
-    return paragraph;
   }
 
   function renderJob(job, viewer) {
@@ -110,13 +113,13 @@ function initializeBoard() {
     const assigned = job.claimant ? ' · Claimed by ' + job.claimant : '';
     summary.append(element('span', posted + assigned, 'meta'));
     card.append(summary);
-    card.append(element('h3', 'Job brief'), jobText(job.brief));
+    card.append(element('h3', 'Job brief'), jobParagraph(job.brief));
     if (job.result) {
-      card.append(element('h3', 'Result'), jobText(job.result));
+      card.append(element('h3', 'Result'), jobParagraph(job.result));
     }
 
     const actions = element('div', null, 'actions');
-    if (job.status === 'open') {
+    if (job.status === openStatus) {
       actions.append(button('Claim job', (control) => changeJob(job, 'claim', control), 'primary'));
     }
     if (job.status === 'claimed' && job.claimant === viewer) {
@@ -139,14 +142,14 @@ function initializeBoard() {
       await navigator.clipboard.writeText(brief);
       message('Job brief copied.');
     } catch {
-      message('Clipboard access failed. You can select the brief and copy it.', true);
+      message('Clipboard access failed. You can select the brief and copy it.', { tone: 'error' });
     }
   }
 
   async function loadBoard() {
-    boardRequest?.abort();
+    boardLoadController?.abort();
     const controller = new AbortController();
-    boardRequest = controller;
+    boardLoadController = controller;
     const params = new URLSearchParams({ status: filter });
     if (cursors.at(-1) !== null) params.set('before', cursors.at(-1));
     message('');
@@ -167,7 +170,7 @@ function initializeBoard() {
     } catch (error) {
       if (controller.signal.aborted) return;
       jobs.replaceChildren();
-      message(error.message + ' Use Refresh to try again.', true);
+      message(error.message + ' Use Refresh to try again.', { tone: 'error' });
     } finally {
       if (!controller.signal.aborted) jobs.setAttribute('aria-busy', 'false');
     }
@@ -190,19 +193,19 @@ function initializeBoard() {
     dialog.addEventListener('cancel', (event) => {
       if (submit.disabled) event.preventDefault();
     });
-    dialog.addEventListener('close', () => message('', false, errorMessage));
+    dialog.addEventListener('close', () => message('', { target: errorMessage }));
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       submit.disabled = true;
       cancel.disabled = true;
-      message('', false, errorMessage);
+      message('', { target: errorMessage });
       try {
         await save(Object.fromEntries(new FormData(form)));
         form.reset();
         dialog.close();
         await selectFilter(filterAfterSave);
       } catch (error) {
-        message(error.message, true, errorMessage);
+        message(error.message, { tone: 'error', target: errorMessage });
       } finally {
         submit.disabled = false;
         cancel.disabled = false;
@@ -226,7 +229,7 @@ function initializeBoard() {
     cursors.push(nextCursor);
     loadBoard();
   });
-  handleForm(postDialog, (data) => write(jobsPath, data), 'open');
+  handleForm(postDialog, (data) => write(jobsPath, data), openStatus);
   handleForm(resultDialog, (data) => write(jobsPath + '/' + completingJob.id + '/complete', {
     ...data,
     revision: completingJob.revision,
