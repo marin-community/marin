@@ -35,6 +35,7 @@ from verifyit.spec import (
     EmptyOutputPolicy,
     ExactSpec,
     JudgeSpec,
+    PytestSpec,
     ScriptSpec,
     render_spec,
     spec_from_table,
@@ -434,6 +435,44 @@ async def test_sandbox_verifyit_honors_the_declared_empty_text_policy(tmp_path, 
     result = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path), GRADER_MACHINE)
     expected = (Outcome.GRADED, 1.0) if policy is EmptyOutputPolicy.GRADE else (Outcome.SUBMISSION_FAILURE, 0.0)
     assert (result.status, result.reward) == expected
+
+
+@pytest.mark.parametrize(
+    "output_path, unrelated_import, status",
+    [
+        pytest.param("/app/calculator.py", False, Outcome.GRADED, id="declared-module"),
+        pytest.param("/app", False, Outcome.INVALID_TASK, id="workspace-capture"),
+        pytest.param("/app/calculator.py", True, Outcome.INVALID_TASK, id="mixed-missing-imports"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_sandbox_pytest_empty_submission_uses_declared_outputs(
+    shell_task, tmp_path, output_path, unrelated_import, status
+):
+    tests = [
+        inline_resource("test_calculator.py", b"from calculator import add\n\ndef test_add(): assert add(2, 3) == 5\n")
+    ]
+    if unrelated_import:
+        tests.append(inline_resource("test_dependency.py", b"import missing_fixture_dependency\n"))
+    package = verifyit_package(
+        PytestSpec(paths=tuple(f"../tests/{test.path}" for test in tests), python=sys.executable),
+        tuple(tests),
+        placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+    )
+    task = shell_task.model_copy(
+        update={
+            "grader": package.grader,
+            "output_paths": (output_path,),
+            "resources": ResourceGroups(verifier=package.resources),
+        }
+    )
+
+    empty = await grade_empty_in_sandbox(task, LocalGradingMachines(tmp_path / "empty"), GRADER_MACHINE)
+    assert (empty.status, empty.reward) == (status, 0.0 if status is Outcome.GRADED else None), empty.error
+    if status is Outcome.GRADED:
+        attempt = GradingAttempt(finished(task), {output_path: b"def add(a, b): return a + b\n"})
+        complete = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path / "complete"), GRADER_MACHINE)
+        assert (complete.status, complete.reward) == (Outcome.GRADED, 1.0), complete.error
 
 
 @pytest.mark.parametrize("policy", [EmptyOutputPolicy.GRADE, EmptyOutputPolicy.ZERO])

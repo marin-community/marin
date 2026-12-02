@@ -16,7 +16,7 @@ import binascii
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, NoReturn
@@ -699,8 +699,25 @@ class VerifyitGrader(BaseModel):
         return self
 
 
-def verifyit_spec(grader: VerifyitGrader) -> Spec:
-    """Build the verifyit specification; in-process modes also pass their mode's validation."""
+def _pytest_candidate_modules(spec: PytestSpec, output_paths: tuple[str, ...]) -> tuple[str, ...]:
+    workspace = PurePosixPath(spec.workspace)
+    modules = dict.fromkeys(spec.candidate_modules)
+    for output in map(PurePosixPath, output_paths):
+        if not output.is_relative_to(workspace):
+            continue
+        relative = output.relative_to(workspace)
+        if relative.suffix != ".py":
+            continue
+        parts = relative.with_suffix("").parts
+        if parts[-1] == "__init__":
+            parts = parts[:-1] or (workspace.name,)
+        if all(part.isidentifier() for part in parts):
+            modules[".".join(parts)] = None
+    return tuple(modules)
+
+
+def verifyit_spec(grader: VerifyitGrader, *, output_paths: tuple[str, ...] = ()) -> Spec:
+    """Build a verifier spec, using declared Python output files to identify pytest candidate modules."""
     try:
         _require_finite_json(grader.parameters)
         if grader.mode == "judge":
@@ -714,7 +731,10 @@ def verifyit_spec(grader: VerifyitGrader) -> Spec:
             return candidate_spec(grader.mode, grader.parameters)
         if "mode" in grader.parameters:
             raise ValueError("Verifier parameters must not override the mode")
-        return spec_from_table({"mode": grader.mode, **grader.parameters})
+        spec = spec_from_table({"mode": grader.mode, **grader.parameters})
+        if isinstance(spec, PytestSpec) and output_paths:
+            return replace(spec, candidate_modules=_pytest_candidate_modules(spec, output_paths))
+        return spec
     except (ValueError, InvalidTask) as error:
         raise ValueError(f"Invalid {grader.mode!r} verifier parameters: {error}") from error
 

@@ -446,7 +446,8 @@ def _sandbox_grading(task: TaskSpec, timeout: float | None) -> _SandboxGrading:
     grader = task.grader
     if isinstance(grader, VerifyitGrader) and grader.placement is not None:
         limit = GRADING_TIMEOUT if timeout is None else timeout
-        grading = _SandboxGrading(grader, verifyit_spec(grader), grader.placement, grader_workspace(grader), limit)
+        spec = verifyit_spec(grader, output_paths=task.output_paths)
+        grading = _SandboxGrading(grader, spec, grader.placement, grader_workspace(grader), limit)
     elif isinstance(grader, ScriptGrader):
         limit = grader.timeout if timeout is None else min(timeout, grader.timeout)
         grading = _SandboxGrading(grader, None, grader.placement, grader.cwd, limit)

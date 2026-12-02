@@ -345,6 +345,8 @@ The runtime presents the source turns and function definitions and retains the f
 
 A `VerifyitGrader` without a `placement` grades the extracted answer in process; for a `file` answer with exactly one output path, the answer is the captured file's UTF-8 text, and a missing or undecodable file is a submission failure. Its mode must be one of `verifyit.candidate.IN_PROCESS_MODES`: `exact`, `numeric`, `mcq`, `math`, `ifeval`, `json-schema`, `xml-elements`, `csv-columns`, `structured_exact`, `structure_closure`, `reasoning_markup`, or `predicted_action`. `reasoning_markup` grades the final assistant message's text, including the text before its function calls, and scores one when its reasoning markup is well formed; the attempt's stop reason excuses a span left open by a length stop. A `VerifyitGrader` with a `placement` runs the verifyit command in that machine, with verifier resources under `/tests` and the verifyit specification at `/tests/verifier.toml`. Modes that execute code, such as `pytest` and `stdio`, grade only there. `grade_task` and RolloutEngine grade a `judge` grader on the host, through its judge service (`grade_remote_judge_answer`). Construction validates `parameters` with verifyit.
 
+For `pytest`, a Python file in `output_paths` under the verifier workspace adds its import name to `candidate_modules`. For example, `/app/calculator.py` declares `calculator` when the workspace is `/app`. A missing declared module scores zero. For directory captures such as `/app`, name the expected modules in `candidate_modules`.
+
 A `ScriptGrader` declares:
 
 | Field | Meaning |

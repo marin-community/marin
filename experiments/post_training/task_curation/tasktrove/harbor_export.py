@@ -276,7 +276,7 @@ def _verifier_program(
     answer_path = None
     spec: Spec | None = None
     if isinstance(grader, VerifyitGrader):
-        spec = verifyit_spec(grader)
+        spec = verifyit_spec(grader, output_paths=task.output_paths)
         if (
             isinstance(spec, PytestSpec)
             and task.environment_requirements.docker_build is None
