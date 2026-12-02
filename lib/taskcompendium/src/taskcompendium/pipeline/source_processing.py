@@ -631,6 +631,7 @@ def _verify(run: _SourceRun) -> tuple[dict[str, Any], StoragePath]:
             control_suite(run.recipe.controls, run.config.machines, run.config.judge_connection),
             run.config.execution.max_workers,
             run.config.execution.worker_resources,
+            coverage=run.recipe.controls.coverage,
             context=run.context,
             telemetry=phase,
         )

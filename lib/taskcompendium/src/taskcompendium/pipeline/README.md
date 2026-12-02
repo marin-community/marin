@@ -20,6 +20,10 @@ does not import experiments or construct ArtifactSteps.
 | `intended_use` | `train` or `eval`. |
 | `inputs` | Auxiliary staged inputs, passed by name to the source callables. |
 
+Set `Controls.coverage` to `ControlCoverage.PER_TASK` when each task needs its own
+grader verdict. A passing sample then triggers the remaining checks before
+admission. Failed controls reject the row, and unavailable controls defer it.
+
 Generic conversion techniques live in [convert/](../convert/): answer tasks
 graded in process by verifyit, TaskTrove archive decoding, image-installed
 source scorers, executable tasks and Nemotron Ultra row decoding. A converter

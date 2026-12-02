@@ -26,6 +26,7 @@ from taskcompendium.pipeline.models import (
     CheckResult,
     CheckStatus,
     CheckSuite,
+    ControlCoverage,
     Controls,
     GraderReadiness,
     RawRow,
@@ -514,8 +515,16 @@ def assigned_controls(task: TaskSpec, *, outcomes: dict[str, CheckStatus]) -> Ve
     )
 
 
-@pytest.mark.parametrize("initial_status", [CheckStatus.PASS, CheckStatus.FAIL, CheckStatus.INFRA_ERROR])
-def test_control_sample_skips_or_runs_individual_validation(tmp_path, initial_status):
+@pytest.mark.parametrize(
+    ("coverage", "failed_status"),
+    [
+        (ControlCoverage.SOURCE_SAMPLE, CheckStatus.PASS),
+        (ControlCoverage.SOURCE_SAMPLE, CheckStatus.FAIL),
+        (ControlCoverage.SOURCE_SAMPLE, CheckStatus.INFRA_ERROR),
+        (ControlCoverage.PER_TASK, CheckStatus.FAIL),
+    ],
+)
+def test_control_sample_skips_or_runs_individual_validation(tmp_path, coverage, failed_status):
     rows = [
         {
             "task_id": task_id,
@@ -525,8 +534,10 @@ def test_control_sample_skips_or_runs_individual_validation(tmp_path, initial_st
         }
         for task_id in ("one", "two", "three", "four")
     ]
-    failed_id = sample_rows(iter(rows), size=1, seed=0).rows[0]["task_id"]
-    unavailable_id = next(row["task_id"] for row in rows if row["task_id"] != failed_id)
+    sampled_id = sample_rows(iter(rows), size=1, seed=0).rows[0]["task_id"]
+    unsampled_ids = [row["task_id"] for row in rows if row["task_id"] != sampled_id]
+    failed_id = unsampled_ids[0] if coverage == ControlCoverage.PER_TASK else sampled_id
+    unavailable_id = unsampled_ids[1]
     source = tmp_path / "source"
     (source / "audit").mkdir(parents=True)
     (source / "manifest.json").write_text(json.dumps({"input_rows": len(rows)}))
@@ -539,18 +550,18 @@ def test_control_sample_skips_or_runs_individual_validation(tmp_path, initial_st
             assigned_controls,
             outcomes=(
                 {}
-                if initial_status == CheckStatus.PASS
-                else {failed_id: initial_status, unavailable_id: CheckStatus.INFRA_ERROR}
+                if failed_status == CheckStatus.PASS
+                else {failed_id: failed_status, unavailable_id: CheckStatus.INFRA_ERROR}
             ),
         ),
     )
     policy = SourceVerificationPolicy(1, 0, 1, 0.95)
     output = tmp_path / "verified"
     with ZephyrContext(max_workers=2, name="per-task-fallback") as context:
-        first = verify_source(str(source), str(output), policy, suite, 2, context=context)
+        first = verify_source(str(source), str(output), policy, suite, 2, context=context, coverage=coverage)
         (output / "verification.json").unlink()
-        second = verify_source(str(source), str(output), policy, suite, 2, context=context)
-    if initial_status == CheckStatus.PASS:
+        second = verify_source(str(source), str(output), policy, suite, 2, context=context, coverage=coverage)
+    if failed_status == CheckStatus.PASS:
         assert first["verification"]["status"] == "passed"
         assert first["verification"]["sample_count"] == 1
         accepted = pq.read_table(output / "accepted").to_pylist()
@@ -560,14 +571,14 @@ def test_control_sample_skips_or_runs_individual_validation(tmp_path, initial_st
     assert first["verification"]["status"] == "validated"
     assert first["verification"]["sample_count"] == first["verification"]["eligible_count"] == 4
     assert first["dispositions"] == (
-        {"keep": 2, "reject": 1, "defer": 1} if initial_status == CheckStatus.FAIL else {"keep": 2, "defer": 2}
+        {"keep": 2, "reject": 1, "defer": 1} if failed_status == CheckStatus.FAIL else {"keep": 2, "defer": 2}
     )
     accepted = pq.read_table(output / "accepted").to_pylist()
     assert {row["task_id"] for row in accepted} == {"one", "two", "three", "four"} - {failed_id, unavailable_id}
     assert all(row["grader_readiness"] == "ready" for row in accepted)
     first_ids = {item["task_id"]: item["execution_id"] for item in first["verification"]["evidence"]}
     second_ids = {item["task_id"]: item["execution_id"] for item in second["verification"]["evidence"]}
-    if initial_status == CheckStatus.FAIL:
+    if failed_status == CheckStatus.FAIL:
         assert first_ids[failed_id] == second_ids[failed_id]
     assert first_ids[unavailable_id] != second_ids[unavailable_id]
 

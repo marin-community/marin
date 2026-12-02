@@ -149,6 +149,11 @@ def test_golden_fails_when_the_grader_rejects_it():
     assert checks(in_process_task("numeric"), Controls(golden=wrong_reply)) == {"golden": FAIL}
 
 
+def test_passing_reference_does_not_skip_the_negative_control():
+    controls = Controls(golden=reference_reply, negative=reference_reply)
+    assert checks(in_process_task("numeric"), controls) == {"golden": PASS, "negative": DEFECT}
+
+
 @pytest.mark.parametrize("controls", [Controls(), REFERENCE_CONTROLS], ids=["none", "no_reference"])
 def test_task_without_a_golden_is_checked_with_an_empty_submission(controls):
     # A JSON schema grader has no reference instance, so reference_reply also has no golden.
