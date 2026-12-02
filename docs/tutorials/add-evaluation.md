@@ -118,7 +118,8 @@ function when you need either; `importers/evalchemy/spp.py` uses both.
 - `context_format=LikelihoodContext.USER_TURN` renders each request's context
   as one user message with the served model's chat template (the serving
   config's `chat_template` override when it sets one), its generation prompt and
-  the run's `chat_template_kwargs`. The corpus stays model-agnostic.
+  the model's thinking-off `chat_template_kwargs`, since a next-token likelihood
+  leaves no room to reason. The corpus stays model-agnostic.
 - `terms` maps several requests to each choice. Choice `i` scores the sum over
   `terms[i]` of the log-sum-exp of each group's request log-likelihoods. A group
   pools alternative spellings of one answer, such as `"A"` and `" A"`; it keeps

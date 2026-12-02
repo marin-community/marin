@@ -1395,7 +1395,12 @@ async def run_evaluation(
                             config.limits.attempt_timeout,
                             config.task_evidence,
                             tokenizer,
-                            config.chat_template_kwargs,
+                            # A next-token likelihood leaves no room to reason, so user turns render thinking-off.
+                            served_chat_template_kwargs(
+                                {"enable_thinking": False},
+                                config.chat_template_kwargs,
+                                config.thinking_off_template_kwargs,
+                            ),
                             config.model.chat_template,
                         )
                     )

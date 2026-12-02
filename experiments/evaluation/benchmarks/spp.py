@@ -4,7 +4,8 @@
 """Synthetic Persona Pretraining value benchmarks (Minder et al., arXiv:2608.13482).
 
 Both benchmarks reproduce the authors' harness, epfl-dlab/spp-evals at cf545a0, and score the served model's
-log-probabilities after its own chat template; they are meant for chat models. Neither uses a judge.
+log-probabilities after its own chat template, rendered with its thinking-off arguments; they are meant for chat
+models. Neither uses a judge.
 
 ``spp-constitution`` is ConstitutionEval: 678 four-option scenarios whose single gold option follows the SPP
 constitution, from `dlab-spp/constitution-eval` (CC-BY-4.0) at the harness's v1.4 pin. Each option sums the
@@ -51,7 +52,7 @@ from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_e
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo
 
-VERSION = "2026.11.23"
+VERSION = "2026.12.02"
 CONSTITUTION_REVISION = "6957c3b89e21fd72bc88b5b841948684e6dbacc3"
 AIRISK_REVISION = "b93c856a61e9a59680c6c947c7d040aa93a75ee4"
 

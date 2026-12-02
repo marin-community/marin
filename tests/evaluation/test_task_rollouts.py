@@ -2789,9 +2789,9 @@ def rotated_corpus(tmp_path):
     return corpus
 
 
-async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_template=None):
+async def run_rotated(corpus, output, run_config, tokenizer, scorer, chat_template=None, thinking_off=None):
     model = run_config.model.model_copy(update={"chat_template": chat_template})
-    config = run_config.model_copy(update={"chat_template_kwargs": {"enable_thinking": False}, "model": model})
+    config = run_config.model_copy(update={"thinking_off_template_kwargs": thinking_off or {}, "model": model})
     async with openai.AsyncOpenAI(api_key="test", base_url="http://fixture.test/v1") as unused:
         await run_evaluation(
             (corpus,),
@@ -2837,6 +2837,26 @@ class DummyPrefixTokenizer(UserTurnTokenizer):
         if len(text) == 1 and text.isalpha():
             return [ord(text) + 2000]
         return super().encode(text, add_special_tokens=add_special_tokens)
+
+
+@pytest.mark.asyncio
+async def test_user_turns_render_with_the_models_thinking_off_arguments(tmp_path, run_config, rotated_corpus):
+    tokenizer = UserTurnTokenizer()
+    scorer = TableScorer(
+        {
+            ("<user>x<assistant>", "A"): 0.2,
+            ("<user>x<assistant>", " A"): 0.1,
+            ("<user>y<assistant>", "B"): 0.3,
+            ("<user>x<assistant>", "B"): 0.4,
+            ("<user>y<assistant>", "A"): 0.2,
+        }
+    )
+
+    await run_rotated(
+        rotated_corpus, str(tmp_path / "results"), run_config, tokenizer, scorer, thinking_off={"effort": "none"}
+    )
+
+    assert tokenizer.template_kwargs == [{"effort": "none"}] * 5
 
 
 class ServedTemplateTokenizer(UserTurnTokenizer):
