@@ -1075,6 +1075,8 @@ async def run_evaluation(
             cases.clear()
 
         async def produce() -> None:
+            listed = frozenset(config.source_rows)
+            found: set[str] = set()
             for root, protocol, manifest in corpora:
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
@@ -1082,6 +1084,7 @@ async def run_evaluation(
                 records: list[dict] = []
                 cases: list[tuple[EvaluationCase, Selection]] = []
                 selected = 0
+                holds_listed = False
                 for decision in select_cases(
                     root,
                     published_protocol,
@@ -1089,13 +1092,16 @@ async def run_evaluation(
                     context_window=config.model.context_window,
                     max_tokens=config.max_tokens,
                     limit=config.source_limit,
-                    source_rows=frozenset(config.source_rows),
+                    source_rows=listed,
                     tokenizer=tokenizer,
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
                     ),
                 ):
                     records.append(decision.record.model_dump(mode="json"))
+                    if decision.record.source_row in listed:
+                        found.add(decision.record.source_row)
+                        holds_listed = True
                     case = decision.case
                     if case is not None:
                         _validate_judge(case.task, config.judge)
@@ -1111,8 +1117,11 @@ async def run_evaluation(
                         await dispatch(protocol, dataset_id, records, cases)
                 if records:
                     await dispatch(protocol, dataset_id, records, cases)
-                if not selected:
+                # A fixed subset may leave a partition with none of its rows.
+                if not selected and (holds_listed or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
+            if unknown := listed - found:
+                raise ValueError(f"No corpus of this run has the source rows {sorted(unknown)}")
             for _ in range(config.concurrency):
                 await queue.put(None)
 

@@ -100,8 +100,9 @@ a selection file. The repository's curated suite choices and run overrides live 
 `experiments/evaluation/configs/evaluations.yaml`.
 
 A run can also fix its items and trial count. `source_rows` lists the corpus source rows to run, as the
-selection ledger names them, and excludes every other row; `trials` replaces the protocol's trial count. Both
-become part of the run's identity, so a subset run never reuses a full run's results:
+selection ledger names them, and excludes every other row. One list can span a benchmark's partitions, and a row
+that no partition holds stops the run. `trials` replaces the protocol's trial count. Both become part of the
+run's identity, so a subset run never reuses a full run's results:
 
 ```yaml
 evaluations:

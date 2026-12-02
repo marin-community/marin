@@ -275,7 +275,8 @@ def select_cases(
 ) -> Iterator[SelectionDecision]:
     """Yield a full source-order ledger with task-group ordering and the declared limit stage.
 
-    Nonempty ``source_rows`` restricts the candidates to those rows; every other row is excluded.
+    Nonempty ``source_rows`` restricts the candidates to those of its rows this corpus holds; every other row is
+    excluded. Rows of other corpora are ignored, so one list can span a benchmark's partitions.
     """
     corpus = EvaluationCorpus(root)
     if protocol.fingerprint != corpus.protocol.fingerprint:
@@ -294,8 +295,6 @@ def select_cases(
     ordered = _candidate_rows(rows, policy, context_window)
     unlisted: set[str] = set()
     if source_rows:
-        if unknown := source_rows - {row.source_row for row in rows}:
-            raise ValueError(f"{protocol.benchmark}: no source rows {sorted(unknown)} in the corpus")
         unlisted = {row.source_row for row in ordered if row.source_row not in source_rows}
         ordered = [row for row in ordered if row.source_row in source_rows]
     ranks = {row.source_row: rank for rank, row in enumerate(ordered)}
