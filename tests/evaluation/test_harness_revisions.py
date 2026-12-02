@@ -20,9 +20,13 @@ HARNESS_SOURCES = {
 # what an episode is graded on; bump the harness's revision in EPISODE_HARNESS_REVISIONS and update its pin.
 PINNED = {
     "shell": ("2026.11.23.1", "1592f8f482ca434f304dfed73654a4e0c5c18e6e9d86095d0f7da3713eab0013"),
-    "terminus-2": ("2026.11.23.1", "9b910b78a31812d8109d189b6c10819da551d095d33aa7371a9cc5281a4c1ef4"),
-    "pi": ("2026.11.24.1", "bfe2cff8b7df0725a3b6ce281371dd5543e104b3fcbcc8338c60f6eff5c2ac67"),
-    "mini-swe-agent": ("2026.11.23.1", "d27cb0002e477e075c86208f8c0ef45799a46f69788949cf0fa1e9040adb622a"),
+    "terminus-2": ("2026.12.02.1", "c6669613285319f9658938406af36448c46b957fba922d9023517858844de8ba"),
+    "pi": ("2026.12.02.1", "174d8f6f360f8af42fc1a4554f8f29531801d99878d01a5edb0929796dc7f242"),
+    "mini-swe-agent": ("2026.12.02.1", "0283cec2405736c8e3469e11be5104b4dae45ab3d5a6d79e8c4423caa872d081"),
+    "shell": ("2026.12.02.1", "616faee9444208ec2aedf379f39fc75ba88a5d53a8bcc780de14a89a16762fad"),
+    "terminus-2": ("2026.12.02.1", "c6669613285319f9658938406af36448c46b957fba922d9023517858844de8ba"),
+    "pi": ("2026.12.02.1", "174d8f6f360f8af42fc1a4554f8f29531801d99878d01a5edb0929796dc7f242"),
+    "mini-swe-agent": ("2026.12.02.1", "0283cec2405736c8e3469e11be5104b4dae45ab3d5a6d79e8c4423caa872d081"),
 }
 
 
