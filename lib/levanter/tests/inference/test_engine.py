@@ -1,6 +1,9 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import dataclasses
+import math
+
 import equinox as eqx
 import haliax as hax
 import jax
@@ -48,8 +51,8 @@ class DummyModel(eqx.Module):
         return logits, kv_cache
 
 
-def _build_service(vocab_size=10):
-    model = DummyModel(vocab_size=vocab_size, eos_id=3)
+def _build_service(vocab_size=10, eos_id=3):
+    model = DummyModel(vocab_size=vocab_size, eos_id=eos_id)
     service = InferenceEngine.from_model_with_config(
         model=model,  # type: ignore
         tokenizer=None,
@@ -112,3 +115,23 @@ def test_generate_decodes_through_short_context_limit(max_rounds):
         params = SeqDecodingParams.default()
         result = engine.generate([Request([1], request_id=0, decode_params=params, n_generations=1)])
     assert result.tokens == [[3] * 9]
+
+
+def test_generate_commits_stopped_and_live_decode_rows():
+    vocab_size, preferred_token = 10, 7
+    engine = _build_service(vocab_size, preferred_token)
+    params = SeqDecodingParams.default()
+    stop = hax.named(jnp.array([[preferred_token] * 2], dtype=jnp.int32), ("stop_seq", "position"))
+    result = engine.generate(
+        [
+            Request([1, 2], 0, dataclasses.replace(params, stop_tokens=stop), 1),
+            Request([1], 1, dataclasses.replace(params, max_num_tokens=jnp.int32(4)), 1),
+        ]
+    )
+
+    assert result.tokens == [[preferred_token] * 2, [preferred_token] * 3]
+    assert result.total_generated == 5
+    assert result.logprobs is not None
+    score = 1 - math.log(math.e + vocab_size - 1)
+    for tokens, scores in zip(result.tokens, result.logprobs, strict=True):
+        assert scores == pytest.approx([score] * len(tokens))
