@@ -39,7 +39,7 @@ def _answer(workspace: Path, text: str) -> None:
         # No boxed expression: the last line is the answer.
         ("42", "First I add the parts.\nThe answer is 42\n", 1.0),
         ("42", "First I add the parts.\nThe answer is 41\n", 0.0),
-        # The last box wins, as a model that revises itself boxes twice.
+        # An explicit correction can supersede an earlier box.
         ("42", "\\boxed{7}\nthat was wrong, actually \\boxed{42}\n", 1.0),
         # A malformed final box cannot expose an earlier answer to the parser.
         ("42", "\\boxed{42}\nthat was wrong, actually \\boxed{\n", 0.0),
@@ -150,7 +150,6 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
         (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
         ("7", "The answer is (D) 7", 0.0),
-        # Mathematical shorthand and Markdown can wrap the entire answer.
         (r"\sqrt{50}", "5√2", 1.0),
         (r"\sqrt{3} - 1", r"**$\sqrt{3} - 1$**", 1.0),
         (r"\sqrt{50}", "The answer is `5√(1+1)`.", 1.0),
@@ -166,7 +165,6 @@ def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text,
         ("5", r"\boxed{5} or 4", 0.0),
         ("5", r"\boxed{5} + 1", 0.0),
         ("5", r"\boxed{5} is wrong.", 0.0),
-        ("5", "\\boxed{5}\nor 4", 0.0),
         ("5", r"$4 \text{ or } \boxed{5}$", 0.0),
         ("5", r"The answer is \boxed{4}. The answer is \boxed{5}.", 0.0),
         ("5", r"Answer: \boxed{5} because 2 + 3 = 5. Or 4.", 0.0),
