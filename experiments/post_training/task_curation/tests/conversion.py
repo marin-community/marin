@@ -17,7 +17,7 @@ from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawR
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     archive_files,
-    unpack_task_binary,
+    unpack_task_files,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import (
     REFERENCE_COLUMN,
@@ -94,11 +94,11 @@ def tasktrove_row(files: Mapping[str, bytes], *, path: str = "fixture-task") -> 
 
 
 def nl2bash_reference_row(
-    row: dict[str, Any], expected: str, file_sha256: dict[str, str] | None = None
-) -> dict[str, Any]:
+    row: dict[str, str | bytes], expected: str, file_sha256: dict[str, str] | None = None
+) -> dict[str, str | bytes]:
     """Add a fixture capture tied to this row's archive and current oracle."""
-    source = unpack_task_binary(row, ConversionContext({}, None))
-    oracle = nl2bash_oracle(archive_files(source), row["path"])
+    source = unpack_task_files(row)
+    oracle = nl2bash_oracle(archive_files(source), source["path"])
     assert isinstance(oracle, str)
     reference = RuntimeReference(
         archive_sha256=source["archive_sha256"],

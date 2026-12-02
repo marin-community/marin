@@ -18,6 +18,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     SOLVE_SH,
     TaskFiles,
 )
+from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash_check import DATA_NAME
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import (
     ConvertedTask,
     ConvertStatus,
@@ -25,7 +26,6 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.resul
 )
 
 CHECKER = Path(__file__).with_name("nl2bash_check.py")
-DATA_NAME = "nl2bash_expected.json"
 REFERENCE_COLUMN = "runtime_reference"
 OUTPUT_PATH = "/output/command_capture.txt"
 WORKSPACE = "/workspace"
@@ -60,6 +60,13 @@ _ARCHIVED_NONEMPTY_CHECK = (
 type Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 
 
+def validate_effect_paths(paths: tuple[str, ...]) -> None:
+    """Require normalized absolute paths to workspace files."""
+    validate_output_paths(paths)
+    if any(not path.startswith(f"{WORKSPACE}/") for path in paths):
+        raise ValueError("nl2bash side effects must be files under /workspace")
+
+
 class RuntimeReference(BaseModel):
     """Private evidence generated from the task's checked runtime and public seed."""
 
@@ -73,9 +80,7 @@ class RuntimeReference(BaseModel):
 
     @model_validator(mode="after")
     def validate_evidence(self) -> "RuntimeReference":
-        validate_output_paths(tuple(self.file_sha256))
-        if any(not path.startswith(f"{WORKSPACE}/") for path in self.file_sha256):
-            raise ValueError("nl2bash side effects must be files under /workspace")
+        validate_effect_paths(tuple(self.file_sha256))
         if not self.expected_output.strip(" \t\r\n\0") and not self.file_sha256:
             raise ValueError("An empty capture requires a workspace file effect")
         return self
@@ -124,7 +129,7 @@ def nl2bash_oracle(task: TaskFiles, path: str) -> str | Rejected:
 
 
 def convert_nl2bash(task: TaskFiles, *, path: str, reference: RuntimeReference) -> ConvertedTask | Rejected:
-    """Build a checker from runtime evidence and the same seed script it used."""
+    """Package runtime evidence, the checker and the public seed script."""
     instruction = nl2bash_instruction(task, path)
     if isinstance(instruction, Rejected):
         return instruction

@@ -9,17 +9,17 @@ import json
 import re
 import subprocess
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from taskcompendium.models import DOCKER_IMAGE_PATTERN, validate_output_paths
-from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.models import DOCKER_IMAGE_PATTERN
 
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     archive_files,
     archive_requirements,
-    unpack_task_binary,
+    unpack_task_files,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash import (
     OUTPUT_PATH,
@@ -29,6 +29,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2ba
     RuntimeReference,
     nl2bash_instruction,
     nl2bash_oracle,
+    validate_effect_paths,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2bash_check import records
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.result import Rejected
@@ -36,30 +37,31 @@ from experiments.post_training.task_curation.datasets.tasktrove.nl2bash import C
 from experiments.post_training.task_curation.datasets.tasktrove.source_defects import SOURCE_DEFECTS
 from experiments.post_training.task_curation.tasktrove.harbor_export import archive_bytes
 
+SCRIPT_NAME = "qualification.sh"
 RUNNER = """\
 import hashlib
 import json
-import os
 import subprocess
 import sys
 import tarfile
 from pathlib import Path
 
-capture = Path(sys.argv[1])
-paths = [Path(name) for name in sys.argv[2:]]
+MAX_BYTES = 1_048_576
+script, output, *paths = sys.argv[1:]
+capture = Path(output)
 with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
     archive.extractall("/", filter="data")
-os.chdir("/workspace")
 subprocess.run(
-    ["/bin/bash", "/qualification.sh"], stdin=subprocess.DEVNULL,
+    ["/bin/bash", script], stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL, check=True, timeout=60,
 )
-if not capture.is_file() or capture.is_symlink() or capture.stat().st_size > 1_048_576:
+if not capture.is_file() or capture.is_symlink() or capture.stat().st_size > MAX_BYTES:
     raise ValueError("Missing or oversized command capture")
 effects = {}
-for path in paths:
+for name in paths:
+    path = Path(name)
     if path.is_file() and path.resolve() == path:
-        if path.stat().st_size > 1_048_576:
+        if path.stat().st_size > MAX_BYTES:
             raise ValueError("Oversized workspace file")
         with path.open("rb") as stream:
             effects[str(path)] = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -88,7 +90,7 @@ def observe(
     command: str,
     paths: tuple[str, ...],
 ) -> Observation:
-    bundle = archive_bytes({**seeds, "qualification.sh": command.encode()}, modes)
+    bundle = archive_bytes({**seeds, SCRIPT_NAME: command.encode()}, modes)
     result = subprocess.run(
         [
             "docker",
@@ -102,11 +104,13 @@ def observe(
             "--memory=512m",
             "--cpus=1",
             "--pids-limit=128",
+            f"--workdir={WORKSPACE}",
             *(f"--env={key}={value}" for key, value in env.items()),
             "--entrypoint=python3",
             image,
             "-c",
             RUNNER,
+            f"/{SCRIPT_NAME}",
             OUTPUT_PATH,
             *paths,
         ],
@@ -118,11 +122,9 @@ def observe(
     return Observation.model_validate_json(result.stdout)
 
 
-def qualify(row: dict, case: ReviewCase, image: str) -> RuntimeReference:
-    validate_output_paths(case.files)
-    if any(not path.startswith(f"{WORKSPACE}/") for path in case.files):
-        raise ValueError("Review effects must be workspace files")
-    data = unpack_task_binary(row, ConversionContext({}, None))
+def qualification_inputs(row: dict[str, Any]) -> tuple[dict[str, bytes], dict[str, str], dict[str, str], str, str]:
+    """Read the public seeds, launch environment, oracle and archive hash for one case."""
+    data = unpack_task_files(row)
     environment = archive_requirements(data)
     if environment.working_directory != WORKSPACE:
         raise ValueError("The archive must run from /workspace")
@@ -139,7 +141,12 @@ def qualify(row: dict, case: ReviewCase, image: str) -> RuntimeReference:
     if any(name.startswith("setup_files/") for name in data["archive_links"]):
         raise ValueError("The archive has unsupported seed links")
     modes = {name: data["file_metadata"][name]["mode"] for name in seeds}
-    env = environment.environment_variables
+    return seeds, modes, environment.environment_variables, oracle, data["archive_sha256"]
+
+
+def qualify(row: dict[str, Any], case: ReviewCase, image: str) -> RuntimeReference:
+    validate_effect_paths(case.files)
+    seeds, modes, env, oracle, archive_sha256 = qualification_inputs(row)
     setup = f"set -euo pipefail\nbash {SEED_SCRIPT}\n"
     actual = observe(image, seeds, modes, env, oracle, case.files)
     independent = observe(
@@ -156,9 +163,9 @@ def qualify(row: dict, case: ReviewCase, image: str) -> RuntimeReference:
     if actual.effects.keys() != set(case.files):
         raise ValueError("The oracle did not produce all declared file effects")
     if any(baseline.effects.get(path) == sha for path, sha in actual.effects.items()):
-        raise ValueError("A declared file effect already exists immediately after setup")
+        raise ValueError("A declared file's contents did not change from the seeded workspace")
     return RuntimeReference(
-        archive_sha256=data["archive_sha256"],
+        archive_sha256=archive_sha256,
         oracle_sha256=hashlib.sha256(oracle.encode()).hexdigest(),
         image=image,
         expected_output=actual.capture,
@@ -166,23 +173,14 @@ def qualify(row: dict, case: ReviewCase, image: str) -> RuntimeReference:
     )
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True, help="Pinned TaskTrove tasks.parquet")
-    parser.add_argument("--review", type=Path, required=True, help="JSON object keyed by source task ID")
-    parser.add_argument("--image", required=True, help="Locally available, digest-pinned prepared actor image")
-    parser.add_argument("--output", type=Path, required=True, help="Private, new output directory")
-    args = parser.parse_args()
-    if re.fullmatch(DOCKER_IMAGE_PATTERN, args.image) is None:
-        parser.error("--image must specify an immutable image reference")
-    subprocess.run(["docker", "image", "inspect", args.image], stdout=subprocess.DEVNULL, check=True)
-    review = TypeAdapter(dict[str, ReviewCase]).validate_json(args.review.read_bytes())
-    source = pq.read_table(args.source, columns=["path", "task_binary"])
+def rebuild(source_path: Path, review: dict[str, ReviewCase], image: str, output: Path) -> int:
+    """Write qualified rows and the disposition of each reviewed path."""
+    source = pq.read_table(source_path, columns=["path", "task_binary"])
     rows = source.to_pylist()
     paths = {row["path"] for row in rows}
     if unknown := review.keys() - paths:
-        parser.error(f"Unknown source rows: {sorted(unknown)}")
-    args.output.mkdir(parents=True)
+        raise ValueError(f"Unknown source rows: {sorted(unknown)}")
+    output.mkdir(parents=True)
     report: dict[str, str] = {}
     references = []
     for row in rows:
@@ -192,7 +190,7 @@ def main() -> None:
             try:
                 if reason := SOURCE_DEFECTS.get((CONFIG, path)):
                     raise ValueError(reason)
-                reference = qualify(row, review[path], args.image).model_dump_json()
+                reference = qualify(row, review[path], image).model_dump_json()
             except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
                 report[path] = str(error)
             else:
@@ -200,12 +198,26 @@ def main() -> None:
         references.append(reference)
     pq.write_table(
         source.append_column(REFERENCE_COLUMN, pa.array(references, type=pa.string())),
-        args.output / "tasks.parquet",
+        output / "tasks.parquet",
     )
-    (args.output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    (output / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     admitted = sum(value is not None for value in references)
     print(f"Qualified {admitted}/{len(review)} reviewed rows ({len(rows)} source rows)")
-    if admitted != len(review):
+    return admitted
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True, help="Pinned TaskTrove tasks.parquet")
+    parser.add_argument("--review", type=Path, required=True, help="JSON object keyed by the Parquet path column")
+    parser.add_argument("--image", required=True, help="Locally available, digest-pinned prepared actor image")
+    parser.add_argument("--output", type=Path, required=True, help="Private, new output directory")
+    args = parser.parse_args()
+    if re.fullmatch(DOCKER_IMAGE_PATTERN, args.image) is None:
+        parser.error("--image must specify an immutable image reference")
+    subprocess.run(["docker", "image", "inspect", args.image], stdout=subprocess.DEVNULL, check=True)
+    review = TypeAdapter(dict[str, ReviewCase]).validate_json(args.review.read_bytes())
+    if rebuild(args.source, review, args.image, args.output) != len(review):
         raise SystemExit(1)
 
 

@@ -321,7 +321,7 @@ def test_codeforces_source_runner_and_converted_grader_agree_on_exit_status(tmp_
         ("notes.txt:needle\nnotes.txt:needle\n", 0.0),
     ],
 )
-def test_nl2bash_checker_grades_regenerated_grep_output(tmp_path, capture, reward):
+def test_nl2bash_checker_requires_matching_grep_records(tmp_path, capture, reward):
     task = converted_task(RECIPES["tasktrove-nl2bash"], ROWS["tasktrove-nl2bash"])
     write_verifier(task, tmp_path / "tests")
     assert isinstance(task.grader, VerifyitGrader)

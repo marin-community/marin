@@ -26,7 +26,7 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.archi
     DOCKERFILE,
     archive_requirements,
     archive_resource,
-    unpack_task_binary,
+    unpack_task_files,
 )
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.executable import (
     solve_script,
@@ -40,7 +40,6 @@ from experiments.post_training.task_curation.datasets.tasktrove.conversion.nl2ba
 )
 from experiments.post_training.task_curation.pipeline import CurationRecipe, process_rows
 from experiments.post_training.task_curation.source import (
-    EXCLUDED_TAG,
     RlDataSource,
     SourceInfo,
     SourceOrigin,
@@ -60,9 +59,9 @@ Try a literal minimal solution to the public request. A reference that requires 
 """
 
 
-def decode_nl2bash_row(row: dict[str, Any], context: ConversionContext) -> dict[str, Any]:
+def decode_nl2bash_row(row: dict[str, Any], _context: ConversionContext) -> dict[str, Any]:
     """Decode the unmodified source archive and keep its private qualification record."""
-    return {**unpack_task_binary(row, context), REFERENCE_COLUMN: row.get(REFERENCE_COLUMN)}
+    return {**unpack_task_files(row), REFERENCE_COLUMN: row.get(REFERENCE_COLUMN)}
 
 
 def _convert_archive(
@@ -136,8 +135,8 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="shell-cmd",
-                tags=("agentic", "multi-turn", "language:bash", EXCLUDED_TAG),
-                notes="The upstream release lacks runtime references. Convert a qualified replacement to admit tasks.",
+                tags=("agentic", "multi-turn", "language:bash"),
+                notes="Conversion rejects upstream rows until supplied with a qualified runtime reference.",
                 task_format=TaskFormat.TASKCOMPENDIUM,
             ),
             config=CurationRecipe(

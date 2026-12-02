@@ -33,7 +33,6 @@ def normalized_rows():
                     "environment/Dockerfile": b"FROM debian:12-slim\nWORKDIR /workspace\n",
                     "setup_files/setup_seeds.sh": b"touch /workspace/notes.txt\n",
                     "solution/solve.sh": b"bash /tests/setup_seeds.sh\nls > /output/command_capture.txt\n",
-                    "tests/test.sh": b"#!/bin/bash\nexit 1\n",
                 }
             ),
             "notes.txt",
