@@ -1,14 +1,14 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The live fleet held-accelerator dataset: chip-hours by band, user and generation from usage samples."""
+"""The live fleet allocated-accelerator dataset: chip-hours by band, user and generation from usage samples."""
 
 
 from dataclasses import replace
 from types import SimpleNamespace
 
 import duckdb
-import fleet_held_observability
+import fleet_allocated_observability
 import pytest
 from config import ClusterTarget
 from conftest import bridge_config, install_finelog_dialect_macros
@@ -21,7 +21,7 @@ DAY = 24 * 60 * MINUTE
 START = 20 * DAY
 PARAMS = {
     "clusters": f"marin,{GPU_CLUSTER}",
-    "generations": ",".join(fleet_held_observability.GENERATIONS),
+    "generations": ",".join(fleet_allocated_observability.GENERATIONS),
     "from": START,
     "to": START + 10 * MINUTE,
     "bucket_ms": 10 * MINUTE,
@@ -71,7 +71,7 @@ def recording_hub_client(database: duckdb.DuckDBPyConnection) -> tuple[TestClien
 
 
 def _create_tables(database) -> None:
-    """The controller job tables and the task usage table the held dataset reads, empty."""
+    """The controller job tables and the task usage table the allocated dataset reads, empty."""
     key = "cluster VARCHAR, root_job_id VARCHAR, root_submitted_at_ms BIGINT, job_id VARCHAR, submitted_at_ms BIGINT"
     database.execute(
         f"""CREATE TABLE "iris.controller_db__jobs"({key}, name VARCHAR, ts TIMESTAMP, seq BIGINT, user_id VARCHAR)"""
@@ -106,7 +106,7 @@ def _database() -> duckdb.DuckDBPyConnection:
     _job(database, GPU_CLUSTER, "/user-b/cpu", "user-b", "PRIORITY_BAND_BATCH", None, None, 0, submitted)
     _samples(database, GPU_CLUSTER, "/user-b/cpu/0", every_ms=60_000)
     # A job submitted before the config lookback, and one with no config row at all: both unknown.
-    old = START - fleet_held_observability.FLEET_HELD_CONFIG_LOOKBACK_MS - DAY
+    old = START - fleet_allocated_observability.FLEET_ALLOCATED_CONFIG_LOOKBACK_MS - DAY
     _job(database, GPU_CLUSTER, "/user-d/old", "user-d", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, old)
     _samples(database, GPU_CLUSTER, "/user-d/old/0", every_ms=60_000)
     _samples(database, GPU_CLUSTER, "/user-e/none/0", every_ms=60_000, minutes=4)
@@ -114,26 +114,26 @@ def _database() -> duckdb.DuckDBPyConnection:
 
 
 def _get(client: TestClient, view: str, **params) -> list[dict]:
-    response = client.get("/finelog/marin/v1/fleet/held", params={**PARAMS, **params, "view": view})
+    response = client.get("/finelog/marin/v1/fleet/allocated", params={**PARAMS, **params, "view": view})
     assert response.status_code == 200, response.text
     return response.json()
 
 
-def test_fleet_held_counts_chip_hours_from_samples_by_generation_and_reports_unconfigured_tasks_apart():
+def test_fleet_allocated_counts_chip_hours_from_samples_by_generation_and_reports_unconfigured_tasks_apart():
     client, queries = recording_hub_client(_database())
     with client:
         by_generation = _get(client, "by_generation")
         unknown = _get(client, "unknown")
 
-    held = {row["generation"]: row["chips_held"] for row in by_generation}
-    # Held through the one 10-minute bucket: two hosts x 4 chips, 8 H100s, and one chip of an unmapped type.
-    assert held == pytest.approx({"v5p": 8, "H100": 8, "other": 1})
+    allocated = {row["generation"]: row["chips_allocated"] for row in by_generation}
+    # Allocated through the one 10-minute bucket: two hosts x 4 chips, 8 H100s, and one chip of an unmapped type.
+    assert allocated == pytest.approx({"v5p": 8, "H100": 8, "other": 1})
     # The pre-lookback job for 10 minutes and the configless job for 4, as tasks: their chips are not known.
     assert [row["tasks"] for row in unknown] == pytest.approx([1.4])
     assert len(queries) == 1
 
 
-def test_fleet_held_filters_generations_locally_on_one_hub_scan():
+def test_fleet_allocated_filters_generations_locally_on_one_hub_scan():
     client, queries = recording_hub_client(_database())
     with client:
         h100_bands = _get(client, "by_band", generations="H100")
@@ -146,15 +146,15 @@ def test_fleet_held_filters_generations_locally_on_one_hub_scan():
     assert len(queries) == 1
 
 
-def test_fleet_held_names_the_top_users_and_groups_the_rest(monkeypatch):
-    monkeypatch.setattr(fleet_held_observability, "FLEET_HELD_TOP_USERS", 1)
+def test_fleet_allocated_names_the_top_users_and_groups_the_rest(monkeypatch):
+    monkeypatch.setattr(fleet_allocated_observability, "FLEET_ALLOCATED_TOP_USERS", 1)
     client, _ = recording_hub_client(_database())
     with client:
         rows = _get(client, "by_user", generations="H100,v5p,other")
 
-    # user-a and user-b hold the same chip-hours; the tie goes to the first name.
+    # user-a and user-b are allocated the same chip-hours; the tie goes to the first name.
     assert {row["user_id"] for row in rows} == {"user-a", "others"}
-    assert {row["user_id"]: row["chips_held"] for row in rows} == pytest.approx({"user-a": 8, "others": 9})
+    assert {row["user_id"]: row["chips_allocated"] for row in rows} == pytest.approx({"user-a": 8, "others": 9})
 
 
 @pytest.mark.parametrize(
@@ -166,26 +166,26 @@ def test_fleet_held_names_the_top_users_and_groups_the_rest(monkeypatch):
     ],
     ids=["range over 6 h", "unknown generation", "unknown cluster"],
 )
-def test_fleet_held_rejects_a_long_range_or_unknown_scope_before_any_hub_query(params):
+def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_query(params):
     client, queries = recording_hub_client(_database())
     with client:
-        response = client.get("/finelog/marin/v1/fleet/held", params={**PARAMS, **params, "view": "by_band"})
+        response = client.get("/finelog/marin/v1/fleet/allocated", params={**PARAMS, **params, "view": "by_band"})
 
     assert response.status_code == 400
     assert queries == []
 
 
-def test_fleet_held_is_served_only_by_the_hub():
+def test_fleet_allocated_is_served_only_by_the_hub():
     """Another cluster's finelog sees only its own rows, and would name its empty-cluster rows after the hub."""
     client, queries = recording_hub_client(_database())
     with client:
-        response = client.get(f"/finelog/{GPU_CLUSTER}/v1/fleet/held", params={**PARAMS, "view": "by_band"})
+        response = client.get(f"/finelog/{GPU_CLUSTER}/v1/fleet/allocated", params={**PARAMS, "view": "by_band"})
 
     assert response.status_code == 400
     assert queries == []
 
 
-def test_fleet_held_time_series_drop_buckets_the_range_covers_in_part():
+def test_fleet_allocated_time_series_drop_buckets_the_range_covers_in_part():
     client, _ = recording_hub_client(_database())
     with client:
         rows = _get(
@@ -198,4 +198,4 @@ def test_fleet_held_time_series_drop_buckets_the_range_covers_in_part():
 
     # 2-minute buckets from minute 0 to 8: the first and last are only half inside minutes 1 to 9.
     assert sorted((row["bucket"] - START) // MINUTE for row in rows) == [2, 4, 6]
-    assert {row["chips_held"] for row in rows} == {8}
+    assert {row["chips_allocated"] for row in rows} == {8}

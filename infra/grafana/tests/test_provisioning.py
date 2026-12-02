@@ -22,7 +22,7 @@ from conftest import bridge_config, healthy_k8s_routes, k8s_api, make_k8s_source
 from dashboard_stitch import stitch_all
 from errors import FinelogUnavailableError
 from finelog_health import FinelogHealth, FinelogRole
-from fleet_held_observability import GENERATIONS, fleet_held_dataset
+from fleet_allocated_observability import GENERATIONS, fleet_allocated_dataset
 from github_source import GithubSource
 from k8s_source import K8sFleet
 from relay_health import RelaySenderStatus
@@ -1363,7 +1363,7 @@ def test_training_moe_health_queries_show_routing_signals():
 
 
 UTILIZATION = DASHBOARDS / "utilization.json"
-FLEET_HELD_URL = "/v1/fleet/held"
+FLEET_ALLOCATED_URL = "/v1/fleet/allocated"
 
 
 def _route_targets(dashboard: dict, url: str) -> list[tuple[dict, dict[str, str]]]:
@@ -1376,9 +1376,9 @@ def _route_targets(dashboard: dict, url: str) -> list[tuple[dict, dict[str, str]
     ]
 
 
-def test_the_utilization_dashboard_reaches_the_hub_only_through_one_shared_held_scan():
+def test_the_utilization_dashboard_reaches_the_hub_only_through_one_shared_allocated_scan():
     """Every signed-in viewer's load reaches the hub: no auto-refresh, no hub-backed dropdown, and
-    every finelog target reads /v1/fleet/held, whose views share one cached scan per range."""
+    every finelog target reads /v1/fleet/allocated, whose views share one cached scan per range."""
     dashboard = json.loads(UTILIZATION.read_text())
 
     assert dashboard.get("refresh", "") == ""
@@ -1389,13 +1389,13 @@ def test_the_utilization_dashboard_reaches_the_hub_only_through_one_shared_held_
         for target in panel.get("targets") or []
         if str((target.get("datasource") or panel.get("datasource") or {}).get("uid", "")).startswith("finelog-")
     }
-    assert finelog_urls == {FLEET_HELD_URL}
+    assert finelog_urls == {FLEET_ALLOCATED_URL}
 
 
-def test_fleet_utilization_held_panels_pass_the_range_the_route_caps():
-    """The held route caps the range itself, so each panel must pass the dashboard range and the chip types."""
-    views = fleet_held_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
-    targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_HELD_URL)
+def test_fleet_utilization_allocated_panels_pass_the_range_the_route_caps():
+    """The allocated route caps the range itself, so each panel must pass the dashboard range and the chip types."""
+    views = fleet_allocated_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
+    targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_ALLOCATED_URL)
 
     assert targets
     for panel, params in targets:
