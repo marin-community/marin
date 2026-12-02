@@ -30,6 +30,10 @@ class DummyModel(eqx.Module):
         self.Vocab = Axis("vocab", vocab_size)
         self.eos = eos_id
 
+    @property
+    def inference_cache_axis_resources(self) -> dict[str, str]:
+        return {}
+
     def initial_cache(self, spec: PageTableSpec, *, dtype):
         # The cache contents are unused by this dummy model, so only its shardability matters.
         # `KvPageCache.init` packs K and V into a single `2 * kv_heads` axis, so one kv head per

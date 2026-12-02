@@ -19,7 +19,7 @@ import jax.numpy as jnp
 import numpy as np
 from haliax import NamedArray
 from haliax.jax_utils import is_jax_array_like
-from haliax.partitioning import ResourceMapping
+from haliax.partitioning import current_thread_local_mapping, ResourceMapping
 
 from jax.sharding import NamedSharding, PartitionSpec
 
@@ -866,7 +866,11 @@ class InferenceEngine:
         config: InferenceEngineConfig,
         axis_resources: ResourceMapping | None = None,
     ) -> "InferenceEngine":
-        """Build an engine using a EngineConfig for sizing knobs."""
+        """Build an engine using an EngineConfig for sizing knobs."""
+        cache_resources = model.inference_cache_axis_resources
+        if cache_resources:
+            base_resources = current_thread_local_mapping() if axis_resources is None else axis_resources
+            axis_resources = {**(base_resources or {}), **cache_resources}
         if config.max_pages is None:
             inferred_pages = _infer_max_pages_from_hbm(model, config, axis_resources)
             config = dataclasses.replace(config, max_pages=int(inferred_pages))

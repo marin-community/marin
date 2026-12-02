@@ -76,6 +76,9 @@ from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
+_PAGED_GENERATION_PROMPTS = ([2, 7, 4, 9, 6], [18, 7, 3])
+
+
 def _tiny_config(**overrides) -> SnowballConfig:
     base = dict(
         vocab_size=48,
@@ -495,6 +498,62 @@ def test_snowball_fp32_activations_cover_every_sigmoid():
     assert router and all("scan" in path and "cond" not in path and "shard_map" not in path for path, _ in router)
 
 
+@pytest.mark.multidevice
+@pytest.mark.timeout(120)
+def test_snowball_padded_expert_kv_matches_replicated_heads():
+    cfg = _tiny_config(num_layers=2, num_heads=6, num_kv_heads=3)
+    serving = InferenceEngineConfig(
+        max_seq_len=16,
+        max_pages=16,
+        max_seqs=4,
+        page_size=2,
+        max_rounds=2,
+        max_queued_tokens=8,
+        max_seqs_in_prefill=4,
+        max_prefill_size=12,
+        compute_dtype=jnp.float32,
+    )
+    with use_cpu_devices(4), jax.set_mesh(compact_grug_mesh(expert_axis_size=4)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17)).with_paged_attention(
+            "reference"
+        )
+        requests = [
+            Request(
+                prompt,
+                request_id=i,
+                decode_params=replace(SeqDecodingParams.default(), max_num_tokens=jnp.asarray(len(prompt) + 4)),
+                n_generations=1,
+            )
+            for i, prompt in enumerate(_PAGED_GENERATION_PROMPTS)
+        ]
+        replicated = InferenceEngine.from_model_with_config(model, tokenizer=None, config=serving, axis_resources={})
+        sharded = InferenceEngine.from_model_with_config(
+            model.with_expert_sharded_kv(), tokenizer=None, config=serving, axis_resources={}
+        )
+        for pages in jax.tree.leaves(sharded.gen_state.cache):
+            assert pages.sharding.spec[2] == "expert"
+            assert pages.shape[2] == 8  # Four padded heads, each containing K and V.
+        expected = replicated.generate(requests)
+        actual = sharded.generate(requests)
+        assert actual.tokens == expected.tokens
+        np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=1e-6, rtol=0)
+
+
+@pytest.mark.multidevice
+def test_snowball_default_kv_heads_follow_model_axis():
+    cfg = _tiny_config(num_layers=2)
+    with use_cpu_devices(2), jax.set_mesh(compact_grug_mesh(model_axis_size=2)):
+        model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
+        engine = InferenceEngine.from_model_with_config(
+            model,
+            tokenizer=None,
+            config=InferenceEngineConfig(max_seq_len=16, max_pages=8, max_seqs=2, page_size=2),
+            axis_resources={},
+        )
+        for pages in jax.tree.leaves(engine.gen_state.cache):
+            assert pages.sharding.spec[2] == "model"
+
+
 @pytest.mark.parametrize("model_axis_size,expert_axis_size", [(1, 1), (2, 1), (1, 2)])
 @pytest.mark.parametrize("n_generations", [1, 2])
 def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_axis_size, n_generations):
@@ -518,7 +577,7 @@ def test_snowball_paged_generation_matches_full_forward(model_axis_size, expert_
                     max_prefill_size=12,
                 ),
             )
-            prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
+            prompts = _PAGED_GENERATION_PROMPTS
             num_new_tokens = 4
             requests = [
                 Request(
@@ -1276,17 +1335,21 @@ def test_snowball_init_preserves_weights_and_shardings_with_sharded_temporaries(
 
 @pytest.mark.tpu
 @pytest.mark.skipif(not _tpu_v3_available(), reason="BF16 RPA v3 requires v5p or v6e")
-def test_snowball_bf16_tpu_paged_generation_matches_reference():
-    model_shards = jax.device_count()
+@pytest.mark.parametrize("shard_kv_on_experts", [False, True])
+def test_snowball_bf16_tpu_paged_generation_matches_reference(shard_kv_on_experts):
+    devices = jax.device_count()
+    model_shards = 1 if shard_kv_on_experts else devices
+    expert_shards = devices if shard_kv_on_experts else 1
+    kv_heads = max(1, expert_shards - 1) if shard_kv_on_experts else devices
     cfg = _tiny_config(
         num_layers=2,
         max_seq_len=256,
         sliding_window=8,
-        num_heads=4 * model_shards,
-        num_kv_heads=model_shards,
+        num_heads=4 * kv_heads,
+        num_kv_heads=kv_heads,
         head_dim=128,
     )
-    with jax.set_mesh(compact_grug_mesh(model_axis_size=model_shards)):
+    with jax.set_mesh(compact_grug_mesh(model_axis_size=model_shards, expert_axis_size=expert_shards)):
         model = SnowballLMHeadModel.init(Axis("vocab", cfg.vocab_size), cfg, key=random.key(17))
         model = jmp.get_policy("p=bf16,c=bf16").cast_to_compute(model)
         config = InferenceEngineConfig(
@@ -1295,12 +1358,12 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference():
             max_rounds=2,
             page_size=128,
             compute_dtype=jnp.bfloat16,
-            max_seqs=4,
-            max_queued_tokens=8,
-            max_seqs_in_prefill=4,
-            max_prefill_size=12,
+            max_seqs=max(4, expert_shards),
+            max_queued_tokens=max(8, 2 * expert_shards),
+            max_seqs_in_prefill=max(4, expert_shards),
+            max_prefill_size=max(12, 3 * expert_shards),
         )
-        prompts = [[2, 7, 4, 9, 6], [18, 7, 3]]
+        prompts = _PAGED_GENERATION_PROMPTS
         requests = [
             Request(
                 prompt,
@@ -1313,9 +1376,10 @@ def test_snowball_bf16_tpu_paged_generation_matches_reference():
         expected = InferenceEngine.from_model_with_config(
             model.with_paged_attention("reference"), tokenizer=None, config=config
         ).generate(requests)
-        actual = InferenceEngine.from_model_with_config(
-            model.with_paged_attention("tpu_v3"), tokenizer=None, config=config
-        ).generate(requests)
+        fast_model = model.with_paged_attention("tpu_v3")
+        if shard_kv_on_experts:
+            fast_model = fast_model.with_expert_sharded_kv()
+        actual = InferenceEngine.from_model_with_config(fast_model, tokenizer=None, config=config).generate(requests)
     assert actual.tokens == expected.tokens
     assert actual.total_generated == 8
     np.testing.assert_allclose(actual.logprobs, expected.logprobs, atol=2e-2, rtol=0)
