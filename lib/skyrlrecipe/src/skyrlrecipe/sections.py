@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from .declared import Callback, CorrectionRule, LoggingBackend, Teacher, TeacherRouting, TrainerMemoryProfile
 from .model import CountMap, NumberMap, OpenMap, Section, SectionMap, field, unset_field
@@ -762,6 +762,13 @@ class TrajectoryRetention(Section):
     inference_backend: Literal["vllm"] = unset_field()
 
 
+class LoopJudge(Section):
+    enabled: bool = field(False)
+    penalty: NonNegativeFloat = field(1.0)
+    max_concurrent: PositiveInt = field(4)
+    trace_root: str = field("")
+
+
 class Generator(Section):
     model_loading: Literal["stream", "stage_local"] = field("stream")
     "stage_local copies immutable model weights before Ray starts on each node"
@@ -838,6 +845,7 @@ class Generator(Section):
     temperature-only sampling."""
     eval_sampling_params: EvalSamplingParams = Field(default_factory=EvalSamplingParams)
     eval_n_samples_per_prompt: int = field(1)
+    loop_judge: LoopJudge = Field(default_factory=LoopJudge)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
     trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
     apply_overlong_filtering: bool = field(False)
