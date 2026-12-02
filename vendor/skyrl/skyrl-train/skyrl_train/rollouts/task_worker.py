@@ -70,7 +70,7 @@ from skyrl_gym.task_records import fold_grades, skipped_grade
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
-from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive, rollouts_for_rows
+from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.machines import OwnedMachineFactory, TaskMachineError
@@ -428,10 +428,18 @@ class _CompletedGroup:
     sampling: dict[str, Any]
     group_id: str | None
     rollouts: dict[int, CompletedRollout] = field(default_factory=dict)
-    batch: TrajectoryBatch | None = None
 
     def finished(self) -> tuple[CompletedRollout, ...]:
         return tuple(self.rollouts[index] for index in sorted(self.rollouts))
+
+    def rollout_ids(self, batch: TrajectoryBatch) -> list[str | None]:
+        """Link whole-attempt and step-wise runtime rows to the archived attempt."""
+        completed = self.finished()
+        row_ids = batch.get("trajectory_ids")
+        if row_ids is None:
+            return [item.rollout.rollout_id for item in completed]
+        by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout_id for item in completed}
+        return [by_trajectory[item.to_string()] for item in row_ids]
 
 
 class TaskRolloutWorker:
@@ -608,7 +616,7 @@ class TaskRolloutWorker:
                     return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
                 if self.archive is not None:
                     await asyncio.to_thread(
-                        self.archive.write_group, (completed[index],), group.metadata, sampling, group.group_id, None
+                        self.archive.write_group, (completed[index],), group.metadata, sampling, group.group_id
                     )
                     del completed[index]
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
@@ -640,8 +648,10 @@ class TaskRolloutWorker:
                 original = completed[index]
                 completed[index] = replace(
                     original,
-                    rollout=result,
-                    group_graded=group_graders[index] is not None and result.grade is not original.rollout.grade,
+                    rollout=replace(original.rollout, metrics=result.metrics),
+                    group_grade=result.grade
+                    if group_graders[index] is not None and result.grade is not original.rollout.grade
+                    else None,
                 )
         return rollouts
 
@@ -681,16 +691,14 @@ class TaskRolloutWorker:
                 group.metadata,
                 group.sampling,
                 group.group_id,
-                group.batch,
             )
 
     async def _run_request(self, request: TaskRequestBatch, *, group_id: str | None = None) -> TrajectoryBatch:
         async with self._record_group(request, group_id) as group:
             outputs = await self._generate(request, group)
             batch = await self.training_batch(request, outputs)
-            group.batch = batch
         if self.archive is not None:
-            batch["rollout_ids"] = [item.rollout.rollout_id for item in rollouts_for_rows(batch, group.finished())]
+            batch["rollout_ids"] = group.rollout_ids(batch)
         return batch
 
     async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:

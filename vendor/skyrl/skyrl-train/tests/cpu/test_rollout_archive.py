@@ -2,24 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from dataclasses import replace
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
-from finestore.rl.rollouts import iter_rollout_summaries, iter_rollouts, read_rollout
-from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
+from finestore.reader import ReadView
+from finestore.rl.rollouts import GradeFailure, GradeStatus, GradeVerdict, iter_rollouts, read_rollout
+from finestore.rl.run_records import iter_evaluation_traces, read_evaluations, run_records_root
 from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
+from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import PackageSpec
+from skyrl_gym.task_records import StepReward
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
-from skyrl_train.rollouts.archive import RolloutArchive
+from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
+from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch, TokenProvenance, TrajectoryID
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ScriptGrader
 
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
@@ -34,13 +37,12 @@ class Model:
             "assistant_messages": [{"role": "assistant", "content": "sample response"}],
             "response_logprobs": [[-0.5]],
             "stop_reasons": ["stop"],
-            "response_policy_steps": [np.array([11], dtype=np.int32)],
         }
 
 
 @pytest.mark.parametrize("phase", ["train", "eval"])
 @pytest.mark.asyncio
-async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, phase):
+async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path, phase):
     command = ("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1")
     task = text_task().model_copy(
         update={
@@ -53,7 +55,6 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
         }
     )
     task_row = task_input(lowered_task(task, verifier_backend="shellsim"), metric_class="archive_fixture")
-    task_row = replace(task_row, metadata=replace(task_row.metadata, metric_tags=("archive/test_group",)))
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
@@ -118,28 +119,90 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
         await worker.shutdown()
 
     assert record is not None
-    [summary] = iter_rollout_summaries(str(tmp_path), attempt_id="attempt")
     group_id = "lease" if phase == "train" else "sample"
-    assert (summary.rollout_id, summary.group_id, summary.policy_step) == (record.rollout_id, group_id, 11)
+    assert (record.group_id, record.policy_step, record.phase) == (group_id, 11, phase)
     assert list(iter_rollouts(str(tmp_path), attempt_id="attempt", group_id=group_id)) == [record]
     [conversation] = record.conversations
-    [training] = record.training_rows
-    assert json.loads(record.metrics_json)["rollout_retries"] == 0.0
-    assert json.loads(record.group_metrics_json)["archive/test_group"] == 1
-    assert json.loads(training.fields_json)["env_metrics"]["rollout_retries"] == 0.0
-    [grade] = record.grades
-    assert (grade.outcome, grade.failure, grade.exit_code) == ("infra_error", "grader_exit", 1)
-    assert grade.stdout == "report\n"
-    assert grade.stderr == "grader-diagnostic\n"
-    assert not grade.stderr_truncated
-    assert json.loads(conversation.messages_json)[-1]["content"] == "sample response"
+    assert record.metrics["rollout_retries"] == 0.0
+    grade = record.task_grade
+    assert (grade.status, grade.failure, grade.verdict) == (
+        GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
+    )
+    assert grade.scores == []
+    assert grade.process.exit_code == 1
+    assert grade.process.stdout.text == "report\n"
+    assert grade.process.stderr.text == "grader-diagnostic\n"
+    assert not grade.process.stderr.truncated
+    assert conversation.turns[0].response.text == "sample response"
     assert conversation.turn_prompt(0) == [1]
-    assert conversation.turns[0].prompt_token_ids is None
-    assert training.response_token_ids == [2]
-    assert training.loss_mask == [0]
-    [policy_steps] = [entry for entry in training.arrays if entry.name == "rollout_policy_steps"]
-    [turn_steps] = [entry for entry in conversation.turns[0].arrays if entry.name == "response_policy_steps"]
-    assert policy_steps.index == turn_steps.index
-    policy_buffer = record.arrays[policy_steps.index]
-    assert np.frombuffer(policy_buffer.data, dtype=policy_buffer.dtype).tolist() == [11]
+    assert conversation.turn_response(0) == [2]
     assert json.loads(record.task_config_json)["task"]["grader"]["argv"] == list(command)
+
+
+def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
+    prompt = {"role": "system", "content": "Follow the instructions"}
+    reply = {"role": "assistant", "content": "calling a tool"}
+    observation = {"role": "tool", "content": {"result": 42}}
+    answer = {"role": "assistant", "content": "42"}
+    options = {"tools": [{"name": "calculator"}]}
+    first = RolloutStep(
+        ModelTurn(reply, (1,), (2,), (-0.1,), "tool_calls"),
+        Transition(
+            done=False, observations=(observation,), data=StepReward(grade=GradeResult(Outcome.GRADED, 0.25))
+        ),
+        0,
+        (prompt, reply),
+        options,
+    )
+    second = RolloutStep(
+        ModelTurn(answer, (1, 2, 3), (4,), (-0.2,), "stop"),
+        Transition(done=True),
+        2,
+        (prompt, reply, observation, answer),
+        {**options, "temperature": 0},
+    )
+    conversation = ConversationRecord(
+        (prompt, reply, observation, answer), (1,), (2, 3, 4), (1, 0, 1), None, (first, second), options
+    )
+    task = text_task()
+    verdict = GradeResult(Outcome.GRADED, 0.75, passed=True)
+    rollout = TrainingRollout(
+        task_id=task.id,
+        messages=conversation.messages,
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3, 4),
+        loss_mask=(1, 0, 1),
+        logprobs=None,
+        grade=verdict,
+        task_grade=verdict,
+        stop_reason="stop",
+        outputs={"/workspace/result.txt": b"42\n"},
+        conversations=(conversation,),
+        rollout_id="rollout",
+    )
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    completed = CompletedRollout(
+        rollout, task_input(lowered_task(task)), TrajectoryID("group", 0), 0, 123,
+        group_grade=GradeResult(Outcome.GRADED, 0.5),
+    )
+    try:
+        archive.write_group((completed,), BatchMetadata(4, "train"), {}, None)
+    finally:
+        archive.close()
+    stored = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id="rollout")
+    assert stored is not None
+    assert (stored.task_grade.scores, stored.task_grade.verdict) == ([0.75], GradeVerdict.PASS)
+    assert stored.group_grade.scores == [0.5]
+    [chat] = stored.conversations
+    assert chat.token_ids == [1, 2, 3, 4]
+    assert chat.turn_prompt(0) == [1]
+    assert chat.turn_prompt(1) == [1, 2, 3]
+    assert chat.turn_response(1) == [4]
+    assert chat.initial_messages[0].text == "Follow the instructions"
+    assert json.loads(chat.turns[0].observations[0].payload_json)["content"] == {"result": 42}
+    assert chat.turns[0].grade.scores == [0.25]
+    assert json.loads(chat.turn_options(0)) == options
+    assert json.loads(chat.turn_options(1)) == options | {"temperature": 0}
+    [artifact] = stored.artifacts
+    assert artifact.path == "/workspace/result.txt"
+    assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"

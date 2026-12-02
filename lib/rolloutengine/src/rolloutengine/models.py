@@ -191,6 +191,8 @@ class ConversationRecord:
     """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
     initial_options: dict[str, Any] = field(default_factory=dict)
     """Options sent with the conversation's first request, including tool definitions."""
+    unanswered_prompt_token_ids: tuple[int, ...] | None = None
+    """The last prompt if the model rejected it without sampling a response."""
 
 
 @dataclass(frozen=True)

@@ -440,8 +440,9 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `finestore.rl.rollouts` stores completed native train and eval task attempts
 in `rollouts`, keyed by `(attempt_id, rollout_id)`. Evaluation answers link to
 these records by rollout ID. Read an attempt with `iter_rollouts` or fetch one
-record with `read_rollout`. Turn prompts can reference the conversation token
-stream, and optimizer rows and model turns share identical array buffers.
+record with `read_rollout`. Each turn points into its conversation's token
+stream. Resolve captured file URIs with `ReadView.resolve` on the run-record
+store. The record and its captured files become visible in one commit.
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

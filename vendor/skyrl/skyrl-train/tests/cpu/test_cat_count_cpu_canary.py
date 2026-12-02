@@ -265,13 +265,13 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     eval_rows = [
         row
         for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, phase="eval", policy_step=0)
-        if row.data_source == "train" and row.training_rows
+        if row.data_source == "train" and row.conversations
     ]
     greedy_rows = [row for row in eval_rows if row.evaluation == "eval/"]
     sampled_rows = [row for row in eval_rows if row.evaluation == "eval/sampled/"]
     assert len(sampled_rows) == 8 * len(greedy_rows)
     for prefix, rows in (("eval/train", greedy_rows), ("eval/sampled/train", sampled_rows)):
-        exact = sum(row.training_rows[-1].reward == 1.0 for row in rows)
+        exact = sum((row.harness_grade or row.task_grade).scores == [1.0] for row in rows)
         assert evaluations[0][f"{prefix}/environment/cat_count/exact"] == pytest.approx(exact / len(rows))
     assert any(
         row["name"] == "training_metric_value"
@@ -425,12 +425,12 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
                 str(root / "exports"), attempt_id=current_attempt, policy_step=steps, evaluation="eval/full_task_set/"
             )
         )
-        [final] = [row for row in full_rows if row.training_rows]
+        [answer] = task_rows[0].answers
+        [final] = [row for row in full_rows if row.rollout_id == answer.rollout_id]
         assert final.task_id == "full-task_set-only"
         if step_wise:
-            assert len(final.training_rows) > 1
-        [answer] = task_rows[0].answers
-        assert (answer.rollout_id, answer.native_uid) == (final.rollout_id, final.native_uid)
+            assert sum(len(chat.turns) for chat in final.conversations) > 1
+        assert answer.native_uid == final.native_uid
         boundary_rollouts = list(
             iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, policy_step=2, evaluation="eval/")
         )
@@ -608,11 +608,10 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     attempts = read_attempts(str(root / "exports"))
     (attempt_id,) = attempts
     assert attempts[attempt_id].evaluation_storage_version == 1
-    rows = [
-        row
+    archived = {
+        row.rollout_id: row
         for row in iter_rollouts(str(root / "exports"), attempt_id=attempt_id, evaluation="eval/")
-        if row.training_rows
-    ]
+    }
     task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/")
     assert {row.task_id for row in task_rows} == expected.keys()
     assert {row.model for row in task_rows} == {"cat-count-model"}
@@ -629,16 +628,15 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
         for row in task_rows
     )
     answers = sorted((answer for row in task_rows for answer in row.answers), key=lambda answer: answer.ordinal)
+    rows = [archived[answer.rollout_id] for answer in answers]
     assert [answer.ordinal for answer in answers] == list(range(len(rows)))
-    assert all(len(row.training_rows) == 1 for row in rows)
     assert math.fsum(answer.optimization_reward for answer in answers) / len(answers) == metrics["eval/all/avg_score"]
     scored = [answer.verifier_score for answer in answers if answer.verifier_score is not None]
     assert sum(scored) / len(scored) == pytest.approx(metrics["eval/all/avg_verifier_score"])
     assert len(scored) / len(answers) == metrics["eval/all/verifier_score_coverage"]
-    by_rollout_id = {row.rollout_id: row for row in rows}
     for task_row in task_rows:
         for answer in task_row.answers:
-            trace = by_rollout_id[answer.rollout_id]
+            trace = archived[answer.rollout_id]
             assert (task_row.task_id, answer.native_uid) == (trace.task_id, trace.native_uid)
     bounded = [
         answer
@@ -662,8 +660,12 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     assert len(rows) == 2 * (len(expected) + 1)
     assert {row.task_id for row in rows} == expected.keys()
     assert all(expected[row.task_id] in row.task_config_json and row.native_uid != row.task_id for row in rows)
-    assert all(len(row.training_rows[0].response_token_ids) == 8 for row in rows if row.task_id != "rollout-error")
-    tokens = sum(len(row.training_rows[0].response_token_ids) for row in rows)
+    assert all(
+        sum(turn.response_end - turn.response_start for chat in row.conversations for turn in chat.turns) == 8
+        for row in rows
+        if row.task_id != "rollout-error"
+    )
+    tokens = sum(answer.response_token_count for answer in answers)
     assert metrics["generate/response_tokens"] == tokens
     assert metrics["generate/wall_seconds"] > 0
     generated_tokens = 2 * (len(expected) + 1) * 8

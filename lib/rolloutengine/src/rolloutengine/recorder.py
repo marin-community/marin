@@ -140,6 +140,7 @@ class _Conversation:
             self.trace.logprobs,
             steps,
             self.initial_options,
+            self.unserved_prompt,
         )
 
 
