@@ -368,8 +368,13 @@ finishes its own uploads using the same SDK deadline. These waits can take up to
 60 seconds, plus other cleanup. Upload timeouts produce warnings and preserve
 the workload's success or original exception. W&B may show the run as Crashed
 or Failed after a primary upload timeout even when training succeeds. Some W&B
-records may remain unuploaded. Other cleanup can still exhaust the existing
-120-second teardown watchdog.
+records may remain unuploaded.
+
+The trainer worker arms a 300-second watchdog before draining checkpoint
+uploads. It stays armed until the worker exits, including while Python joins
+the event loop's executor. The Iris task runtime reclaims the training cluster
+after the driver exits. The trainer still closes external resources and
+flushes reports and trajectory retention before returning.
 
 Each Ray node writes to its own Iris task's stdout and stderr. Use the job
 logs to see output across the gang. Ray's C++ and Python services default to

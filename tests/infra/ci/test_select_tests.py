@@ -665,6 +665,7 @@ def _tpu_lock(
     jax_version: str = "0.11.1",
     shared_version: str = "1",
     leaf_version: str = "1",
+    dev_group_version: str = "1",
     verifier_source: str = "workspace",
     tpu_marker: str = "",
     jax_source: str = 'registry = "https://pypi.org/simple"',
@@ -677,6 +678,7 @@ def _tpu_lock(
     marker = f', marker = "{tpu_marker}"' if tpu_marker else ""
     return f"""\
     version = 1
+    revision = 5
     requires-python = ">=3.12"
     [manifest]
     members = [{_verifier_members(verifier_source)}]
@@ -697,6 +699,7 @@ def _tpu_lock(
     [package.optional-dependencies]
     tpu = [{{ name = "jax", version = "{jax_version}"{marker} }}]
     [package.dev-dependencies]
+    dev = [{{ name = "matplotlib" }}]
     test = [{{ name = "pytest" }}]
     [[package]]
     name = "marin-haliax"
@@ -719,6 +722,10 @@ def _tpu_lock(
     name = "pytest"
     version = "8.0.0"
     source = {{ registry = "https://pypi.org/simple" }}
+    [[package]]
+    name = "matplotlib"
+    version = "{dev_group_version}"
+    source = {{ registry = "https://pypi.org/simple" }}
     """
 
 
@@ -740,9 +747,9 @@ def _tpu_manifest(verifier_source: str = "workspace") -> str:
     """
 
 
-def _commit_base_tpu_workspace(tmp_path: Path) -> str:
-    write(tmp_path, "uv.lock", _tpu_lock())
-    write(tmp_path, "pyproject.toml", _tpu_manifest())
+def _commit_base_tpu_workspace(tmp_path: Path, lock: str = _tpu_lock(), manifest: str = _tpu_manifest()) -> str:
+    write(tmp_path, "uv.lock", lock)
+    write(tmp_path, "pyproject.toml", manifest)
     write(
         tmp_path, "lib/levanter/tests/test_flash_attention.py", "@pytest.mark.tpu\ndef test_model():\n    assert True\n"
     )
@@ -776,6 +783,7 @@ def test_verifier_git_source_keeps_cpu_coverage_without_tpu(tmp_path: Path) -> N
         {"jax_version": "0.11.2"},
         {"shared_version": "2"},
         {"leaf_version": "2"},
+        {"dev_group_version": "2"},
         {"tpu_marker": "python_version >= '3.12'"},
         {"jax_source": 'git = "https://github.com/jax-ml/jax?rev=abc123"'},
     ],
@@ -800,6 +808,23 @@ def test_unavailable_or_invalid_dependency_graph_selects_tpu(tmp_path: Path, mis
     selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
 
     assert "levanter-tpu" in selection.suites
+
+
+def test_unrelated_change_to_repository_lock_skips_tpu(tmp_path: Path) -> None:
+    # uv, not the fixtures above, decides the lockfile format. If the selector cannot read the
+    # checked-in lock, every root manifest change silently selects the TPU lane.
+    repo_root = Path(__file__).resolve().parents[3]
+    lock = (repo_root / "uv.lock").read_text()
+    base = _commit_base_tpu_workspace(tmp_path, lock, (repo_root / "pyproject.toml").read_text())
+    # Nothing depends on an appended package, so the TPU install stays the same.
+    unreferenced_package = (
+        '\n[[package]]\nname = "unreferenced"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    )
+    write(tmp_path, "uv.lock", lock + unreferenced_package)
+
+    selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
+
+    assert "levanter-tpu" not in selection.suites
 
 
 def test_scheduled_full_suite_still_selects_tpu(tmp_path: Path) -> None:
