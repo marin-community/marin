@@ -11,6 +11,8 @@ job retention never weakens the proof. An acceptance run the controller no longe
 serves stays recorded as a provenance pointer with the retention note.
 """
 
+import hashlib
+import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -116,3 +118,12 @@ def build_executed_admission_route(
         acceptance_uri=acceptance_uri,
         acceptance_note=acceptance_note,
     )
+
+
+def seal_executed_admission_route(route: "ExecutedAdmissionRoute", root: str) -> ArtifactRef:
+    """Seal the route summary at the census artifact root and return its exact reference."""
+    from experiments.post_training.task_curation.release_stages.manifest import seal_json
+
+    payload = route.model_dump(mode="json")
+    name = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    return seal_json(f"{root}/routes/executed-admission-{name}.json", payload)
