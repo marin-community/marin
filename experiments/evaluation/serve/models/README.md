@@ -55,7 +55,6 @@ serve:                          # ServeConfig -> model-server behavior
   vllm_plugin_requirements: []  # pinned packages installed with GPU vLLM in its isolated environment
   vllm_extra_args: ["--enable-prefix-caching"]   # escape hatch for flags without a typed field
   chat_template: null           # jinja served in place of the tokenizer's own
-  eos_token_ids: []             # stop tokens, replacing those in the checkpoint's generation config
   auto_overrides: true          # derive remaining flags + clamp max_model_len from config.json
 
 generation:                     # per-model generation behavior

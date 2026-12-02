@@ -470,10 +470,9 @@ def test_run_seed_defaults_only_where_the_backend_accepts_request_seeds(tmp_path
     assert seeds == expected
 
 
-@pytest.mark.parametrize("instances", [1, 2])
-def test_data_parallel_server_across_tasks_resolves_before_submission(tmp_path, instances):
+def _data_parallel_across_tasks_spec(tmp_path, instances: int) -> LaunchSpec:
     model = models()["qwen3-8b"]
-    spec = LaunchSpec(
+    return LaunchSpec(
         evals=resolve_evaluations("gsm8k-smoke"),
         model=replace(
             model,
@@ -491,15 +490,18 @@ def test_data_parallel_server_across_tasks_resolves_before_submission(tmp_path, 
         run_id="multi-task-dp",
         instances=instances,
     )
-    if instances > 1:
-        with pytest.raises(ValueError, match="one serving instance"):
-            prepare_evaluation_batch(spec)
-        return
 
-    batch = prepare_evaluation_batch(spec)
+
+def test_data_parallel_server_across_tasks_resolves_before_submission(tmp_path):
+    batch = prepare_evaluation_batch(_data_parallel_across_tasks_spec(tmp_path, instances=1))
 
     assert batch.accelerator.geometry is not None
     assert batch.accelerator.geometry.task_count == 2
+
+
+def test_data_parallel_server_across_tasks_rejects_several_instances(tmp_path):
+    with pytest.raises(ValueError, match="one serving instance"):
+        prepare_evaluation_batch(_data_parallel_across_tasks_spec(tmp_path, instances=2))
 
 
 @pytest.mark.parametrize(

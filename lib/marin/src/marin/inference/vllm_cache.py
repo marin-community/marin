@@ -18,13 +18,12 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Annotated, BinaryIO, Literal, TypeVar
 
-from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath
 
 from marin.execution.fingerprint import canonical_json
-from marin.inference.config import VLLM_GENERATION_CONFIG_FLAG, VllmCompilationCacheMode, normalize_vllm_option
+from marin.inference.config import VllmCompilationCacheMode, normalize_vllm_option
 from marin.profiling.trace_summary import sha256_for_path
 
 logger = logging.getLogger(__name__)
@@ -53,7 +52,6 @@ _XLA_CACHE_SUBDIR = "xla"
 _LOCAL_CACHE_SUBDIR = "cache"
 _CHAT_TEMPLATE_ARG = "--chat-template"
 _CHAT_TEMPLATE_DIGEST_ARG = "--chat-template-sha256"
-_GENERATION_CONFIG_DIGEST_ARG = "--generation-config-sha256"
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 _CACHE_ALL_ENTRIES = "-1"
 _TRANSFER_HELPER = "from marin.inference.vllm_cache import _transfer_process_main; " "_transfer_process_main()"
@@ -173,26 +171,22 @@ _Model = TypeVar("_Model", bound=BaseModel)
 
 
 def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]:
-    """Drop per-launch addresses and replace file arguments with digests of their content."""
     stable_args: list[str] = []
     index = 0
     while index < len(extra_cli_args):
         argument = extra_cli_args[index]
-        name, separator, value = argument.partition("=")
+        name, separator, _ = argument.partition("=")
         if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
             index += 1 if separator else 2
             continue
-        content_key = _CONTENT_KEYS.get(name)
-        if content_key is None:
-            stable_args.append(argument)
-            index += 1
+        if argument == _CHAT_TEMPLATE_ARG and index + 1 < len(extra_cli_args):
+            stable_args.extend((_CHAT_TEMPLATE_DIGEST_ARG, _chat_template_cache_key(extra_cli_args[index + 1])))
+            index += 2
             continue
-        digest_arg, path_digest = content_key
-        if separator:
-            stable_args.append(f"{digest_arg}={path_digest(value)}")
-        elif index + 1 < len(extra_cli_args):
-            stable_args.extend((digest_arg, path_digest(extra_cli_args[index + 1])))
-            index += 1
+        chat_template_prefix = f"{_CHAT_TEMPLATE_ARG}="
+        if argument.startswith(chat_template_prefix):
+            template = argument.removeprefix(chat_template_prefix)
+            stable_args.append(f"{_CHAT_TEMPLATE_DIGEST_ARG}={_chat_template_cache_key(template)}")
         else:
             stable_args.append(argument)
         index += 1
@@ -202,18 +196,6 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
 def _chat_template_cache_key(template: str) -> str:
     path = Path(template)
     return sha256_for_path(path) if path.is_file() else template
-
-
-def _generation_config_cache_key(directory: str) -> str:
-    path = Path(directory) / GENERATION_CONFIG_FILENAME
-    return sha256_for_path(path) if path.is_file() else directory
-
-
-_CONTENT_KEYS = {
-    _CHAT_TEMPLATE_ARG: (_CHAT_TEMPLATE_DIGEST_ARG, _chat_template_cache_key),
-    VLLM_GENERATION_CONFIG_FLAG: (_GENERATION_CONFIG_DIGEST_ARG, _generation_config_cache_key),
-}
-"""Each file-valued vLLM argument's digest flag and hash function, which replace its path in the cache key."""
 
 
 def _cache_key(identity: _CacheIdentity) -> str:

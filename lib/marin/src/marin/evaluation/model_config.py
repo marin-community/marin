@@ -15,7 +15,6 @@ from rigging.filesystem.storage_path import StoragePath
 
 from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.inference.config import (
-    VLLM_GENERATION_CONFIG_FLAG,
     ObjectStoreLoadMode,
     ServingGeometry,
     SpeculativeServingConfig,
@@ -89,8 +88,6 @@ class ServeConfig:
     When ``auto_overrides`` is true, the lowering path inspects the Hugging Face ``config.json`` to
     fill portable architecture-specific vLLM flags and clamp an explicit context length to the
     checkpoint's native limit. ``chat_template`` is literal Jinja content passed to the server.
-    ``eos_token_ids`` are the tokens that end a reply; they replace the stop tokens in the checkpoint's
-    generation config, whose other settings are kept.
     """
 
     backend: ServeBackend = ServeBackend.VLLM
@@ -120,7 +117,6 @@ class ServeConfig:
     vllm_extra_args: tuple[str, ...] = ()
     speculative: SpeculativeServingConfig | None = None
     chat_template: str | None = None
-    eos_token_ids: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
     auto_overrides: bool = True
 
     def __post_init__(self) -> None:
@@ -173,11 +169,6 @@ class ServeConfig:
                 raise ValueError("runai_streamer_concurrency must be positive")
             if self.backend is not ServeBackend.VLLM:
                 raise ValueError("runai_streamer_concurrency requires the vLLM backend")
-        if self.eos_token_ids:
-            if self.backend is not ServeBackend.VLLM:
-                raise ValueError("eos_token_ids requires the vLLM backend")
-            if has_vllm_option(self.vllm_extra_args, VLLM_GENERATION_CONFIG_FLAG):
-                raise ValueError("eos_token_ids conflicts with --generation-config in extra args")
 
 
 @dataclass(frozen=True)

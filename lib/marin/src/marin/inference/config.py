@@ -28,7 +28,6 @@ WORKER_PYTHON_VERSION = "3.12"
 DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
 VLLM_METRIC_PREFIX = "vllm:"
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
-VLLM_GENERATION_CONFIG_FLAG = "--generation-config"
 VLLM_TOPOLOGY_ALIASES = {
     "-tp": "--tensor-parallel-size",
     "-pp": "--pipeline-parallel-size",
@@ -356,8 +355,7 @@ class VllmEngineConfig:
 
     Iris geometry owns topology in multi-task and routed deployments.
     Single-task serving without a router allows native overrides.
-    vLLM YAML ``--config`` is unsupported. Non-empty ``eos_token_ids`` replace the stop tokens of the
-    checkpoint's generation config and keep its other settings.
+    vLLM YAML ``--config`` is unsupported.
     """
 
     launcher: VllmLauncherType = VllmLauncherType.PREINSTALLED
@@ -373,7 +371,6 @@ class VllmEngineConfig:
     extra_metric_families: frozenset[str] = frozenset()
     speculative: SpeculativeServingConfig | None = None
     router: VllmRouterConfig | None = None
-    eos_token_ids: tuple[int, ...] = field(default=(), metadata={"fingerprint_omit_value": ()})
 
     def __post_init__(self) -> None:
         if self.startup_timeout_seconds <= 0:

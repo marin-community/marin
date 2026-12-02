@@ -198,7 +198,7 @@ def serving_geometry(serve: ServeConfig, choice: AcceleratorChoice, hint: Resour
     if ranks % choice.gpu_count:
         raise ValueError(f"{shape}, which is not a whole number of {choice.label} tasks")
     if ranks > choice.gpu_count and hint.gpu.get(choice.gpu_type or "") != choice.gpu_count:
-        raise ValueError(f"{shape}, more than {choice.label}, whose shape its resource_hint.gpu does not name")
+        raise ValueError(f"{shape}; a server spans tasks only when resource_hint.gpu names {choice.label}")
     return ServingGeometry(
         tensor_parallel_size=serve.tensor_parallel_size,
         data_parallel_size=serve.data_parallel_size or 1,

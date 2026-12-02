@@ -228,7 +228,6 @@ def _vllm_engine_config(
         extra_args=(*extra_args, *_QUIET_VLLM_ARGS),
         extra_metric_families=_SPECULATIVE_METRIC_FAMILIES if serve.speculative is not None else frozenset(),
         speculative=serve.speculative,
-        eos_token_ids=serve.eos_token_ids,
     )
 
 
