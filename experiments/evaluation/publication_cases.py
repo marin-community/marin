@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Publish an evaluation source from local rows and return its corpus cases, for tests."""
+"""Publish an evaluation source from local rows and return its corpus or corpus cases, for tests."""
 
 from dataclasses import replace
 
@@ -18,6 +18,10 @@ from experiments.post_training.task_curation.config import InputOverrides, Pipel
 
 
 def published_cases(source, write_rows, tmp_path, monkeypatch, population):
+    return list(evaluation_cases(published_corpus(source, write_rows, tmp_path, monkeypatch, population)))
+
+
+def published_corpus(source, write_rows, tmp_path, monkeypatch, population) -> str:
     dataset = source.config
     root = tmp_path / "source"
     file = root / dataset.files[0]
@@ -37,7 +41,6 @@ def published_cases(source, write_rows, tmp_path, monkeypatch, population):
             ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context,
             runtime.activate(context),
         ):
-            artifact = run(prepare_evaluation(source, options), max_concurrent=1)[0]
-        return list(evaluation_cases(artifact.path))
+            return run(prepare_evaluation(source, options), max_concurrent=1)[0].path
     finally:
         client.shutdown()
