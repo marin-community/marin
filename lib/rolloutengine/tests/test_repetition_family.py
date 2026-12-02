@@ -6,8 +6,9 @@
 import pytest
 
 from rolloutengine.repetition import (
-    find_periodic_run,
+    detect_tail_loop,
     final_trainable_tail,
+    find_periodic_run,
     has_periodic_cycle,
     near_duplicate_chain,
     ngram_degeneration_ratio,
@@ -37,14 +38,22 @@ class TestNearDuplicateChain:
         assert not near_duplicate_chain(identities, window=8, chain=3, threshold=0.8)
 
     def test_no_fire_on_distinct_actions(self):
-        verbs = ["install the package", "restart the daemon", "delete the cache", "fetch the logs", "write the report", "email the team"]
+        verbs = [
+            "install the package",
+            "restart the daemon",
+            "delete the cache",
+            "fetch the logs",
+            "write the report",
+            "email the team",
+        ]
         identities = [f"terminus\x1e{verb}" for verb in verbs]
         assert not near_duplicate_chain(identities, window=8, chain=3, threshold=0.8)
 
     def test_window_limits_the_scan(self):
         similar = ["cat /app/config.yaml", "cat /app/config.yaml ", "cat  /app/config.yaml"]
-        assert near_duplicate_chain(similar + ["install packages", "restart services"], window=8, chain=3, threshold=0.8)
-        older = similar + [
+        assert near_duplicate_chain([*similar, "install packages", "restart services"], window=8, chain=3, threshold=0.8)
+        older = [
+            *similar,
             "install packages",
             "restart services",
             "fetch remote logs",
@@ -91,8 +100,6 @@ class TestPeriodicRun:
         assert not find_periodic_run([1, 1, 1], max_period_tokens=8, minimum_occurrences=4)
 
     def test_matches_end_anchored_detector_on_full_periods(self):
-        from rolloutengine.repetition import detect_tail_loop
-
         tokens = [11, 12, 13] * 9
         assert find_periodic_run(tokens, max_period_tokens=64, minimum_occurrences=4)
         assert detect_tail_loop(tokens, [1] * len(tokens), max_period_tokens=64, tail_tokens=256, minimum_occurrences=4)
@@ -128,6 +135,4 @@ class TestFinalTrainableTail:
         tokens = [4, 5, 6] * 8
         mask = [1] * len(tokens)
         assert find_periodic_run(tokens, max_period_tokens=512, minimum_occurrences=4)
-        from rolloutengine.repetition import detect_tail_loop
-
         assert detect_tail_loop(tokens, mask, max_period_tokens=512, tail_tokens=4096, minimum_occurrences=4)

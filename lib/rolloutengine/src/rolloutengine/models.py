@@ -29,6 +29,7 @@ LENGTH_STOP_REASON = "length"
 MAX_TURNS_STOP_REASON = "max_turns"
 TOTAL_TURN_TIMEOUT_STOP_REASON = "total_turn_timeout"
 BUDGET_STOP_REASON = "budget_reached"
+REPEAT_STALL_STOP_REASON = "repeat_stall"
 
 
 @dataclass(frozen=True)
