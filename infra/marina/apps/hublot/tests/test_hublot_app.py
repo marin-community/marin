@@ -563,10 +563,17 @@ def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: Test
 
 
 @pytest.mark.parametrize(
-    "uid", ["iris:older", "iris:crossing", "iris:long-crossing", "iris:long-finished", "iris:long-active"]
+    ("uid", "capped"),
+    [
+        ("iris:older", False),
+        ("iris:crossing", False),
+        ("iris:long-crossing", True),
+        ("iris:long-finished", True),
+        ("iris:long-active", True),
+    ],
 )
 def test_execution_id_recovers_archived_runs_with_recorded_skyrl_bounds(
-    api: TestClient, recorded_history: dict[str, tuple[int, int | None]], uid: str
+    api: TestClient, recorded_history: dict[str, tuple[int, int | None]], uid: str, capped: bool
 ) -> None:
     start, end = recorded_history[uid]
     response = api.get("/run", params={"run": uid})
@@ -575,7 +582,8 @@ def test_execution_id_recovers_archived_runs_with_recorded_skyrl_bounds(
     assert payload["run"]["start_ms"] == start
     assert payload["run"]["end_ms"] == end
     newest = (end if end is not None else RECENT_ACTIVITY_MS) + 1
-    assert payload["window"] == {"from": max(start, newest - app.MAX_OVERVIEW_MS), "to": newest}
+    expected_start = newest - 7 * 24 * HOUR_MS if capped else start
+    assert payload["window"] == {"from": expected_start, "to": newest}
 
 
 def test_date_hint_can_open_a_run_outside_automatic_history(
