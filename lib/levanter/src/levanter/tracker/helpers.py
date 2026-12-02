@@ -23,9 +23,6 @@ logger = logging.getLogger(__name__)
 def log_optimizer_hyperparams(opt_state, prefix: Optional[str] = None, *, step=None):
     if isinstance(opt_state, MultiStepsState):
         opt_state = opt_state.inner_opt_state
-    if not hasattr(opt_state, "hyperparams") and isinstance(opt_state, tuple):
-        # An optax.chain of stages after the base optimizer (e.g. SpecialTokenScaledConfig).
-        opt_state = next((state for state in opt_state if hasattr(state, "hyperparams")), opt_state)
 
     def wrap_key(key):
         if prefix:

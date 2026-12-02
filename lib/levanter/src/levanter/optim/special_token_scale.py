@@ -39,18 +39,15 @@ class SpecialTokenScaledConfig(OptimizerConfig):
         if self.multiplier <= 0:
             raise ValueError(f"multiplier must be positive, got {self.multiplier}")
 
-    def build(self, num_train_steps: int) -> optax.GradientTransformation:
-        return optax.chain(self.base.build(num_train_steps), self._scale_updates())
+    def build(self, num_train_steps: int) -> optax.GradientTransformationExtraArgs:
+        # The scale is stateless, so the optimizer keeps ``base``'s state unchanged: hyperparameter
+        # logging and checkpoint structure are the same as for ``base`` alone.
+        base = optax.with_extra_args_support(self.base.build(num_train_steps))
 
-    def _scale_updates(self) -> optax.GradientTransformation:
-        def init_state(params):
-            del params
-            return optax.EmptyState()
-
-        def update(updates, state, params=None):
-            del params
+        def update(updates, state, params=None, **extra_args):
+            updates, state = base.update(updates, state, params, **extra_args)
             if not isinstance(updates, SupportsTokenUpdateScale):
                 raise ValueError(f"{type(updates).__name__} does not support special-token update scaling")
             return updates.scale_token_updates(self.token_ids, self.multiplier), state
 
-        return optax.GradientTransformation(init_state, update)
+        return optax.GradientTransformationExtraArgs(base.init, update)

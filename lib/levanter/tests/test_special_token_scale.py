@@ -35,13 +35,16 @@ MODEL_CONFIG = SnowballConfig(
 BASE = AdamConfig(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
 
 
-def test_scaled_optimizer_multiplies_only_special_token_updates_and_logs_base_hyperparams(monkeypatch):
+def test_scaled_optimizer_multiplies_only_special_token_updates_and_keeps_base_state(monkeypatch):
     optimizer = SpecialTokenScaledConfig(base=BASE, token_ids=(30, 31), multiplier=4.0).build(10)
     with jax.set_mesh(compact_grug_mesh()):
         params = eqx.filter(MODEL_CONFIG.build(hax.Axis("vocab", 32), key=jax.random.key(0)), eqx.is_inexact_array)
         state = optimizer.init(params)
+        # Checkpoints and resumes see the same optimizer state as the base optimizer alone.
+        assert jax.tree.structure(state) == jax.tree.structure(BASE.build(10).init(params))
         grads = jax.tree.map(jnp.ones_like, params)
-        updates, state = optimizer.update(grads, state, params)
+        # The trainer passes extra keyword arguments to update.
+        updates, state = optimizer.update(grads, state, params, obj_fn=None, loss=jnp.array(1.0))
 
     # Adam's first step with unit gradients moves every element by -lr; the special rows move 4x that.
     expected = np.full((32, 16), -0.5)
