@@ -789,7 +789,10 @@ def judge_endpoint(monkeypatch, request):
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "A"}}],
             }
             status = 200
-            if len(requests) == 1 or request.param == "always-503":
+            if request.param == "always-400":
+                body = {"error": {"message": "fixture rejects the request"}}
+                status = 400
+            elif len(requests) == 1 or request.param == "always-503":
                 if request.param in ("http-503", "always-503"):
                     body = {"error": {"message": "fixture unavailable"}}
                     status = 503
@@ -1781,8 +1784,15 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("judge_endpoint", ["always-503"], indirect=True)
-async def test_a_pass_whose_judge_was_down_waits_for_the_outage(tmp_path, run_config, judge_endpoint):
+@pytest.mark.parametrize(
+    ("judge_endpoint", "transient", "wait"),
+    [("always-503", 3, "OUTAGE_WAIT"), ("always-400", 0, "RETRY_WAIT")],
+    indirect=["judge_endpoint"],
+    ids=["judge-down", "judge-rejects"],
+)
+async def test_only_a_pass_whose_judge_was_down_waits_for_the_outage(
+    tmp_path, run_config, judge_endpoint, transient, wait
+):
     corpus = publish_policy_corpus(
         tmp_path, [{"prompt": "first"}, {"prompt": "second"}, {"prompt": "third"}], converter=convert_judged_row
     )
@@ -1802,8 +1812,8 @@ async def test_a_pass_whose_judge_was_down_waits_for_the_outage(tmp_path, run_co
             (corpus,), str(tmp_path / "results"), config, model, machine_factories={}, judge_connection=connection
         )
 
-    assert (failed.value.attempts, failed.value.transient_failures) == (3, 3)
-    assert task_worker.pass_wait(failed.value) == task_worker.OUTAGE_WAIT
+    assert (failed.value.attempts, failed.value.transient_failures) == (3, transient)
+    assert task_worker.pass_wait(failed.value) == getattr(task_worker, wait)
 
 
 @pytest.mark.asyncio
