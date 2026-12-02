@@ -46,6 +46,8 @@ TASK_LIMIT = 20_000
 class LoopJudgeConfig:
     enabled: bool = False
     penalty: float = 1.0
+    reward_floor: float = -2.0
+    "Terminal-reward floor for judged failed rows; the shaping stack cannot push below it."
     max_concurrent: int = 4
     trace_root: str = ""
 
@@ -54,6 +56,8 @@ class LoopJudgeConfig:
         config = cls(**values)
         if not math.isfinite(config.penalty) or config.penalty < 0 or config.max_concurrent < 1:
             raise ValueError("loop_judge needs a finite nonnegative penalty and positive concurrency")
+        if not math.isfinite(config.reward_floor) or config.reward_floor > 0:
+            raise ValueError("loop_judge.reward_floor must be a finite nonpositive number")
         if config.enabled and not config.trace_root:
             raise ValueError("loop_judge.trace_root is required when judging is enabled")
         return config
@@ -156,6 +160,18 @@ def parse_loop_verdict(text: str) -> LoopVerdict:
     return LoopVerdict(*categories)
 
 
+@dataclass(frozen=True)
+class _JudgeFailure(Exception):
+    """Internal carrier for the fail-closed cause of a judge attempt."""
+
+    cause: str
+    exception: Exception
+
+
+def _fail_closed(cause: str, exception: Exception) -> _JudgeFailure:
+    return _JudgeFailure(cause, exception)
+
+
 async def call_loop_judge(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeResult:
     """Convert provider or parser failures to recorded, non-charging results."""
     started = monotonic()
@@ -164,15 +180,29 @@ async def call_loop_judge(spec: JudgeSpec, messages: list[ChatCompletionMessageP
     detail = {}
     error = None
     try:
-        reply = await asyncio.to_thread(judge_reply, spec, messages)
+        try:
+            reply = await asyncio.to_thread(judge_reply, spec, messages)
+        except Exception as exception:
+            # Provider/transport failures (including GradingInfraError from judge_reply's
+            # transport and deserialization paths) are delivery failures.
+            raise _fail_closed("transport", exception) from exception
         reply_text, detail = reply.text, reply.detail
-        verdict = parse_loop_verdict(reply_text)
-    except Exception as exception:
+        try:
+            verdict = parse_loop_verdict(reply_text)
+        except Exception as exception:
+            # A reply that survives transport but violates the strict verdict schema
+            # is a parse rejection; relaxing it is a recorded design change, not a retry.
+            raise _fail_closed("parse", exception) from exception
+    except _JudgeFailure as failure:
         # Explicit fail-closed boundary: judge failures never turn into task penalties.
         # Trace I/O and reward mutation stay outside this handler and propagate failures.
-        error = {"type": type(exception).__name__, "message": redact_string(str(exception))}
-        if isinstance(exception, GradingInfraError):
-            detail = json.loads(redact_string(json.dumps(exception.detail)))
+        error = {
+            "cause": failure.cause,
+            "type": type(failure.exception).__name__,
+            "message": redact_string(str(failure.exception)),
+        }
+        if isinstance(failure.exception, GradingInfraError):
+            detail = json.loads(redact_string(json.dumps(failure.exception.detail)))
     return JudgeResult(reply_text, detail, verdict, error, monotonic() - started)
 
 
@@ -237,11 +267,14 @@ class LoopJudgeCallback:
             "calls",
             "flags",
             "fail_closed",
+            "fail_closed_transport",
+            "fail_closed_parse",
             "latency_total",
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
             "penalty_total",
+            "floor_clipped_delta",
         ):
             metrics[METRIC_PREFIX + name] = 0.0
         await asyncio.gather(*(self._judge(request, output, group) for group in eligible))
@@ -298,6 +331,8 @@ class LoopJudgeCallback:
             "calls": 1,
             "flags": int(flagged),
             "fail_closed": int(result.error is not None),
+            "fail_closed_transport": int(result.error is not None and result.error["cause"] == "transport"),
+            "fail_closed_parse": int(result.error is not None and result.error["cause"] == "parse"),
             "latency_total": result.latency,
             "penalty_total": penalty,
         }
@@ -313,6 +348,19 @@ class LoopJudgeCallback:
             if components is None:
                 raise ValueError("loop judging requires reward shaping components")
             components[last]["loop_judge"] = penalty
-            output["rewards"][last] = NormalizedReward.from_output(output["rewards"][last]).with_penalty(
+            shaped = NormalizedReward.from_output(output["rewards"][last]).with_penalty(
                 output["loss_masks"][last], penalty
             )
+            floor = self.config.reward_floor
+            if floor < 0:
+                # The judge floor clamps the terminal reward of a judged failed row so the
+                # shaping stack cannot exceed the design's worst-case charge; 0 disables it.
+                # The metric records how far below the floor the unclamped reward would sit.
+                normalized = NormalizedReward.from_output(shaped)
+                clipped = min(0.0, normalized.total - floor)
+                if clipped < 0:
+                    shaped = normalized.with_penalty(output["loss_masks"][last], -clipped)
+                    metrics[METRIC_PREFIX + "floor_clipped_delta"] = (
+                        metrics.get(METRIC_PREFIX + "floor_clipped_delta", 0.0) + clipped
+                    )
+            output["rewards"][last] = shaped
