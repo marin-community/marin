@@ -7,6 +7,7 @@ import re
 import string
 from collections.abc import Mapping
 from typing import Any
+from urllib.parse import unquote
 
 from verifyit.adapters.completion import END_OF_TURN, final_text
 from verifyit.grade import InvalidTask, Reward, scored
@@ -37,6 +38,16 @@ _TEXT_BLOCK = re.compile(r"\\(?:text|textbf|mathrm|operatorname)\s*\{[^{}]*\}")
 _ANSWER_MARKER = re.compile(r"(?im)^[ \t]*(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*(?P<answer>\S[^\r\n]*)")
 _EXPLICIT_ANSWER = re.compile(r"(?im)\b(?:the[ \t]+)?(?:final[ \t]+)?answer[ \t]+is[ \t]+(?P<answer>\S[^\r\n]*)")
 _LEADING_ANSWER_MARKER = re.compile(r"(?i)^(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*")
+_GSM_CHECK = re.compile(
+    r"(?im)(?:^\s*\*{0,2}|\(\s*)" r"(?:sanity check|double-check|check|verification|confidence)\s*\*{0,2}:"
+)
+_GSM_CONCLUSION = re.compile(r"(?im)^\s*(?:(?:final|correct|corrected)\s+)?answer\s*:\s*(?P<answer>\S[^\r\n]*)")
+_GSM_RESULT = re.compile(rf"(?m)^####[ \t]+({_NUMBER})")
+_GSM_BOLD = re.compile(r"\*\*([^*\r\n]+)\*\*")
+_GSM_PRICE = re.compile(r"(?im)^\s*(?:original price|total cost)\s*:[ \t]*")
+_GSM_ASKED_RATE = re.compile(r"(?i)\bhow much\b[^?]*\b(?:each|per)\s+(day|week|month|year|hour)\b")
+_GSM_DURATION = re.compile(r"(\d+)\s+hours?\s+and\s+(\d+)\s+minutes?\.?", re.IGNORECASE)
+_TRIVIA_REPEAT = re.compile(r"""(?i)["'“”][ \t]*(?:final[ \t]+)?answer[ \t]*:[ \t]*""")
 _DROP_NUMBER = re.compile(r"[-+]?\$?\d[\d,]*(?:\.\d+)?%?")
 _MONTHS = (
     "january|february|march|april|may|june|july|august|september|october|november|december"
@@ -191,15 +202,57 @@ def validate_harness_generation(profile: str, references: tuple[tuple[str, ...],
         raise InvalidTask("Only DROP accepts multi-span references")
 
 
-def _gsm8k_flexible_answer(response: str) -> str:
+def _gsm8k_flexible_answer(response: str, question: str) -> str:
     response = final_text(truncate_response(response, GSM8K_STOPS))
     boxed = last_boxed_answer(response.replace(r"\fbox", r"\boxed"))
     if boxed:
         return boxed.strip()
-    for pattern in (_GSM_FINAL_ANSWER, _GSM_NUMERIC_CANDIDATE):
-        if matches := pattern.findall(response):
-            return matches[-1].strip()
+    if results := _GSM_RESULT.findall(response):
+        return results[-1]
+    # A verification block can contain arbitrary operands. Keep a later explicit correction.
+    checks = list(_GSM_CHECK.finditer(response))
+    if checks and not _GSM_CONCLUSION.search(response[checks[-1].end() :].replace("**", "")):
+        response = response[: checks[-1].start()]
+    paragraphs = re.split(r"\n\s*\n", response.strip())
+    if len(paragraphs) > 1 and paragraphs[-1].startswith("(") and paragraphs[-1].endswith(")"):
+        paragraphs.pop()
+    last_paragraph = paragraphs[-1]
+    conclusion = _GSM_CONCLUSION.search(last_paragraph.replace("**", ""))
+    if conclusion:
+        phrase = conclusion["answer"].strip()
+        if _GSM_DURATION.fullmatch(phrase):
+            return phrase
+    # Prefer an emphasized result within the final answer before reading numbers from its prose.
+    for bold in reversed(_GSM_BOLD.findall(last_paragraph)):
+        phrase = _GSM_PRICE.sub("", bold).strip()
+        if _ANNOTATED_SCALAR.fullmatch(phrase) or _GSM_DURATION.fullmatch(phrase):
+            return phrase
+    # A total can follow the requested rate as a separate cross-check.
+    if len(paragraphs) > 1 and re.search(r"\btotal\b", last_paragraph, re.IGNORECASE):
+        if rate := _GSM_ASKED_RATE.search(question):
+            for bold in reversed(_GSM_BOLD.findall(paragraphs[-2])):
+                scalar = _ANNOTATED_SCALAR.fullmatch(bold)
+                if scalar and (scalar["unit"] or "").strip().lower() == f"per {rate[1].lower()}":
+                    return bold
+    if conclusion and (number := _GSM_NUMERIC_CANDIDATE.search(conclusion["answer"])):
+        return number.group()
+    if matches := _GSM_FINAL_ANSWER.findall(response.replace("**", "")):
+        return matches[-1]
+    if price := _GSM_PRICE.search(last_paragraph):
+        if number := _GSM_NUMERIC_CANDIDATE.match(last_paragraph, price.end()):
+            return number.group()
+    if matches := _GSM_NUMERIC_CANDIDATE.findall(response):
+        return matches[-1]
     return INVALID_ANSWER
+
+
+def _triviaqa_candidate(candidate: str) -> str:
+    parts = _TRIVIA_REPEAT.split(candidate)
+    if len(parts) > 1:
+        copies = [" ".join(part.strip().strip("\"'“”").split()) for part in parts]
+        if all(copy.casefold() == copies[0].casefold() for copy in copies):
+            return copies[0]
+    return " ".join(candidate.split())
 
 
 def _gsm8k_equivalence_candidates(prediction: str, question: str) -> list[str]:
@@ -222,6 +275,13 @@ def _gsm8k_equivalence_candidates(prediction: str, question: str) -> list[str]:
     arithmetic = _TEXT_BLOCK.sub("", prediction).replace(r"\over", "/")
     if not re.search(r"[A-Za-z]", arithmetic) and re.search(r"[+*/]", arithmetic):
         candidates.append(arithmetic)
+    if duration := _GSM_DURATION.fullmatch(scalar_text):
+        hours, minutes = map(int, duration.groups())
+        explicit_minutes = re.search(r"\b(?:how many|number of) minutes\b", question, re.IGNORECASE)
+        uses_minutes = re.search(r"\bminutes?\b", question, re.IGNORECASE)
+        uses_hours = re.search(r"\bhours?\b", question, re.IGNORECASE)
+        if explicit_minutes or (uses_minutes and not uses_hours):
+            candidates.append(str(60 * hours + minutes))
     if "time" in question.lower():
         clock_text = _TEXT_ANNOTATION.sub(r"\1", prediction).replace("\\,", " ").replace("\\ ", " ")
         clock = _CLOCK_ANSWER.fullmatch(clock_text)
@@ -243,7 +303,7 @@ def grade_harness_generation_candidate(
         from .minerva import is_equiv, normalize_final_answer  # noqa: PLC0415
 
         strict = re.findall(r"#### (\-?[0-9\.\,]+)", response)
-        answer = _gsm8k_flexible_answer(response)
+        answer = _gsm8k_flexible_answer(response, question)
         extracted = {"strict-match": strict[0] if strict else INVALID_ANSWER, "flexible-extract": answer}
         reference = normalize_final_answer(references[0][0])
         metrics = {}
@@ -265,6 +325,9 @@ def grade_harness_generation_candidate(
             "extract_answer": extract_short_answer(response, marked=False),
         }
         answers = [spans[0] for spans in references]
+        if profile == "triviaqa":
+            answers = [" ".join(unquote(answer).split()) for answer in answers]
+            extracted = {name: _triviaqa_candidate(candidate) for name, candidate in extracted.items()}
         regexes = (r"\b(?:The |the |An |A |The |a |an )",) if profile == "nq_open" else ()
         metrics = {
             f"exact_match,{name}": (

@@ -20,6 +20,7 @@ from taskcompendium.importers.evalchemy.scorers.main import score
 from taskcompendium.importers.evalchemy.scorers.math import grade_boxed_math
 from taskcompendium.importers.evalchemy.scorers.minerva import is_equiv
 from taskcompendium.importers.evalchemy.scorers.olympiad import grade_olympiad
+from taskcompendium.importers.evaluation_harness import generation_document
 from taskcompendium.runtime.resources import resource_bytes
 
 
@@ -77,6 +78,59 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
     )
     metrics = verdict.detail["metrics"]
     assert (metrics["exact_match,strict-match"], metrics["exact_match,flexible-extract"]) == (expected, expected)
+
+
+@pytest.mark.parametrize(
+    ("response", "question", "answer", "reward"),
+    [
+        ("**Answer:** John is 45 miles from home at the end of 4 hours.", "How far?", "45", 1),
+        ("Original price: $26.00.\nCheck: after the discount it costs $19.50.", "What was the price?", "26", 1),
+        ("It takes **2 hours and 40 minutes**.", "How many minutes does it take?", "160", 1),
+        ("The download took **2 hours and 40 minutes**.", "It runs at 2 GB/minute. How long does it take?", "160", 1),
+        ("The download took **2 hours and 40 minutes**.", "It runs at 2 GB/minute. How many hours?", "160", 0),
+        (
+            "She pays **$255 per month**.\n\nThat's **$255 * 3 = $765 total**.",
+            "How much will she pay each month?",
+            "255",
+            1,
+        ),
+        ("**Original price: $26.00** - the sale price is $19.50.", "What was the price?", "26", 1),
+        ("Earlier estimate: 13.\n**Answer: 12 years** (the next year is year 13).", "How many years?", "13", 0),
+    ],
+)
+def test_gsm8k_flexible_extract_prefers_the_conclusion(response, question, answer, reward):
+    verdict = grade_harness_generation_candidate("gsm8k", ((answer,),), response, question)
+    assert verdict.reward == reward
+
+
+@pytest.mark.parametrize(
+    ("question", "aliases", "reply", "expected"),
+    [
+        ("Who was the Georgia Peach?", ["Tyrus Raymond Cobb"], "Tyrus Raymond  Cobb", 1),
+        (
+            "Which musician founded the Red Hot Peppers?",
+            ["Ferdinand %22Jelly Roll%22 Morton"],
+            'Ferdinand "Jelly Roll" Morton',
+            1,
+        ),
+        ("Which movie?", ["Dark Blood"], 'Dark Blood"Answer: Dark Blood"', 1),
+        ("Which movie?", ["Dark Blood"], 'Dark Blood"Answer: Other Movie"', 0),
+        (
+            "What is the name of Terence and Shirley Conran's dress designer son?",
+            ["Jasper", "Youngite"],
+            "Jasper Conran",
+            1,
+        ),
+        ("What is the name of Terence and Shirley Conran's dress designer son?", ["Jasper", "Youngite"], "Youngite", 0),
+        ("What was Walter Matthau's first movie?", ["The Kentuckian"], "The Kentuckian (1955)", 1),
+        ("What was Walter Matthau's first movie?", ["The Kentuckian"], "The Kentuckian (1975)", 0),
+        ("Which movie?", ["Dark Blood"], "Not Dark Blood", 0),
+    ],
+)
+def test_triviaqa_compares_complete_answers_with_corrected_aliases(question, aliases, reply, expected):
+    document = generation_document({"question": question, "answer": {"aliases": aliases}}, "triviaqa")
+    verdict = grade_harness_generation_candidate("triviaqa", document.references, f"Answer: {reply}", question)
+    assert verdict.detail["metrics"]["exact_match,extract_answer"] == expected
 
 
 # Under the antlr 4.11 pin, latex2sympy2_extended 1.11.0 from PyPI raises on every percent number, and
