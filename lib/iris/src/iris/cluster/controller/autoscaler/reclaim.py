@@ -73,8 +73,7 @@ BLOCKED_AWAITING_CAPACITY = "awaiting_capacity"
 class ReclaimBlocked:
     """A waiting slice that gets no reclaim this pass.
 
-    ``reason`` is ``too_few_chips`` when the pool holds too few lower-priority chips, or
-    ``awaiting_capacity`` when an earlier reclaim already freed chips for this slice and it still waits.
+    ``reason`` distinguishes an initial shortfall from a slice still waiting after a reclaim.
     """
 
     quota_pool: str
@@ -83,7 +82,7 @@ class ReclaimBlocked:
     preemptor_band: int
     chips_needed: int
     chips_reclaimable: int
-    reason: str = BLOCKED_TOO_FEW_CHIPS
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -120,6 +119,7 @@ def plan_reservation_reclaim(
     last_reclaim: Mapping[str, Timestamp],
     now: Timestamp,
     outstanding: Mapping[str, str] | None = None,
+    retry_victims: Mapping[str, frozenset[str]] | None = None,
 ) -> ReclaimPlan:
     """Choose lower-priority slices to delete for each pool's most important waiting slice.
 
@@ -131,6 +131,7 @@ def plan_reservation_reclaim(
         last_reclaim: Pool -> time of its last reclaim, for the cooldown.
         now: Current time.
         outstanding: Pool -> waiting slice of its last reclaim, while that slice still waits on the cloud.
+        retry_victims: Pool -> slices that became READY after its first reclaim and may be reclaimed once.
 
     Rules:
         - A slice waits for reclaim once it has waited on the cloud for ``min_wait`` and its group has
@@ -143,11 +144,12 @@ def plan_reservation_reclaim(
         - Stop once the freed chips reach the waiting slice's chips. If the candidates cannot reach
           that, nothing is reclaimed and the shortfall is reported as blocked.
         - At most one reclaim per pool per ``cooldown``.
-        - A pool with an outstanding reclaim reclaims nothing more until that slice stops waiting
-          (READY, initializing, failed, or gone). The outstanding slice is reported as blocked
-          (``awaiting_capacity``), so a reservation the cloud never fills is not drained again and again.
+        - A pool with an outstanding reclaim can retry for the same waiting slice after cooldown.
+          Only newly READY slices can be victims of this retry. Otherwise the plan reports
+          ``awaiting_capacity`` while the first reclaim is outstanding.
     """
     outstanding = outstanding or {}
+    retry_victims = retry_victims or {}
     pools = set(config.quota_pools)
     victim_limit = priority_band_rank(priority_band_value(config.highest_victim_band))
 
@@ -164,30 +166,26 @@ def plan_reservation_reclaim(
     blocked: list[ReclaimBlocked] = []
     for pool, waiting in sorted(waiting_by_pool.items()):
         served = outstanding.get(pool)
-        if served is not None:
-            for slice_, band in waiting:
-                if slice_.slice_id == served:
-                    blocked.append(
-                        ReclaimBlocked(
-                            quota_pool=pool,
-                            group=slice_.group,
-                            waiting_slice_id=slice_.slice_id,
-                            preemptor_band=band,
-                            chips_needed=slice_.chips,
-                            chips_reclaimable=0,
-                            reason=BLOCKED_AWAITING_CAPACITY,
-                        )
-                    )
-            continue
         last = last_reclaim.get(pool)
-        if last is not None and now.epoch_ms() - last.epoch_ms() < config.cooldown.to_ms():
-            continue
-        target, band = min(waiting, key=lambda item: (priority_band_rank(item[1]), item[0].created_at.epoch_ms()))
+        cooling_down = last is not None and now.epoch_ms() - last.epoch_ms() < config.cooldown.to_ms()
+        if served is None:
+            if cooling_down:
+                continue
+            target, band = min(waiting, key=lambda item: (priority_band_rank(item[1]), item[0].created_at.epoch_ms()))
+            eligible_ids = None
+        else:
+            target_and_band = next((item for item in waiting if item[0].slice_id == served), None)
+            if target_and_band is None:
+                continue
+            target, band = target_and_band
+            eligible_ids = frozenset() if cooling_down else retry_victims.get(pool, frozenset())
         preemptor_rank = priority_band_rank(band)
 
         candidates: list[tuple[tuple[int, int, int], PoolSlice]] = []
         for slice_ in slices:
             if slice_.quota_pool != pool or not slice_.ready or slice_.group == target.group:
+                continue
+            if eligible_ids is not None and slice_.slice_id not in eligible_ids:
                 continue
             rank = _slice_rank(slice_, worker_status)
             if rank is None or rank <= preemptor_rank or rank < victim_limit:
@@ -212,6 +210,7 @@ def plan_reservation_reclaim(
                     preemptor_band=band,
                     chips_needed=target.chips,
                     chips_reclaimable=freed,
+                    reason=BLOCKED_AWAITING_CAPACITY if served is not None else BLOCKED_TOO_FEW_CHIPS,
                 )
             )
             continue

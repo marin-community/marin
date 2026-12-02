@@ -266,9 +266,10 @@ class _ReclaimScenario:
     small_demand: list
 
 
-def _reclaim_scenario() -> _ReclaimScenario:
+def _reclaim_scenario(*, queued_small_slices: int = 0) -> _ReclaimScenario:
     small_handles = [make_mock_slice_handle(f"small-{i}", scale_group="small", all_ready=True) for i in range(2)]
-    small = _reserved_group("small", "v4-8", 1, small_handles)
+    queued = [make_mock_slice_handle(f"queued-{i}", scale_group="small") for i in range(queued_small_slices)]
+    small = _reserved_group("small", "v4-8", 1, [*small_handles, *queued])
     for handle in small_handles:
         small.mark_slice_ready(handle.slice_id, [w.worker_id for w in handle.describe().workers])
     big = _reserved_group("big", "v4-16", 2, [make_mock_slice_handle("big-0", scale_group="big", created_at_ms=0)])
@@ -340,20 +341,55 @@ def test_hold_lifts_once_the_waiting_slice_is_ready():
         sc.autoscaler.shutdown()
 
 
-def test_a_slice_the_cloud_never_fills_is_reclaimed_for_only_once():
+def test_a_waiting_slice_cannot_reclaim_the_same_ready_capacity_twice():
     sc = _reclaim_scenario()
     try:
         sc.autoscaler.run_once(sc.demand, sc.busy, timestamp=_at_min(11))
         assert len(sc.autoscaler.take_reclaims()) == 1
 
-        # Past the cooldown, big-0 still waits and the pool again holds busy batch slices
-        # (e.g. other slices took the freed chips). No second reclaim for the same waiting slice.
+        # Past the cooldown, big-0 still waits and no other slice has acquired capacity.
         sc.autoscaler.run_once(sc.demand, sc.busy, timestamp=_at_min(11 + 31))
         assert sc.autoscaler.take_reclaims() == []
         blocked = _actions(sc.autoscaler, "reclaim_blocked")
         assert blocked and blocked[-1].slice_id == "big-0"
         assert "awaiting_capacity" in blocked[-1].reason
         assert len(_actions(sc.autoscaler, "reservation_reclaim")) == 1
+    finally:
+        sc.autoscaler.shutdown()
+
+
+def test_outstanding_reclaim_retries_once_if_newly_ready_slices_cover_the_waiter():
+    sc = _reclaim_scenario(queued_small_slices=2)
+
+    def evaluate(minute: int) -> None:
+        timestamp = _at_min(minute)
+        sc.autoscaler.refresh(sc.busy, timestamp)
+        sc.autoscaler.evaluate(sc.demand, timestamp)
+
+    try:
+        evaluate(11)
+        (first,) = sc.autoscaler.take_reclaims()
+        assert {victim.slice_id for victim in first.victims} == {"small-0", "small-1"}
+
+        for i in range(2):
+            slice_id = f"queued-{i}"
+            worker_id = f"{slice_id}-w0"
+            sc.small.mark_slice_ready(slice_id, [worker_id])
+            sc.busy[worker_id] = WorkerStatus(
+                worker_id=worker_id, running_task_ids=frozenset({"t"}), running_bands=frozenset({BATCH})
+            )
+            if i == 0:
+                # The new slice alone cannot free the full target size.
+                evaluate(42)
+                assert sc.autoscaler.take_reclaims() == []
+
+        evaluate(43)
+        (retry,) = sc.autoscaler.take_reclaims()
+        assert retry.waiting_slice_id == first.waiting_slice_id
+        assert {victim.slice_id for victim in retry.victims} == {"queued-0", "queued-1"}
+
+        evaluate(74)
+        assert sc.autoscaler.take_reclaims() == []
     finally:
         sc.autoscaler.shutdown()
 

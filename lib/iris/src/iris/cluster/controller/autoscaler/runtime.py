@@ -87,6 +87,8 @@ class _PoolReclaim:
     at: Timestamp
     group: str
     waiting_slice_id: str
+    # READY slices at the first reclaim. None once the one retry has been used.
+    ready_at_first_reclaim: frozenset[str] | None
     # True once the waiting slice stopped waiting on the cloud (READY, initializing, failed, or gone).
     settled: bool = False
 
@@ -223,7 +225,7 @@ class Autoscaler:
         self._reclaim_config = reservation_reclaim or ReservationReclaimConfig()
         # Latest controller worker snapshot (from ``refresh``), read by reservation reclaim.
         self._worker_status: WorkerStatusMap = {}
-        # Pool -> its last reclaim. Memory-only: a restart only resets the cooldown.
+        # Pool -> its last reclaim. A restart resets both cooldown and outstanding state.
         self._last_reclaim: dict[str, _PoolReclaim] = {}
         # Reclaims decided but not yet handed to the controller (see ``take_reclaims``).
         self._pending_reclaims: list[ReclaimDecision] = []
@@ -470,12 +472,21 @@ class Autoscaler:
             if bands:
                 waiting_bands[group_name] = min(bands, key=priority_band_rank)
         slices = [slice_ for group in self._groups.values() for slice_ in group.pool_slices()]
-        # A reclaim stays outstanding while its waiting slice still waits on the cloud. Once the slice
-        # is READY (or initializing), failed, or gone, the pool may reclaim again after the cooldown.
         still_waiting = {slice_.slice_id for slice_ in slices if slice_.waiting}
-        for reclaim in self._last_reclaim.values():
+        ready_by_pool: dict[str, set[str]] = {}
+        for slice_ in slices:
+            if slice_.ready:
+                ready_by_pool.setdefault(slice_.quota_pool, set()).add(slice_.slice_id)
+        outstanding = {}
+        retry_victims = {}
+        for pool, reclaim in self._last_reclaim.items():
             if reclaim.waiting_slice_id not in still_waiting:
                 reclaim.settled = True
+            if reclaim.settled:
+                continue
+            outstanding[pool] = reclaim.waiting_slice_id
+            if reclaim.ready_at_first_reclaim is not None:
+                retry_victims[pool] = frozenset(ready_by_pool.get(pool, ())) - reclaim.ready_at_first_reclaim
         plan = plan_reservation_reclaim(
             slices=slices,
             waiting_bands=waiting_bands,
@@ -483,13 +494,16 @@ class Autoscaler:
             config=self._reclaim_config,
             last_reclaim={pool: reclaim.at for pool, reclaim in self._last_reclaim.items()},
             now=ts,
-            outstanding={
-                pool: reclaim.waiting_slice_id for pool, reclaim in self._last_reclaim.items() if not reclaim.settled
-            },
+            outstanding=outstanding,
+            retry_victims=retry_victims,
         )
         for decision in plan.decisions:
-            self._last_reclaim[decision.quota_pool] = _PoolReclaim(
-                at=ts, group=decision.group, waiting_slice_id=decision.waiting_slice_id
+            pool = decision.quota_pool
+            self._last_reclaim[pool] = _PoolReclaim(
+                at=ts,
+                group=decision.group,
+                waiting_slice_id=decision.waiting_slice_id,
+                ready_at_first_reclaim=None if pool in outstanding else frozenset(ready_by_pool.get(pool, ())),
             )
             self._pending_reclaims.append(decision)
             victims = ", ".join(f"{v.slice_id} ({v.group}, {v.chips} chips)" for v in decision.victims)

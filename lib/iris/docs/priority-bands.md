@@ -117,11 +117,12 @@ Each autoscaler pass, per listed pool:
   `WORKER_FAILED` and retry on `max_retries_preemption`) and deletes the slices.
   Other groups in the pool may not scale up until the waiting slice stops waiting
   (READY, failed, or gone), for at most `cooldown`, so the freed chips go to it.
-- **Once per waiting slice:** the pool reclaims nothing more while that slice
-  still waits on the cloud. Each pass logs `reclaim_blocked` with reason
-  `awaiting_capacity` for it, so a reservation the cloud never fills is not
-  drained again and again. After the slice stops waiting, the pool may reclaim
-  again once `cooldown` has passed.
+- **One retry per waiting slice:** after the cooldown, Iris can reclaim again for
+  the same slice if enough eligible slices became READY since the first reclaim.
+  This covers other queued requests taking the freed capacity. If the retry
+  cannot free enough chips or has already run, Iris logs `reclaim_blocked`
+  with reason `awaiting_capacity`. A different waiting slice can be considered
+  once this one leaves BOOTING and the cooldown has passed.
 - **Same-tick scheduling:** newly placed tasks count as running at their assigned
   bands when Iris ranks slices and checks their eligibility.
 - **Record:** a `reservation_reclaim` autoscaler action names the waiting slice,
@@ -130,8 +131,8 @@ Each autoscaler pass, per listed pool:
 
 Iris cannot see how many chips are free in the cloud reservation, so reclaim
 assumes none are and frees the waiting slice's full chip count. It may delete more
-than strictly needed, never less. The cooldown is held in memory, so a controller
-restart resets it.
+than strictly needed. The cooldown and outstanding reclaim are held in memory.
+A controller restart can trigger another drain for a slice that is still BOOTING.
 
 A preempted job surfaces as described in [`task-states.md`](task-states.md) and is
 requeued for retry.
