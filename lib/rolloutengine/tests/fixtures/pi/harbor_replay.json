@@ -1,5 +1,5 @@
 {
- "recorded_from": "Harbor's installed Pi agent, marin-community/harbor 9d099696a567 (Harbor 0.8.1) as vendored at Marin commit d23db7690f; its settings commands use the vendored Harbor's settings script with Pi's HTTP idle timeout disabled, and its Pi command ends Pi's options before the instruction",
+ "recorded_from": "Harbor's installed Pi agent, marin-community/harbor 9d099696a567 (Harbor 0.8.1) as vendored at Marin commit d23db7690f. Replay commands were edited to disable Pi's HTTP idle timeout and add the -- option terminator.",
  "scenarios": {
   "authentication": {
    "instruction": "Say done.",

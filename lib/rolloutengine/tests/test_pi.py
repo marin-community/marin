@@ -498,9 +498,7 @@ PI_EVENTS_WITHOUT_A_RESPONSE = "\n".join(
 @pytest.mark.parametrize(
     ("output", "failure", "evidence"),
     [
-        # Pi began a model turn, but its requests never reached the relay: a lost link, which a retry can pass.
         (PI_EVENTS_WITHOUT_A_RESPONSE, ConnectionError, "504 timeout"),
-        # Pi rejected its arguments, as it would on every attempt.
         ("Error: Unknown option: - You are given a task", NonZeroAgentExitCodeError, "Unknown option: -"),
     ],
     ids=["lost-requests", "rejected-arguments"],

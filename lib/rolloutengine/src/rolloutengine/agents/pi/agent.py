@@ -457,11 +457,10 @@ async def run_pi(
     """Check the image's Pi, then run it on the task's instruction with the model relay.
 
     When setup has its own deadline, the turn budget starts as soon as setup completes.
-    Pi's non-zero exit and its context-length failure end the agent normally, so the engine grades Pi's work, as
-    Harbor runs its verifier after them. A signal kill or an authentication failure fails the attempt, as does an
-    exit after the relay could not reach the policy model's tokenizer, with the tokenizer's error. An exit before
-    any request reached the relay fails the attempt with Pi's error, or with a ``ConnectionError`` when Pi had
-    begun a model turn.
+    Signal kills, authentication errors, and relay upstream errors fail the attempt. The engine grades Pi's work
+    for context-length failures. It also grades non-zero exits after a relay callback ran.
+    For a non-zero exit before either callback runs, ``turn_start`` in Pi's output triggers a ``ConnectionError``.
+    Otherwise the original exit error propagates.
 
     Raises:
         ValueError: The task is not one user instruction, or it has no machine.
@@ -506,11 +505,9 @@ async def run_pi(
                 raise relay.upstream_failure from error
             if not reached_relay and isinstance(error, NonZeroAgentExitCodeError):
                 if began_model_turn(error.result.stdout):
-                    # Pi asked for a turn, but the task machine's link to the relay's host lost its requests.
                     raise ConnectionError(
                         f"No request of Pi's first model turn reached the model relay: {error}"
                     ) from error
-                # Pi failed before it asked for a model turn, as it would on every attempt of the task.
                 raise
             logger.warning("Pi failed in attempt %s; grading its work: %s", context.rollout_id, error)
 
@@ -557,7 +554,6 @@ class PiAgent:
         self.version = installed_version
 
     def _truncate_output(self, text: str | None) -> str:
-        """The end of a command's output stream, where a failed command reports why."""
         if not text:
             return "None"
         text = text.replace(API_KEY, "<redacted>")
@@ -726,8 +722,7 @@ class PiAgent:
             f"{runtime_prelude}"
             f". {endpoint_path}; {self.register_provider_command()}; rm -f {endpoint_path}; "
         )
-        # Unlike Harbor, end Pi's options before the instruction: Pi rejects an instruction that starts with "-" as
-        # an unknown option and exits before its first request.
+        # End option parsing so Pi accepts instructions that start with "-".
         cli_flags += f"--extension {extension_path} -- "
         try:
             await self.exec_as_agent(
