@@ -228,7 +228,7 @@ def run_controller(
 def _endpoint_advertises_model(pool: dict, name: str, endpoint: str) -> str | None:
     """Return None when an endpoint advertises the frozen solver, else the failure reason."""
     try:
-        response = httpx.get(endpoint.rstrip("/") + "/models", timeout=10)
+        response = httpx.get(endpoint.rstrip("/") + "/v1/models", timeout=10)
         response.raise_for_status()
         if pool["model"] in {model["id"] for model in response.json()["data"]}:
             return None

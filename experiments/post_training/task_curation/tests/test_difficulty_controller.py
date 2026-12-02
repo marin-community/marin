@@ -608,6 +608,7 @@ def test_tpu_controller_withholds_stale_pool_and_readmits_it_after_recovery(
     original_get = review_server.RequestHandlerClass.do_GET
 
     def get(handler):
+        assert handler.path.endswith("/v1/models"), handler.path  # the probe must use the OpenAI API path
         if broken and failure == "http503" and "/small/" in handler.path:
             handler.send_error(503)
         else:
@@ -772,6 +773,7 @@ def test_transient_endpoint_failure_retries_before_withholding_solver(tmp_path, 
 
     def get(handler):
         failures["count"] += 1
+        assert handler.path.endswith("/v1/models"), handler.path  # the probe must use the OpenAI API path
         if failures["count"] <= 3:  # the whole first probe round blips, the second is clean
             handler.send_error(503)
         else:
