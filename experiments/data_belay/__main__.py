@@ -246,11 +246,12 @@ def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool, 
     cache = PreparedCache.read(plan.cache_path)
     click.echo(f"cache: {cache.root} ({manifest.stats.total_tokens:,} tokens), runs named {cache.candidate}")
     if manifest.eval_contamination is not None:
+        bound = "" if manifest.eval_contamination.drop_set_dirs else ", no drop sets: upper bound"
         for group in manifest.eval_contamination.groups:
             if group.fraction_flagged is not None:
                 click.echo(
                     f"eval contamination {group.group}: {group.flagged_documents:,}/"
-                    f"{manifest.eval_contamination.scanned_documents:,} ({group.fraction_flagged:.4%})"
+                    f"{manifest.eval_contamination.scanned_documents:,} ({group.fraction_flagged:.4%}{bound})"
                 )
             if group.uncovered:
                 click.echo(f"eval contamination {group.group} uncovered: {', '.join(group.uncovered)}")

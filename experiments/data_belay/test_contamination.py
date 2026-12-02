@@ -1,39 +1,47 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import json
-from pathlib import Path
 from typing import cast
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from levanter.store.cache import write_levanter_cache
 from levanter.tokenizers import MarinTokenizer
-from marin.datakit.decon import FEATURE_FILTER_VERSION, NGramConfig, build_eval_bloom
+from marin.datakit.decon import NGramConfig, bloom_paths, build_eval_bloom
+from marin.execution.artifact import write_artifact
 
-from experiments.data_belay.contamination import GroupBloom, ScanManifest, scan_documents, scan_prepared_cache
+from experiments.data_belay.contamination import (
+    MATCHING,
+    GroupBloom,
+    ScanManifest,
+    scan_documents,
+    scan_prepared_cache,
+)
 
 PROMPT = "In which country was the ancient city of Ephesus located before the modern era?"
 
 
-@pytest.fixture
-def group_bloom(tmp_path: Path) -> GroupBloom:
-    records = tmp_path / "trivia_qa.jsonl"
-    records.write_text(json.dumps({"id": "trivia_qa", "text": PROMPT}) + "\n", encoding="utf-8")
+def build_bloom(root, ngram: NGramConfig) -> GroupBloom:
+    root.mkdir(parents=True, exist_ok=True)
+    evals = root / "evals.parquet"
+    pq.write_table(pa.Table.from_pylist([{"id": "trivia_qa:0", "text": PROMPT}]), evals)
     with set_current_client(LocalClient()):
-        bloom = build_eval_bloom(
-            eval_data_sources=str(records),
-            output_path=str(tmp_path / "knowledge"),
-            ngram=NGramConfig(min_matched_features=2),
-            estimated_doc_count=100,
-        )
-    return GroupBloom(bloom_dir=bloom.bloom_dir, eval_sets=frozenset({"trivia_qa"}))
+        bloom = build_eval_bloom(eval_data_sources=str(evals), output_path=str(root / "bloom"), ngram=ngram)
+    write_artifact(bloom, str(root / "bloom"))
+    return GroupBloom(bloom_dir=str(root / "bloom"), eval_sets=frozenset({"trivia_qa"}))
+
+
+@pytest.fixture
+def group_bloom(tmp_path):
+    return build_bloom(tmp_path, MATCHING)
 
 
 def test_scan_reports_partial_group_coverage_and_prepared_document_fraction(group_bloom):
-    manifest = ScanManifest(feature_filter_version=FEATURE_FILTER_VERSION, groups={"knowledge": group_bloom})
+    manifest = ScanManifest(groups={"knowledge": group_bloom})
     docs = ["A fresh unrelated question.", PROMPT, PROMPT + "\n\n" + PROMPT]
     report = scan_documents(iter(docs), 3, manifest)
     groups = {result.group: result for result in report.groups}
@@ -46,6 +54,17 @@ def test_scan_reports_partial_group_coverage_and_prepared_document_fraction(grou
     assert "ptb" in groups["paloma"].uncovered
 
 
+def test_drop_sets_remove_common_ngrams_from_matches(tmp_path, group_bloom):
+    drop_dir = tmp_path / "drop"
+    drop_dir.mkdir()
+    index = pq.read_table(bloom_paths(group_bloom.bloom_dir)[1], columns=["hash"])
+    pq.write_table(index, drop_dir / "drop.parquet")
+    manifest = ScanManifest(groups={"knowledge": group_bloom}, drop_set_dirs=(str(drop_dir),))
+    report = scan_documents(iter([PROMPT]), 1, manifest)
+    assert report.drop_set_dirs == (str(drop_dir),)
+    assert next(g for g in report.groups if g.group == "knowledge").flagged_documents == 0
+
+
 def test_unconfigured_groups_report_uncovered_without_opening_cache():
     report = scan_prepared_cache("missing", cast(MarinTokenizer, object()), 10, None)
     assert report.prepared_documents == 10
@@ -53,13 +72,12 @@ def test_unconfigured_groups_report_uncovered_without_opening_cache():
     assert all(group.uncovered and group.flagged_documents is None for group in report.groups)
 
 
-def test_reject_inconsistent_feature_policy_and_wrong_group(group_bloom):
-    incompatible = ScanManifest(feature_filter_version=FEATURE_FILTER_VERSION - 1, groups={"knowledge": group_bloom})
-    with pytest.raises(ValueError, match="feature version"):
-        scan_documents([], 0, incompatible)
-    wrong_group = ScanManifest(feature_filter_version=FEATURE_FILTER_VERSION, groups={"code": group_bloom})
+def test_reject_bloom_built_with_other_features_and_wrong_group(tmp_path, group_bloom):
+    short = build_bloom(tmp_path / "short", NGramConfig(ngram_length=8, min_matched_features=2))
+    with pytest.raises(ValueError, match="was built with"):
+        scan_documents([], 0, ScanManifest(groups={"knowledge": short}))
     with pytest.raises(ValueError, match="Invalid Bloom coverage"):
-        scan_documents([], 0, wrong_group)
+        scan_documents([], 0, ScanManifest(groups={"code": group_bloom}))
 
 
 class ExampleTokenizer:
@@ -74,7 +92,7 @@ def test_scan_reads_actual_cache_boundaries_and_checks_document_count(tmp_path, 
     cache = tmp_path / "candidate" / "train"
     records = ({"input_ids": np.array([1, value, 2], dtype=np.int32)} for value in (3, 4, 3))
     write_levanter_cache(records, str(cache), metadata={})
-    manifest = ScanManifest(feature_filter_version=FEATURE_FILTER_VERSION, groups={"knowledge": group_bloom})
+    manifest = ScanManifest(groups={"knowledge": group_bloom})
     tokenizer = cast(MarinTokenizer, ExampleTokenizer())
     report = scan_prepared_cache(str(cache), tokenizer, 3, manifest)
     assert next(g for g in report.groups if g.group == "knowledge").flagged_documents == 2

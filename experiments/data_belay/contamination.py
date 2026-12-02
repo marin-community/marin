@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import numpy as np
 from levanter.store.cache import TreeCache
 from levanter.tokenizers import MarinTokenizer
-from marin.datakit.decon import FEATURE_FILTER_VERSION, EvalBloomMatcher, NGramConfig
+from marin.datakit.decon import EvalBloomMatcher, NGramConfig
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
 
@@ -18,6 +18,7 @@ from experiments.datasets.eval_policy_answer_bpb import TASKS, TaskGroup
 from experiments.datasets.paloma import _PALOMA_SUBSETS
 from experiments.datasets.uncheatable import UNCHEATABLE_SUBSETS
 
+# Every group Bloom must have been built with this config, the README's policy.
 MATCHING = NGramConfig(min_matched_features=2)
 BATCH_ROWS = 32
 VERDICT_EVALS = {
@@ -40,24 +41,26 @@ class GroupBloom(BaseModel):
 
 
 class ScanManifest(BaseModel):
-    """Coverage and feature policy of the published group Blooms."""
+    """The published group Blooms, their coverage, and the drop sets to apply.
+
+    ``drop_set_dirs`` are the Datakit corpus-common ngram drop sets. Without them the counts are an upper bound on
+    what Datakit decon with drop sets would mark.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    feature_filter_version: int
     groups: dict[str, GroupBloom]
+    drop_set_dirs: tuple[str, ...] = ()
 
     @classmethod
     def read(cls, path: str) -> "ScanManifest":
-        """Read a manifest and check its feature version and asserted coverage."""
+        """Read a manifest and check its asserted coverage."""
         manifest = cls.model_validate_json(StoragePath(path).read_text())
         manifest.check_coverage()
         return manifest
 
     def check_coverage(self) -> None:
-        """Reject incompatible features and names outside the verdict."""
-        if self.feature_filter_version != FEATURE_FILTER_VERSION:
-            raise ValueError(f"Expected Bloom feature version {FEATURE_FILTER_VERSION}")
+        """Reject names outside the verdict."""
         for group, bloom in self.groups.items():
             if group not in VERDICT_EVALS:
                 raise ValueError(f"Unknown verdict group {group!r}")
@@ -83,6 +86,7 @@ class ContaminationReport:
 
     prepared_documents: int
     scanned_documents: int
+    drop_set_dirs: tuple[str, ...]
     groups: tuple[GroupContamination, ...]
 
 
@@ -91,7 +95,11 @@ def scan_documents(texts: Iterable[str], prepared_documents: int, manifest: Scan
     blooms = manifest.groups if manifest is not None else {}
     if manifest is not None:
         manifest.check_coverage()
-    matchers = {group: EvalBloomMatcher(pin.bloom_dir, MATCHING) for group, pin in blooms.items()}
+    drop_set_dirs = manifest.drop_set_dirs if manifest is not None else ()
+    matchers = {group: EvalBloomMatcher(pin.bloom_dir, drop_set_dirs) for group, pin in blooms.items()}
+    for group, matcher in matchers.items():
+        if matcher.ngram != MATCHING:
+            raise ValueError(f"Bloom for verdict group {group!r} was built with {matcher.ngram}, expected {MATCHING}")
     flagged = dict.fromkeys(matchers, 0)
     scanned = 0
     if matchers:
@@ -117,7 +125,7 @@ def scan_documents(texts: Iterable[str], prepared_documents: int, manifest: Scan
                 fraction_flagged=hits / scanned if hits is not None and scanned else None,
             )
         )
-    return ContaminationReport(prepared_documents, scanned, tuple(outcomes))
+    return ContaminationReport(prepared_documents, scanned, drop_set_dirs, tuple(outcomes))
 
 
 def _cached_texts(train_cache: str, tokenizer: MarinTokenizer) -> Iterable[str]:

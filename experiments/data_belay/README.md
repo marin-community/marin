@@ -323,25 +323,27 @@ knowledge now does, calls FineWeb-Edu 20% `better` only at d1024, and Edu agains
 
 Supply a JSON manifest for group-specific, already built Datakit Blooms. Build each Bloom from the exact verdict
 eval revisions and splits you intend to claim, using `build_eval_bloom_step` with 13-word features, contiguous stride,
-blank-line paragraphs, a 50% overlap threshold and two distinct matches. Give a versioned Bloom directory containing
-`_bloom/filter.bin`. Coverage lists describe the records actually indexed, so only declare a set when its Bloom
+blank-line paragraphs, a 50% overlap threshold and two distinct matches. Give the step's output directory: the scan
+reads the feature version and ngram config from its artifact and rejects a Bloom built any other way. Coverage lists describe the records actually indexed, so only declare a set when its Bloom
 matches the run's eval source. A broad general-purpose Datakit Bloom does not establish this coverage by itself.
 
 ```json
 {
-  "feature_filter_version": 4,
   "groups": {
     "knowledge": {
       "bloom_dir": "/path/to/pinned/knowledge-bloom",
       "eval_sets": ["trivia_qa"]
     }
-  }
+  },
+  "drop_set_dirs": ["/path/to/drop-sets/_global"]
 }
 ```
 
 This example measures the indexed TriviaQA set. The report names the missing knowledge sets, all Paloma and
 Uncheatable subsets, and the remaining Eval Policy verdict sets. A scan records the share of prepared documents
-that match at least one covered set per group and leaves the candidate data intact.
+that match at least one covered set per group and leaves the candidate data intact. `drop_set_dirs` lists the
+Datakit corpus-common ngram drop sets to ignore, as Datakit decon does. Without them, the counts are an upper bound on
+what Datakit decon would mark, and the command output says so.
 
 ## Limits
 

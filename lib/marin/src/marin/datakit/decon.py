@@ -46,7 +46,7 @@ import random
 import re
 import tempfile
 from collections import Counter, deque
-from collections.abc import Callable, Container, Iterator, Mapping
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain, islice
 from typing import Any, NamedTuple
@@ -231,6 +231,11 @@ class EvalBloom(BaseModel):
             both values — ``dupekit.Bloom.update`` requires identical sizing.
         n_eval_records: Total eval records that contributed at least one
             feature. For a merged bloom, the sum across inputs.
+        feature_filter_version: :data:`FEATURE_FILTER_VERSION` of the build.
+            ``None`` when the artifact predates this field or merged inputs
+            disagree, so the bloom's features are unknown.
+        ngram: Word-ngram config the bloom was built with. ``None`` for
+            whole-paragraph hashing.
     """
 
     version: str = "v1"
@@ -240,6 +245,8 @@ class EvalBloom(BaseModel):
     estimated_doc_count: int
     false_positive_rate: float
     n_eval_records: int = 0
+    feature_filter_version: int | None = None
+    ngram: NGramConfig | None = None
 
 
 # Bound once: _bloom_hash runs for every 13-gram of every document, and the module
@@ -512,16 +519,30 @@ def _document_overlap_and_matches(
 
 
 class EvalBloomMatcher:
-    """Match decoded documents using the Datakit policy and a prebuilt Bloom."""
+    """Match decoded documents against a prebuilt Bloom with the ngram config recorded in its artifact.
 
-    def __init__(self, bloom_dir: str, ngram: NGramConfig):
-        bloom_path, _ = bloom_paths(bloom_dir)
-        self._bloom = _load_bloom(bloom_path)
-        self._ngram = ngram
+    Args:
+        bloom_dir: Output directory of :func:`build_eval_bloom_step` or :func:`merge_eval_blooms`.
+        drop_set_dirs: Corpus-common ngram drop sets, as passed to :func:`decon_to_parquet`.
+
+    Raises:
+        ValueError: If the artifact does not record the current feature version and an ngram config.
+    """
+
+    def __init__(self, bloom_dir: str, drop_set_dirs: Sequence[str] = ()):
+        artifact = read_artifact(bloom_dir, EvalBloom)
+        if artifact.feature_filter_version != FEATURE_FILTER_VERSION or artifact.ngram is None:
+            raise ValueError(
+                f"Bloom at {bloom_dir} records feature version {artifact.feature_filter_version} and ngram "
+                f"{artifact.ngram}; expected version {FEATURE_FILTER_VERSION} with an ngram config"
+            )
+        self.ngram: NGramConfig = artifact.ngram
+        self._bloom = _load_bloom(bloom_paths(bloom_dir)[0])
+        self._drop_hashes = _load_drop_sets(list(drop_set_dirs)) if drop_set_dirs else frozenset()
 
     def matches(self, text: str) -> bool:
         """Return whether the matcher marks any passage in the document."""
-        _, matched = _document_overlap_and_matches(text, self._bloom, self._ngram)
+        _, matched = _document_overlap_and_matches(text, self._bloom, self.ngram, self._drop_hashes)
         return bool(matched)
 
 
@@ -1136,6 +1157,8 @@ def build_eval_bloom(
         estimated_doc_count=estimated_doc_count,
         false_positive_rate=false_positive_rate,
         n_eval_records=n_records,
+        feature_filter_version=FEATURE_FILTER_VERSION,
+        ngram=ngram,
     )
 
 
@@ -1377,15 +1400,20 @@ def merge_eval_blooms(
     estimated = 0
     fpr = 0.0
     n_records = 0
+    policies: set[tuple[int | None, NGramConfig | None]] = set()
     for d in per_eval_bloom_dirs:
         try:
             up: EvalBloom = read_artifact(d, EvalBloom)
         except FileNotFoundError:
+            policies.add((None, None))
             continue
         if estimated == 0:
             estimated = up.estimated_doc_count
             fpr = up.false_positive_rate
         n_records += up.n_eval_records
+        policies.add((up.feature_filter_version, up.ngram))
+    # Record the features only when every input recorded the same ones.
+    feature_version, ngram = policies.pop() if len(policies) == 1 else (None, None)
 
     logger.info("decon: merged %d per-eval blooms → %s", len(per_eval_bloom_dirs), output_path)
     return EvalBloom(
@@ -1395,6 +1423,8 @@ def merge_eval_blooms(
         estimated_doc_count=estimated,
         false_positive_rate=fpr,
         n_eval_records=n_records,
+        feature_filter_version=feature_version,
+        ngram=ngram,
     )
 
 

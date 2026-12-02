@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from threading import Barrier
 
@@ -33,6 +34,7 @@ from marin.datakit.decon import (
     merge_eval_blooms,
 )
 from marin.datakit.normalize import NormalizedData
+from marin.execution.artifact import write_artifact
 
 
 @pytest.fixture(autouse=True)
@@ -1406,6 +1408,22 @@ def test_merge_eval_blooms_equals_single_build(tmp_path: Path):
     eval_ids = set(pq.read_table(str(merged_index)).column("eval_id").to_pylist())
     assert "ea_1" in eval_ids
     assert "eb_1" in eval_ids
+
+
+def test_merge_eval_blooms_records_features_only_when_inputs_agree(tmp_path: Path):
+    """A merged bloom keeps its inputs' features only when every input recorded the same ones."""
+    trigram = NGramConfig(min_matched_features=2, ngram_length=3)
+    dirs = {}
+    for name, ngram in (("a", trigram), ("b", trigram), ("c", replace(trigram, ngram_length=4))):
+        _write_eval_jsonl(tmp_path / f"eval_{name}" / "eval.jsonl.gz", [{"id": name, "text": "alpha beta gamma delta"}])
+        dirs[name] = str(tmp_path / f"bloom_{name}")
+        bloom = build_eval_bloom(eval_data_sources=str(tmp_path / f"eval_{name}"), output_path=dirs[name], ngram=ngram)
+        write_artifact(bloom, dirs[name])
+
+    agreed = merge_eval_blooms(per_eval_bloom_dirs=[dirs["a"], dirs["b"]], output_path=str(tmp_path / "ab"))
+    assert (agreed.feature_filter_version, agreed.ngram) == (decon.FEATURE_FILTER_VERSION, trigram)
+    mixed = merge_eval_blooms(per_eval_bloom_dirs=[dirs["a"], dirs["c"]], output_path=str(tmp_path / "ac"))
+    assert (mixed.feature_filter_version, mixed.ngram) == (None, None)
 
 
 def test_decon_to_parquet_requires_exactly_one_of_eval_or_prebuilt(fox_corpus):
