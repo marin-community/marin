@@ -41,9 +41,9 @@ const rolloutBuckets = rolloutSignals
       ['eventRate', 'deltaRate'].includes(s.transform) ? 'sum' : 'mean';
     return { series: id, event: s.name, predicate: predicate(s), time: column(s.time, 'BIGINT'), value, reason, aggregate };
   });
-const markers = driverPhaseMarkers.map(({ caller, message }) => {
+const markers = driverPhaseMarkers.map(({ logLocation, message }) => {
   const text = 'contains(data, ' + literal(message) + ')';
-  return caller ? '(contains(data, ' + literal(caller) + ') AND ' + text + ')' : text;
+  return logLocation ? '(contains(data, ' + literal(logLocation) + ') AND ' + text + ')' : text;
 });
 
 const fields = Object.values(signals);

@@ -275,6 +275,10 @@ def _read_telemetry(
 def _read_driver(
     read: ReadRows, execution: Execution, visible: Window, start: int | None, end: int | None
 ) -> list[dict[str, Any]] | None:
+    """Return timing facts, or None if the Finelog read failed or hit its limit.
+
+    An empty list means the window has no usable timing facts from a single attempt.
+    """
     if execution.cluster == "local" or not execution.job.startswith("/") or start is None:
         return []
     search_end = visible.end + SPAN_LOOKAHEAD_MS
