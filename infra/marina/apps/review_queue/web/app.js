@@ -1,14 +1,27 @@
 const FAVORITES_KEY = "marin.review-queue.favorites.v1";
 const REVIEWER_KEY = "marin.review-queue.reviewer";
+const SNOOZE_PREFIX = "marin.review-queue.snooze.";
 const REVIEWER_PARAM = "reviewer";
 const QueueState = Object.freeze({ LOADING: "loading", READY: "ready", UNAVAILABLE: "unavailable" });
 const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
-const PENDING = "pending";
-const FIRST_REVIEW = "first-review";
+const ReviewStatus = Object.freeze({
+  NEEDS_REVIEW: { kind: "review-request", label: "Needs review", pending: true },
+  UPDATED: { kind: "review-changed", label: "Updated", pending: true },
+  RE_REQUESTED: { kind: "review-request", label: "Re-requested", pending: true },
+  APPROVED: { kind: "approved", label: "Approved", pending: false },
+  REVIEWED: { kind: "reviewed", label: "Reviewed", pending: false },
+});
+const SNOOZED_SECTION = "snoozed";
+const REVIEWED_SECTION = "reviewed";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SNOOZE_DURATIONS = [["1 day", DAY_MS], ["1 week", 7 * DAY_MS]];
+const UNDO_DISPLAY_MS = 10000;
+const PR_META_SEPARATOR = " · ";
 const GITHUB_HANDLE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})$/;
 const $ = (id) => document.getElementById(id);
 const numberFormat = new Intl.NumberFormat();
+const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 const sortColumns = {
   name: { label: "Reviewer", direction: 1 },
   pending: { label: "Pending PRs", direction: -1, value: (row) => row.pending.length },
@@ -27,17 +40,21 @@ function link(url, label, className = "") {
   return element;
 }
 
-function ageDays(pr) {
-  return Math.max(0, Math.floor((Date.now() - Date.parse(pr.created_at)) / 86400000));
+function prTime(label, timestamp) {
+  const date = new Date(timestamp);
+  const age = Math.max(0, Math.floor((Date.now() - date.getTime()) / DAY_MS));
+  const time = document.createElement("time");
+  time.dateTime = timestamp;
+  time.title = dateFormat.format(date);
+  time.textContent = `${label} ${age === 0 ? "today" : `${age}d ago`}`;
+  return time;
 }
 
-function queueActivity(pr, reviewer) {
-  if (pr.activity == null) return ["checking", "Checking activity"];
-  const others = Object.entries(pr.activity).filter(([login]) => login !== reviewer);
-  if (others.some(([, kind]) => kind === "approved")) return ["other-approval", "Approved by someone else"];
-  if (others.length) return ["other-feedback", "Feedback from someone else"];
-  if (!Object.keys(pr.activity).length && pr.reviewStatus === PENDING) return [FIRST_REVIEW, "Needs first review"];
-  return null;
+function compareOpenPulls(a, b) {
+  if (a.reviewStatus.pending !== b.reviewStatus.pending) return a.reviewStatus.pending ? -1 : 1;
+  const aDate = Date.parse(a.reviewedAt ?? a.created_at);
+  const bDate = Date.parse(b.reviewedAt ?? b.created_at);
+  return (a.reviewStatus.pending ? aDate - bDate : bDate - aDate) || a.number - b.number;
 }
 
 function statusPill(kind, label) {
@@ -47,25 +64,24 @@ function statusPill(kind, label) {
   return status;
 }
 
-function prRow(pr, statuses = [], tag = "div") {
+function prMetadata(pr) {
+  const parts = [prTime("opened", pr.created_at), PR_META_SEPARATOR, prTime("updated", pr.updated_at)];
+  if (pr.reviewedAt) parts.push(PR_META_SEPARATOR, prTime("reviewed", pr.reviewedAt));
+  if (pr.lines != null) parts.push(PR_META_SEPARATOR, `${numberFormat.format(pr.lines)} lines`);
+  return parts;
+}
+
+function prRow(pr, status = null, tag = "div", metadata = prMetadata(pr)) {
   const row = document.createElement(tag);
   row.className = "pr-row";
   const subject = document.createElement("span");
   subject.className = "pr-subject";
   subject.append(link(pr.html_url, `#${pr.number} ${pr.title}`, "pr-title"));
-  for (const status of statuses) subject.append(statusPill(...status));
-  if (pr.changesSinceReview != null) {
-    const badge = pr.changesSinceReview
-      ? statusPill("review-changed", "Changed since review")
-      : statusPill("review-unchanged", "Unchanged since review");
-    subject.append(badge);
-  }
+  if (status) subject.append(statusPill(status.kind, status.label));
   row.append(subject);
   const meta = document.createElement("span");
   meta.className = "pr-meta";
-  const age = ageDays(pr);
-  const size = pr.lines == null ? "" : ` · ${numberFormat.format(pr.lines)} lines`;
-  meta.textContent = `${age === 0 ? "opened today" : `opened ${age}d ago`}${size}`;
+  meta.append(...metadata);
   row.append(meta);
   return row;
 }
@@ -77,7 +93,7 @@ function reviewedRow(pr) {
   const meta = document.createElement("span");
   meta.className = "pr-meta";
   const date = new Date(pr.submitted_at).toLocaleDateString([], { month: "short", day: "numeric" });
-  meta.textContent = `Reviewed ${date} · ${numberFormat.format(pr.lines)} lines`;
+  meta.textContent = `Reviewed ${date}${PR_META_SEPARATOR}${numberFormat.format(pr.lines)} lines`;
   row.append(link(PR_URL + pr.number, label, "pr-title"), meta);
   return row;
 }
@@ -114,39 +130,93 @@ function updateReviewerBookmark(reviewer) {
   window.history.replaceState(null, "", url);
 }
 
-function renderPendingReviews(reviewer, pending, queueState) {
-  const panel = $("pending-requests");
-  if (!reviewer) {
-    panel.replaceChildren();
-    emptyMessage(panel, "Enter a GitHub handle to see open PRs awaiting their review.");
-    return;
-  }
-  if (queueState !== QueueState.READY) {
-    panel.replaceChildren();
-    emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading review requests for @${reviewer}…`);
-    return;
-  }
+function personalRow(pr, metadata) {
+  const row = prRow(pr, pr.reviewStatus, "li", metadata);
+  row.querySelector("a").dataset.queueFocus = `pr-${pr.number}`;
+  return row;
+}
 
-  const focusedLink = panel.contains(document.activeElement) ? document.activeElement.href : null;
-  panel.replaceChildren();
-  if (!pending.length) {
-    emptyMessage(panel, `No open PRs awaiting review from @${reviewer}.`);
-  } else {
-    const heading = document.createElement("h3");
-    heading.className = "pending-heading";
-    heading.textContent = `@${reviewer} · ${pending.length} pending ${pending.length === 1 ? "PR" : "PRs"}`;
-    const list = document.createElement("ul");
-    list.className = "pending-list";
-    for (const pr of pending) {
-      const activity = queueActivity(pr, reviewer);
-      list.append(prRow(pr, activity ? [activity] : [], "li"));
+function personalPullList(label, rows) {
+  const list = document.createElement("ul");
+  list.className = "pending-list";
+  list.setAttribute("aria-label", label);
+  list.append(...rows);
+  return list;
+}
+
+function queueDisclosure(section, label, rows, open) {
+  const details = document.createElement("details");
+  details.className = "queue-disclosure";
+  details.dataset.queueSection = section;
+  details.open = open;
+  const summary = document.createElement("summary");
+  summary.dataset.queueFocus = section;
+  summary.textContent = `${label} (${rows.length})`;
+  details.append(summary, personalPullList(label, rows));
+  return details;
+}
+
+function queueAction(label, ariaLabel, focusKey, act) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "queue-action";
+  button.textContent = label;
+  button.setAttribute("aria-label", ariaLabel);
+  button.dataset.queueFocus = focusKey;
+  button.addEventListener("click", act);
+  return button;
+}
+
+function snoozeFocusKey(number) {
+  return `snooze-${number}`;
+}
+
+function snoozePicker(pr, open, onSnooze) {
+  const picker = document.createElement("details");
+  picker.className = "snooze-picker";
+  picker.name = "review-queue-snooze";
+  picker.dataset.prNumber = pr.number;
+  picker.open = open;
+  const summary = document.createElement("summary");
+  summary.className = "queue-action";
+  summary.dataset.queueFocus = snoozeFocusKey(pr.number);
+  summary.setAttribute("aria-label", `Snooze PR #${pr.number}`);
+  summary.textContent = "Snooze";
+  const options = document.createElement("div");
+  options.className = "snooze-options";
+  for (const [label, duration] of SNOOZE_DURATIONS) {
+    options.append(queueAction(label, `Snooze for ${label}`, `${snoozeFocusKey(pr.number)}-${duration}`, () => {
+      onSnooze(pr.number, label, duration);
+    }));
+  }
+  picker.append(summary, options);
+  picker.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && picker.open) {
+      picker.open = false;
+      summary.focus();
     }
-    panel.append(heading, list);
-  }
-  if (focusedLink) {
-    const nextFocus = [...panel.querySelectorAll("a")].find((link) => link.href === focusedLink);
-    (nextFocus ?? $("reviewer-handle")).focus({ preventScroll: true });
-  }
+  });
+  return picker;
+}
+
+function snoozedRow(pr, expires, onUnsnooze) {
+  const time = document.createElement("time");
+  time.dateTime = new Date(expires).toISOString();
+  time.textContent = `Until ${dateFormat.format(expires)}`;
+  const row = personalRow(pr, [time]);
+  row.append(queueAction("Unsnooze", `Unsnooze PR #${pr.number}`, `unsnooze-${pr.number}`, () => {
+    onUnsnooze(pr.number);
+  }));
+  return row;
+}
+
+function personalFocusKeys(panel) {
+  const focused = document.activeElement;
+  if (!panel.contains(focused)) return [];
+  const row = focused.closest(".pr-row");
+  const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
+  const adjacentControl = adjacent?.querySelector("summary, button") ?? adjacent?.querySelector("a");
+  return [focused.dataset.queueFocus, adjacentControl?.dataset.queueFocus, SNOOZED_SECTION];
 }
 
 function watchReviewerSelection(onChange) {
@@ -182,22 +252,136 @@ function watchReviewerSelection(onChange) {
   });
 }
 
-function configurePendingReviews() {
+function configurePersonalQueue() {
+  const panel = $("pending-requests");
+  const feedback = $("snooze-feedback");
   let reviewer = null;
   let groups = [];
   let queueState = QueueState.LOADING;
+  let expiryTimer;
+  let undoTimer;
+  let undoNumber;
 
-  function render() {
-    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
-    renderPendingReviews(reviewer, group?.pending ?? [], queueState);
+  function snoozeKey(number) {
+    return `${SNOOZE_PREFIX}${reviewer}.${number}`;
   }
 
+  function focusTarget(key) {
+    return key && panel.querySelector(`[data-queue-focus="${CSS.escape(key)}"]`);
+  }
+
+  function hideUndo() {
+    clearTimeout(undoTimer);
+    undoNumber = undefined;
+    if (document.activeElement === $("undo-snooze")) {
+      (focusTarget(SNOOZED_SECTION) ?? $("reviewer-handle")).focus({ preventScroll: true });
+    }
+    feedback.hidden = true;
+  }
+
+  function snooze(number, label, duration) {
+    localStorage.setItem(snoozeKey(number), String(Date.now() + duration));
+    render();
+    clearTimeout(undoTimer);
+    undoNumber = number;
+    feedback.hidden = false;
+    $("snooze-message").textContent = `Snoozed #${number} for ${label}.`;
+    undoTimer = setTimeout(hideUndo, UNDO_DISPLAY_MS);
+  }
+
+  function unsnooze(number) {
+    localStorage.removeItem(snoozeKey(number));
+    if (undoNumber === number) hideUndo();
+    render();
+  }
+
+  function partitionPending(pulls, now) {
+    const active = [];
+    const snoozed = [];
+    for (const pr of pulls) {
+      const key = snoozeKey(pr.number);
+      const saved = localStorage.getItem(key);
+      const expires = Number(saved);
+      if (Number.isFinite(expires) && expires > now) snoozed.push({ pr, expires });
+      else {
+        if (saved !== null) localStorage.removeItem(key);
+        active.push(pr);
+      }
+    }
+    snoozed.sort((left, right) => left.expires - right.expires);
+    return { active, snoozed };
+  }
+
+  function render() {
+    clearTimeout(expiryTimer);
+    if (!reviewer || queueState !== QueueState.READY) {
+      panel.replaceChildren();
+      if (!reviewer) emptyMessage(panel, "Enter a GitHub handle to see their open PRs.");
+      else emptyMessage(panel, queueState === QueueState.UNAVAILABLE ? QUEUE_UNAVAILABLE_MESSAGE : `Loading open PRs for @${reviewer}…`);
+      return;
+    }
+
+    const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
+    const now = Date.now();
+    const { active, snoozed } = partitionPending(group?.pending ?? [], now);
+    if (snoozed.length) expiryTimer = setTimeout(render, snoozed[0].expires - now);
+
+    const focusKeys = personalFocusKeys(panel);
+    const expanded = new Set([...panel.querySelectorAll(".queue-disclosure[open]")].map((details) => details.dataset.queueSection));
+    const openPicker = panel.querySelector(".snooze-picker[open]")?.dataset.prNumber;
+    const heading = document.createElement("h3");
+    heading.className = "pending-heading";
+    heading.textContent = `@${reviewer} · ${active.length} pending`;
+    const activeRows = active.map((pr) => {
+      const metadata = [prTime("opened", pr.created_at)];
+      if (pr.author) metadata.unshift(`@${pr.author}`, PR_META_SEPARATOR);
+      if (pr.lines != null) metadata.push(PR_META_SEPARATOR, `${numberFormat.format(pr.lines)} lines`);
+      const row = personalRow(pr, metadata);
+      row.append(snoozePicker(pr, String(pr.number) === openPicker, snooze));
+      return row;
+    });
+    panel.replaceChildren(heading);
+    if (snoozed.length) {
+      const rows = snoozed.map(({ pr, expires }) => snoozedRow(pr, expires, unsnooze));
+      panel.append(queueDisclosure(SNOOZED_SECTION, "Snoozed", rows, expanded.has(SNOOZED_SECTION)));
+    }
+    if (activeRows.length) panel.append(personalPullList(ReviewStatus.NEEDS_REVIEW.label, activeRows));
+    else emptyMessage(panel, "No PRs need review right now.");
+    const reviewed = group?.openPulls.filter((pr) => !pr.reviewStatus.pending) ?? [];
+    if (reviewed.length) {
+      const rows = reviewed.map((pr) => personalRow(pr));
+      panel.append(queueDisclosure(REVIEWED_SECTION, ReviewStatus.REVIEWED.label, rows, expanded.has(REVIEWED_SECTION)));
+    }
+
+    if (focusKeys.length) {
+      const next = focusKeys.map(focusTarget).find((element) => element?.getClientRects().length);
+      (next ?? $("reviewer-handle")).focus({ preventScroll: true });
+    }
+  }
+
+  $("undo-snooze").addEventListener("click", () => {
+    const number = undoNumber;
+    unsnooze(number);
+    focusTarget(snoozeFocusKey(number))?.focus({ preventScroll: true });
+  });
+  document.addEventListener("click", (event) => {
+    const picker = panel.querySelector(".snooze-picker[open]");
+    if (picker && !picker.contains(event.target)) picker.open = false;
+  });
+  window.addEventListener("storage", (event) => {
+    if (undoNumber !== undefined && (event.key === null || event.key === snoozeKey(undoNumber))) hideUndo();
+    if (event.key === null || event.key.startsWith(`${SNOOZE_PREFIX}${reviewer}.`)) render();
+  });
   watchReviewerSelection((handle) => {
+    if (handle !== reviewer) {
+      hideUndo();
+      panel.replaceChildren();
+    }
     reviewer = handle;
     render();
   });
 
-  return function updatePendingReviews(nextGroups, nextState) {
+  return function updatePersonalQueue(nextGroups, nextState) {
     groups = nextGroups;
     queueState = nextState;
     render();
@@ -282,14 +466,8 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
     heading.textContent = "Open PRs";
     requestsList.append(heading);
   }
-  for (const pr of openPulls.toSorted((a, b) => (
-    Number(b.reviewStatus === PENDING) - Number(a.reviewStatus === PENDING) || a.created_at.localeCompare(b.created_at)
-  ))) {
-    const activity = queueActivity(pr, handle);
-    const status = [pr.reviewStatus, pr.reviewStatus === PENDING ? "Pending" : "Reviewed"];
-    const statuses = activity?.[0] === FIRST_REVIEW ? [] : [status];
-    if (activity) statuses.push(activity);
-    requestsList.append(prRow(pr, statuses));
+  for (const pr of openPulls) {
+    requestsList.append(prRow(pr, pr.reviewStatus));
   }
   if (history.length) {
     const heading = document.createElement("h3");
@@ -335,23 +513,30 @@ function reviewerGroups(prs, stats, favorites) {
   for (const name of [...favorites, ...Object.keys(stats)]) groups.set(name, { name, openPulls: [] });
   for (const pr of prs) {
     const reviewers = new Map();
-    for (const { login, changes_since_review } of pr.reviewed_reviewers ?? []) {
-      reviewers.set(login.toLowerCase(), { login, status: "reviewed", changesSinceReview: changes_since_review });
+    for (const { login, changes_since_review, submitted_at } of pr.reviewed_reviewers ?? []) {
+      const handle = login.toLowerCase();
+      let reviewStatus = changes_since_review === true ? ReviewStatus.UPDATED : ReviewStatus.REVIEWED;
+      if (pr.activity?.[handle] === "approved") reviewStatus = ReviewStatus.APPROVED;
+      reviewers.set(handle, { login, reviewStatus, reviewedAt: submitted_at });
     }
     for (const { login } of pr.requested_reviewers) {
       const handle = login.toLowerCase();
-      reviewers.set(handle, { ...reviewers.get(handle), login, status: PENDING });
+      const lastReview = reviewers.get(handle);
+      let reviewStatus = lastReview ? ReviewStatus.RE_REQUESTED : ReviewStatus.NEEDS_REVIEW;
+      if (lastReview?.reviewStatus === ReviewStatus.UPDATED) reviewStatus = ReviewStatus.UPDATED;
+      reviewers.set(handle, { ...lastReview, login, reviewStatus });
     }
-    for (const [handle, { login, status, changesSinceReview }] of reviewers) {
+    for (const [handle, { login, reviewStatus, reviewedAt }] of reviewers) {
       if (!groups.has(handle)) groups.set(handle, { name: login, openPulls: [] });
-      groups.get(handle).openPulls.push({ ...pr, reviewStatus: status, changesSinceReview });
+      groups.get(handle).openPulls.push({ ...pr, reviewStatus, reviewedAt });
     }
   }
   return [...groups].map(([handle, group]) => {
-    const pending = group.openPulls.filter((pr) => pr.reviewStatus === PENDING)
-      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const openPulls = group.openPulls.toSorted(compareOpenPulls);
+    const pending = openPulls.filter((pr) => pr.reviewStatus.pending);
     return {
       ...group,
+      openPulls,
       pending,
       volume: pendingVolume(pending),
       stats: Object.hasOwn(stats, handle) ? stats[handle] : undefined,
@@ -443,7 +628,7 @@ function renderSyncStatus(queue) {
   const progress = $("sync-progress");
   progress.max = total || 1;
   progress.value = completed;
-  progress.hidden = !history_discovered || !total;
+  progress.hidden = !history_discovered || !partial;
   const snapshot = new Date(queue.refreshed_at);
   const sameDay = snapshot.toDateString() === new Date().toDateString();
   const timestamp = sameDay ? snapshot.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : snapshot.toLocaleDateString([], { month: "short", day: "numeric" });
@@ -460,7 +645,7 @@ function startReviewQueue() {
   const expanded = new Set();
   // Keep API calls on the serving revision when the reviewer view rewrites the address bar.
   const apiBase = new URL("./api/", window.location.href);
-  const updatePendingReviews = configurePendingReviews();
+  const updatePersonalQueue = configurePersonalQueue();
 
   function renderWorkload() {
     if (current.refreshed_at) renderReviewers(groups, favorites, expanded, toggleFavorite, order);
@@ -471,7 +656,7 @@ function startReviewQueue() {
     const handles = groups.map(({ name }) => name).sort((a, b) => a.localeCompare(b));
     $("reviewer-handles").replaceChildren(...handles.map((handle) => new Option(handle, handle)));
     renderWorkload();
-    updatePendingReviews(groups, QueueState.READY);
+    updatePersonalQueue(groups, QueueState.READY);
   }
 
   function changeSort(column, direction) {
@@ -510,7 +695,7 @@ function startReviewQueue() {
 
   async function refresh() {
     clearTimeout(timer);
-    if (!current.refreshed_at) updatePendingReviews(groups, QueueState.LOADING);
+    if (!current.refreshed_at) updatePersonalQueue(groups, QueueState.LOADING);
     $("refresh").disabled = true;
     try {
       await loadQueue();
@@ -523,7 +708,7 @@ function startReviewQueue() {
     } catch (error) {
       $("updated").textContent = `${error.message}${current.refreshed_at ? " Showing the last loaded queue." : ""}`;
       if (!current.refreshed_at) {
-        updatePendingReviews(groups, QueueState.UNAVAILABLE);
+        updatePersonalQueue(groups, QueueState.UNAVAILABLE);
         $("reviewers").replaceChildren();
         emptyMessage($("reviewers"), QUEUE_UNAVAILABLE_MESSAGE);
       }

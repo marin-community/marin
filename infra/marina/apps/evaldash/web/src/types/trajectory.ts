@@ -1,4 +1,14 @@
 // ATIF messages from users, agents, systems and tools, with observations and outcome annotations.
+
+// Message and observation content is either plain text or ordered text and image parts.
+export interface TrajectoryContentPart {
+  type: string
+  text?: string | null
+  source?: { path?: string } | null
+}
+
+export type TrajectoryContent = string | TrajectoryContentPart[]
+
 export interface TrajectoryToolCall {
   tool_call_id?: string
   function_name: string
@@ -8,9 +18,9 @@ export interface TrajectoryToolCall {
 // One observation entry. Most carry `content` (a tool's stdout/terminal state); some carry no
 // content — a sub-agent delegation records a `subagent_trajectory_ref` instead.
 export interface TrajectoryObservationResult {
-  source_call_id?: string
-  content?: string
-  subagent_trajectory_ref?: string
+  source_call_id?: string | null
+  content?: TrajectoryContent | null
+  subagent_trajectory_ref?: unknown
 }
 
 export interface TrajectoryObservation {
@@ -19,13 +29,15 @@ export interface TrajectoryObservation {
 
 export interface TrajectoryStep {
   step_id: number
-  timestamp?: string
+  timestamp?: string | null
   source: string
-  model_name?: string
-  message?: string
-  tool_calls?: TrajectoryToolCall[]
+  model_name?: string | null
+  message?: TrajectoryContent | null
+  reasoning_content?: string | null
+  tool_calls?: TrajectoryToolCall[] | null
   observation?: TrajectoryObservation | null
-  metrics?: Record<string, number>
+  /** Token and cost counts; ATIF also stores token-id and logprob arrays here. */
+  metrics?: Record<string, unknown> | null
   /** String outcome facts a step carries where a metric would be numeric: stop reason, verification. */
   annotations?: Record<string, string>
 }
@@ -41,5 +53,5 @@ export interface Trajectory {
   session_id?: string
   agent?: TrajectoryAgent
   steps: TrajectoryStep[]
-  final_metrics?: Record<string, number>
+  final_metrics?: Record<string, unknown> | null
 }

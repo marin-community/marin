@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from shellbox.backends.local import launch, nix
-from shellbox.backends.local.cgroup import MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import LocalCgroupPool, MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
 from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
@@ -92,6 +92,7 @@ NPROC_HEADROOM = 256
 """Tasks a command may add beyond the host's task count when it starts; RLIMIT_NPROC counts all of a user's tasks."""
 FILE_SIZE_LIMIT = 1 << 30
 PROCESS_STOP_TIMEOUT = 1
+MAX_IDLE_CGROUPS = 1024
 # Reserve program directories and private configuration paths from caller-supplied mounts.
 SYSTEM_DIRECTORIES = (
     "/bin",
@@ -499,7 +500,7 @@ class LocalMachine:
         environment: dict[str, str],
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
-        cgroup_parent: Path | None = None,
+        cgroup_pool: LocalCgroupPool | None = None,
     ):
         self.spec = spec
         self.root = root
@@ -507,7 +508,7 @@ class LocalMachine:
         self.mounts = mounts
         self.image = image
         self._bundle = bundle
-        self._cgroup_parent = cgroup_parent
+        self._cgroup_pool = cgroup_pool
         self._cgroup: MachineCgroup | None = None
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
@@ -535,8 +536,8 @@ class LocalMachine:
             raise MachineTerminated("Machine is closed")
 
     async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
-        if self._cgroup_parent is not None:
-            self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+        if self._cgroup_pool is not None:
+            self._cgroup = self._cgroup_pool.acquire(cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -544,6 +545,7 @@ class LocalMachine:
                 self.spec.cpus,
                 self.spec.memory_mb,
             )
+
         if self.image is None:
             arguments = _sandbox_argv(
                 self._bwrap,
@@ -862,7 +864,7 @@ class LocalMachine:
         if self._cgroup is None:
             return None
         for group in tuple(self._background_cgroups):
-            if group.remove_if_empty():
+            if group.close_if_empty():
                 self._background_cgroups.discard(group)
                 self._command_cgroups.discard(group)
                 self._run_commands.pop(group, None)
@@ -1063,18 +1065,29 @@ class LocalMachine:
             self._closing = asyncio.create_task(self._destroy())
         await asyncio.shield(self._closing)
 
+    async def _reap_guest_init(self) -> None:
+        if self._init_pidfd is None:
+            return
+        assert self._keeper is not None
+        try:
+            signal.pidfd_send_signal(self._init_pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+                await self._keeper.wait()
+        except TimeoutError:
+            logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
+
     async def _destroy(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
+        # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
+        await self._reap_guest_init()
         if self._cgroup is not None:
-            self._cgroup.kill()
-        # Kill the verified, pinned guest init before its host launcher. An
-        # immediate close can otherwise race bwrap's parent-death setup and
-        # leave the init holding the launcher's stderr pipe open.
-        for descriptor in (self._init_pidfd, self._keeper_pidfd):
-            if descriptor is None:
-                continue
+            self._cgroup.kill_processes()
+        if self._keeper_pidfd is not None:
             try:
-                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                signal.pidfd_send_signal(self._keeper_pidfd, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -1092,7 +1105,7 @@ class LocalMachine:
             await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
             if self._keeper_cgroup is not None:
                 await self._keeper_cgroup.close()
-            await self._cgroup.remove()
+            await self._cgroup.close()
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
         if self._init_pidfd is not None:
@@ -1182,7 +1195,8 @@ class LocalMachineFactory:
     there. When the scope directly contains the worker's processes, discovery moves them into a child
     leaf group so the scope can enable controllers for children; sandbox groups become siblings of
     that leaf and never reach a parent above the container. Unavailable limits produce warnings.
-    ``cgroup_parent`` overrides discovery. Disk quotas remain unsupported.
+    ``cgroup_parent`` overrides discovery. ``max_idle_cgroups`` bounds retained empty machine cgroups
+    per factory. Use zero for factories scoped to a single trial. Disk quotas remain unsupported.
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that can build a sandbox on this host, and raises ``SandboxUnavailable``
@@ -1212,13 +1226,19 @@ class LocalMachineFactory:
         policy: Path | None = None,
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
+        max_idle_cgroups: int = MAX_IDLE_CGROUPS,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
+        if max_idle_cgroups < 0:
+            raise ValueError("The idle cgroup limit must be nonnegative")
         self.ttl = ttl
         self.cgroup_parent = delegated_cgroup_parent() if cgroup_parent is None else cgroup_parent.resolve()
         if self.cgroup_parent is not None:
             check_cgroup_parent(self.cgroup_parent)
+        self._cgroup_pool = (
+            LocalCgroupPool(self.cgroup_parent, max_idle_cgroups) if self.cgroup_parent is not None else None
+        )
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
@@ -1307,11 +1327,14 @@ class LocalMachineFactory:
                 expiry = asyncio.create_task(_expire(task.close, self.ttl))
             return task
         except BaseException:
-            await asyncio.shield(asyncio.gather(*(member._close_local() for member in members)))
+            await finish_owned(own_cleanup(close()))
             raise
 
     async def _create(
-        self, spec: MachineSpec, peer: LocalMachine | None = None, aliases: str | None = None
+        self,
+        spec: MachineSpec,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
     ) -> LocalMachine:
         source = _check_spec(spec)
         if isinstance(source, (PreparedImage, RegistryImage)):
@@ -1369,7 +1392,7 @@ class LocalMachineFactory:
             layers=layers,
             mounts=mounts,
             environment=environment,
-            cgroup_parent=self.cgroup_parent,
+            cgroup_pool=self._cgroup_pool,
         )
         tools = source.tools if isinstance(source, PackageSpec) else ()
         try:
@@ -1381,7 +1404,11 @@ class LocalMachineFactory:
         return machine
 
     async def _create_image(
-        self, spec: MachineSpec, source: PreparedImage | RegistryImage, peer: LocalMachine | None, aliases: str | None
+        self,
+        spec: MachineSpec,
+        source: PreparedImage | RegistryImage,
+        peer: LocalMachine | None,
+        aliases: str | None,
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
@@ -1412,7 +1439,7 @@ class LocalMachineFactory:
                 environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
                 image=image,
                 bundle=parent,
-                cgroup_parent=self.cgroup_parent,
+                cgroup_pool=self._cgroup_pool,
             )
             await machine._start_keeper(peer)
             if aliases is not None:
