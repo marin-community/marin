@@ -51,7 +51,7 @@ from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
 from iris.cluster.runtime.sandbox import resolve_egress_policy
 from iris.cluster.types import (
-    GH_ISSUE_URL,
+    GH_ISSUE_URL_PATTERN,
     LOCAL_ADMIN_SUBMITTER,
     MAX_JOB_DESCRIPTION_CHARS,
     TERMINAL_JOB_STATES,
@@ -515,7 +515,7 @@ def _validate_launch_request(request: controller_pb2.Controller.LaunchJobRequest
             Code.INVALID_ARGUMENT,
             f"Job description has {len(request.description)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}",
         )
-    if request.tags.gh_issue and not GH_ISSUE_URL.fullmatch(request.tags.gh_issue):
+    if request.tags.gh_issue and not GH_ISSUE_URL_PATTERN.fullmatch(request.tags.gh_issue):
         raise ConnectError(
             Code.INVALID_ARGUMENT,
             f"Job tag gh_issue {request.tags.gh_issue!r} is not https://github.com/<owner>/<repo>/issues/<n> "

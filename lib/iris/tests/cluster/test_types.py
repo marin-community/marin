@@ -26,6 +26,7 @@ from iris.cluster.types import (
     adjust_tpu_replicas,
     gpu_device,
     is_federated,
+    job_tags_from_dict,
     tpu_device,
 )
 from iris.rpc import job_pb2
@@ -574,3 +575,9 @@ def test_merge_auto_constraints_with_user_variant_override():
     assert len(dv) == 1
     assert dv[0].op == ConstraintOp.IN
     assert tuple(v.value for v in dv[0].values) == ("v5litepod-16", "v6e-16")
+
+
+def test_stored_job_tags_are_rebuilt_as_stored_and_other_keys_are_ignored():
+    stored = {"category": "retired-category", "gh_issue": "made-up-issue", "project": "made-up"}
+    assert job_tags_from_dict(stored) == job_pb2.JobTags(category="retired-category", gh_issue="made-up-issue")
+    assert job_tags_from_dict({}) == job_pb2.JobTags()

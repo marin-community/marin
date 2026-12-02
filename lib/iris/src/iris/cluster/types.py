@@ -141,7 +141,7 @@ MAX_JOB_DESCRIPTION_CHARS = 1000
 _GH_REPO = r"[a-z0-9-]{1,39}/(?!\.\.?[/#])[a-z0-9_.-]{1,100}"
 _GH_ISSUE_NUMBER = r"[1-9][0-9]{0,9}"
 # The only JobTags.gh_issue form the controller accepts.
-GH_ISSUE_URL = re.compile(rf"https://github\.com/{_GH_REPO}/issues/{_GH_ISSUE_NUMBER}")
+GH_ISSUE_URL_PATTERN = re.compile(rf"https://github\.com/{_GH_REPO}/issues/{_GH_ISSUE_NUMBER}")
 _GH_ISSUE_SHORT = re.compile(rf"({_GH_REPO})#({_GH_ISSUE_NUMBER})")
 _GH_URL_PREFIX = "https://github.com/"
 
@@ -150,7 +150,7 @@ def gh_issue_url(text: str) -> str:
     """The lowercase issue URL for ``https://github.com/<owner>/<repo>/issues/<n>`` or ``<owner>/<repo>#<n>``."""
     if text.startswith(_GH_URL_PREFIX):
         url = _GH_URL_PREFIX + text.removeprefix(_GH_URL_PREFIX).lower()
-        if GH_ISSUE_URL.fullmatch(url):
+        if GH_ISSUE_URL_PATTERN.fullmatch(url):
             return url
     short = _GH_ISSUE_SHORT.fullmatch(text.lower())
     if short is None:
@@ -196,8 +196,10 @@ def job_tags_dict(tags: job_pb2.JobTags) -> dict[str, str]:
 
 
 def job_tags_from_dict(stored: dict[str, str]) -> job_pb2.JobTags:
-    """Inverse of ``job_tags_dict``; a tag that is not stored stays unset (``None`` leaves a field unset)."""
-    return job_pb2.JobTags(category=stored.get("category"), gh_issue=stored.get("gh_issue"))
+    """Inverse of ``job_tags_dict``. A tag that is not stored stays unset; a stored key that is not a tag is ignored."""
+    return job_pb2.JobTags(
+        **{name: stored[name] for name in job_pb2.JobTags.DESCRIPTOR.fields_by_name if name in stored}
+    )
 
 
 def is_federated(cluster: str) -> bool:
