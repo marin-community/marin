@@ -59,12 +59,17 @@ def _knowledge_openqa_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-knowledge-openqa-qa-2b5961f4-retained-20261116-v1/tree/9d3fbb17806c98a9d6c4299807ab586f3620cad9",
             ),
             family="qa-short-answer",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=122314,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/private-retention/2026.11.16.1/2b5961f4fdc08f3d4218/result.json. Exact gate then reference-based judge. No endpoint is hard-coded in any task spec; the MEDIUM JUDGE_TIERS definition pins model and completion settings. Private release; conversation-only tasks import canonical task specs. The pinned cohort revision was downloaded back and every task hash re-validated.",
         ),
     )
+
 
 def _math_gym_release() -> RlDataSource[RetainedCohort]:
     """The math_gym retention release over its published pin."""
@@ -102,12 +107,17 @@ def _math_gym_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-math-gym-qa-03ef831a-retained-2026.11.16.1-mathgym/tree/2ec57f36b9ca674c30ec7a5fa514bebf242cc97d",
             ),
             family="math-answer",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=3922,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/private-retention/2026.11.16.1-mathgym/03ef831ab6bc99825711/result.json. Strict trailing boxed compare with no oracle. 155 rows whose typed references the production math-verify parser rejects are excluded at admission. Private release; conversation-only tasks import canonical task specs. The pinned cohort revision was downloaded back and every task hash re-validated. Content-quality finding 2026-11-18 (SAMPLE receipt fb053f6439\u2026, pinned GLM-5.3 v3, seed-0 panel at the r23 pin): 91 of 3,941 current-population rows (2.3%) carry LaTeX-wrapped expected-answer strings (\\(\\displaystyle \u2026\\)) in grader parameters.expected with math_type=scalar, which the scalar comparison path cannot parse; the SAMPLE review flags 1 of its 8 issues naming that symptom (tasktrove-math_gym-bb15c01fe058e37e\u2026). Grader and scorer stay unchanged (faithful environment). A private remediated version normalizing ONLY those expected-answer strings remains available as data repair if ruled material; it would need its own SAMPLE QA and admission, and this original stays as is.",
         ),
     )
+
 
 def _math_openreasoning_release() -> RlDataSource[RetainedCohort]:
     """The math_openreasoning retention release over its published pin."""
@@ -145,12 +155,17 @@ def _math_openreasoning_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-math-openr-bf21914e-retained-e056b6e13b7e8811abdae244dd7b42f595a2eed2/tree/0f57351d352f1aa7a7dfe3411108ff13f3dcef12",
             ),
             family="math-answer",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=42606,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/f3f47601bd6e6369cb4b37669aa083e4b9e8cc5c5b4dca1b1a4c79315066c2f0/e056b6e13b7e8811abdae244dd7b42f595a2eed2/atlas-ingest/faddd3e641170c06576bc0b261efda9ebd6728e8bc5c862798560d7f438e27ee/declare/2026.11.29.2121/attempts/c4808ee8593548e29d331580e628868a/publication/bf21914ea9425c3754f8/result.json. Open-reasoning problems with a rigorous scalar/interval/set/tuple/equation verifier and oracle. 15 rows whose typed references the production math-verify parser rejects are excluded at admission. QA (RL Data Atlas): blinded review flagged 2 sampled rows as underdetermined; both were compared against the raw archive and the converted statements match the upstream instructions verbatim, so the defects are in the source data, not the conversion. 2 of the 20-case blinded panel; exactly the inclusive 10% boundary. Private release; conversation-only tasks import canonical task specs. The pinned cohort revision was downloaded back and every task hash re-validated.",
         ),
     )
+
 
 def _math_oracle_release() -> RlDataSource[RetainedCohort]:
     """The math_oracle retention release over its published pin."""
@@ -188,12 +203,17 @@ def _math_oracle_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-math-oracl-940292d1-retained-900b84301d66d8cd2592d4ceab02958d9991a0e7/tree/179e79fa55064cb92da56c1c0e1bf1220add141e",
             ),
             family="math-answer",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=57403,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/97f823637467f84d2e1176b5cd13951169edd94c9a80f428aabf170bb2737064/900b84301d66d8cd2592d4ceab02958d9991a0e7/atlas-ingest/5fe110e765738f39ae6f2f149bc37addc1ff50c33180dd3bc8474742fec06c41/declare/2026.11.30.0120/attempts/ccdd85d8247b4331a740f496e3110012/publication/940292d1b2df69913683/result.json. 5,000-scale scalar sympy compare with hidden gold references. 353 rows whose typed references the production math-verify parser rejects are excluded at admission. Private release; conversation-only tasks import canonical task specs. The pinned cohort revision was downloaded back and every task hash re-validated.",
         ),
     )
+
 
 def _math_prism_release() -> RlDataSource[RetainedCohort]:
     """The math_prism retention release over its published pin."""
@@ -231,12 +251,17 @@ def _math_prism_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-math-prism-fa5e766d-retained-32da9ce43a5598faf47d9f82b5a455a9392667f0/tree/ca925d3d1178bb5ba97f90bed6f759e7f7a9ef5f",
             ),
             family="math-answer",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=2220,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest/b6918c9799c06b1e64b223499b5d4389b81fbff5c3ab2503bfaf4203fc2fbe01/32da9ce43a5598faf47d9f82b5a455a9392667f0/atlas-ingest/2eae39924e9f5c7166d0258a22b2e1db6a1c4f66c1cb2ae539b35b7028cbd568/declare/2026.11.30.0400/attempts/4a454e3e054a41dbb6be431a276715c2/publication/fa5e766dc31f2cbc4d54/result.json. Symbolic exact compare with hidden gold references. Final v2 content QC reports 286 issues among 2,213 conclusive reviews (12.9236%, SOME_ISSUES); seven valid uncertain observations and one unreviewed task are excluded from that denominator. tasktrove-math_prism-2c73de38c5427048ffb943add4fee2759b8f63f8fb172c4a39f28ee94e97e0c0: QC unreviewed: review exceeded 16,384 tokens. All 2,221 tasks remain in the private release. The 2,220 valid primary reviews are preserved byte for byte. Content coverage remains incomplete. The pinned cohort revision was downloaded back and every task hash re-validated.",
         ),
     )
+
 
 def _puzzles_release() -> RlDataSource[RetainedCohort]:
     """The tasktrove-puzzles-qa retention release over its published pin."""
@@ -274,12 +299,18 @@ def _puzzles_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/tasktrove-tasktrove-puzzles-qa-ab46b3ff-retained-20261116-v1/tree/4b557369b6c2db6b0dd00b56c13c8e43ea2fefdb",
             ),
             family="math-answer",
-            tags=("rlvr", "single-turn", "qa-format-repair", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "qa-format-repair",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=6921,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/private-retention/2026.11.16.1/ab46b3ff4a2ac6a14bd7/result.json. QA-format repair of TaskTrove:laion__all-puzzles-v2: non-agentic one-message conversation tasks graded in process by the source's pinned Verifyit exact/math grader against the reference mechanically extracted from each task's original solution/solve.sh oracle. Grader mode and instruction text unchanged from the canonical conversion. Task labels carry per-task lineage (original_task_id, original_solve_sh_sha256, oracle_extraction). All 6,926 rows converted with zero rejections; 5 exact duplicates collapse under the pipeline dedup key, 6,921 retained. Full-population oracle filter through the production in-process grading path: 6,921/6,921 admitted, zero typed exclusions, empty-submission controls 0.0 on every task. Full-population fidelity against the canonical cohort: 6,921/6,921 content-equal. Lexical 13-gram decontamination: 0 of 6,921 contaminated. SAMPLE content QC recorded 22 issues among 97 conclusive reviews (3 unavailable; 22.68% issue rate, SOME_ISSUES); QC reports issues and never rejects tasks, and source-wide conclusions wait on FULL coverage.",
         ),
     )
+
 
 def _safety_release() -> RlDataSource[RetainedCohort]:
     """The safety retention release over its published pin."""
@@ -317,12 +348,17 @@ def _safety_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-safety-qa-5f6ab15c-retained-20261116-v1/tree/9da661b792767f41ed5b224b281035f62e4fba6a",
             ),
             family="llm-judge-freeform",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=44939,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/private-retention/2026.11.16.1/5f6ab15c19f34603c89a/result.json. Judge-only against a per-prompt two-line safety principle. No endpoint is hard-coded in any task spec; the MEDIUM JUDGE_TIERS definition pins model and completion settings. Private release; conversation-only tasks import canonical task specs. The pinned cohort revision was downloaded back and every task hash re-validated.",
         ),
     )
+
 
 def _science_openqa_release() -> RlDataSource[RetainedCohort]:
     """The science-openqa retention release over its published pin."""
@@ -360,12 +396,17 @@ def _science_openqa_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/campaign-release-tasktrove-science-openqa-qa-3c4aa6a7-retained-20261116-v1/tree/0494a8d2c57f5ccd8d4ae7ef7307c44305df1209",
             ),
             family="llm-judge-freeform",
-            tags=("rlvr", "single-turn", "campaign-release", "converted",),
+            tags=(
+                "rlvr",
+                "single-turn",
+                "campaign-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=150644,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/private-retention/2026.11.16.1/3c4aa6a78a63218fb919/result.json. Reference answer plus scientific-equivalence judge. The tier is chosen for the source (the archive demonstrably contains operator-algebra equivalence items a MEDIUM judge would mis-grade). No endpoint is hard-coded in any task spec; the HEAVY JUDGE_TIERS definition pins model and completion settings. Private release; conversation-only tasks import canonical task specs. The pinned cohort revision was downloaded back and every task hash re-validated.",
         ),
     )
+
 
 def sources() -> list[RlDataSource[RetainedCohort]]:
     return [
