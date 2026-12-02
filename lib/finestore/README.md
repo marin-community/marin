@@ -227,12 +227,10 @@ Two adapters build cache behavior on this primitive:
   A fetch preserves a regular local file when its bytes match the committed blob;
   missing or different local files, including those that cannot be opened for
   reading, are atomically replaced.
-  `FileSetFetchLimits` lets callers
-  cap the number of files, logical bytes, and elapsed fetch time. A cap or deadline
-  raises a dedicated error; other fetch failures also reach the caller. A mirror
-  excludes every file present at construction from later uploads and bounds
-  its own subsequent uploads with the fetch limits when supplied. Concurrent
-  mirrors can still grow the shared remote set beyond those limits.
+  `FileSetFetchLimits` lets callers cap fetched files, bytes, and time. Reaching
+  a limit stops the fetch or subsequent uploads without failing the caller.
+  A mirror excludes files present at construction from later uploads. Concurrent
+  mirrors can still grow the shared remote set beyond their individual limits.
 
 Both adapters are caches: callers choose whether a failure is a miss or a startup error. Cache
 cleanup does not acknowledge persistence or return a commit token. Use

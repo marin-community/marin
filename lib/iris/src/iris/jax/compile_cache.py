@@ -9,8 +9,6 @@ import os
 from itertools import pairwise
 
 from finestore.fileset import (
-    FileSetFetchDeadlineError,
-    FileSetFetchLimitError,
     FileSetFetchLimits,
     FineStoreDirectory,
     fetch_file_set,
@@ -209,8 +207,8 @@ def _enable_xla_autotune_cache(xla_flags: str) -> None:
                 sync_file_set_cache(root, autotune_dir)
             elif role is not _AutotuneCacheRole.NONE:
                 fetch_file_set_cache(root, autotune_dir)
-        except (FileSetFetchLimitError, FileSetFetchDeadlineError) as exc:
-            logger.warning("XLA autotune snapshot skipped after reaching its fetch budget: %s", exc)
+        except Exception:
+            logger.warning("XLA autotune cache unavailable; continuing with local entries", exc_info=True)
     os.environ[_XLA_FLAGS_ENV] = f"{xla_flags} {_XLA_AUTOTUNE_CACHE_DIR_FLAG}={autotune_dir}".strip()
 
 

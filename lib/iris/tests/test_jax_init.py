@@ -630,7 +630,8 @@ def test_autotune_cache_stays_node_local_without_a_launch_provenance(tmp_path) -
     assert calls == []
 
 
-def test_autotune_file_set_fetch_failure_can_be_retried(tmp_path) -> None:
+@pytest.mark.parametrize("xla_flags", ["", _DISABLED_AUTOTUNE_FLAG])
+def test_autotune_file_set_fetch_failure_does_not_block_startup(tmp_path, caplog, xla_flags) -> None:
     root = str(tmp_path / "remote")
     seed = tmp_path / "seed"
     writer = FineStoreDirectory(root, str(seed))
@@ -643,24 +644,17 @@ def test_autotune_file_set_fetch_failure_can_be_retried(tmp_path) -> None:
         patch.object(jax_cache_module.Timestamp, "now", return_value=_AUTOTUNE_TEST_NOW),
     ):
         os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
-        os.environ["XLA_FLAGS"] = _DISABLED_AUTOTUNE_FLAG
+        os.environ["XLA_FLAGS"] = xla_flags
         with (
             patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
             patch.object(fileset_module, "ReadView", side_effect=OSError("unavailable")),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
-            pytest.raises(OSError, match="unavailable"),
-        ):
-            configure_jax_compilation_cache()
-        assert os.environ["XLA_FLAGS"] == _DISABLED_AUTOTUNE_FLAG
-        with (
-            patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
-            patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
+            caplog.at_level("WARNING", logger="iris.jax.compile_cache"),
         ):
             configure_jax_compilation_cache()
         assert "--xla_gpu_per_fusion_autotune_cache_dir=" in os.environ["XLA_FLAGS"]
-        assert (
-            scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}" / "cached.textproto"
-        ).read_bytes() == b"tuned"
+        assert (scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}").is_dir()
+        assert any("cache unavailable" in record.getMessage() for record in caplog.records)
 
 
 @pytest.mark.parametrize("xla_flags", ["", _DISABLED_AUTOTUNE_FLAG])
@@ -687,14 +681,14 @@ def test_oversized_autotune_snapshot_does_not_block_startup(tmp_path, caplog, xl
                 FileSetFetchLimits(max_files=1, max_bytes=100, timeout=60),
             ),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
-            caplog.at_level("WARNING", logger="iris.jax.compile_cache"),
+            caplog.at_level("WARNING", logger="finestore.fileset"),
         ):
             configure_jax_compilation_cache()
 
         local = scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}"
         assert len(list(local.glob("*.textproto"))) == 1
         assert any(
-            record.name == "iris.jax.compile_cache" and record.levelno == logging.WARNING and root in record.getMessage()
+            record.name == "finestore.fileset" and record.levelno == logging.WARNING and root in record.getMessage()
             for record in caplog.records
         )
 

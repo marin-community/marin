@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import logging
 import os
 from itertools import count
 from pathlib import Path
@@ -10,10 +11,7 @@ import finestore.fileset as fileset_module
 import pytest
 import rigging.timing as timing
 from finestore.fileset import (
-    FileSetFetchDeadlineError,
-    FileSetFetchLimitError,
     FileSetFetchLimits,
-    FileSetPublishLimitError,
     FineStoreDirectory,
     fetch_file_set,
 )
@@ -193,7 +191,7 @@ def test_file_set_mirror_excludes_preexisting_local_files(tmp_path):
 
 
 @pytest.mark.parametrize(("max_files", "max_bytes"), [(1, 100), (10, 4)])
-def test_file_set_mirror_refuses_to_publish_an_unfetchable_snapshot(tmp_path, max_files, max_bytes):
+def test_file_set_mirror_stops_publishing_at_its_budget(tmp_path, max_files, max_bytes):
     root = str(tmp_path / "remote")
     local = tmp_path / "local"
     limits = FileSetFetchLimits(max_files=max_files, max_bytes=max_bytes, timeout=_FETCH_TEST_TIMEOUT)
@@ -201,16 +199,15 @@ def test_file_set_mirror_refuses_to_publish_an_unfetchable_snapshot(tmp_path, ma
     (local / "a").write_bytes(b"one")
     (local / "b").write_bytes(b"two")
 
-    with pytest.raises(FileSetPublishLimitError):
-        mirror.close()
-    assert fetch_file_set(root, str(tmp_path / "reloaded")) == set()
+    mirror.close()
+    assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a"}
 
 
 @pytest.mark.parametrize(
     ("max_files", "max_bytes"),
     [(1, 100), (10, 4)],
 )
-def test_file_set_fetch_rejects_oversized_snapshot(tmp_path, max_files, max_bytes):
+def test_file_set_fetch_stops_at_its_budget(tmp_path, max_files, max_bytes):
     root = str(tmp_path / "remote")
     with DataStore.open(root) as store:
         store.write_object("a", b"one")
@@ -218,9 +215,12 @@ def test_file_set_fetch_rejects_oversized_snapshot(tmp_path, max_files, max_byte
         store.flush()
 
     limits = FileSetFetchLimits(max_files=max_files, max_bytes=max_bytes, timeout=_FETCH_TEST_TIMEOUT)
-    with pytest.raises(FileSetFetchLimitError) as error:
-        fetch_file_set(root, str(tmp_path / "local"), limits=limits)
-    assert root in str(error.value)
+    assert fetch_file_set(root, str(tmp_path / "local"), limits=limits) == {"a"}
+
+    mirror = FineStoreDirectory(root, str(tmp_path / "mirror"), fetch_limits=limits)
+    (tmp_path / "mirror" / "new").write_bytes(b"new")
+    mirror.close()
+    assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a", "b"}
 
 
 def test_file_set_fetch_deadline_and_progress_are_visible(tmp_path, monkeypatch, caplog):
@@ -231,13 +231,14 @@ def test_file_set_fetch_deadline_and_progress_are_visible(tmp_path, monkeypatch,
         store.flush()
 
     ticks = count()
-    fake_time = SimpleNamespace(monotonic=lambda: next(ticks) * 0.2)
+    fake_time = SimpleNamespace(monotonic=lambda: next(ticks) * 0.3)
     monkeypatch.setattr(fileset_module, "time", fake_time)
     monkeypatch.setattr(timing, "time", fake_time)
     limits = FileSetFetchLimits(max_files=10, max_bytes=100, timeout=1, log_interval=0.1)
-    with caplog.at_level("INFO"), pytest.raises(FileSetFetchDeadlineError) as error:
-        fetch_file_set(root, str(tmp_path / "local"), limits=limits)
-    assert root in str(error.value)
+    with caplog.at_level("INFO"):
+        fetched = fetch_file_set(root, str(tmp_path / "local"), limits=limits)
+    assert 0 < len(fetched) < 2
+    assert any(root in record.getMessage() and record.levelno == logging.WARNING for record in caplog.records)
     assert any(
         record.__dict__.get("files_processed", 0) >= 1
         and record.__dict__.get("files_written", 0) >= 1
