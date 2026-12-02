@@ -171,6 +171,11 @@ uv run pytest tests/cluster/vllm/test_snowball_backend_parity.py \
   -m cluster -o addopts= --import-mode=importlib -vv -s
 ```
 
+Add the new wheel version to `FLASHINFER_VERSION_BY_VLLM` in
+`lib/marin/src/marin/inference/vllm_server.py`, mapped to the `flashinfer-python`
+version in the wheel's metadata. Without it, DP serves download FlashInfer
+kernels at startup, and `tests/inference/test_serve.py` fails.
+
 Open one draft Marin PR with `gpu.toml`, the generated pins, the full source
 SHA, both wheel hashes, and links to the fork qualification and Snowball results.
 Review and merge that PR to adopt the wheels. There is no temporary candidate

@@ -123,9 +123,15 @@ FLASHINFER_VERSION_BY_VLLM = MappingProxyType(
 _FLASHINFER_RELEASE_URL = "https://github.com/flashinfer-ai/flashinfer/releases/download"
 
 
+@functools.cache
 def _flashinfer_cubin_requirement(vllm_version: str) -> str | None:
     version = FLASHINFER_VERSION_BY_VLLM.get(vllm_version)
     if version is None:
+        logger.warning(
+            "No FlashInfer pin for vLLM %s; DP workers will download FlashInfer kernels at startup "
+            "and can fail on its 30 s lock. Add the pin to FLASHINFER_VERSION_BY_VLLM.",
+            vllm_version,
+        )
         return None
     return f"flashinfer-cubin @ {_FLASHINFER_RELEASE_URL}/v{version}/flashinfer_cubin-{version}-py3-none-any.whl"
 
