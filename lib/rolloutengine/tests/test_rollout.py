@@ -79,7 +79,13 @@ import rolloutengine.event_delivery as event_delivery_runtime
 from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
-from rolloutengine.harness.shell import SHELL_COMPLETION_INSTRUCTION, WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
+from rolloutengine.harness.shell import (
+    SHELL_COMPLETION_INSTRUCTION,
+    WORKSPACE_INSTRUCTION,
+    ShellHarness,
+    ToolCallResult,
+    ToolContext,
+)
 from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError, _machine_spec, task_machine
 from rolloutengine.models import (
