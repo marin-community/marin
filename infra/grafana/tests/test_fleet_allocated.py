@@ -250,7 +250,7 @@ def test_fleet_allocated_gives_each_submission_of_a_job_name_its_own_chips():
     assert {row["user_id"]: row["chip_hours"] for row in totals}["user-j"] == pytest.approx((8 * 4 + 2 * 6) / 60)
 
 
-def test_fleet_allocated_counts_an_unfinished_attempt_to_the_range_end_only_while_it_still_samples():
+def test_fleet_allocated_counts_an_unfinished_attempt_only_while_it_still_samples_and_reports_the_rest():
     database = _database()
     submitted = START - DAY
     end = PARAMS["to"]
@@ -269,7 +269,10 @@ def test_fleet_allocated_counts_an_unfinished_attempt_to_the_range_end_only_whil
     client, _ = recording_hub_client(database)
     with client:
         totals = {row["user_id"]: row["chip_hours"] for row in _get(client, "user_totals", generations="H100,v5p")}
+        unsampled = _get(client, "unsampled")
 
     # The hub stores the state as its name; the range is 12 minutes long.
     assert totals["user-k"] == pytest.approx(4 * 12 / 60)
     assert "user-l" not in totals and "user-m" not in totals
+    # The dead "running" attempt is shown apart, for its cluster, through the one whole bucket.
+    assert [(row["cluster"], row["tasks"]) for row in unsampled] == [(GPU_CLUSTER, pytest.approx(1))]

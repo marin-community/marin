@@ -442,13 +442,16 @@ reads `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allo
 from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
 range while it is still running. A worker that dies can leave an attempt running with no finish
 time, so an attempt without one counts only if it wrote an `iris.task` usage sample in the 10 minutes
-before the range end; one that died during the range is not counted at all. Each attempt's newest
+before the range end. One that died during the range is not counted at all. If a cluster stops
+forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is
+dropped for the whole range, not only at its end; the dropped attempts are shown per cluster, as
+running attempts with no recent usage sample. Each attempt's newest
 row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
 unchanged for longer than that is missed. Tasks whose chips are not known are shown apart as tasks:
 a job without a config row, or an accelerator job whose config stores 0 chips per task. Time series
 drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
-end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind still
-reads wrong at the right edge. The route rejects a range over 7 days, and the dashboard opens on 15
+end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
+forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 7 days, and the dashboard opens on 15
 minutes with auto-refresh off. The chip-type dropdown offers the route's generations (a GPU type, or
 a TPU slice's generation), and the band and user panels repeat per selected type, so chips of
 different types are never added together.
@@ -838,7 +841,7 @@ Creating the secrets:
 ## Develop
 
 ```bash
-uv run pytest                     # bridge unit tests
+TZ=UTC uv run pytest              # bridge unit tests; time buckets assume UTC, as on CI
 cd marin-infra-panel
 npm ci
 npm run typecheck && npm run lint && npm run test:ci && npm run build
