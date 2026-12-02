@@ -1,8 +1,4 @@
 <script setup lang="ts">
-/**
- * The answer a grader extracted beside the reference it was compared with. Each box appears only
- * when the sample recorded it: a judged sample has no extracted answer, and may have no reference.
- */
 import { computed } from 'vue'
 import type { SampleRow } from '@/types/api'
 import { gsm8kGradedReference } from '@/utils/samples'

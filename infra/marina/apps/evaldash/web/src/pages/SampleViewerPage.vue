@@ -249,7 +249,6 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               :run-id="runId"
             />
             <GenerativeSample v-else :sample="row" />
-            <!-- A generation sample that recorded its conversation shows it above the graded answer. -->
             <div v-if="row.kind === 'generation' && row.trajectory_uri" class="mt-4 space-y-4">
               <AnswerStrip :sample="row" />
             </div>
