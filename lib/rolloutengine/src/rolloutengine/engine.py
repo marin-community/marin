@@ -256,7 +256,6 @@ class RolloutEngine:
                 try:
                     attempt.outputs = await _captured_outputs(spec, machine)
                 except DownloadRejected as error:
-                    # The agent wrote its output files, so a file the capture rejects fails its submission.
                     grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"Output file rejected: {error}")
                 else:
                     grade = await _grade_rollout(
