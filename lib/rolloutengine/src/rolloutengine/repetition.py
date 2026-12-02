@@ -203,4 +203,3 @@ def detect_stall(pairs: Sequence[ActionPair], batches: int) -> bool:
         return False
     first = window[0]
     return all(pair.action == first.action and pair.observation == first.observation for pair in window[1:])
-
