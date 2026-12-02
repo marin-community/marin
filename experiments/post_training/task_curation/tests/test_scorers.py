@@ -59,8 +59,8 @@ ULTRA_BASE = shipped(
 
 
 NVARC = ScorerClosure(
-    {**ULTRA_BASE, **shipped(ARC, f"{ULTRA_ENVS}/nvarc.py", f"{ULTRA_ENVS}/sandbox.py", "local_sandbox.py")},
-    ("requests", "numpy"),
+    {**ULTRA_BASE, **shipped(ARC, f"{ULTRA_ENVS}/nvarc.py", "local_sandbox.py")},
+    ("numpy",),
 )
 
 STRUCTURED_OUTPUT = ScorerClosure(
@@ -174,7 +174,7 @@ def test_nvarc_transductive_accepts_common_grid_formats(answer: str, expected: l
             0.0,
             (True, True, False),
         ),
-        ("def transform(grid):\n    while True:\n        pass", 0.0, (True, False, False)),
+        ("def transform(grid):\n    while True:\n        pass", 0.0, (True, True, False)),
         ("", 0.0, (False, False, False)),
     ],
     ids=["solves", "list_of_arrays", "numpy_integers", "wrong_grid", "float_grid", "never_returns", "no_code"],
@@ -199,7 +199,7 @@ def test_nvarc_rejects_crashed_transform_that_printed_a_grid(tmp_path: Path):
     assert reward == 0.0
     assert (detail["extracted"], detail["executed"], detail["valid_grid"], detail["exact_match"]) == (
         True,
-        False,
+        True,
         False,
         False,
     )

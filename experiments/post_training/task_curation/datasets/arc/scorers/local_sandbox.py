@@ -1,13 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run NVARC's sandbox requests as subprocesses of the grader.
-
-``nvarc.grade_inductive_arc`` executes the submitted transform through a NeMo Skills sandbox
-server (``sandbox.SandboxClient``). The grader machine is already a sandbox, so ``LocalSandbox`` takes
-the client's place and runs the program with ``python -c``. It records the exit code, bounds stdout,
-and retains the end of stderr where Python writes its exception message.
-"""
+"""Run the submitted NVARC transform in a fresh interpreter inside the grader machine."""
 
 import os
 import signal
@@ -15,7 +9,19 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from typing import Any
+
+STDOUT_LIMIT_CHARACTERS = 65_536
+STDERR_TAIL_CHARACTERS = 1000
+
+
+@dataclass(frozen=True)
+class ExecutionResult:
+    """Captured transform output. A missing exit code indicates a timeout."""
+
+    exit_code: int | None
+    stdout: str
+    stdout_truncated: bool
+    stderr_tail: str
 
 
 @dataclass(frozen=True)
@@ -29,19 +35,9 @@ class LocalSandbox:
 
     user: int | None
 
-    def execute(
-        self,
-        code: str,
-        *,
-        language: str,
-        timeout_seconds: float,
-        session_id: str | None = None,
-        max_output_characters: int = 1000,
-    ) -> dict[str, Any]:
-        if language != "python" or session_id is not None:
-            raise ValueError(f"LocalSandbox runs stateless python only, not {language!r} session {session_id!r}")
+    def execute(self, code: str, *, timeout_seconds: float) -> ExecutionResult:
         identity = {} if self.user is None else {"user": self.user, "group": self.user, "extra_groups": []}
-        process = subprocess.Popen(
+        with subprocess.Popen(
             (sys.executable, "-c", code),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -51,21 +47,19 @@ class LocalSandbox:
             cwd=tempfile.gettempdir(),
             start_new_session=True,
             **identity,
+        ) as process:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout_seconds)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                stdout, stderr = process.communicate()
+                exit_code = None
+                stderr += f"Execution timed out after {timeout_seconds} seconds\n"
+            else:
+                exit_code = process.returncode
+        return ExecutionResult(
+            exit_code=exit_code,
+            stdout=stdout[:STDOUT_LIMIT_CHARACTERS],
+            stdout_truncated=len(stdout) > STDOUT_LIMIT_CHARACTERS,
+            stderr_tail=stderr[-STDERR_TAIL_CHARACTERS:],
         )
-        try:
-            stdout, stderr = process.communicate(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            _, stderr = process.communicate()
-            return {
-                "process_status": "timeout",
-                "stdout": "",
-                "stderr": f"{stderr}Execution timed out after {timeout_seconds} seconds\n"[-max_output_characters:],
-            }
-        return {
-            "process_status": "completed",
-            "exit_code": process.returncode,
-            "stdout": stdout[:max_output_characters],
-            "stdout_truncated": len(stdout) > max_output_characters,
-            "stderr": stderr[-max_output_characters:],
-        }

@@ -63,7 +63,7 @@ NVARC_MODULES = "skyrl_gym/envs/nemotron_ultra"
 ARC_GRADE = grade_script(
     HERE / "arc_grade.py",
     *ULTRA_BASE,
-    *shipped_files(SCORERS, f"{NVARC_MODULES}/nvarc.py", f"{NVARC_MODULES}/sandbox.py", "local_sandbox.py"),
+    *shipped_files(SCORERS, f"{NVARC_MODULES}/nvarc.py", "local_sandbox.py"),
 )
 SOLUTION_PATH = "/app/solution.py"
 # NVARC gives the transform 30 seconds; the rest covers interpreter start-up and imports.

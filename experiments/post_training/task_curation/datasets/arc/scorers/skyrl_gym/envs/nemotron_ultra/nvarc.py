@@ -8,12 +8,11 @@ import json
 import re
 from typing import Any
 
-from local_sandbox import LocalSandbox
+from local_sandbox import ExecutionResult, LocalSandbox
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text, last_boxed_answer
-from skyrl_gym.envs.nemotron_ultra.sandbox import MAX_VERIFIER_OUTPUT_CHARACTERS
 from verifyit.modes.extract import unwrap_fence
 
-STDERR_TAIL_CHARACTERS = 1000
+EXECUTION_MARKER = "arc-transform-started\n"
 RESULT_PREFIX = "arc-transform-result: "
 
 TRANSFORM_WRAPPER = """\
@@ -28,11 +27,15 @@ def _arc_numpy_to_json(value):
         return value.tolist()
     raise TypeError(f"Unsupported transform output type: {{type(value).__name__}}")
 
+_arc_stdout = _arc_sys.stdout
 with _arc_contextlib.redirect_stdout(_arc_sys.stderr):
     exec({code!r})
-    _arc_result = transform({input_grid!r})
+    _arc_transform = transform
+    _arc_stdout.write({execution_marker!r})
+    _arc_stdout.flush()
+    _arc_result = _arc_transform({input_grid!r})
     _arc_json = json.dumps(_arc_result, default=_arc_numpy_to_json, allow_nan=False)
-print({result_prefix!r} + _arc_json)
+_arc_stdout.write({result_prefix!r} + _arc_json)
 """
 
 
@@ -83,28 +86,26 @@ def _extract_python(text: str) -> str | None:
 
 def _execute_python(
     code: str, input_grid: list[list[int]], timeout_seconds: int, sandbox: LocalSandbox
-) -> tuple[list[list[int]] | None, dict[str, Any]]:
-    result = sandbox.execute(
-        TRANSFORM_WRAPPER.format(code=code, input_grid=input_grid, result_prefix=RESULT_PREFIX),
-        language="python",
+) -> ExecutionResult:
+    return sandbox.execute(
+        TRANSFORM_WRAPPER.format(
+            code=code, input_grid=input_grid, execution_marker=EXECUTION_MARKER, result_prefix=RESULT_PREFIX
+        ),
         timeout_seconds=timeout_seconds,
-        max_output_characters=MAX_VERIFIER_OUTPUT_CHARACTERS,
     )
-    stdout = result["stdout"]
-    executed = result.get("exit_code") == 0 and stdout.startswith(RESULT_PREFIX)
-    diagnostics = {
-        "executed": executed,
-        "process_status": result["process_status"],
-        "exit_code": result.get("exit_code"),
-        "stderr_tail": result["stderr"][-STDERR_TAIL_CHARACTERS:],
-    }
-    if not executed or result["stdout_truncated"]:
-        return None, diagnostics
+
+
+def _returned_grid(execution: ExecutionResult) -> list[list[int]] | None:
+    if execution.exit_code != 0 or execution.stdout_truncated:
+        return None
+    payload = execution.stdout.removeprefix(EXECUTION_MARKER)
+    if not payload.startswith(RESULT_PREFIX):
+        return None
     try:
-        value = json.loads(stdout.removeprefix(RESULT_PREFIX))
+        value = json.loads(payload.removeprefix(RESULT_PREFIX))
     except (ValueError, RecursionError):
-        return None, diagnostics
-    return (value if _valid_grid(value) else None), diagnostics
+        return None
+    return value if _valid_grid(value) else None
 
 
 def grade_transductive_arc(text: str, record: dict[str, Any]) -> tuple[float, dict[str, Any]]:
@@ -134,8 +135,16 @@ def grade_inductive_arc(
     }
     predicted = None
     if code:
-        predicted, execution = _execute_python(code, record["test_input"], python_timeout_seconds, sandbox)
-        diagnostics.update(execution)
+        execution = _execute_python(code, record["test_input"], python_timeout_seconds, sandbox)
+        executed = execution.stdout.startswith(EXECUTION_MARKER)
+        if executed:
+            predicted = _returned_grid(execution)
+        diagnostics.update(
+            executed=executed,
+            process_status="timeout" if execution.exit_code is None else "completed",
+            exit_code=execution.exit_code,
+            stderr_tail=execution.stderr_tail,
+        )
     correct = predicted is not None and predicted == record["expected_output"]
     return float(correct), {
         **diagnostics,

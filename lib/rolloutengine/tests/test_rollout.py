@@ -86,6 +86,7 @@ from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError, _machine_spec, task_machine
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
+    TOTAL_TURN_TIMEOUT_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
     ContextRecovery,
@@ -2136,7 +2137,7 @@ async def test_turn_timeout_runs_an_opted_in_script_grader_for_an_empty_reply():
         rollout_spec(task, verifier_machine=machine_runtime(), total_turn_timeout=0.05)
     )
 
-    assert result.rollout.stop_reason == "total_turn_timeout"
+    assert result.rollout.stop_reason == TOTAL_TURN_TIMEOUT_STOP_REASON
     assert (result.grade.status, result.grade.reward, result.grade.diagnostics["stderr"]) == (
         Outcome.GRADED,
         0.0,
