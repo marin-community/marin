@@ -210,7 +210,7 @@ Streaming disconnects are detected on the next upstream chunk; stalled streams w
 Rank failures can remap sessions and lose cached prefixes. If a worker or router exits, cancel
 with `iris --cluster CLUSTER job cancel JOB`, wait for tasks to stop, then resubmit.
 
-In Python, set `VllmEngineConfig(router=VllmRouterConfig())` and `IrisConfig.serving_geometry`:
+On GPU in Python, set `VllmEngineConfig(router=VllmRouterConfig())` and `IrisConfig.serving_geometry`:
 
 ```python
 ServingGeometry(
@@ -225,3 +225,7 @@ This gives four tasks, four local ranks per task and 16 router targets. Omitted 
 geometry; explicit TP must match. Multi-task or routed geometry requires `instances=1`, `broker=None`.
 `ServedModelConfig.object_store_load_mode` defaults to `STREAM`, which multi-task GPU serving requires.
 Single-task serving also supports local weight staging.
+
+`ServingGeometry` is GPU only: a TPU config with it fails validation. On TPU, leave
+`serving_geometry` unset and put `--data-parallel-size N` in `VllmEngineConfig.extra_args`, as
+`marin-serve iris --tpu` does.
