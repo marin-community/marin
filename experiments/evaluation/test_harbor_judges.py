@@ -115,7 +115,8 @@ def test_simpleqa_sends_harbors_judge_request_and_credits_only_grade_a(judge_ser
     result = grade(SIMPLEQA, rule, {rule.path: b"Michio Sugeno\n"}, judge_server)
 
     assert (result.status, result.reward) == (status, reward)
-    assert judge_server.requests == [harbor_request("simpleqa-0")]
+    assert judge_server.requests[0] == harbor_request("simpleqa-0")
+    assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
 
 
 @pytest.mark.parametrize(
@@ -144,7 +145,8 @@ def test_financeagent_sends_harbors_judge_prompt_and_reads_its_json_judgment(jud
     result = grade(FINANCEAGENT, rule, {rule.path: b"CAGR: 30%\n"}, judge_server)
 
     assert (result.status, result.reward) == (status, reward)
-    [request] = judge_server.requests
+    request = judge_server.requests[0]
+    assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
     assert request["messages"] == harbor_request("financeagent-9")["messages"]
     assert "temperature" not in request
 
@@ -179,7 +181,8 @@ def test_bixbench_sends_harbors_judge_request_and_reads_its_binary_score(judge_s
     expected = harbor_request("bixbench-bix-1-q1")
     expected["max_completion_tokens"] = expected.pop("max_tokens")
     del expected["stream"]
-    assert judge_server.requests == [expected]
+    assert judge_server.requests[0] == expected
+    assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
 
 
 def test_bixbench_judges_an_empty_answer_and_scores_a_missing_one_zero(judge_server):
