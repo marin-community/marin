@@ -72,7 +72,7 @@ from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, Sour
 from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from taskcompendium.runtime.environment import LocalGraderMachines, Sandbox, declared_machine
+from taskcompendium.runtime.environment import Sandbox, declared_machine, local_grader_identity
 from taskcompendium.runtime.local import LOCK_FILE, local_factory
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
@@ -381,7 +381,7 @@ class CampaignMachines:
                 if factory is not None
                 else None
             ),
-            "local": LocalGraderMachines.identity(),
+            "local": local_grader_identity(),
             "simulator": {
                 "backend": Backend.SHELLSIM.value,
                 "factory": "shellbox.backends.shellsim.machine.ShellSimMachineFactory",

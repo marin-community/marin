@@ -5,6 +5,7 @@
 
 import json
 import tarfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,6 +33,7 @@ from taskcompendium.convert.answers import (
     numeric_answer_task,
 )
 from taskcompendium.models import (
+    DEFAULT_WORKSPACE,
     AnswerType,
     CommandSemantics,
     EnvironmentRequirements,
@@ -44,7 +46,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import answer_reply, control_suite, reference_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
-from taskcompendium.runtime.environment import LocalGraderMachines, Sandbox, machine_requirements
+from taskcompendium.runtime.environment import Sandbox, declared_machine, local_grader_identity, machine_requirements
 from taskcompendium.runtime.resources import inline_resource
 
 from .pipeline_stages import (
@@ -302,7 +304,17 @@ def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeyp
 
 
 def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_machine_environment):
-    environment, _factory = local_machine_environment
+    environment, factory = local_machine_environment
+
+    class LocalMachines:
+        def identity(self) -> dict[str, str]:
+            return local_grader_identity()
+
+        @contextmanager
+        def context(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[Sandbox]:
+            with declared_machine(requirements, package_workspace=DEFAULT_WORKSPACE) as spec:
+                yield Sandbox(ShellboxContext((factory,)), spec)
+
     task = answer_task()
     task = task.model_copy(
         update={
@@ -322,7 +334,7 @@ def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_mach
     )
     controls = Controls(golden=lambda _: OracleCommand("cat ready.txt > answer.out", answer_file="answer.out"))
 
-    report = control_suite(controls, LocalGraderMachines()).run(task)
+    report = control_suite(controls, LocalMachines()).run(task)
 
     assert {check.check: check.status for check in report.checks} == {"golden": PASS}
 

@@ -7,7 +7,7 @@ import hashlib
 import re
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
@@ -27,8 +27,8 @@ from shellbox.machine import (
 )
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements, TaskSpec, grader_environment
-from taskcompendium.runtime.local import local_factory, local_runtime
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment
+from taskcompendium.runtime.local import local_runtime
 from taskcompendium.runtime.resources import write_build_context
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
@@ -81,20 +81,8 @@ class Sandbox(NamedTuple):
     spec: MachineSpec
 
 
-@dataclass(frozen=True)
-class LocalGraderMachines:
-    """A local-only deployment for grading package and lock environments."""
-
-    @staticmethod
-    def identity() -> dict[str, str]:
-        return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
-
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[Sandbox]:
-        if environment.packages_lock is None and environment.package_spec is None:
-            raise ValueError("A local grader requires a package spec or packages lock")
-        with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
-            yield Sandbox(ShellboxContext((local_factory(),)), spec)
+def local_grader_identity() -> dict[str, str]:
+    return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
 
 
 def machine_requirements(requirements: EnvironmentRequirements, spec: MachineSpec) -> MachineSpec:

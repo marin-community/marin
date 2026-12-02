@@ -126,7 +126,7 @@ The default workdir is the image's workdir, or `/workspace` for the built-in fil
 An explicit `working_directory` overrides that selection.
 
 Machine setup commands run as trusted root before task operations.
-`MachineRuntimeSpec.user` supplies the default user for harness commands and persistent processes.
+The task environment's `execution_user` supplies the default user for harness commands and persistent processes.
 When the execution user is set, the task machine runs an execution-user probe after root setup and before model inference.
 An explicit command user overrides that default. A grader in the agent's machine runs as
 trusted root. A separate verifier machine uses its grader environment's execution user.
