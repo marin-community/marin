@@ -9,11 +9,11 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, Protocol, TypedDict, cast
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -66,10 +66,14 @@ MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 # Leave time for Marina to encode the response before Cloud Run's 60-second deadline.
 READ_BUDGET = 50
 RPC_TIMEOUT = 22
+DISCOVERY_TIMEOUT = 5
 NO_STORE = {"Cache-Control": "private, no-store"}
 
-type ReadRows = Callable[[str, int], list[dict[str, Any]]]
 type RunChoice = dict[str, str | int | None]
+
+
+class ReadRows(Protocol):
+    def __call__(self, sql: str, max_rows: int, *, reserve_seconds: int = 0) -> list[dict[str, Any]]: ...
 
 
 class SummaryRow(TypedDict):
@@ -127,17 +131,17 @@ class RunError(Exception):
         self.retry_after = retry_after
 
 
-def _connect(url: str | None) -> LogClient:
+def _connect(url: str | None, timeout_ms: int = RPC_TIMEOUT * 1000) -> LogClient:
     # Same hub and internal discovery as Zephyr. The override can use devbox's existing Marin IAP login.
     if url:
         interceptors = IapAuth(iap_provider_for("marin")).interceptors() if url.startswith("iap+") else ()
-        return LogClient.connect(url.removeprefix("iap+"), timeout_ms=RPC_TIMEOUT * 1000, interceptors=interceptors)
+        return LogClient.connect(url.removeprefix("iap+"), timeout_ms=timeout_ms, interceptors=interceptors)
 
     def resolve(_endpoint: str) -> str:
-        ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=5.0)
+        ip = resolve_internal_ip("hai-gcp-models", "us-central1-a", "name = finelog-marin", timeout=DISCOVERY_TIMEOUT)
         return f"http://{ip}:10001"
 
-    return LogClient.connect("finelog-marin", resolver=resolve, timeout_ms=RPC_TIMEOUT * 1000)
+    return LogClient.connect("finelog-marin", resolver=resolve, timeout_ms=timeout_ms)
 
 
 def _requested_window(start: str | None, end: str | None) -> Window | None:
@@ -190,7 +194,8 @@ def _lifecycle_matches(read: ReadRows, run: str, search: Window) -> list[RunMatc
 
 def _older_attempt_windows(read: ReadRows, run: str, recent: Window) -> tuple[Window, ...]:
     history = Window(ATTEMPT_HISTORY_START_MS, recent.end)
-    [bounds] = read(queries.attempt_bounds_sql(run, history), 1)
+    # Allow the recent activity read and a fresh endpoint lookup if the archive fails.
+    [bounds] = read(queries.attempt_bounds_sql(run, history), 1, reserve_seconds=RPC_TIMEOUT + DISCOVERY_TIMEOUT + 1)
     started, finished = bounds["start_ms"], bounds["end_ms"]
     if started is None or started - ATTEMPT_MARGIN_MS >= recent.start:
         return ()
@@ -239,20 +244,24 @@ def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: 
     return _merge_runs(lifecycle, activity) if lifecycle else activity
 
 
-def _matches_with_archive(read: ReadRows, run: str, recent: Window, recent_matches: list[RunMatch]) -> list[RunMatch]:
+def _matches_with_archive(read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
     try:
         windows = _older_attempt_windows(read, run, recent)
-        if not windows:
-            return recent_matches
-        historical: list[RunMatch] = []
-        for window in windows:
-            historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
-        return _matches_with_activity(read, run, windows[-1], _merge_runs(historical, recent_matches))
     except (StatsError, ConnectError, OSError, RuntimeError, RunError) as error:
-        if not recent_matches:
+        matches = _matches_with_activity(read, run, recent, lifecycle)
+        if not matches:
             raise
         logger.warning("Hublot archive lookup failed (%s). Using recent SkyRL records.", type(error).__name__)
-        return recent_matches
+        return matches
+    if not windows:
+        return []
+    historical: list[RunMatch] = []
+    for window in windows:
+        historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
+    matches = _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle))
+    if len(matches) == 1 and matches[0].end_ms is None and windows[-1].end < recent.end:
+        matches = _matches_with_activity(read, run, recent, matches)
+    return matches
 
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
@@ -267,10 +276,11 @@ def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str 
                 return match
 
     lifecycle = _lifecycle_matches(read, run, search) if exact else []
-    # Keep recent matches before an archive read can use the remaining budget.
-    matches = _matches_with_activity(read, run, search, lifecycle)
-    if exact and date_hint is None and (not matches or (len(matches) == 1 and matches[0].start_ms is None)):
-        matches = _matches_with_archive(read, run, search, matches)
+    matches: list[RunMatch] = []
+    if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
+        matches = _matches_with_archive(read, run, search, lifecycle)
+    if not matches:
+        matches = _matches_with_activity(read, run, search, lifecycle)
 
     if not matches:
         if date_hint:
@@ -452,11 +462,15 @@ def create_api(_services: Services) -> FastAPI:
         started = time.monotonic()
         deadline = started + READ_BUDGET
 
-        def read(sql: str, max_rows: int) -> list[dict[str, Any]]:
-            if time.monotonic() + RPC_TIMEOUT > deadline:
+        def read(sql: str, max_rows: int, *, reserve_seconds: int = 0) -> list[dict[str, Any]]:
+            remaining = deadline - time.monotonic()
+            timeout = min(RPC_TIMEOUT, math.floor(remaining - reserve_seconds)) if reserve_seconds else RPC_TIMEOUT
+            if timeout <= 0 or timeout > remaining:
                 raise _read_timeout()
             try:
-                return client.query(sql, max_rows=max_rows).to_pylist()
+                connection = closing(_connect(url, timeout * 1000)) if timeout < RPC_TIMEOUT else nullcontext(client)
+                with connection as query_client:
+                    return query_client.query(sql, max_rows=max_rows).to_pylist()
             except TimeoutError as error:
                 raise _read_timeout() from error
             except StatsError as error:

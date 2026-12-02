@@ -608,19 +608,25 @@ def test_recent_activity_opens_without_the_attempt_archive(
     telemetry.write([Telemetry(t, "rollout_queue_depth", "{}", execution_uid=uid) for t in (first, last)])
     assert telemetry.flush(timeout=5) is not None
 
+    absent_uid = "iris:absent-uid"
     if unavailable_status == 504:
+        start_time = time()
         original_query = LogClient.query
-        elapsed = 0
+        elapsed = 0.0
+        monkeypatch.setattr(app, "time", SimpleNamespace(time=lambda: start_time, monotonic=lambda: elapsed))
+        search = app._search_window(None)
+        lifecycle_queries = {queries.lifecycle_sql(lookup, search) for lookup in (uid, absent_uid)}
 
         def query_with_slow_archive(client: LogClient, sql: str, *, max_rows: int):
             nonlocal elapsed
+            if sql in lifecycle_queries:
+                elapsed += 8
             if f'FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"' in sql:
-                # Leave less time than the reader reserves for another RPC.
-                elapsed += app.READ_BUDGET - app.RPC_TIMEOUT + 1
+                # Model an archive RPC consuming the timeout set for its connection.
+                elapsed += client._timeout_ms / 1000
                 raise TimeoutError("Attempt archive query timed out")
             return original_query(client, sql, max_rows=max_rows)
 
-        monkeypatch.setattr(app, "time", SimpleNamespace(time=time, monotonic=lambda: elapsed))
         monkeypatch.setattr(LogClient, "query", query_with_slow_archive)
 
     response = api.get("/run", params={"run": uid})
@@ -631,7 +637,7 @@ def test_recent_activity_opens_without_the_attempt_archive(
     assert payload["run"]["end_ms"] is None
     assert payload["window"] == {"from": first, "to": last + 1}
 
-    unknown = api.get("/run", params={"run": "iris:absent-uid"})
+    unknown = api.get("/run", params={"run": absent_uid})
     assert unknown.status_code == unavailable_status, unknown.json()
 
 
