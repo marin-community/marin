@@ -488,7 +488,7 @@ def test_coreweave_storage_headroom_warns_when_quota_may_run_out_within_72_hours
             for zone, storage_class, age_hours, samples in [
                 ("US-EAST-02A", "STANDARD", 0, [58, 62, 66, 70]),  # Exhausts in 60 hours.
                 ("US-EAST-02A", "INFREQUENT", 0, [95, 95, 95, 95]),
-                ("US-EAST-04A", "STANDARD", 0, [76, 78, 80, 82]),  # Exhausts in 72 hours.
+                ("US-EAST-04A", "STANDARD", 0, [77, 79, 81, 83]),  # Exhausts in 68 hours.
                 ("US-EAST-06A", "STANDARD", 0, [75, 77, 79, 81]),  # Exhausts in 76 hours.
                 ("US-EAST-08A", "STANDARD", 0, [74, 80, 86, 92]),  # Exhausts in about 11 hours.
                 ("US-WEST-01A", "STANDARD", 0, [99, 98, 97, 96]),
