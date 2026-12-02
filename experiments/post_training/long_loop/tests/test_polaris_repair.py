@@ -263,6 +263,50 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
         ),
         ("Find the total.", "11", "The maximum possible points is **11**.", "The maximum possible points is **12**."),
         (
+            r"Find the length of \(CD\).",
+            "R",
+            r"The side \( CD \) has length \( R \).",
+            r"The side \( CD \) has length \( 2R \).",
+        ),
+        ("At what time should he leave?", "10:40", "He should set out at 10:40", "He should set out at 5:20"),
+        ("Prove the result.", "1", "1, which completes the proof", "2, which completes the proof"),
+        ("Find the area.", "12", "The area is $12$ square units.", "The area is $12$ cubic units."),
+        ("Find the volume.", r"36\pi", r"The volume is $36\pi$ cubic units.", r"The volume is $36\pi$ square units."),
+        ("How many ways are there?", "63", "Thus there are $63$ ways.", "Thus there are $62$ ways."),
+        (
+            "How many different vehicles?",
+            "63",
+            "The number is $63$ different vehicles.",
+            "The number is $63$ ways per hour.",
+        ),
+        (
+            "Find the probability.",
+            "1/2",
+            r"The answer is $\frac{1}{2}$ (i.e., 0.5).",
+            r"The answer is $\frac{1}{2}$ (i.e., 0.4).",
+        ),
+        (
+            "Find the final amount.",
+            r"\$306,\!956.63",
+            r"The final amount is $\$306,\!956.63$.",
+            r"The final amount is $\$306,\!956.64$.",
+        ),
+        ("Find the amount.", r"\$5", r"The answer is $\$5$.", r"The answer is $\$5."),
+        (
+            "Answer part (2) only.",
+            r"\frac{3}{2}",
+            "Here are the results.\n(1) 1\n" r"(2) \(\frac{3}{2}\)",
+            "(1) 1.5\n" r"(2) \(\frac{2}{3}\)",
+        ),
+        (
+            "How many vehicles of model B should be built?",
+            "12",
+            "(1) p0 = 0.9772.\n(2) 5 vehicles of model A, 12 vehicles of model B.",
+            "(1) p0 = 0.9772.\n(2) 12 vehicles of model A, 5 vehicles of model B.",
+        ),
+        ("Find the larger root.", "43", "31 and 43", "43 and 45"),
+        ("Find the larger possible value.", "52", "21 and 52", "52 and 62"),
+        (
             "Find the maximum possible points.",
             "11",
             "Therefore the maximum possible points is **11**.",
@@ -288,6 +332,30 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
             r"\frac{1}{e}",
             r"- Local minimum value: \(\frac{1}{e}\) at \(x = -1\)",
             r"- Local maximum value: \(\frac{1}{e}\) at \(x = -1\)",
+        ),
+        (
+            "Find the local minimum of this function.",
+            r"\frac{1}{e}",
+            r"- Local minimum value: \(\frac{1}{e}\) at \(x = -1\)",
+            r"- Local minimum value: \(\frac{1}{e}\) at \(x =\)",
+        ),
+        (
+            "Find the area in square centimetres.",
+            r"20\sqrt{3} \text{ cm}^2",
+            r"$$20\sqrt{3} \mathrm{cm}^{2}$$",
+            r"$$20\sqrt{3} \mathrm{m}^{2}$$",
+        ),
+        (
+            r"Find the measure of angle \(C\).",
+            "60",
+            r"Thus the angle \(C\) must equal \(60^\circ\).",
+            r"Thus the angle \(C\) must equal \(6^\circ\).",
+        ),
+        (
+            "What is the ratio of the two radii?",
+            r"\frac{3+\sqrt{5}}{2}",
+            r"The radius is \(\frac{3+\sqrt{5}}{2}\) times the radius of the top circle.",
+            r"The radius is \(\frac{3+\sqrt{5}}{2}\) times the radius of the top circle if the circles coincide.",
         ),
         ("Find the value.", r"\frac{3}{2}", r"(2) \(\frac{3}{2}\)", r"(2) \(\frac{3}{2}+1\)"),
         ("Find the value.", "3/2", "(2) **1.5**", "(2) **1.6**"),
@@ -401,6 +469,38 @@ def test_polaris_normalizes_complete_answers(problem, reference, correct, wrong,
 def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_path, monkeypatch):
     repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
     assert repaired(answer, {"problem": "Find the count.", "answer": "63"}) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("problem", "reference", "answer"),
+    [
+        ("Find both roots.", "43", "31 and 43"),
+        ("Find all possible values of n.", "n=2", r"n=2 and n=2^{k}-1, k positive integer"),
+        ("Answer both parts.", r"\frac{3}{2}", "(1) 1\n" r"(2) \(\frac{3}{2}\)"),
+        ("Answer both parts.", r"\frac{3}{2}", r"(2) \(\frac{3}{2}\)"),
+        ("Find the value.", r"\frac{3}{2}", "Here are the results.\n(1) 1\n" r"(2) \(\frac{3}{2}\)"),
+        (
+            "How many vehicles of model A and model B should be built?",
+            "12",
+            "(1) p0 = 0.9772.\n(2) 5 vehicles of model A, 12 vehicles of model B.",
+        ),
+        (
+            "Find the local minimum and its location.",
+            r"\frac{1}{e}",
+            r"- Local minimum value: \(\frac{1}{e}\) at \(x=-1\)",
+        ),
+        ("Find the count.", "63", "The answer is $63$ per hour."),
+        ("Find the count.", "63", "The answer is $63$ assuming the alternate condition."),
+        ("Find the count.", "63", "The answer is $63$ and $62$."),
+        ("Find the larger root.", "43", "If the first coefficient vanishes, the roots are 31 and 43."),
+        ("Find the area.", r"20\sqrt{3} \text{ cm}^2", r"$$20\sqrt{3} \text{feet}^{2}$$"),
+        ("How many vehicles are there in total?", "12", "5 vehicles of model A, 12 vehicles of model B."),
+        ("Find the gcd for all integers n.", "3", r"\[\begin{cases}3& n\text{ odd}\\1& n\text{ even}\end{cases}\]"),
+    ],
+)
+def test_polaris_partial_or_conditional_values_score_zero(problem, reference, answer, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    assert repaired(answer, {"problem": problem, "answer": reference}) == 0.0
 
 
 @pytest.mark.parametrize("reference", [r"\textbf{(D)}~182", r"\textbf{(D)}\ 182", r"\textbf{(D)}"])

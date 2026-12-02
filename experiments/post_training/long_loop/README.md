@@ -1854,7 +1854,7 @@ or missing row fails the candidate build without publishing completed output.
 Print the artifact plan without downloading the cohort or building an environment:
 
 ```bash
-uv run python -m experiments.post_training.long_loop.polaris_release --version 2026.12.02.2
+uv run python -m experiments.post_training.long_loop.polaris_release --version 2026.12.02.3
 ```
 
 Build with `--run` inside an Iris CPU task in the target storage region, with
@@ -1908,5 +1908,9 @@ presentation wrappers, including multiline math displays and boxes. It matches
 two explicitly labelled parts against an ordered semicolon-separated key. Choice
 values can use LaTeX spacing and stray backslash padding. Invalid labelled choice
 keys score zero so they do not mask the rollout group.
+Clock times compare as hour and minute values. Explicit square and cubic units
+must agree with the key or with the quantity requested by the question. A scalar
+key can score one part of a labelled answer, a count for one named group, or one
+member of a numeric pair when the question identifies the requested value.
 The v5 policy and grader file hashes identify the new candidate independently
 of the released v4 artifact.
