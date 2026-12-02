@@ -4,8 +4,8 @@ The `marin-loom` Pulumi stack manages `loom.oa.dev`: its GCE host with a
 retained Hyperdisk root disk, Artifact Registry repository, Secret Manager
 access, and Cloudflare DNS. The production host is an on-demand C4D VM with an
 AMD Turin CPU. It uses NVMe for its boot disk and gVNIC for networking, as
-required by the machine family. Hyperdisk performance is pinned to the included
-3,000 IOPS and 140 MB/s baseline. The operator's workstation builds the release
+required by the machine family. The Hyperdisk is provisioned for 6,000 IOPS and
+140 MB/s. The operator's workstation builds the release
 image, and the GCE host runs it as a Docker Compose application.
 
 ## Prerequisites
@@ -71,10 +71,10 @@ startup unit stores Docker state on the persistent root disk, reads one numbered
 `docker compose up -d`, applies the configured Loom deployment policy, and
 checks readiness. It does not clone a repository or build images on the VM.
 
-Each new Loom session container is capped at 1.5 CPU cores, 400 read IOPS,
-and 250 write IOPS on the root disk. Loom's `session.memory_max_gb` setting
+Each new Loom session container is capped at 1.5 CPU cores, 800 read IOPS,
+and 1,000 write IOPS on the root disk. Loom's `session.memory_max_gb` setting
 caps each session at 8 GiB by default. The host's `loom-sessions.slice` caps
-all sessions at three CPU cores, 24 GiB, 1,500 read IOPS, and 700 write IOPS.
+all sessions at three CPU cores, 24 GiB, 2,000 read IOPS, and 2,500 write IOPS.
 The slice applies memory reclaim at 20 GiB. The Loom server and Caddy run
 outside the slice. Containers created before the rollout keep their original
 limits until recreated. Containers launched directly through the Docker socket
