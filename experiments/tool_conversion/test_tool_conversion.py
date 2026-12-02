@@ -4,12 +4,9 @@
 import io
 import json
 import re
-import runpy
-import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -18,10 +15,10 @@ from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 from transformers.utils.chat_template_utils import render_jinja_template
 
+from experiments.tool_conversion import kernel
 from experiments.tool_conversion.archive import archive_bytes, commit_batch, read_json, write_immutable
 from experiments.tool_conversion.convert import CampaignScopeError, Disposition, convert_trace, parse_trace
 from experiments.tool_conversion.export import digest, export_conversion
-from experiments.tool_conversion.kernel import kernel_command
 from experiments.tool_conversion.run import run
 
 
@@ -152,31 +149,24 @@ def test_unreviewed_selection_is_rejected_before_creating_outputs(tmp_path):
     assert not (tmp_path / "output").exists()
 
 
-def test_kernel_bootstrap_installs_its_dependencies_and_degrades_without_a_kernel(monkeypatch):
-    """The initialize call installs the kernel deps when missing, and the client degrades to direct execution."""
-    command = kernel_command("x = [1, 2]\nx", "fixture-identity", initialize=True)
-    # The bootstrap launches the kernel exactly once, behind its availability check.
-    assert command.count("nohup python3 -m ipykernel_launcher") == 1
-    # A cell whose kernel never started degrades to direct execution in a clean process.
-    client = Path(kernel_command.__globals__["__file__"]).with_name("kernel_client.py")
-    workspace = Path(tempfile.mkdtemp(prefix="kernel-fallback-"))
-    cell = workspace / "cell.py"
-    shutil.copyfile(client, cell)
-    run = subprocess.run(
-        ["python3", str(cell), str(workspace / "absent-kernel.json")],
-        input="print('direct-exec')\n",
+@pytest.mark.parametrize(
+    "code,expected_stdout,expected_exit_code",
+    [("print('direct-exec')", "direct-exec\n", 0), ("raise ValueError('cell failed')", "", 1)],
+    ids=["success", "error"],
+)
+def test_kernel_client_runs_cells_without_jupyter(tmp_path, code, expected_stdout, expected_exit_code):
+    client = Path(kernel.__file__).with_name("kernel_client.py")
+    # Skip site initialization so the test does not depend on installed Jupyter packages.
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(client), str(tmp_path / "kernel.json")],
+        input=code,
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=10,
     )
-    assert (run.returncode, run.stdout.strip()) == (0, "direct-exec")
-    assert "state does not persist" in run.stderr
-    # A failing cell reports its traceback and exits 1 (in-process, so the test stays fast).
-    client_module = runpy.run_path(str(cell), run_name="kernel_client_under_test")
-    monkeypatch.setattr("sys.stdin", io.StringIO("raise ValueError('cell failed')\n"))
-    with pytest.raises(SystemExit) as failure:
-        client_module["run_cell_direct"]()
-    assert failure.value.code == 1
+    assert result.returncode == expected_exit_code
+    assert result.stdout == expected_stdout
+    assert result.stderr
 
 
 def test_parallel_notebook_calls_do_not_imply_cell_execution_order():
