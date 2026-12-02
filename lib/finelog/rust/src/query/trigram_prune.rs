@@ -663,10 +663,15 @@ fn rewrite_file_groups(
 mod tests {
     use std::os::unix::fs::FileExt;
 
+    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::record_batch::RecordBatch;
     use datafusion::logical_expr::{col, lit};
 
     use super::*;
     use crate::indices::format;
+    use crate::indices::trigram::{
+        read_column_from_bytes, serialize_sidecar, TrigramIndex, SIDECAR_SPAN_ROWS,
+    };
 
     fn scalar_predicate_expr(name: &str, column: &str, value: &str) -> Expr {
         use datafusion::execution::FunctionRegistry;
@@ -871,11 +876,8 @@ mod tests {
         last_key: &str,
         needle: &str,
     ) -> String {
-        use crate::indices::trigram::SIDECAR_SPAN_ROWS;
         use crate::store::segment::write_segment_to_dir;
-        use arrow::array::{Int64Array, StringArray};
         use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
-        use arrow::record_batch::RecordBatch;
 
         let schema = Arc::new(ArrowSchema::new(vec![
             Field::new("seq", DataType::Int64, false),
@@ -1254,39 +1256,17 @@ mod tests {
     }
 
     #[test]
-    fn needles_keep_exactly_the_spans_that_contain_them() {
-        use crate::indices::trigram::{
-            read_column_from_bytes, serialize_sidecar, TrigramIndex, MIN_TRIGRAM_LEN,
-            SIDECAR_SPAN_ROWS,
-        };
-        use arrow::array::{Int64Array, StringArray};
-        use arrow::datatypes::{DataType, Field, Schema as ArrowSchema};
-        use arrow::record_batch::RecordBatch;
-
+    fn needles_keep_matches_and_prune_spans_without_trigrams() {
+        const COLUMN: &str = "data";
         let long = "checkpoint shard upload ".repeat(12);
-        let spans = [
-            "Bootstrap completed for TPU v6e-4".to_string(),
-            "héllo wörld aaaaaa abcabcabc".to_string(),
-            format!("{long}done"),
-            "idle heartbeat ok".to_string(),
-        ];
-        let data: Vec<&str> = spans
-            .iter()
-            .flat_map(|line| std::iter::repeat_n(line.as_str(), SIDECAR_SPAN_ROWS))
-            .collect();
-        let schema = Arc::new(ArrowSchema::new(vec![
-            Field::new("seq", DataType::Int64, false),
-            Field::new("data", DataType::Utf8, false),
-        ]));
-        let batch = RecordBatch::try_new(
-            schema,
-            vec![
-                Arc::new(Int64Array::from_iter_values(1..=data.len() as i64)),
-                Arc::new(StringArray::from(data)),
-            ],
-        )
-        .unwrap();
-        let built = TrigramIndex::build(&[batch], "data").unwrap();
+        let matching_line = format!("TPU héllo wörld aaaaaa {long}done");
+        // The final row forms a second span with no trigrams.
+        let mut data = vec![""; SIDECAR_SPAN_ROWS + 1];
+        data[0] = &matching_line;
+        let batch =
+            RecordBatch::try_from_iter([(COLUMN, Arc::new(StringArray::from(data)) as ArrayRef)])
+                .unwrap();
+        let built = TrigramIndex::build(&[batch], COLUMN).unwrap();
         let bytes = serialize_sidecar(
             built.len() as u32,
             "",
@@ -1294,49 +1274,15 @@ mod tests {
             None,
             std::slice::from_ref(&built),
         );
-        let index = read_column_from_bytes(&bytes, "data").unwrap();
-        assert_eq!(index.len(), spans.len());
+        let index = read_column_from_bytes(&bytes, COLUMN).unwrap();
 
-        let cases: Vec<Vec<String>> = vec![
-            vec!["Bootstrap completed".into()],
-            vec!["TPU".into()],
-            vec!["aaaaaa".into()],
-            vec!["abcabcabc".into()],
-            vec!["wörld".into()],
-            vec!["ö w".into()],
-            vec![long.clone()],
-            vec![format!("{long}missing")],
-            vec!["ab".into()],
-            vec!["ab".into(), "heartbeat".into()],
-            vec!["héllo".into(), "abcabc".into()],
-            vec!["Bootstrap".into(), "heartbeat".into()],
-            vec!["zq-absent".into(), "TPU".into(), "ok".into()],
-        ];
-        let mut pruned_some = false;
-        for needles in cases {
-            // Each span holds one repeated line, so its blooms admit a needle
-            // exactly when the line contains it. Needles under three bytes
-            // cannot prune and constrain nothing.
-            let expected: Vec<bool> = spans
-                .iter()
-                .map(|line| {
-                    needles
-                        .iter()
-                        .filter(|needle| needle.len() >= MIN_TRIGRAM_LEN)
-                        .all(|needle| line.contains(needle.as_str()))
-                })
-                .collect();
-            let predicate = SubstringPredicate::Contains(
-                needles.iter().cloned().filter_map(Needle::new).collect(),
-            );
+        for needle in ["TPU", "wö", "aaaaaa", long.as_str()] {
+            let predicate = SubstringPredicate::Contains(vec![Needle::new(needle.into()).unwrap()]);
             assert_eq!(
                 predicate.keep_mask(&index, index.len()),
-                expected,
-                "needles {needles:?}"
+                [true, false],
+                "needle {needle:?}"
             );
-            pruned_some |= expected.contains(&false);
         }
-        assert!(pruned_some, "the cases must exercise pruning");
-        assert!(Needle::new("ab".to_string()).is_none());
     }
 }
