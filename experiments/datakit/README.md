@@ -334,6 +334,13 @@ variant's observed content, prepared output, all completed stages, file
 manifests and decontamination policy. `training_tokens` and `supervised_tokens`
 count only the retained training population.
 
+`decontaminated_against` records the eval corpus version, n-gram length
+(`ngram`), and the benchmark names in `aa`, `lm_eval`, `uncheatable`, and
+`atlas_references`. The lm-eval list includes every leaf task in the verified
+manifest. Registration checks coverage against the Bloom configuration and
+the pinned manifests. `eval_manifests` and `eval_policy_sha256` retain the
+SHA-256 evidence for the manifests and matching policy.
+
 Prepare RL-to-SFT conversion as a separate workflow that emits a new dataset
 variant and its lineage receipt. Registration consumes that variant; it does
 not generate teacher responses or change the parent dataset.

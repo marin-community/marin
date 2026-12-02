@@ -1041,6 +1041,7 @@ def build_eval_bloom(
             for suite in required_eval_suites
             for path in _validate_required_eval_manifest(
                 suite.manifest_path,
+                _read_eval_manifest(suite.manifest_path),
                 required_eval_corpus_version,
                 suite.names,
                 text_field=text_field,
@@ -1051,6 +1052,7 @@ def build_eval_bloom(
         eval_paths.extend(
             _validate_required_eval_manifest(
                 manifest.path,
+                _read_eval_manifest(manifest.path),
                 manifest.version,
                 manifest.names,
                 text_field=text_field,
@@ -1062,6 +1064,7 @@ def build_eval_bloom(
         eval_paths.extend(
             _validate_best_effort_eval_manifest(
                 best_effort_eval_suite.manifest_path,
+                _read_eval_manifest(best_effort_eval_suite.manifest_path),
                 best_effort_eval_suite.corpus_version,
                 best_effort_eval_suite.required_tasks,
             )
@@ -1125,8 +1128,16 @@ def build_eval_bloom(
     )
 
 
+def _read_eval_manifest(manifest_path: str) -> object:
+    try:
+        return json.loads(StoragePath(manifest_path).read_bytes())
+    except FileNotFoundError as error:
+        raise ValueError(f"eval manifest does not exist: {manifest_path}") from error
+
+
 def _validate_required_eval_manifest(
     manifest_path: str,
+    manifest: object,
     expected_corpus_version: str,
     expected_names: tuple[str, ...],
     *,
@@ -1135,11 +1146,6 @@ def _validate_required_eval_manifest(
     expected_source_catalog_sha256: str | None = None,
 ) -> list[str]:
     """Validate required artifacts and confirm that each record has a feature."""
-    manifest_storage = StoragePath(manifest_path)
-    if not manifest_storage.exists():
-        raise ValueError(f"required eval manifest does not exist: {manifest_path}")
-    with manifest_storage.open("r") as source:
-        manifest = json.load(source)
     if not isinstance(manifest, Mapping):
         raise ValueError(f"required eval manifest must be an object: {manifest_path}")
     if manifest.get("corpus_version") != expected_corpus_version:
@@ -1214,15 +1220,11 @@ def _validate_required_eval_manifest(
 
 def _validate_best_effort_eval_manifest(
     manifest_path: str,
+    manifest: object,
     expected_corpus_version: str,
     required_tasks: Mapping[str, int],
 ) -> list[str]:
     """Validate a best-effort manifest and return its exact artifact paths."""
-    manifest_storage = StoragePath(manifest_path)
-    if not manifest_storage.exists():
-        raise ValueError(f"best-effort eval manifest does not exist: {manifest_path}")
-    with manifest_storage.open("r") as source:
-        manifest = json.load(source)
     if not isinstance(manifest, Mapping):
         raise ValueError(f"best-effort eval manifest must be an object: {manifest_path}")
     if manifest.get("corpus_version") != expected_corpus_version:

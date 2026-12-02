@@ -87,15 +87,19 @@ def _eval_fixtures(tmp_path: Path) -> dict:
         root = tmp_path / "evals" / family
         data = parquet(root / "data.parquet", [{"id": "reference", "text": "one two three four five six seven"}])
         if family == "lm_eval":
+            parquet(root / "optional.parquet", [{"id": "optional", "text": "another eval with at least five words"}])
             manifest = json_file(
                 root / "manifest.json",
                 {
                     "corpus_version": "fixture-v1",
                     "required": False,
                     "status": "complete",
-                    "included_leaf_tasks": ["core"],
+                    "included_leaf_tasks": ["optional", "core"],
                     "required_tasks": {"core": ["core"]},
-                    "artifacts": [{"task": "core", "artifact": "data.parquet", "records": 1}],
+                    "artifacts": [
+                        {"task": "core", "artifact": "data.parquet", "records": 1},
+                        {"task": "optional", "artifact": "optional.parquet", "records": 1},
+                    ],
                 },
             )
             evals[family] = SftEvalRequirement(manifest=manifest, version="fixture-v1", required_tasks={"core": 1})
@@ -212,7 +216,7 @@ def registration(tmp_path, request):
                 "eval_hash_index_path": "fixture.parquet",
                 "estimated_doc_count": 4,
                 "false_positive_rate": 0.000001,
-                "n_eval_records": 4,
+                "n_eval_records": 5,
             },
             config={
                 **policy,
@@ -274,6 +278,14 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
     result = qualify_sft_variant(plan, str(root / "receipt.json"))
     loaded = SftPreparationReceipt.model_validate_json((root / "receipt.json").read_text())
     assert loaded == result
+    assert loaded.decontaminated_against.model_dump(mode="json") == {
+        "eval_corpus_version": "fixture-v1",
+        "ngram": 5,
+        "aa": ["aa"],
+        "lm_eval": ["core", "optional"],
+        "uncheatable": ["uncheatable"],
+        "atlas_references": ["atlas_references"],
+    }
     assert (
         loaded.input_rows,
         loaded.training_rows,

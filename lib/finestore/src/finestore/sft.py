@@ -51,6 +51,17 @@ class SftStage(StrEnum):
     TRAINING = "training_preparation"
 
 
+class SftEvalCoverage(SftRecord):
+    """Readable coverage of the eval corpus used for decontamination."""
+
+    eval_corpus_version: str = Field(min_length=1)
+    ngram: int = Field(gt=0)
+    aa: tuple[str, ...] = Field(min_length=1)
+    lm_eval: tuple[str, ...] = Field(min_length=1)
+    uncheatable: tuple[str, ...] = Field(min_length=1)
+    atlas_references: tuple[str, ...] = Field(min_length=1)
+
+
 class SftPreparationReceipt(SftRecord):
     """A completed registration, with output and stage identities for one variant."""
 
@@ -59,6 +70,7 @@ class SftPreparationReceipt(SftRecord):
     registry_source: str = Field(min_length=1)
     implementation_sha256: Sha256
     stages: dict[SftStage, SftEvidenceReference]
+    decontaminated_against: SftEvalCoverage
     eval_manifests: dict[SftEvalFamily, SftEvidenceReference]
     eval_policy_sha256: Sha256
     output_manifest: SftEvidenceReference

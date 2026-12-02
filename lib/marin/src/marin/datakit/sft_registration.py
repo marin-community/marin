@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     DatasetVariantInput,
+    SftEvalCoverage,
     SftEvalFamily,
     SftEvidenceReference,
     SftPreparationReceipt,
@@ -174,14 +175,16 @@ def _encode_chat(row: dict[str, Any], processor: ChatProcessor, template: str) -
     return EncodedChat(actual["input_ids"], actual["assistant_masks"], hashlib.sha256(pair).hexdigest())
 
 
-def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> str:
-    """Validate corpus coverage and return its evidence-and-matching-policy digest."""
+def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> tuple[SftEvalCoverage, str]:
+    """Return the validated corpus coverage and its evidence-and-policy digest."""
     evidence = EvalBloom.model_validate(bloom.result, context={ARTIFACT_LOAD_CONTEXT_KEY: True})
     if evidence.n_eval_records <= 0:
         raise ValueError("SFT Bloom has no measured eval records")
     if set(plan.evals) != REQUIRED_SFT_EVAL_FAMILIES:
         raise ValueError("SFT qualification requires every mandatory eval family")
     config = bloom.config or {}
+    if config.get("exclude_eval_dirs"):
+        raise ValueError("SFT Bloom cannot exclude directories from the eval manifests")
     mark_config = ArtifactRecord.model_validate_json(read_pinned(plan.stages[SftStage.DECONTAM])).config or {}
     policy_keys = (
         "text_field",
@@ -196,9 +199,11 @@ def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> str:
     required = sorted(sorted(plan.evals[key].names) for key in (SftEvalFamily.AA, SftEvalFamily.UNCHEATABLE))
     if config.get("ngram_length") != SFT_NGRAM_LENGTH or config.get("required_eval_suites") != required:
         raise ValueError("SFT Bloom does not bind the required suites and five-word policy")
-    if config.get("required_eval_corpus_version") != plan.evals[SftEvalFamily.AA].version:
-        raise ValueError("SFT Bloom uses another eval corpus")
+    aa = plan.evals[SftEvalFamily.AA]
+    uncheatable = plan.evals[SftEvalFamily.UNCHEATABLE]
     lmh = plan.evals[SftEvalFamily.LM_EVAL]
+    if not config.get("required_eval_corpus_version") == aa.version == uncheatable.version == lmh.version:
+        raise ValueError("SFT Bloom uses another eval corpus")
     if dict(config.get("best_effort_required_tasks", [])) != lmh.required_tasks or not lmh.required_tasks:
         raise ValueError("SFT Bloom lacks required lm-eval leaf-task coverage")
     supplement = plan.evals[SftEvalFamily.ATLAS_REFERENCES]
@@ -210,27 +215,33 @@ def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> str:
         or config.get("best_effort_eval_corpus_version") != lmh.version
     ):
         raise ValueError("SFT Bloom does not bind the pinned reference supplement and lm-eval version")
-    for key, requirement in plan.evals.items():
-        read_pinned(requirement.manifest)
-        if key == SftEvalFamily.LM_EVAL:
-            _validate_best_effort_eval_manifest(
-                requirement.manifest.uri, requirement.version, requirement.required_tasks
-            )
-        else:
-            _validate_required_eval_manifest(
-                requirement.manifest.uri,
-                requirement.version,
-                requirement.names,
-                text_field=str(config["text_field"]),
-                ngram=NGramConfig(
-                    ngram_length=SFT_NGRAM_LENGTH,
-                    overlap_threshold=float(config["overlap_threshold"]),
-                    min_matched_features=int(config["min_matched_features"]),
-                    paragraph_delimiter=str(config["paragraph_delimiter"]),
-                ),
-                expected_source_catalog_sha256=requirement.source_catalog_sha256,
-            )
-    return hashlib.sha256(
+    ngram = NGramConfig(
+        ngram_length=config["ngram_length"],
+        overlap_threshold=float(config["overlap_threshold"]),
+        min_matched_features=int(config["min_matched_features"]),
+        paragraph_delimiter=str(config["paragraph_delimiter"]),
+    )
+    for requirement in (aa, uncheatable, supplement):
+        _validate_required_eval_manifest(
+            requirement.manifest.uri,
+            json.loads(read_pinned(requirement.manifest)),
+            requirement.version,
+            requirement.names,
+            text_field=str(config["text_field"]),
+            ngram=ngram,
+            expected_source_catalog_sha256=requirement.source_catalog_sha256,
+        )
+    lmh_manifest = json.loads(read_pinned(lmh.manifest))
+    _validate_best_effort_eval_manifest(lmh.manifest.uri, lmh_manifest, lmh.version, lmh.required_tasks)
+    coverage = SftEvalCoverage(
+        eval_corpus_version=aa.version,
+        ngram=ngram.ngram_length,
+        aa=tuple(sorted(aa.names)),
+        lm_eval=tuple(sorted(lmh_manifest["included_leaf_tasks"])),
+        uncheatable=tuple(sorted(uncheatable.names)),
+        atlas_references=tuple(sorted(supplement.names)),
+    )
+    policy_sha256 = hashlib.sha256(
         json.dumps(
             {
                 "evals": {k: v.model_dump(mode="json") for k, v in plan.evals.items()},
@@ -241,6 +252,7 @@ def _validate_evals(plan: SftRegistrationPlan, bloom: ArtifactRecord) -> str:
             sort_keys=True,
         ).encode()
     ).hexdigest()
+    return coverage, policy_sha256
 
 
 def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
@@ -401,7 +413,7 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
     not a sampled audit. No teacher calls, conversion or label backfill occur here.
     """
     inputs, records = _load_completed_stages(plan)
-    policy_sha256 = _validate_evals(plan, records[SftStage.EVAL_BLOOM])
+    coverage, policy_sha256 = _validate_evals(plan, records[SftStage.EVAL_BLOOM])
     filtering = PreparedSftData.model_validate(records[SftStage.FILTER].result)
     if filtering.input_manifest != plan.input_manifest or filtering.stage_files != plan.stage_files:
         raise ValueError("SFT measured selection differs from its pinned source manifests")
@@ -416,6 +428,7 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
         registry_source=plan.registry_source,
         implementation_sha256=qualification_implementation_sha256(),
         stages=plan.stages,
+        decontaminated_against=coverage,
         eval_manifests={key: value.manifest for key, value in plan.evals.items()},
         eval_policy_sha256=policy_sha256,
         output_manifest=plan.output_manifest,
