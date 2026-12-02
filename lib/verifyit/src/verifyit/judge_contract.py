@@ -53,7 +53,7 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     if type(spec.parse_attempts) is not int or spec.parse_attempts < 1:
         raise InvalidTask("judge parse attempts must be positive")
     temperature = spec.sampling.temperature
-    if temperature is not None and (type(temperature) not in (int, float) or not 0 <= temperature <= 2):
+    if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
         raise InvalidTask("judge temperature must be finite and between zero and two")
     if spec.chat_template_kwargs and spec.api != "chat_completions":
         raise InvalidTask("chat template options require Chat Completions")

@@ -13,7 +13,7 @@ the judge, including empty and exact candidates.
 
 import json
 
-from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.
@@ -362,6 +362,7 @@ def classification_spec(
         request_timeout=60,
         transport_attempts=3,
         transport_budget=180,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
 
 
@@ -443,4 +444,5 @@ def facts_parametric_spec(question: str, answer: str) -> JudgeSpec:
         request_timeout=300,
         transport_attempts=3,
         transport_budget=600,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )

@@ -5,7 +5,7 @@
 
 import json
 
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import source_defect
 from taskcompendium.convert.tasks import conversation_task
@@ -115,6 +115,7 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
             label_scan="whole",
             label_case="upper",
             max_completion_tokens=2048,
+            sampling=JudgeSamplingParams(temperature=0.0),
         )
         if judged
         else None

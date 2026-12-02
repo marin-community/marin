@@ -33,6 +33,7 @@ from jsonschema.validators import validator_for
 from verifyit.spec import (
     CsvColumnsSpec,
     JsonSchemaSpec,
+    JudgeSamplingParams,
     JudgeSpec,
     SchemaFormat,
     ScriptSpec,
@@ -275,6 +276,7 @@ def convert_nemotron_structured_outputs(task: TaskFiles) -> ConvertedTask | Reje
         label_scan="lines",
         reasoning_effort="low",
         request_timeout=120.0,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     nested_files.update(
         {

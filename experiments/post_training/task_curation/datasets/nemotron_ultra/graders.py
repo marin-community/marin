@@ -72,6 +72,7 @@ from verifyit.spec import (
     RUBRIC_LABELS,
     Constraint,
     EmptyOutputPolicy,
+    JudgeSamplingParams,
     JudgeSpec,
     MathSpec,
     StripReasoningBlocks,
@@ -384,6 +385,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
@@ -429,6 +431,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package)
@@ -484,6 +487,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
         candidate_steps=(StripReasoningBlocks(),),
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     package = verifyit_package(
         spec, (resource,), placement=GraderMachine(environment=required_grader_environment(context))
@@ -520,6 +524,7 @@ def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         empty_output=EmptyOutputPolicy.GRADE,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package)
@@ -579,6 +584,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
         candidate_steps=(StripReasoningBlocks(),),
         label_scan="lines",
         request_timeout=JUDGE_REQUEST_TIMEOUT,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     normalized = blend_task(row, request, package, changes=tuple(changes))
@@ -763,6 +769,7 @@ def _semantic_tool_action(
         incomplete_retry_tokens=TOOL_ACTION_JUDGE_RETRY_TOKENS,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
         model=GLM_MODEL,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     # The raw audit ledger preserves the legacy expected action. Do not package it as
     # private grader state: semantic grading does not use it, and duplicate public tasks

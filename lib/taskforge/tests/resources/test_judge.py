@@ -11,7 +11,7 @@ from rolloutengine.test_support import arithmetic_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import GraderMachine, ScriptGrader
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
@@ -43,7 +43,11 @@ async def test_cancel_host_judge_cancels_recorded_inference() -> None:
 
     ctx = Context(log=EventLog())
     client = BlockingInference(())
-    task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(references=("12",), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
+        ).grader
+    )
     spec = lower_with_settings(
         task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
     )
@@ -64,7 +68,11 @@ async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry() -> N
     ctx = Context(log=EventLog())
     error = Restart("GLM exhausted availability window")
     client = FakeInference((error,))
-    task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
+    task = arithmetic_task(
+        grader=verifyit_package(
+            JudgeSpec(references=("12",), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
+        ).grader
+    )
     spec = lower_with_settings(
         task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
     )
@@ -88,6 +96,7 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
         api="responses" if rubric == "responses" else "chat_completions",
         label_scores={"PASS": 1.0, "FAIL": 0.0},
         prompt_template="Reference: {reference}; candidate: {candidate}",
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     task = arithmetic_task(grader=verifyit_package(judge).grader)
     policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})
@@ -119,7 +128,7 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
 
 @pytest.mark.parametrize("script", [False, True])
 def test_disabled_and_script_judges_return_actionable_authored_rejection(script: bool) -> None:
-    judge = JudgeSpec(references=("12",))
+    judge = JudgeSpec(references=("12",), sampling=JudgeSamplingParams(temperature=0.0))
     grader = (
         ScriptGrader(argv=("true",), placement=GraderMachine(environment=requirements(image=None)), judge=judge)
         if script

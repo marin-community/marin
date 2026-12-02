@@ -7,7 +7,7 @@ import hashlib
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
-from verifyit.spec import EmptyOutputPolicy, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
@@ -48,6 +48,7 @@ def convert_olympiad(row: RawRow, _context: ConversionContext) -> TaskSpec:
         exact_gate=False,
         label_scores={"VERDICT: CORRECT": 1.0, "VERDICT: INCORRECT": 0.0},
         label_scan="lines",
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     task = answer_task(row, prompt=problem, spec=spec, evidence=row.data)
     return task.model_copy(update={"tags": ("eval", "benchmark:frontierscience-olympiad")})
@@ -64,6 +65,7 @@ def convert_research(row: RawRow, context: ConversionContext) -> TaskSpec:
         max_completion_tokens=32768,
         request_timeout=300,
         exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     environment = required_grader_environment(context)
     environment = environment.model_copy(update={"capabilities": (*environment.capabilities, "network")})

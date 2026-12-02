@@ -15,7 +15,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
 from zephyr.plan import compute_plan
@@ -143,6 +143,7 @@ def convert_mixed_graders(row: RawRow, context: ConversionContext) -> TaskSpec |
                 label_scores={"PASS": 1.0, "FAIL": 0.0},
                 model="fixture-judge",
                 exact_gate=False,
+                sampling=JudgeSamplingParams(temperature=0.0),
             ),
             placement=GraderMachine(environment=GRADER_ENVIRONMENT),
         ).grader

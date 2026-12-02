@@ -43,7 +43,7 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.benchmarks.code import sources as code_sources
@@ -730,7 +730,9 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
         grader = (
             source_task("image", image=True).grader
             if failure == "training-image"
-            else verifyit_package(JudgeSpec(references=("target",))).grader
+            else verifyit_package(
+                JudgeSpec(references=("target",), sampling=JudgeSamplingParams(temperature=0.0))
+            ).grader
         )
         training[0] = training[0].model_copy(update={"grader": grader})
     source = admitted_source(tmp_path / "source", training, "eval" if failure == "evaluation-source" else "train")
@@ -1196,7 +1198,14 @@ PROXY = ("eval", "tool-call-proxy")
 TASK_EDITS: dict[str, Callable[[TaskSpec], TaskSpec]] = {
     "judge": (
         lambda task: source_task("judge").model_copy(
-            update={"grader": verifyit_package(JudgeSpec(references=("target",))).grader, "tags": PROXY}
+            update={
+                "grader": (
+                    verifyit_package(
+                        JudgeSpec(references=("target",), sampling=JudgeSamplingParams(temperature=0.0))
+                    ).grader
+                ),
+                "tags": PROXY,
+            }
         )
     ),
     "docker-build": lambda task: task.model_copy(

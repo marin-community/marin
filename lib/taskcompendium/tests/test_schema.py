@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import ExactSpec, JudgeSpec, StripReasoningBlocks
+from verifyit.spec import ExactSpec, JudgeSamplingParams, JudgeSpec, StripReasoningBlocks
 
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
@@ -76,7 +76,7 @@ def test_host_judge_rejects_answers_it_cannot_read_before_admission(specificatio
     wire.update(
         answer_type=answer_type,
         output_paths=output_paths,
-        grader=verifyit_package(JudgeSpec(references=("done",))).grader,
+        grader=verifyit_package(JudgeSpec(references=("done",), sampling=JudgeSamplingParams(temperature=0.0))).grader,
     )
     with pytest.raises(ValidationError, match=error):
         TaskSpec.model_validate(wire)
@@ -394,7 +394,14 @@ def test_task_json_rejects_prior_schema_version(specification):
         TaskSpec.model_validate_json(json.dumps(payload))
 
 
-@pytest.mark.parametrize("judge", [JudgeSpec(), JudgeSpec(references=(" ",)), JudgeSpec(rubric="checklist")])
+@pytest.mark.parametrize(
+    "judge",
+    [
+        JudgeSpec(sampling=JudgeSamplingParams(temperature=0.0)),
+        JudgeSpec(references=(" ",), sampling=JudgeSamplingParams(temperature=0.0)),
+        JudgeSpec(rubric="checklist", sampling=JudgeSamplingParams(temperature=0.0)),
+    ],
+)
 def test_invalid_script_judge_is_schema_feedback(judge):
     # Full S 20261108 d01.discrete.graph-analysis/06: InvalidTask escaped Pydantic and held the author.
     with pytest.raises(ValidationError, match="needs non-empty"):
@@ -439,6 +446,7 @@ def test_schema_0_30_judge_candidate_flag_upgrades_to_steps_that_grade_the_same(
         question="Which planet is red?",
         candidate_steps=(StripReasoningBlocks(),),
         transport_attempts=1,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     current = upgraded.model_copy(update={"grader": verifyit_package(current_judge).grader})
     script = TaskSpec.model_validate(payloads["script-judge"]).grader

@@ -230,8 +230,8 @@ The request options are:
 
 - `system_role` sends `system_prompt` as a `system` (default) or `developer` message.
 - `response_format` is sent with each `labels` request over Chat Completions.
-- `sampling` sets the judge request's temperature. It defaults to `{ temperature = 0.0 }`.
-  An empty table uses the endpoint defaults, as the `answers` rubric always does.
+- `sampling` is required and sets the temperature sent with every judge request, for example
+  `sampling = { temperature = 0.0 }`, so no judge depends on its endpoint's defaults.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
 - `reasoning_effort`, when set, is sent with each request.
 

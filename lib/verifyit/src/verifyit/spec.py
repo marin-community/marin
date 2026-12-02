@@ -360,9 +360,9 @@ CANDIDATE_STEP_TYPES: dict[str, type[CandidateStep]] = {
 
 @dataclass(frozen=True)
 class JudgeSamplingParams:
-    """Sampling options for judge requests. A ``None`` member is omitted."""
+    """Sampling options sent with every judge request."""
 
-    temperature: float | None = None
+    temperature: float
 
 
 @dataclass(frozen=True)
@@ -389,8 +389,8 @@ class JudgeSpec:
     ``label_weights`` repeats it as several games (Arena-Hard counts a decisive verdict three times).
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
-    ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
-    uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+    ``response_format`` is sent with each Chat Completions label request. ``sampling`` is required and
+    sent with every request, so no judge depends on its endpoint's sampling defaults.
     """
 
     references: tuple[str, ...] = ()
@@ -428,7 +428,7 @@ class JudgeSpec:
     chat_template_kwargs: dict[str, str] = field(default_factory=dict, kw_only=True)
     system_role: Literal["system", "developer"] = field(default="system", kw_only=True)
     response_format: dict[str, Any] = field(default_factory=dict, kw_only=True)
-    sampling: JudgeSamplingParams = field(default_factory=lambda: JudgeSamplingParams(temperature=0.0), kw_only=True)
+    sampling: JudgeSamplingParams = field(kw_only=True)
     verdict_patterns: tuple[str, ...] = field(default=(), kw_only=True)
     label_weights: dict[str, float] = field(default_factory=dict, kw_only=True)
 
@@ -579,6 +579,8 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
         declared = {f.name: f for f in fields(JudgeSamplingParams)}
         if unknown := sorted(set(value) - set(declared)):
             raise ValueError(f"field {name!r} does not accept {unknown}")
+        if missing := sorted(set(declared) - set(value)):
+            raise ValueError(f"field {name!r} requires {missing}")
         return JudgeSamplingParams(**{key: _coerce(key, declared[key].type, member) for key, member in value.items()})
     if annotation == dict[str, float]:
         if not isinstance(value, dict):
@@ -641,8 +643,7 @@ def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
     if "temperature" in table:
         if "sampling" in table:
             raise ValueError("judge spec sets both temperature and sampling")
-        temperature = table.pop("temperature")
-        table["sampling"] = {} if temperature is None or temperature == "API default" else {"temperature": temperature}
+        table["sampling"] = {"temperature": table.pop("temperature")}
     return table
 
 

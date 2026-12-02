@@ -12,6 +12,7 @@ from verifyit.spec import (
     RUBRIC_LABELS,
     EmptyOutputPolicy,
     ExactSpec,
+    JudgeSamplingParams,
     JudgeSpec,
     McqSpec,
     NumericSpec,
@@ -209,6 +210,7 @@ def test_remote_judge_grades_the_captured_answer_file(judge_server):
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"PASS": 1.0, "FAIL": 0.0},
             model="fixture-judge",
+            sampling=JudgeSamplingParams(temperature=0.0),
         )
     )
     task = _task(package.grader, AnswerType.FILE, output_paths=(ANSWER_FILE,))
@@ -235,6 +237,7 @@ def test_runtime_grades_a_typed_native_action_through_the_supplied_judge_endpoin
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"PASS": 1.0, "FAIL": 0.0},
             model="fixture-judge",
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         placement=GraderMachine(environment=GRADING_ENVIRONMENT),
     )
@@ -279,7 +282,8 @@ def test_runtime_grades_a_typed_native_action_through_the_supplied_judge_endpoin
 def test_runtime_requires_an_explicit_connection_for_judge_grading():
     task = _task(
         verifyit_package(
-            JudgeSpec(references=("answer",)), placement=GraderMachine(environment=GRADING_ENVIRONMENT)
+            JudgeSpec(references=("answer",), sampling=JudgeSamplingParams(temperature=0.0)),
+            placement=GraderMachine(environment=GRADING_ENVIRONMENT),
         ).grader
     )
     result = grade_task(task, _attempt(task, "candidate"))
@@ -294,6 +298,7 @@ def test_remote_judge_rejects_an_empty_candidate_without_calling_the_endpoint():
             system_prompt="Grade the response.",
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"PASS": 1.0, "FAIL": 0.0},
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         placement=GraderMachine(environment=GRADING_ENVIRONMENT),
     )
@@ -341,6 +346,7 @@ def test_remote_judge_grades_blank_plain_text_when_its_policy_requires_it(judge_
             label_scores={"A": 1.0, "B": 0.0, "C": 0.5},
             empty_output=EmptyOutputPolicy.GRADE,
             model="fixture-judge",
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         placement=GraderMachine(environment=GRADING_ENVIRONMENT),
     )
@@ -366,6 +372,7 @@ def test_remote_judge_provider_error_is_retryable_infrastructure_failure(judge_s
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"PASS": 1.0, "FAIL": 0.0},
             model="fixture-judge",
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         placement=GraderMachine(environment=GRADING_ENVIRONMENT),
     )

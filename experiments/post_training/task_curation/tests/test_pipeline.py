@@ -38,7 +38,7 @@ from taskcompendium.pipeline.source_quality import SourceQualityPolicy
 from taskcompendium.pipeline.source_verification import SourceVerificationPolicy
 from taskcompendium.pipeline.sources import prepared_component_path, source_shards, staged_file_rows
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from verifyit.spec import EmptyOutputPolicy, ExactSpec, JudgeSpec
+from verifyit.spec import EmptyOutputPolicy, ExactSpec, JudgeSamplingParams, JudgeSpec
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
@@ -561,6 +561,7 @@ def convert_judge_fixture(row, context):
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"PASS": 1.0, "FAIL": 0.0},
             empty_output=EmptyOutputPolicy.GRADE,
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         placement=GraderMachine(
             environment=EnvironmentRequirements(

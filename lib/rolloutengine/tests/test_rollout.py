@@ -68,6 +68,7 @@ from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, Jud
 from verifyit.spec import (
     RUBRIC_LABELS,
     FunctionCall,
+    JudgeSamplingParams,
     JudgeSpec,
     PredictedActionSpec,
     StructuredExactSpec,
@@ -298,6 +299,7 @@ def judge_task(answer_type: AnswerType = AnswerType.TEXT, *, model: str = "fixtu
         prompt_template="Reference: {reference}\nCandidate: {candidate}",
         label_scores={"PASS": 1.0, "FAIL": 0.0},
         model=model,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     return arithmetic_task(
         answer_type=answer_type,
@@ -3531,6 +3533,7 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         prompt_template="Reference: {reference}\nCandidate: {candidate}",
         label_scores={"PASS": 1.0, "FAIL": 0.0},
         model=source_model,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     script = (
         b'test "$VERIFYIT_JUDGE_API_KEY" = runtime-private-key || exit 1\n'

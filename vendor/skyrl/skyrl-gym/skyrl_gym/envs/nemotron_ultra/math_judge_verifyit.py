@@ -14,7 +14,7 @@ import tempfile
 from typing import Any
 
 from verifyit.grade import Status, run
-from verifyit.spec import JudgeSpec, MathProfile, MathSpec, ScriptSpec, render_spec
+from verifyit.spec import (JudgeSamplingParams, JudgeSpec, MathProfile, MathSpec, ScriptSpec, render_spec)
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import (
     final_answer_text,
@@ -220,7 +220,7 @@ def _evaluate(data: dict[str, Any], root: Path) -> dict[str, Any]:
                     request_timeout=judge["timeout_seconds"],
                     max_completion_tokens=8192,
                     incomplete_retry_tokens=16384,
-                    reasoning_effort=judge.get("reasoning_effort") or "",
+                    reasoning_effort=judge.get("reasoning_effort") or "", sampling=JudgeSamplingParams(temperature=0.0),
                 )
             )
         )

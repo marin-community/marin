@@ -34,6 +34,7 @@ from verifyit.spec import (
     RUBRIC_LABELS,
     EmptyOutputPolicy,
     ExactSpec,
+    JudgeSamplingParams,
     JudgeSpec,
     ScriptSpec,
     render_spec,
@@ -535,6 +536,7 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
                     exact_gate=False,
                     prompt_template="Reference: {reference}\nCandidate: {candidate}",
                     label_scores={"PASS": 1.0, "FAIL": 0.0},
+                    sampling=JudgeSamplingParams(temperature=0.0),
                 ),
             ),
         }
@@ -592,7 +594,9 @@ with urllib.request.urlopen(request) as response:
                 argv=("python3", "/tests/grade.py"),
                 placement=GraderMachine(environment=GRADER_ENVIRONMENT),
                 answer_path=None,
-                judge=JudgeSpec(references=("PASS",), request_timeout=240),
+                judge=JudgeSpec(
+                    references=("PASS",), request_timeout=240, sampling=JudgeSamplingParams(temperature=0.0)
+                ),
             ),
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
         }
@@ -703,6 +707,7 @@ def test_native_action_judge_exact_gate_receives_the_semantic_action(shell_task)
             label_scores={"PASS": 1.0, "FAIL": 0.0},
             exact_gate_answers=(candidate,),
             exact_gate_label="PASS",
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         placement=GraderMachine(environment=GRADER_ENVIRONMENT),
     )

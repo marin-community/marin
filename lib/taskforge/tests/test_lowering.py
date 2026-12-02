@@ -24,7 +24,7 @@ from taskcompendium.models import (
     ShellToolBinding,
     StdoutReward,
 )
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskforge.effects.context import Context
 from taskforge.effects.log import EventLog
@@ -209,6 +209,7 @@ async def test_authored_interface_errors_return_tool_feedback(
         judge = JudgeSpec(
             rubric="checklist" if defect == "checklist" else "reference",
             references=(" ",) if defect == "blank_reference" else (),
+            sampling=JudgeSamplingParams(temperature=0.0),
         )
         grader = ScriptGrader(argv=("true",), placement=GraderMachine(environment=requirements(image=None))).model_copy(
             update={"judge": judge}

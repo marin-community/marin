@@ -124,7 +124,7 @@ def test_reasoning_gym_params_roundtrip_and_legacy_default():
         ("csv-columns", {"required": ["answer"]}),
         ("ifeval", {"constraints": [{"name": "punctuation:no_comma"}]}),
         ("reasoning-gym", {"dataset": "decimal_arithmetic"}),
-        ("judge", {"references": ["reference"]}),
+        ("judge", {"references": ["reference"], "sampling": {"temperature": 0.0}}),
     ],
 )
 def test_output_modes_materialize_and_render_explicit_empty_policy(mode, fields):
@@ -151,7 +151,10 @@ def test_embedded_private_json_rejects_duplicate_keys(text):
 
 
 def test_judge_label_tables_coerce_numbers():
-    spec = parse_spec('mode = "judge"\nlabel_scores = { yes = 1, no = 0 }\nlabel_metrics = { yes = { score = 2 } }\n')
+    spec = parse_spec(
+        'mode = "judge"\nlabel_scores = { yes = 1, no = 0 }\nlabel_metrics = { yes = { score = 2 } }\n'
+        "sampling = { temperature = 0 }\n"
+    )
     assert spec.label_scores == {"yes": 1.0, "no": 0.0}
     assert spec.label_metrics == {"yes": {"score": 2.0}}
     assert all(type(score) is float for score in spec.label_scores.values())

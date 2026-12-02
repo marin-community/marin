@@ -146,6 +146,7 @@ def answer_judge_spec(problem: str, answer: str) -> JudgeSpec:
         request_timeout=300,
         transport_attempts=3,
         transport_budget=900,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
 
 

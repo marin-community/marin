@@ -67,6 +67,7 @@ mode = "judge"
 model = "pinned-judge"
 label_scores = { yes = 1, no = 0 }
 label_metrics = { yes = { score = 2 } }
+sampling = { temperature = 0.0 }
 """
 
 JUDGE_ROUND_TRIP_SCRIPT = """

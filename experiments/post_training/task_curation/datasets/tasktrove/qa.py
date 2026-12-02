@@ -21,7 +21,7 @@ from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, NormalizedTask, RawRow
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
@@ -122,7 +122,7 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
         return source_defect("invalid_references", "At least one reference is required")
     # JudgeSpec carries the grading inputs; archived scripts remain private provenance only.
     package = verifyit_package(
-        JudgeSpec(references=references, question=question),
+        JudgeSpec(references=references, question=question, sampling=JudgeSamplingParams(temperature=0.0)),
         tuple(
             resource.model_copy(update={"path": "source/" + resource.path})
             for resource in archive_resources(row.data).verifier

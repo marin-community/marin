@@ -4,7 +4,7 @@
 import pytest
 from verifyit.grade import GradingInfraError
 from verifyit.modes.grade_judge import BASE_URL_ENV
-from verifyit.spec import JudgeSpec
+from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.importers.evalchemy.scorers.frontierscience import grade_research
 
@@ -33,6 +33,7 @@ def test_research_verdict(judge_server, monkeypatch, reply, points, passed):
         references=("x = {2}",),
         prompt_template="{question}\n{reference}\n{candidate}",
         model="fixture",
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     if points is None:
         with pytest.raises(GradingInfraError):
@@ -46,6 +47,6 @@ def test_research_verdict(judge_server, monkeypatch, reply, points, passed):
 
 
 def test_blank_research_final_scores_zero_without_a_judge():
-    result = grade_research(JudgeSpec(), "  ")
+    result = grade_research(JudgeSpec(sampling=JudgeSamplingParams(temperature=0.0)), "  ")
     assert result.reward == 0
     assert result.detail["metrics"] == {"pass_rate": 0, "rubric_points": 0}

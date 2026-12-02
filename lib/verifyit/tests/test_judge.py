@@ -171,14 +171,18 @@ def _workspace(tmp_path: Path, response: str) -> Path:
     "response", [pytest.param(BOXED_RESPONSE, id="boxed"), pytest.param(SPACED_RESPONSE, id="unboxed_case_and_spacing")]
 )
 def test_exact_gate_scores_one_without_calling_a_model(tmp_path, unconfigured_judge, response):
-    spec = JudgeSpec(references=("Paris", REFERENCE), question=QUESTION)
+    spec = JudgeSpec(references=("Paris", REFERENCE), question=QUESTION, sampling=JudgeSamplingParams(temperature=0.0))
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, response))
     assert (reward.reward, reward.status) == (1.0, Status.SCORED)
     assert reward.detail == {"gate": "exact"}
 
 
 def test_gate_ignores_articles_and_trailing_punctuation(tmp_path, unconfigured_judge):
-    reward = grade_judge.grade(JudgeSpec(references=("Paris",)), tmp_path, _workspace(tmp_path, "\\boxed{The Paris.}"))
+    reward = grade_judge.grade(
+        JudgeSpec(references=("Paris",), sampling=JudgeSamplingParams(temperature=0.0)),
+        tmp_path,
+        _workspace(tmp_path, "\\boxed{The Paris.}"),
+    )
     assert reward.reward == 1.0
 
 
@@ -200,6 +204,7 @@ def test_label_judge_preserves_long_request_timeout_at_the_http_boundary(fake_ju
             prompt_template="Reference: {reference}\nCandidate: {candidate}",
             label_scores={"PASS": 1.0, "FAIL": 0.0},
             request_timeout=600,
+            sampling=JudgeSamplingParams(temperature=0.0),
         ),
         "candidate",
     )
@@ -211,7 +216,7 @@ def test_label_judge_preserves_long_request_timeout_at_the_http_boundary(fake_ju
 def test_paraphrase_falls_through_to_the_model(tmp_path, fake_judge):
     fake_judge.replies = ["The candidate omits the unwilling-or-unable condition.\nSCORE: 0.5"]
     response = "\\boxed{Only when the armed group's attack is attributable to the host state.}"
-    spec = JudgeSpec(references=(REFERENCE,), question=QUESTION)
+    spec = JudgeSpec(references=(REFERENCE,), question=QUESTION, sampling=JudgeSamplingParams(temperature=0.0))
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, response))
     assert (reward.reward, reward.status) == (0.5, Status.SCORED)
     assert reward.detail["model"] == "fake/judge-9b"
@@ -224,7 +229,7 @@ def test_paraphrase_falls_through_to_the_model(tmp_path, fake_judge):
 
 def test_disabled_gate_sends_even_an_exact_match_to_the_model(tmp_path, fake_judge):
     fake_judge.replies = ["Same answer.\nSCORE: 1"]
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, REFERENCE))
     assert reward.reward == 1.0
     assert len(fake_judge.prompts) == 1
@@ -232,7 +237,12 @@ def test_disabled_gate_sends_even_an_exact_match_to_the_model(tmp_path, fake_jud
 
 def test_spec_model_overrides_the_environment(tmp_path, fake_judge):
     fake_judge.replies = ["Wrong answer.\nSCORE: 0"]
-    spec = JudgeSpec(references=(REFERENCE,), model="override/judge-70b", exact_gate=False)
+    spec = JudgeSpec(
+        references=(REFERENCE,),
+        model="override/judge-70b",
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "The moon is made of cheese."))
     assert (reward.reward, reward.status, reward.detail["model"]) == (0.0, Status.SCORED, "override/judge-70b")
 
@@ -240,7 +250,13 @@ def test_spec_model_overrides_the_environment(tmp_path, fake_judge):
 @pytest.mark.parametrize("rubric", ["reference", "checklist"])
 def test_unparseable_reply_is_retried_once_then_masks_candidate(tmp_path, fake_judge, rubric):
     fake_judge.replies = ["I cannot grade this."]
-    spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=("Be correct",), exact_gate=False)
+    spec = JudgeSpec(
+        rubric=rubric,
+        references=(REFERENCE,),
+        criteria=("Be correct",),
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
     reward = run(spec_path, _workspace(tmp_path, "something else"))
@@ -253,7 +269,13 @@ def test_default_transport_recovers_from_transient_failure(tmp_path, fake_judge,
     fake_judge.http_statuses = [503, 200]
     fake_judge.retry_after = "0"
     fake_judge.replies = ["SCORE: 1"]
-    spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=("Be correct",), exact_gate=False)
+    spec = JudgeSpec(
+        rubric=rubric,
+        references=(REFERENCE,),
+        criteria=("Be correct",),
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "candidate"))
     assert (reward.status, reward.reward) == (Status.SCORED, 1)
     assert len(fake_judge.requests) == 2
@@ -261,7 +283,7 @@ def test_default_transport_recovers_from_transient_failure(tmp_path, fake_judge,
 
 def test_second_attempt_is_accepted(tmp_path, fake_judge):
     fake_judge.replies = ["I cannot grade this.", "Matches the reference.\nSCORE: 1"]
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a paraphrase"))
     assert reward.reward == 1.0
     assert reward.detail["attempt_count"] == 2
@@ -281,6 +303,7 @@ def test_reference_retries_truncation_with_budget_and_records_attempts(tmp_path,
         max_completion_tokens=1024,
         incomplete_retry_tokens=2048,
         reasoning_effort="low",
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
 
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a paraphrase"))
@@ -301,7 +324,13 @@ def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reasons = ["length", "length"]
     fake_judge.usage_tokens = [1024, 2048]
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, max_completion_tokens=1024, incomplete_retry_tokens=2048)
+    spec = JudgeSpec(
+        references=(REFERENCE,),
+        exact_gate=False,
+        max_completion_tokens=1024,
+        incomplete_retry_tokens=2048,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
 
@@ -316,21 +345,23 @@ def test_reference_exhausted_truncation_is_unscored_with_attempts(tmp_path, fake
 
 
 def test_missing_endpoint_configuration_is_an_invalid_task(tmp_path, unconfigured_judge):
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
     with pytest.raises(InvalidTask, match="VERIFYIT_JUDGE_BASE_URL"):
         grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a paraphrase"))
 
 
 def test_missing_model_configuration_is_an_invalid_task(tmp_path, fake_judge, monkeypatch):
     monkeypatch.delenv("VERIFYIT_JUDGE_MODEL")
-    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False)
+    spec = JudgeSpec(references=(REFERENCE,), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
     with pytest.raises(InvalidTask, match="VERIFYIT_JUDGE_MODEL"):
         grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "a paraphrase"))
 
 
 def test_no_output_scores_zero(tmp_path, unconfigured_judge):
     (tmp_path / "answer.txt").write_text("   \n")
-    reward = grade_judge.grade(JudgeSpec(references=(REFERENCE,)), tmp_path, tmp_path)
+    reward = grade_judge.grade(
+        JudgeSpec(references=(REFERENCE,), sampling=JudgeSamplingParams(temperature=0.0)), tmp_path, tmp_path
+    )
     assert (reward.reward, reward.detail) == (0.0, {"reason": "no_output"})
 
 
@@ -338,7 +369,7 @@ CRITERIA = ("Does the response give exactly three steps?", "Is the tone formal?"
 
 
 def _checklist(**overrides) -> JudgeSpec:
-    return JudgeSpec(rubric="checklist", criteria=CRITERIA, **overrides)
+    return JudgeSpec(rubric="checklist", criteria=CRITERIA, sampling=JudgeSamplingParams(temperature=0.0), **overrides)
 
 
 def test_checklist_scores_the_fraction_of_criteria_the_judge_passes(tmp_path, fake_judge):
@@ -359,6 +390,7 @@ def test_checklist_records_attempts_per_criterion(tmp_path, fake_judge):
         criteria=CRITERIA[:2],
         max_completion_tokens=1024,
         incomplete_retry_tokens=2048,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
 
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "candidate"))
@@ -384,7 +416,13 @@ def test_checklist_truncated_criterion_keeps_partial_diagnostics_without_score(t
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reasons = ["stop", "length", "length"]
     fake_judge.usage_tokens = [10, 1024, 2048]
-    spec = JudgeSpec(rubric="checklist", criteria=CRITERIA[:2], max_completion_tokens=1024, incomplete_retry_tokens=2048)
+    spec = JudgeSpec(
+        rubric="checklist",
+        criteria=CRITERIA[:2],
+        max_completion_tokens=1024,
+        incomplete_retry_tokens=2048,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
 
@@ -402,7 +440,11 @@ def test_checklist_shows_the_context_file_to_the_judge(tmp_path, fake_judge):
     (tmp_path / "conversation.txt").write_text(context)
     fake_judge.replies = ["SCORE: 1"]
     spec = JudgeSpec(
-        rubric="checklist", criteria=(CRITERIA[0],), context="conversation.txt", context_char_limit=context_limit
+        rubric="checklist",
+        criteria=(CRITERIA[0],),
+        context="conversation.txt",
+        context_char_limit=context_limit,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "1. 2. 3."))
     assert context[:context_limit] in fake_judge.prompts[0]
@@ -410,7 +452,9 @@ def test_checklist_shows_the_context_file_to_the_judge(tmp_path, fake_judge):
 
 
 def test_missing_context_file_is_an_invalid_task(tmp_path, fake_judge):
-    spec = JudgeSpec(rubric="checklist", criteria=CRITERIA, context="missing.txt")
+    spec = JudgeSpec(
+        rubric="checklist", criteria=CRITERIA, context="missing.txt", sampling=JudgeSamplingParams(temperature=0.0)
+    )
     with pytest.raises(grade_judge.InvalidTask):
         grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "text"))
 
@@ -431,6 +475,7 @@ def test_constraints_that_pass_hand_over_to_the_judge(tmp_path, fake_judge):
         rubric="checklist",
         criteria=(CRITERIA[2],),
         constraints=(Constraint("startend:end_checker", {"end_phrase": "Sincerely."}),),
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     reward = grade_judge.grade(spec, tmp_path, _workspace(tmp_path, "Ada Lovelace was first. Sincerely."))
     assert reward.reward == 1.0 and len(fake_judge.prompts) == 1
@@ -438,7 +483,11 @@ def test_constraints_that_pass_hand_over_to_the_judge(tmp_path, fake_judge):
 
 def test_checklist_without_criteria_is_an_invalid_task(tmp_path, unconfigured_judge):
     with pytest.raises(grade_judge.InvalidTask):
-        grade_judge.grade(JudgeSpec(rubric="checklist"), tmp_path, _workspace(tmp_path, "text"))
+        grade_judge.grade(
+            JudgeSpec(rubric="checklist", sampling=JudgeSamplingParams(temperature=0.0)),
+            tmp_path,
+            _workspace(tmp_path, "text"),
+        )
 
 
 @pytest.mark.parametrize("rubric", ["reference", "checklist"])
@@ -450,7 +499,14 @@ def test_checklist_without_criteria_is_an_invalid_task(tmp_path, unconfigured_ju
     ],
 )
 def test_score_rubrics_reject_invalid_budgets_before_judge_call(tmp_path, fake_judge, rubric, budgets):
-    spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=(CRITERIA[0],), exact_gate=False, **budgets)
+    spec = JudgeSpec(
+        rubric=rubric,
+        references=(REFERENCE,),
+        criteria=(CRITERIA[0],),
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+        **budgets,
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
 
@@ -465,7 +521,13 @@ def test_score_rubrics_reject_invalid_budgets_before_judge_call(tmp_path, fake_j
 def test_incomplete_judge_score_is_unscored_and_removes_stale_rewards(tmp_path, fake_judge, rubric, finish_reason):
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.finish_reason = finish_reason
-    spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=("Be correct",), exact_gate=False)
+    spec = JudgeSpec(
+        rubric=rubric,
+        references=(REFERENCE,),
+        criteria=("Be correct",),
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     workspace = _workspace(tmp_path, "a candidate paraphrase")
     logs = tmp_path / "logs"
     logs.mkdir()
@@ -493,7 +555,13 @@ def test_incomplete_judge_score_is_unscored_and_removes_stale_rewards(tmp_path, 
 )
 def test_malformed_final_judge_labels_never_award_reward(tmp_path, fake_judge, rubric, reply):
     fake_judge.replies = [reply]
-    spec = JudgeSpec(rubric=rubric, references=(REFERENCE,), criteria=("Be correct",), exact_gate=False)
+    spec = JudgeSpec(
+        rubric=rubric,
+        references=(REFERENCE,),
+        criteria=("Be correct",),
+        exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(render_spec(spec))
     logs = tmp_path / "logs"
@@ -516,6 +584,7 @@ def _label_spec(**overrides) -> JudgeSpec:
         prompt_template="A: {reference}\nB: {candidate}",
         label_scores={"[[A=B]]": 1.0, "[[A!=B]]": 0.0},
         strip_reasoning_blocks=True,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     values.update(overrides)
     return JudgeSpec(**values)
@@ -719,7 +788,19 @@ def test_direct_configured_judge_rejects_nontext_contract(tmp_path, fake_judge, 
 
 
 def test_judge_positional_output_argument_selects_the_candidate_file(tmp_path, unconfigured_judge):
-    spec = JudgeSpec(("expected",), (), "", "", (), "reference", "", True, 120.0, "/app/custom-answer.txt")
+    spec = JudgeSpec(
+        ("expected",),
+        (),
+        "",
+        "",
+        (),
+        "reference",
+        "",
+        True,
+        120.0,
+        "/app/custom-answer.txt",
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     (tmp_path / "answer.txt").write_text("wrong candidate")
     (tmp_path / "custom-answer.txt").write_text("expected")
     result = grade_judge.grade(spec, tmp_path, tmp_path)
@@ -799,7 +880,9 @@ def test_empty_judge_policy_never_turns_task_or_transport_failure_into_abstentio
 
 def test_empty_judged_answer_cannot_pass_a_vacuous_normalized_exact_gate(tmp_path, fake_judge):
     fake_judge.replies = ["SCORE: 0"]
-    spec = JudgeSpec(references=("!!!",), empty_output=EmptyOutputPolicy.GRADE)
+    spec = JudgeSpec(
+        references=("!!!",), empty_output=EmptyOutputPolicy.GRADE, sampling=JudgeSamplingParams(temperature=0.0)
+    )
     _workspace(tmp_path, "")
     result = grade_judge.grade(spec, tmp_path, tmp_path)
     assert result.reward == 0
@@ -820,9 +903,9 @@ def test_score_rubrics_reject_positive_text_in_invalid_envelope(tmp_path, fake_j
     fake_judge.replies = ["SCORE: 1"]
     fake_judge.message_fields = message_fields
     spec = (
-        JudgeSpec(references=("reference",), exact_gate=False)
+        JudgeSpec(references=("reference",), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
         if rubric == "reference"
-        else JudgeSpec(rubric="checklist", criteria=("Correct answer",))
+        else JudgeSpec(rubric="checklist", criteria=("Correct answer",), sampling=JudgeSamplingParams(temperature=0.0))
     )
     workspace = _workspace(tmp_path, "candidate")
     spec_path = tmp_path / "verifier.toml"
@@ -845,6 +928,7 @@ def test_direct_candidate_uses_explicit_connection_and_preserves_text(fake_judge
         label_scores={"CORRECT": 1.0, "INCORRECT": 0.0},
         label_scan="lines",
         empty_output=EmptyOutputPolicy.GRADE,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
     assert grade_judge.grade_judge_candidate(spec, "  candidate\n", connection=connection).reward == 1
     assert grade_judge.grade_judge_candidate(spec, "", connection=connection).reward == 0
@@ -896,7 +980,11 @@ def test_judge_transport_retries_only_recoverable_failures_and_retains_unscored_
 
 
 def test_direct_candidate_validates_trusted_constraints_before_empty_gate():
-    spec = JudgeSpec(references=("answer",), constraints=(Constraint("unknown_instruction", {}),))
+    spec = JudgeSpec(
+        references=("answer",),
+        constraints=(Constraint("unknown_instruction", {}),),
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     with pytest.raises(InvalidTask):
         grade_judge.grade_judge_candidate(spec, "")
 
@@ -904,7 +992,7 @@ def test_direct_candidate_validates_trusted_constraints_before_empty_gate():
 def test_direct_candidate_provider_failure_never_returns_a_score(fake_judge):
     fake_judge.message_fields = {"refusal": "Cannot judge"}
     fake_judge.replies = ["SCORE: 1"]
-    spec = JudgeSpec(references=("answer",), exact_gate=False)
+    spec = JudgeSpec(references=("answer",), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
     with pytest.raises(RuntimeError, match="refusal"):
         grade_judge.grade_judge_candidate(spec, "wrong")
 
@@ -940,7 +1028,7 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
         label_scores={"CORRECT": 1, "INCORRECT": 0},
         max_completion_tokens=1024,
         reasoning_effort="low",
-        sampling=JudgeSamplingParams(),
+        sampling=JudgeSamplingParams(temperature=0.3),
         parse_attempts=1,
     )
     path = tmp_path / "verifier.toml"
@@ -952,6 +1040,7 @@ def test_responses_whole_labels_preserve_source_request_and_reject_prose(tmp_pat
         "input": "A: reference answer\nB: candidate text",
         "max_output_tokens": 1024,
         "reasoning": {"effort": "low"},
+        "temperature": 0.3,
     }
 
 
@@ -1109,12 +1198,26 @@ def test_label_exact_gate_validates_reference_and_table_before_provider_avoidanc
 @pytest.mark.parametrize(
     "spec, candidate, reply, expected",
     [
-        (JudgeSpec(references=("Mars",)), "Mars", "SCORE: 0", 1.0),
-        (JudgeSpec(references=("Mars",)), "the red planet", "SCORE: 0.5", 0.5),
-        (JudgeSpec(rubric="checklist", criteria=("Names Mars",)), "Mars", "SCORE: 1", 1.0),
-        (JudgeSpec(references=("Mars",)), " \n", "SCORE: 1", 0.0),
+        (JudgeSpec(references=("Mars",), sampling=JudgeSamplingParams(temperature=0.0)), "Mars", "SCORE: 0", 1.0),
         (
-            JudgeSpec(references=("Mars",), constraints=(Constraint("startend:end_checker", {"end_phrase": "."}),)),
+            JudgeSpec(references=("Mars",), sampling=JudgeSamplingParams(temperature=0.0)),
+            "the red planet",
+            "SCORE: 0.5",
+            0.5,
+        ),
+        (
+            JudgeSpec(rubric="checklist", criteria=("Names Mars",), sampling=JudgeSamplingParams(temperature=0.0)),
+            "Mars",
+            "SCORE: 1",
+            1.0,
+        ),
+        (JudgeSpec(references=("Mars",), sampling=JudgeSamplingParams(temperature=0.0)), " \n", "SCORE: 1", 0.0),
+        (
+            JudgeSpec(
+                references=("Mars",),
+                constraints=(Constraint("startend:end_checker", {"end_phrase": "."}),),
+                sampling=JudgeSamplingParams(temperature=0.0),
+            ),
             "Mars",
             "SCORE: 1",
             0.0,
@@ -1133,7 +1236,7 @@ def test_in_memory_and_file_grading_match(tmp_path, fake_judge, spec, candidate,
 
 
 def test_invalid_rubric_precedes_candidate_file_failure(tmp_path):
-    spec = JudgeSpec(rubric="unsupported", output="x" * 5000)
+    spec = JudgeSpec(rubric="unsupported", output="x" * 5000, sampling=JudgeSamplingParams(temperature=0.0))
     with pytest.raises(grade_judge.InvalidTask):
         grade_judge.grade(spec, tmp_path, tmp_path)
 
@@ -1145,7 +1248,7 @@ def test_missing_context_remains_invalid_when_candidate_is_unreadable(tmp_path, 
         raise PermissionError("candidate cannot be read")
 
     monkeypatch.setattr(Path, "read_text", unreadable_file)
-    spec = JudgeSpec(references=("Mars",), context="missing-context.txt")
+    spec = JudgeSpec(references=("Mars",), context="missing-context.txt", sampling=JudgeSamplingParams(temperature=0.0))
     reward = grade(spec, tests_dir=tmp_path, workspace=tmp_path)
 
     assert (reward.reward, reward.status) == (0.0, Status.INVALID_TASK)
@@ -1153,7 +1256,7 @@ def test_missing_context_remains_invalid_when_candidate_is_unreadable(tmp_path, 
 
 @pytest.mark.parametrize("candidate", ["Mars", "the red planet"])
 def test_missing_runtime_keeps_exact_gate_and_blocks_environment_endpoint(fake_judge, candidate):
-    spec = JudgeSpec(references=("Mars",))
+    spec = JudgeSpec(references=("Mars",), sampling=JudgeSamplingParams(temperature=0.0))
     if candidate == "Mars":
         reward = grade_judge.grade_judge_candidate(spec, candidate, runtime=None)
         assert (reward.reward, reward.status) == (1.0, Status.SCORED)
@@ -1170,6 +1273,7 @@ def _answers_spec() -> JudgeSpec:
         references=("label (a): T = 2\\pi\\sqrt{l/g}", "label (b): E = 3 \\text{ J}"),
         prompt_template="[question]: {question}\n[response]: {candidate}\n[reference_answers]:\n{references}",
         exact_gate=False,
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
 
 
@@ -1201,7 +1305,7 @@ def test_answers_judge_scores_strictly_with_one_verdict_per_reference(
     if status is Status.SCORED:
         assert result.detail["partial_credit"] == partial
         assert [answer["correct"] for answer in result.detail["answers"]] == [True, partial == 1.0]
-    assert "temperature" not in fake_judge.requests[0]
+    assert fake_judge.requests[0]["temperature"] == 0.0
     assert fake_judge.requests[0]["messages"] == [
         {
             "role": "user",
@@ -1234,7 +1338,6 @@ def _boolean_spec(**overrides) -> JudgeSpec:
         system_prompt='Reply as {{"same": <bool>}}.',
         system_role="developer",
         response_format=BOOLEAN_FORMAT,
-        sampling=JudgeSamplingParams(),
         strip_reasoning_blocks=False,
         label_scan="json",
         label_field="same",
@@ -1272,6 +1375,7 @@ def test_extract_group_selects_the_judged_answer_of_a_structured_request(tmp_pat
         ],
         "max_completion_tokens": 8192,
         "response_format": BOOLEAN_FORMAT,
+        "temperature": 0.0,
     }
 
 
@@ -1321,8 +1425,8 @@ def test_candidate_steps_rewrite_the_answer_in_order_before_the_prompt(tmp_path,
     assert fake_judge.prompts == [f"A: reference answer\nB: {judged}"]
 
 
-@pytest.mark.parametrize("temperature", [0.0, 0.7, None])
-def test_judge_sampling_round_trips_through_toml_and_sends_only_set_members(tmp_path, fake_judge, temperature):
+@pytest.mark.parametrize("temperature", [0.0, 0.7])
+def test_judge_sampling_round_trips_through_toml_and_is_sent(tmp_path, fake_judge, temperature):
     fake_judge.replies = ["[[A=B]]"]
     spec = _label_spec(sampling=JudgeSamplingParams(temperature=temperature))
     spec_path = tmp_path / "verifier.toml"
@@ -1333,13 +1437,21 @@ def test_judge_sampling_round_trips_through_toml_and_sends_only_set_members(tmp_
     assert parse_spec(spec_path.read_text()) == spec
     assert result.status is Status.SCORED
     [request] = fake_judge.requests
-    if temperature is None:
-        assert "temperature" not in request
+    assert request["temperature"] == temperature
+
+
+@pytest.mark.parametrize("sampling", [None, {}, {"temperature": "API default"}])
+def test_judge_without_an_explicit_temperature_is_rejected(sampling):
+    table = spec_to_table(_label_spec())
+    if sampling is None:
+        del table["sampling"]
     else:
-        assert request["temperature"] == temperature
+        table["sampling"] = sampling
+    with pytest.raises(ValueError):
+        parse_spec(tomli_w.dumps(table))
 
 
-@pytest.mark.parametrize("strip,temperature,expected", [(True, 0.7, 0.7), (False, "API default", None)])
+@pytest.mark.parametrize("strip,temperature,expected", [(True, 0.7, 0.7), (False, 0, 0.0)])
 def test_legacy_judge_toml_preserves_candidate_preprocessing_and_sampling(strip, temperature, expected):
     current = _label_spec(
         candidate_steps=(StripReasoningBlocks(),) if strip else (),
@@ -1368,6 +1480,7 @@ def _pairwise_spec(baseline: str = "baseline answer") -> JudgeSpec:
         label_weights={"A>>B": 3.0, "B>>A": 3.0},
         verdict_patterns=(r"\[\[([AB<>=]+)\]\]", r"\[([AB<>=]+)\]"),
         label_case="upper",
+        sampling=JudgeSamplingParams(temperature=0.0),
     )
 
 
@@ -1483,7 +1596,13 @@ def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_
     fake_judge.replies = ['{"sentence": "A.", "label": "supported"}\nAnything after the verdict.']
     monkeypatch.setattr(grade_judge.random, "uniform", lambda *_: 0)
     monkeypatch.setattr(grade_judge.time, "sleep", lambda _: None)
-    spec = JudgeSpec(references=("document",), exact_gate=False, transport_attempts=3, max_completion_tokens=64)
+    spec = JudgeSpec(
+        references=("document",),
+        exact_gate=False,
+        transport_attempts=3,
+        max_completion_tokens=64,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     messages = [{"role": "system", "content": "Be strict."}, {"role": "user", "content": "Check this."}]
     reply = grade_judge.judge_reply(spec, messages)
     assert reply.text == '{"sentence": "A.", "label": "supported"}\nAnything after the verdict.'
@@ -1494,7 +1613,9 @@ def test_judge_reply_sends_the_conversation_and_retries_transient_failures(fake_
 
 def test_judge_reply_transport_failure_keeps_its_evidence(fake_judge):
     fake_judge.http_statuses = [400]
-    spec = JudgeSpec(references=("document",), exact_gate=False, transport_attempts=3)
+    spec = JudgeSpec(
+        references=("document",), exact_gate=False, transport_attempts=3, sampling=JudgeSamplingParams(temperature=0.0)
+    )
     with pytest.raises(GradingInfraError) as raised:
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
     [attempt] = raised.value.detail["transport_attempts"]
@@ -1503,7 +1624,12 @@ def test_judge_reply_transport_failure_keeps_its_evidence(fake_judge):
 
 
 def test_judge_reply_rejects_the_content_policy_before_any_request(fake_judge):
-    spec = JudgeSpec(references=("document",), exact_gate=False, completion_policy=JudgeCompletionPolicy.CONTENT)
+    spec = JudgeSpec(
+        references=("document",),
+        exact_gate=False,
+        completion_policy=JudgeCompletionPolicy.CONTENT,
+        sampling=JudgeSamplingParams(temperature=0.0),
+    )
     with pytest.raises(InvalidTask):
         grade_judge.judge_reply(spec, [{"role": "system", "content": "Be strict."}, {"role": "user", "content": "Hi."}])
     assert fake_judge.requests == []
@@ -1513,6 +1639,6 @@ def test_judge_reply_rejects_the_content_policy_before_any_request(fake_judge):
 def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fault):
     fake_judge.finish_reason = fault.get("finish_reason", "stop")
     fake_judge.message_fields = {key: value for key, value in fault.items() if key == "refusal"}
-    spec = JudgeSpec(references=("document",), exact_gate=False)
+    spec = JudgeSpec(references=("document",), exact_gate=False, sampling=JudgeSamplingParams(temperature=0.0))
     with pytest.raises(GradingInfraError):
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
