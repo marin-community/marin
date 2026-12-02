@@ -104,14 +104,22 @@ def _scale_invariant_hyperball_updates(
         raw_step = _pin_sharding(raw_step, param)  # correct the sharded reduction below (issue #8073)
         new_param = _pin_sharding(param_f32 - raw_step, param)
         norm_sq_change = -jnp.sum(raw_step * (new_param + param_f32), axis=axes, keepdims=True)
+        new_norm_sq = jnp.sum(jnp.square(new_param), axis=axes, keepdims=True)
         # Scale by 1 / sqrt(1 + relative_change). The square root and the division see only the
         # small relative_change, so their rounding reaches the norm scaled by relative_change / 2;
         # a float32 ratio of the two norms carried it in full, and the norm drifted (issue #12669).
         # Adding the correction to the raw step keeps its precision until parameter + update, and a
         # zero raw step still gives an exactly zero update.
-        relative_change = norm_sq_change / jnp.maximum(param_norm_sq, _NORM_FLOOR**2)
-        norm_sq_ratio = jnp.maximum(1.0 + relative_change, _NORM_FLOOR**2)
-        scale_minus_one = -relative_change / (jnp.sqrt(norm_sq_ratio) + norm_sq_ratio)
+        floored_norm_sq = jnp.maximum(param_norm_sq, _NORM_FLOOR**2)
+        relative_change = norm_sq_change / floored_norm_sq
+        # A step that removes more than half of the squared norm (learning rates above about 0.29)
+        # leaves 1 + relative_change to cancellation; the ratio of the two squared norms is then the
+        # more accurate, and it stays accurate when the step nearly cancels the parameter.
+        large_shrink = relative_change < -0.5
+        norm_sq_ratio = jnp.where(large_shrink, new_norm_sq / floored_norm_sq, 1.0 + relative_change)
+        ratio_change = jnp.where(large_shrink, norm_sq_ratio - 1.0, relative_change)
+        norm_sq_ratio = jnp.maximum(norm_sq_ratio, _NORM_FLOOR**2)
+        scale_minus_one = -ratio_change / (jnp.sqrt(norm_sq_ratio) + norm_sq_ratio)
         return (new_param * scale_minus_one - raw_step).astype(param.dtype)
 
     return jax.tree.map(scale_invariant_update, params, direction_updates, paths, is_leaf=lambda x: x is None)

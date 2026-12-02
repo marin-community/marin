@@ -5,6 +5,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+import pytest
 from jax.sharding import AxisType, Mesh, NamedSharding
 from jax.sharding import PartitionSpec as P
 
@@ -44,3 +45,23 @@ def test_muonh_step_keeps_stacked_unit_norms_over_many_steps():
     # Float32 rounding moves an 8,192-element unit's norm by about 7e-10 per step here, about 1e-8 over
     # these steps. A rescale by a float32 ratio of two norms is off by about 5e-8 per step.
     assert np.max(np.abs(norm_change)) < 1e-7
+
+
+@pytest.mark.parametrize("learning_rate", [0.99, 0.9999])
+def test_muonh_step_keeps_unit_norm_when_step_nearly_cancels_parameter(learning_rate):
+    # With the gradient along the parameter, a learning rate near 1 leaves a small residual, which the
+    # projection must scale back to the parameter's norm rather than amplify.
+    mesh = Mesh(np.asarray(jax.devices()[:1]), ("data",), axis_types=(AxisType.Explicit,))
+    with jax.set_mesh(mesh):
+        weight = jax.device_put(jnp.asarray([[1.0, 0.0], [0.0, 0.0]]), NamedSharding(mesh, P(None, None)))
+        params = {"blocks": {"attn": {"w_q": weight}}}
+        transform = scale_with_grug_muonh(learning_rate=learning_rate, use_syrk=False)
+
+        @jax.jit
+        def step(params, state):
+            updates, _ = transform.update(params, state, params)
+            return optax.apply_updates(params, updates)
+
+        stepped = step(params, transform.init(params))
+
+    np.testing.assert_allclose(np.linalg.norm(np.asarray(stepped["blocks"]["attn"]["w_q"])), 1.0, rtol=1e-5)
