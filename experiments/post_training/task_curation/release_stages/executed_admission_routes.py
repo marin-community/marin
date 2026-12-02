@@ -25,6 +25,38 @@ from experiments.post_training.task_curation.release_stages.executed_admission_r
 )
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
+ROUTES_MANIFEST_KIND = "atlas-executed-admission-routes-v1"
+NO_DOCKER_BUILD_NOTE = "no docker build"
+
+
+def read_routes_manifest(reference: ArtifactRef) -> dict[str, dict]:
+    """Digest-verify the sealed routes manifest and return its per-source entries.
+
+    Every entry must record its measured docker counts; a docker-carrying
+    source must carry its sealed route reference, and a zero-docker source must
+    record the explicit no-docker note instead of a silent omission.
+    """
+    document = read_ref(reference)
+    if document.get("kind") != ROUTES_MANIFEST_KIND:
+        raise ValueError(f"routes manifest kind is {document.get('kind')!r}, expected {ROUTES_MANIFEST_KIND!r}")
+    sources = document.get("sources") or {}
+    if not sources:
+        raise ValueError("routes manifest carries no sources")
+    for source_id, entry in sources.items():
+        counts = entry.get("docker_build_tasks") or {}
+        for location in ("environment_requirements", "grader_environment"):
+            count = counts.get(location)
+            if not isinstance(count, int) or count < 0:
+                raise ValueError(f"routes manifest entry for {source_id} lacks its measured {location} count")
+        route = entry.get("route")
+        if counts["environment_requirements"] > 0 or counts["grader_environment"] > 0:
+            if route is None:
+                raise ValueError(f"docker-carrying source lacks its executed-admission route: {source_id}")
+            ArtifactRef.model_validate(route)
+        elif route is None and entry.get("note") != NO_DOCKER_BUILD_NOTE:
+            raise ValueError(f"zero-docker source lacks the explicit no-docker note: {source_id}")
+    return sources
+
 
 def build_route_from_grading_receipt(
     *,
@@ -99,6 +131,17 @@ def build_route_from_grading_receipt(
         comparison_definition.get("tree_sha") != producer_tree_sha
     ):
         raise ValueError(f"Comparison receipt definition differs from the qualification index for {source_id}")
+    probe_reference = comparison.get("current_probe")
+    if probe_reference is None:
+        raise ValueError(f"Comparison receipt records no executed probe for {source_id}")
+    probe = read_ref(ArtifactRef.model_validate(probe_reference))
+    probe_tasks = probe.get("tasks") or []
+    if (
+        probe.get("execution") != "executed"
+        or not probe_tasks
+        or any(task.get("state") != "passed" for task in probe_tasks)
+    ):
+        raise ValueError(f"Comparison probe does not record a fully passed execution for {source_id}")
 
     return ExecutedAdmissionRoute(
         source_id=source_id,

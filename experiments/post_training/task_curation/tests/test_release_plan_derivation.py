@@ -1140,7 +1140,9 @@ def test_recut_census_is_incremental(tmp_path, frozen_layer, deployment, monkeyp
         "sha256": hashlib.sha256(declarations_path.read_bytes()).hexdigest(),
     }
 
-    def fake_seal_census_inputs(declarations, populations, *, release_root, source_revision):
+    def fake_seal_census_inputs(
+        declarations, populations, *, release_root, source_revision, executed_admission_routes=None
+    ):
         seen_census_inputs["declarations"] = dict(declarations)
         seen_census_inputs["populations"] = dict(populations)
         document = {

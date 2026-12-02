@@ -73,6 +73,23 @@ def comparison_document(state="MATCHED", **overrides):
     return {"comparison": comparison}
 
 
+def probe_document(tasks=32):
+    return {
+        "execution": "executed",
+        "source_id": SOURCE,
+        "tasks": [
+            {"task_id": f"task-{index}", "state": "passed", "observations": {"blockers": []}} for index in range(tasks)
+        ],
+    }
+
+
+def comparison_with_probe(tmp_path, comparison):
+    probe = bound(tmp_path, "current-static.json", probe_document())
+    document = dict(comparison)
+    document["current_probe"] = probe.model_dump(mode="json")
+    return bound(tmp_path, "comparison.json", document)
+
+
 def declaration(measured=9008):
     return {
         "id": SOURCE,
@@ -99,7 +116,7 @@ def bound(tmp_path, name, payload):
 def test_route_binds_the_sealed_execution_receipts(tmp_path):
     grading = bound(tmp_path, "grading.json", grading_document())
     index = bound(tmp_path, "index.json", qualification_index())
-    comparison = bound(tmp_path, "comparison.json", comparison_document())
+    comparison = comparison_with_probe(tmp_path, comparison_document())
     route = build_route_from_grading_receipt(
         source_id=SOURCE,
         grading_receipt=grading,
@@ -252,7 +269,7 @@ def test_route_refuses_a_comparison_from_another_definition(tmp_path):
 def test_route_verifies_against_the_declaration_through_static_build_route(tmp_path, monkeypatch):
     grading = bound(tmp_path, "grading.json", grading_document())
     index = bound(tmp_path, "index.json", qualification_index())
-    comparison = bound(tmp_path, "comparison.json", comparison_document())
+    comparison = comparison_with_probe(tmp_path, comparison_document())
     route = build_route_from_grading_receipt(
         source_id=SOURCE,
         grading_receipt=grading,
