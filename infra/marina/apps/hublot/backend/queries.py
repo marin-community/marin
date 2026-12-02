@@ -7,6 +7,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
+
 from .query_contract import (
     BATCH_POINTS,
     COUNTER_MARGIN_MS,
@@ -33,7 +35,6 @@ from .query_contract import (
 )
 
 NAMESPACE = "telemetry_v1.marinskyrl"
-ATTEMPT_ARCHIVE = "iris.controller_db__task_attempts"
 CHOICE_LIMIT = 8
 DRIVER_LIMIT = 64
 SETTINGS_LIMIT = 64
@@ -129,7 +130,7 @@ def attempt_bounds_sql(run: str, search: Window) -> str:
     return f"""
 SELECT CAST(EXTRACT(EPOCH FROM min(started_at)) * 1000 AS BIGINT) AS start_ms,
        CAST(EXTRACT(EPOCH FROM max(finished_at)) * 1000 AS BIGINT) AS end_ms
-FROM "{ATTEMPT_ARCHIVE}"
+FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"
 WHERE attempt_uid = {_literal(uid.removeprefix("iris:"))}
   AND ts >= to_timestamp_millis({search.start}) AND ts < to_timestamp_millis({search.end})"""
 

@@ -239,21 +239,20 @@ def _matches_with_activity(read: ReadRows, run: str, search: Window, lifecycle: 
     return _merge_runs(lifecycle, activity) if lifecycle else activity
 
 
-def _matches_from_archive(read: ReadRows, run: str, recent: Window, lifecycle: list[RunMatch]) -> list[RunMatch]:
+def _matches_with_archive(read: ReadRows, run: str, recent: Window, recent_matches: list[RunMatch]) -> list[RunMatch]:
     try:
         windows = _older_attempt_windows(read, run, recent)
+        if not windows:
+            return recent_matches
+        historical: list[RunMatch] = []
+        for window in windows:
+            historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
+        return _matches_with_activity(read, run, windows[-1], _merge_runs(historical, recent_matches))
     except (StatsError, ConnectError, OSError, RuntimeError, RunError) as error:
-        matches = _matches_with_activity(read, run, recent, lifecycle)
-        if not matches:
+        if not recent_matches:
             raise
-        logger.warning("Iris attempt archive read failed (%s). Using recent SkyRL records.", type(error).__name__)
-        return matches
-    if not windows:
-        return []
-    historical: list[RunMatch] = []
-    for window in windows:
-        historical = _merge_runs(historical, _lifecycle_matches(read, run, window))
-    return _matches_with_activity(read, run, windows[-1], _merge_runs(historical, lifecycle))
+        logger.warning("Hublot archive lookup failed (%s). Using recent SkyRL records.", type(error).__name__)
+        return recent_matches
 
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
@@ -268,11 +267,10 @@ def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str 
                 return match
 
     lifecycle = _lifecycle_matches(read, run, search) if exact else []
-    matches: list[RunMatch] = []
-    if exact and date_hint is None and (not lifecycle or (len(lifecycle) == 1 and lifecycle[0].start_ms is None)):
-        matches = _matches_from_archive(read, run, search, lifecycle)
-    if not matches:
-        matches = _matches_with_activity(read, run, search, lifecycle)
+    # Keep recent matches before an archive read can use the remaining budget.
+    matches = _matches_with_activity(read, run, search, lifecycle)
+    if exact and date_hint is None and (not matches or (len(matches) == 1 and matches[0].start_ms is None)):
+        matches = _matches_with_archive(read, run, search, matches)
 
     if not matches:
         if date_hint:

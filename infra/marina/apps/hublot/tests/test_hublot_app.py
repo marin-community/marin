@@ -2,13 +2,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-import os
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import time
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -16,13 +16,17 @@ from fastapi.testclient import TestClient
 from finelog.client import LogClient
 from finelog.client.log_client import Table
 from finelog.embedded import require_embedded_server
+from iris.cluster.stats.tables import CONTROLLER_TASK_ATTEMPT_NAMESPACE
 from marina.testing import SourceServices
 
 from infra.marina.apps.hublot.backend import app, queries
 
-START = int(time()) * 1_000 - 4 * 3_600_000
+HOUR_MS = 3_600_000
+NOW = int(time()) * 1_000
+START = NOW - 4 * HOUR_MS
 END = START + 60_000
-RUN_END = START + 7_200_000
+RUN_END = START + 2 * HOUR_MS
+RECENT_ACTIVITY_MS = START + 50_000
 JOB = "/fixtures/trainer's-run"
 
 
@@ -56,11 +60,19 @@ class AttemptSnapshot:
 
 
 @pytest.fixture
-def telemetry(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
+def finelog_url(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
     server = require_embedded_server()(log_dir=str(tmp_path))
     url = f"http://127.0.0.1:{server.port}"
-    client = LogClient.connect(url)
     try:
+        monkeypatch.setenv("HUBLOT_FINELOG_URL", url)
+        yield url
+    finally:
+        server.stop()
+
+
+@pytest.fixture
+def telemetry(finelog_url: str) -> Iterator[Table]:
+    with closing(LogClient.connect(finelog_url)) as client:
         table = client.get_table(queries.NAMESPACE, Telemetry, max_buffer_rows=110_000, max_buffer_bytes=64 * 2**20)
         updates = [
             Telemetry(
@@ -150,11 +162,7 @@ def telemetry(tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Table]:
             ]
         )
         assert table.flush(timeout=10) is not None
-        monkeypatch.setenv("HUBLOT_FINELOG_URL", url)
         yield table
-    finally:
-        client.close()
-        server.stop()
 
 
 @pytest.fixture
@@ -165,30 +173,36 @@ def api(telemetry: Table, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClien
 
 
 @pytest.fixture
-def recorded_history(telemetry: Table) -> dict[str, tuple[int, int]]:
-    recent_start = START + 4 * 3_600_000 - app.LOOKBACK_DAYS * app.DAY_MS
-    historical = {
+def recorded_history(telemetry: Table, finelog_url: str) -> dict[str, tuple[int, int | None]]:
+    recent_start = NOW - app.LOOKBACK_DAYS * app.DAY_MS
+    historical: dict[str, tuple[int, int | None]] = {
         "iris:older": (recent_start - 6 * app.DAY_MS, recent_start - 5 * app.DAY_MS),
-        "iris:crossing": (recent_start - 2 * 3_600_000, recent_start + 3_600_000),
-        "iris:long-crossing": (recent_start - 9 * app.DAY_MS, recent_start + 3_600_000),
+        "iris:crossing": (recent_start - 2 * HOUR_MS, recent_start + HOUR_MS),
+        "iris:long-crossing": (recent_start - 9 * app.DAY_MS, recent_start + HOUR_MS),
         "iris:long-finished": (recent_start - 10 * app.DAY_MS, recent_start - app.DAY_MS),
+        "iris:long-active": (recent_start - 3 * app.DAY_MS, None),
     }
-    with closing(LogClient.connect(os.environ["HUBLOT_FINELOG_URL"])) as client:
-        attempts = client.get_table(queries.ATTEMPT_ARCHIVE, AttemptSnapshot)
+    with closing(LogClient.connect(finelog_url)) as client:
+        attempts = client.get_table(CONTROLLER_TASK_ATTEMPT_NAMESPACE, AttemptSnapshot)
         for uid, (start, end) in historical.items():
+            last_event = (
+                Telemetry(end, "terminal", '{"role":"controller"}', execution_uid=uid, run_id=uid)
+                if end is not None
+                else Telemetry(RECENT_ACTIVITY_MS, "rollout_queue_depth", "{}", execution_uid=uid, run_id=uid)
+            )
             telemetry.write(
                 [
                     Telemetry(
                         start, "lifecycle", '{"role":"controller"}', '{"state":"started"}', execution_uid=uid, run_id=uid
                     ),
-                    Telemetry(end, "terminal", '{"role":"controller"}', execution_uid=uid, run_id=uid),
+                    last_event,
                 ]
             )
             # The worker lifetime is wider than SkyRL's recorded lifetime.
             archive_start = datetime.fromtimestamp((start - 40_000) / 1000, UTC)
             archive_end = (
                 datetime.fromtimestamp((end + 90_000) / 1000, UTC)
-                if uid in ("iris:crossing", "iris:long-finished")
+                if end is not None and uid in ("iris:crossing", "iris:long-finished")
                 else None
             )
             attempts.write(
@@ -548,9 +562,11 @@ def test_dated_name_offers_both_executions_when_only_one_has_lifecycle(api: Test
     assert exact.json()["window"] == {"from": start, "to": end + 1}
 
 
-@pytest.mark.parametrize("uid", ["iris:older", "iris:crossing", "iris:long-crossing", "iris:long-finished"])
-def test_execution_id_recovers_both_skyrl_lifecycle_bounds(
-    api: TestClient, recorded_history: dict[str, tuple[int, int]], uid: str
+@pytest.mark.parametrize(
+    "uid", ["iris:older", "iris:crossing", "iris:long-crossing", "iris:long-finished", "iris:long-active"]
+)
+def test_execution_id_recovers_archived_runs_with_recorded_skyrl_bounds(
+    api: TestClient, recorded_history: dict[str, tuple[int, int | None]], uid: str
 ) -> None:
     start, end = recorded_history[uid]
     response = api.get("/run", params={"run": uid})
@@ -558,14 +574,16 @@ def test_execution_id_recovers_both_skyrl_lifecycle_bounds(
     payload = response.json()
     assert payload["run"]["start_ms"] == start
     assert payload["run"]["end_ms"] == end
-    assert payload["window"] == {"from": max(start, end + 1 - app.MAX_OVERVIEW_MS), "to": end + 1}
+    newest = (end if end is not None else RECENT_ACTIVITY_MS) + 1
+    assert payload["window"] == {"from": max(start, newest - app.MAX_OVERVIEW_MS), "to": newest}
 
 
 def test_date_hint_can_open_a_run_outside_automatic_history(
-    api: TestClient, recorded_history: dict[str, tuple[int, int]], monkeypatch: pytest.MonkeyPatch
+    api: TestClient, recorded_history: dict[str, tuple[int, int | None]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     uid = "iris:older"
     start, end = recorded_history[uid]
+    assert end is not None
     monkeypatch.setattr(app, "ATTEMPT_HISTORY_START_MS", end + app.DAY_MS)
     assert api.get("/run", params={"run": uid}).status_code == 404
     date = datetime.fromtimestamp(start / 1000, UTC).date().isoformat()
@@ -574,16 +592,36 @@ def test_date_hint_can_open_a_run_outside_automatic_history(
     assert response.json()["window"] == {"from": start, "to": end + 1}
 
 
-def test_missing_execution_returns_not_found(api: TestClient, recorded_history: dict[str, tuple[int, int]]) -> None:
+def test_missing_execution_returns_not_found(
+    api: TestClient, recorded_history: dict[str, tuple[int, int | None]]
+) -> None:
     response = api.get("/run", params={"run": "iris:absent-uid"})
     assert response.status_code == 404, response.json()
 
 
-def test_recent_activity_opens_without_the_attempt_archive(api: TestClient, telemetry: Table) -> None:
+@pytest.mark.parametrize("unavailable_status", [502, 504], ids=["missing-table", "deadline"])
+def test_recent_activity_opens_without_the_attempt_archive(
+    api: TestClient, telemetry: Table, monkeypatch: pytest.MonkeyPatch, unavailable_status: int
+) -> None:
     uid = "iris:activity-only"
-    first, last = START + 10_000, START + 50_000
+    first, last = START + 10_000, RECENT_ACTIVITY_MS
     telemetry.write([Telemetry(t, "rollout_queue_depth", "{}", execution_uid=uid) for t in (first, last)])
     assert telemetry.flush(timeout=5) is not None
+
+    if unavailable_status == 504:
+        original_query = LogClient.query
+        elapsed = 0
+
+        def query_with_slow_archive(client: LogClient, sql: str, *, max_rows: int):
+            nonlocal elapsed
+            if f'FROM "{CONTROLLER_TASK_ATTEMPT_NAMESPACE}"' in sql:
+                # Leave less time than the reader reserves for another RPC.
+                elapsed += app.READ_BUDGET - app.RPC_TIMEOUT + 1
+                raise TimeoutError("Attempt archive query timed out")
+            return original_query(client, sql, max_rows=max_rows)
+
+        monkeypatch.setattr(app, "time", SimpleNamespace(time=time, monotonic=lambda: elapsed))
+        monkeypatch.setattr(LogClient, "query", query_with_slow_archive)
 
     response = api.get("/run", params={"run": uid})
     assert response.status_code == 200, response.json()
@@ -594,7 +632,7 @@ def test_recent_activity_opens_without_the_attempt_archive(api: TestClient, tele
     assert payload["window"] == {"from": first, "to": last + 1}
 
     unknown = api.get("/run", params={"run": "iris:absent-uid"})
-    assert unknown.status_code == 502, unknown.json()
+    assert unknown.status_code == unavailable_status, unknown.json()
 
 
 def test_metrics_pages_keep_counter_deltas_at_the_seam(api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
