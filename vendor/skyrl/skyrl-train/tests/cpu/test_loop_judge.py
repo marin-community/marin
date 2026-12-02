@@ -102,6 +102,47 @@ async def test_failed_flag_charges_once_and_persists_exact_judge_input(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_judge_evidence_stamps_the_verification_record(tmp_path, monkeypatch):
+    """The judged row's verification record carries the verdict, rubric hash, penalty and
+    trace path, so the unified record answers 'what did the judge say' without the
+    side-channel trace file."""
+
+    def reply(spec, messages):
+        return JudgeReply(json.dumps(verdict(looping=True)), {})
+
+    monkeypatch.setattr(loop_judge, "judge_reply", reply)
+    request, output = batch([0.0])
+    callback = LoopJudgeCallback(LoopJudgeConfig(enabled=True, penalty=0.5, trace_root=str(tmp_path)), Tokenizer())
+    await callback.apply(request, output)
+    evidence = output["verification_results"][0].diagnostics[loop_judge.JUDGE_EVIDENCE_KEY]
+    assert evidence["rubric_sha256"] == loop_judge.RUBRIC_SHA256
+    assert evidence["verdict"]["looping"]["flag"] is True
+    assert evidence["verdict"]["rambling"]["flag"] is False
+    assert evidence["penalty"] == -0.5
+    assert evidence["fail_closed"] is None
+    assert evidence["trace"].startswith(str(tmp_path))
+    assert evidence["reply"].strip() == json.dumps(verdict(looping=True))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause", ["transport", "parse"])
+async def test_fail_closed_cause_stamps_the_verification_record(tmp_path, monkeypatch, cause):
+    def reply(*args):
+        if cause == "transport":
+            raise RuntimeError("provider unavailable")
+        return JudgeReply("not JSON", {})
+
+    monkeypatch.setattr(loop_judge, "judge_reply", reply)
+    request, output = batch([0.0])
+    callback = LoopJudgeCallback(LoopJudgeConfig(enabled=True, trace_root=str(tmp_path)), Tokenizer())
+    await callback.apply(request, output)
+    evidence = output["verification_results"][0].diagnostics[loop_judge.JUDGE_EVIDENCE_KEY]
+    assert evidence["fail_closed"]["cause"] == cause
+    assert evidence["verdict"] is None
+    assert evidence["penalty"] == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("token_rewards", [False, True])
 async def test_reward_floor_clamps_judged_failures_without_touching_components(tmp_path, monkeypatch, token_rewards):
     monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))

@@ -165,7 +165,8 @@ def get_trajectory_passes(trajectory_batch: TrajectoryBatch) -> List[bool]:
     passes = []
     for outcome, result in zip(outcomes, results, strict=True):
         if result is None:
-            passes.append(outcome > 0.0)
+            # Missing evidence is never success: no verdict, no pass.
+            passes.append(False)
         elif result.status is not VerificationStatus.VERIFIED:
             passes.append(False)
         else:
@@ -664,9 +665,9 @@ def rollout_successes(
     successes = _reward_sign_successes(rewards)
     if verification_results is not None:
         for index, result in enumerate(verification_results):
-            if result is None:
-                continue
-            if result.status is not VerificationStatus.VERIFIED:
+            # A present verdict channel must answer every row: a missing verdict is a
+            # missing verdict, never a success.
+            if result is None or result.status is not VerificationStatus.VERIFIED:
                 successes[index] = False
             else:
                 successes[index] = result.passed if result.passed is not None else float(result.score) > 0.0

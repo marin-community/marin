@@ -8,6 +8,8 @@ from shellbox.task_errors import ERROR_CATEGORIES as SHELLBOX_CATEGORIES
 TASK_MACHINE_ERROR = "TaskMachineError"
 TEMPLATE_ERROR = "TemplateError"
 TIMED_OUT_DIAGNOSTIC = "timed_out"
+EXCEPTION_MESSAGE_KEY = "exception_message"
+EXCEPTION_CAUSE_KEY = "exception_cause"
 
 
 SKYRL_ERROR_CATEGORIES = MappingProxyType(

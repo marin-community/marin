@@ -3,7 +3,7 @@ import json
 from contextlib import asynccontextmanager, nullcontext
 import torch
 from skyrl_train.utils.progress import tqdm
-from typing import Dict, List, Protocol
+from typing import Any, Dict, List, Mapping, Protocol
 from loguru import logger
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
@@ -26,6 +26,7 @@ from skyrl_train.trajectory_runners.types import ERROR_IDENTITIES_KEY, TaskReque
 from skyrl_train.evaluation_pool import EvaluationPool
 from skyrl_train.evaluation_profiles import evaluation_metric_prefix
 from skyrl_train.grader_reporting import GraderStats, write_grader_report
+from skyrl_train.json_serialization import canonical_json_bytes
 from skyrl_train.metric_names import EVAL_OUTCOME_METRIC_PREFIX, GENERATE_OUTCOME_METRIC_PREFIX
 
 from skyrl_train.trajectory_runners.trajectory_processing import (
@@ -335,6 +336,13 @@ def _has_redaction(redact_fields: Sequence[str], paths: tuple[str, ...]) -> bool
     )
 
 
+def _json_column(value: Mapping[str, Any] | None) -> str | None:
+    """A bounded evidence mapping as canonical JSON, or None."""
+    if value is None:
+        return None
+    return canonical_json_bytes(dict(value)).decode()
+
+
 def _iter_evaluation_traces(
     rollouts: _EvaluationRollouts,
     tokenizer: AutoTokenizer,
@@ -386,12 +394,36 @@ def _iter_evaluation_traces(
             stop_reason=stop_reasons[index],
             exception_type=exceptions[index],
             error_treatment=treatments[index],
-            failure=EvaluationTraceFailure.model_validate(failure, from_attributes=True) if failure is not None else None,
+            failure=(
+                EvaluationTraceFailure(
+                    exception_type=failure.exception_type,
+                    category=failure.category,
+                    cause_type=failure.cause_type,
+                    operation=failure.operation,
+                    provider_status_code=failure.provider_status_code,
+                    retry_disposition=failure.retry_disposition,
+                    diagnostics_json=_json_column(failure.diagnostics),
+                )
+                if failure is not None
+                else None
+            ),
             env_class=metadata.metric_class,
             subset_id=metadata.subset_id,
-            verification=EvaluationTraceVerification.model_validate(verification, from_attributes=True)
-            if verification is not None
-            else None,
+            verification=(
+                EvaluationTraceVerification(
+                    status=verification.status.value,
+                    reason=verification.reason,
+                    score=verification.score,
+                    passed=verification.passed,
+                    failure=verification.failure,
+                    detail_json=_json_column(verification.detail),
+                    diagnostics_json=_json_column(verification.diagnostics),
+                    score_min=verification.score_min,
+                    score_max=verification.score_max,
+                )
+                if verification is not None
+                else None
+            ),
             messages_json=json.dumps(messages[index], ensure_ascii=False) if messages[index] is not None else None,
         )
 

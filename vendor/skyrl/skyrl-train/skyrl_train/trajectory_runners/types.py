@@ -66,6 +66,11 @@ class TaskRequestBatch:
     def public_prompts(self) -> tuple[ConversationType, ...]:
         return tuple(task_messages(row.spec) for row in self.rows)
 
+    @property
+    def public_prompt_options(self) -> tuple[dict[str, Any] | None, ...]:
+        """Each row's task prompt options — the advertised tool schema the model was offered."""
+        return tuple(prompt_options(row.spec) for row in self.rows)
+
 
 @dataclass(frozen=True)
 class PreferenceRequestBatch:
@@ -79,6 +84,10 @@ class PreferenceRequestBatch:
     @property
     def public_prompts(self) -> tuple[ConversationType | list[int], ...]:
         return self.prompts
+
+    @property
+    def public_prompt_options(self) -> tuple[dict[str, Any] | None, ...]:
+        return (None,) * len(self.prompts)
 
 
 TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch

@@ -40,6 +40,9 @@ CONTEXT_LIMIT = 480_000
 CONTEXT_HEAD = 120_000
 CONTEXT_TAIL = 120_000
 TASK_LIMIT = 20_000
+JUDGE_EVIDENCE_KEY = "loop_judge"
+JUDGE_EVIDENCE_REPLY_LIMIT = 16_384
+"""Bounded raw judge output in the verification record, matching the grader-evidence bound."""
 
 
 @dataclass(frozen=True)
@@ -325,6 +328,22 @@ class LoopJudgeCallback:
         flagged = result.verdict is not None and result.verdict.flagged
         penalty = -self.config.penalty if flagged and batch.training_phase == "train" else 0.0
         await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
+        # Stamp the judge evidence into the row's verification record: the trace file
+        # above stays the raw side-channel, but the unified record now carries the
+        # verdict, rubric hash, fail-closed class and bounded raw output for every
+        # judged row, on the same shape for train and eval.
+        evidence: dict[str, Any] = {
+            "rubric_sha256": RUBRIC_SHA256,
+            "verdict": asdict(result.verdict) if result.verdict is not None else None,
+            "reply": None if result.reply is None else result.reply[:JUDGE_EVIDENCE_REPLY_LIMIT],
+            "fail_closed": result.error,
+            "penalty": penalty,
+            "trace": path,
+        }
+        verification = replace(
+            verification, diagnostics={**verification.diagnostics, JUDGE_EVIDENCE_KEY: evidence}
+        )
+        output["verification_results"][last] = verification
         metrics = output.get("rollout_metrics") or {}
         output["rollout_metrics"] = metrics
         counts = {

@@ -427,7 +427,9 @@ async def _verifyit_reward(
     with TemporaryDirectory(prefix="taskcompendium-verdict-") as directory:
         verdict = Path(directory) / "verdict.json"
         await machine.download(VERDICT_PATH, verdict)
-        return parse_grade_result(spec, verdict.read_bytes())
+        # Keep the bounded verifier stdout/stderr on the verdict: without this merge the
+        # archived verification record is empty even when the verifier crashed loudly.
+        return replace(parse_grade_result(spec, verdict.read_bytes()), diagnostics=diagnostics)
 
 
 @dataclass(frozen=True)

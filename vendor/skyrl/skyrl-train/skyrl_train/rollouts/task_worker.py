@@ -100,7 +100,14 @@ from skyrl_train.rollouts.training_record import (
 )
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
-from skyrl_train.task_errors import ERROR_CATEGORIES, TASK_MACHINE_ERROR, TEMPLATE_ERROR, TIMED_OUT_DIAGNOSTIC
+from skyrl_train.task_errors import (
+    ERROR_CATEGORIES,
+    EXCEPTION_CAUSE_KEY,
+    EXCEPTION_MESSAGE_KEY,
+    TASK_MACHINE_ERROR,
+    TEMPLATE_ERROR,
+    TIMED_OUT_DIAGNOSTIC,
+)
 from skyrl_train.trajectory_runners.types import (
     RESPONSE_POLICY_STEPS_KEY,
     ROUTED_EXPERTS_KEY,
@@ -108,6 +115,10 @@ from skyrl_train.trajectory_runners.types import (
     TrajectoryBatch,
     TaskRequestBatch,
 )
+
+FAILURE_MESSAGE_LIMIT = 2_000
+"""Bounded redacted text for the persisted failure message and cause, matching the rollout engine."""
+
 
 async def _tokenize(
     inference: InferenceEngineClient, template_kwargs: Mapping[str, Any], payload: dict[str, Any]
@@ -214,7 +225,17 @@ def _failure_diagnostics(
 ) -> tuple[str, dict[str, Any]]:
     """Map the interruption's cause to its persisted exception name and safe diagnostics."""
     exception_type = type(error).__name__
-    diagnostics: dict[str, Any] = {TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError)}
+    diagnostics: dict[str, Any] = {
+        TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
+        # The bounded, redacted message and cause chain keep the persisted record
+        # self-explanatory: without them an archive row shows only the exception name
+        # (e.g. TaskMachineError) while the real cause lives in task logs.
+        EXCEPTION_MESSAGE_KEY: redact_string(str(error))[:FAILURE_MESSAGE_LIMIT],
+    }
+    if error.__cause__ is not None:
+        diagnostics[EXCEPTION_CAUSE_KEY] = (
+            f"{type(error.__cause__).__name__}: {redact_string(str(error.__cause__))}"[:FAILURE_MESSAGE_LIMIT]
+        )
     if isinstance(error, MachineSetupError):
         diagnostics.update(
             setup_exit_code=error.exit_code,

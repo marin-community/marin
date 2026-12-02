@@ -49,3 +49,16 @@ def task_messages(spec: TaskRolloutSpec) -> ConversationType:
         return list(episode_prompt(spec.task).messages)
     tool = resolve_shell_tool(spec.task, shell_harness(spec.harness).shell_tool)
     return list(task_prompt(spec.task, tool, ()).messages)
+
+
+def prompt_options(spec: TaskRolloutSpec) -> dict[str, Any] | None:
+    """The task prompt's request options — the advertised tools and tool-choice settings.
+
+    Returns None when the row carries no structured prompt (e.g. a token-id prompt).
+    """
+    if spec.harness == ASSISTANT_PREFIX_HARNESS:
+        return dict(assistant_prefix_prompt(spec.task).options)
+    if not is_shell_harness(spec.harness):
+        return dict(episode_prompt(spec.task).options)
+    tool = resolve_shell_tool(spec.task, shell_harness(spec.harness).shell_tool)
+    return dict(task_prompt(spec.task, tool, ()).options)
