@@ -53,14 +53,20 @@ def test_stacked_expert_update_with_per_expert_normalization_matches_each_unstac
     )
 
 
-@pytest.mark.parametrize(("expert_normalization", "sphere_axes"), [(None, (1, 2, 3)), ("per_expert", (2, 3))])
+@pytest.mark.parametrize(
+    ("expert_normalization", "sphere_axes"),
+    [(None, (1, 2, 3)), ("all_experts", (1, 2, 3)), ("per_expert", (2, 3))],
+)
 def test_stacked_expert_step_keeps_the_selected_sphere(expert_normalization, sphere_axes):
-    # The default keeps one Frobenius sphere per layer, as the June 67B run trained; per-expert keeps one per expert.
+    # The default keeps one Frobenius sphere per layer, as the June 67B run trained, so single experts' norms drift;
+    # per-expert keeps one sphere per expert.
     _run(
         f"""
         new_params = params + one_step({expert_normalization!r}, params, grads)
-        norms = lambda x: jnp.sqrt(jnp.sum(jnp.square(x), axis={sphere_axes}))
-        assert jnp.allclose(norms(new_params), norms(params), rtol=1e-5)
+        norms = lambda x, axes: jnp.sqrt(jnp.sum(jnp.square(x), axis=axes))
+        assert jnp.allclose(norms(new_params, {sphere_axes}), norms(params, {sphere_axes}), rtol=1e-5)
+        per_expert_kept = jnp.allclose(norms(new_params, (2, 3)), norms(params, (2, 3)), rtol=1e-5)
+        assert bool(per_expert_kept) == ({sphere_axes} == (2, 3))
         assert not jnp.allclose(new_params, params)
         """
     )
