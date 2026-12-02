@@ -654,7 +654,9 @@ def test_autotune_file_set_fetch_failure_does_not_block_startup(tmp_path, caplog
             configure_jax_compilation_cache()
         assert "--xla_gpu_per_fusion_autotune_cache_dir=" in os.environ["XLA_FLAGS"]
         assert (scratch_cache_dir / f"xla-per-fusion-autotune-{_AUTOTUNE_TEST_DAY}").is_dir()
-        assert any("cache unavailable" in record.getMessage() for record in caplog.records)
+        assert any(
+            record.name == "iris.jax.compile_cache" and record.levelno == logging.WARNING for record in caplog.records
+        )
 
 
 @pytest.mark.parametrize("xla_flags", ["", _DISABLED_AUTOTUNE_FLAG])

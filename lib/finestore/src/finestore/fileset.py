@@ -39,6 +39,13 @@ class FileSetFetchLimits:
     log_interval: float = DEFAULT_FETCH_LOG_INTERVAL
 
 
+@dataclass(frozen=True)
+class _FetchResult:
+    paths: set[str]
+    logical_bytes: int
+    complete: bool
+
+
 def _safe_relative(name: str) -> pathlib.PurePosixPath:
     relative = pathlib.PurePosixPath(name)
     if relative.is_absolute() or not relative.parts or ".." in relative.parts:
@@ -77,11 +84,10 @@ def _write_blob(target: pathlib.Path, descriptor: BlobDescriptor, view: ReadView
 
 def fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None = None) -> set[str]:
     """Materialize a pinned set up to its limits and return the fetched paths."""
-    fetched, _total_bytes, _complete = _fetch_file_set(root, local, limits=limits)
-    return fetched
+    return _fetch_file_set(root, local, limits=limits).paths
 
 
-def _fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None = None) -> tuple[set[str], int, bool]:
+def _fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None = None) -> _FetchResult:
     """Return fetched paths, logical bytes, and whether the snapshot was complete."""
     destination = pathlib.Path(local)
     destination.mkdir(parents=True, exist_ok=True)
@@ -158,7 +164,7 @@ def _fetch_file_set(root: str, local: str, *, limits: FileSetFetchLimits | None 
         total_bytes,
         time.monotonic() - started,
     )
-    return fetched, total_bytes, complete
+    return _FetchResult(paths=fetched, logical_bytes=total_bytes, complete=complete)
 
 
 class FineStoreDirectory:
@@ -182,11 +188,12 @@ class FineStoreDirectory:
         self._root = root
         self._local = pathlib.Path(local)
         self._local.mkdir(parents=True, exist_ok=True)
-        fetched, self._published_bytes, complete = _fetch_file_set(self._root, local, limits=fetch_limits)
+        fetched = _fetch_file_set(self._root, local, limits=fetch_limits)
         self._known = _local_files(self._local)
         self._fetch_limits = fetch_limits
-        self._published_files = len(fetched)
-        self._publish_limit_reached = not complete
+        self._published_files = len(fetched.paths)
+        self._published_bytes = fetched.logical_bytes
+        self._publishing_disabled = not fetched.complete
         self._store = DataStore.open(self._root)
         self._flush_interval = flush_interval
         self._max_batch_data_bytes = max_batch_data_bytes
@@ -202,7 +209,7 @@ class FineStoreDirectory:
     def flush(self) -> None:
         """Publish files added since the last sync in target-bounded multi-file transactions."""
         with self._flush_lock:
-            if self._publish_limit_reached:
+            if self._publishing_disabled:
                 return
             present = _local_files(self._local)
             pending = sorted(present - self._known)
@@ -217,7 +224,7 @@ class FineStoreDirectory:
                     or self._published_bytes + batch_bytes + len(data) > self._fetch_limits.max_bytes
                 ):
                     logger.warning("File-set publish to %s stopped at its file or byte limit", self._root)
-                    self._publish_limit_reached = True
+                    self._publishing_disabled = True
                     break
                 if batch and (
                     batch_bytes + len(data) > self._max_batch_data_bytes or len(batch) >= self._max_batch_files
@@ -231,7 +238,7 @@ class FineStoreDirectory:
                 self._commit(batch)
 
     def close(self) -> None:
-        """Stop synchronization and publish one final file-set commit."""
+        """Stop synchronization and publish eligible pending files."""
         if self._closed:
             return
         self._closed = True
@@ -264,7 +271,7 @@ class FineStoreDirectory:
                 self.flush()
             except OSError as exc:
                 logger.warning("FineStore directory synchronization failed: %s", exc)
-            if self._publish_limit_reached:
+            if self._publishing_disabled:
                 return
         if self._flush_at_stop.is_set():
             try:

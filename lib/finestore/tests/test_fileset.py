@@ -22,6 +22,7 @@ from finestore.store import OBJECT_PART_BYTES, DataStore
 _PRESERVED_MTIME_NS = 1_000_000_000
 _LONG_FLUSH_INTERVAL = 3600
 _FETCH_TEST_TIMEOUT = 60
+_BUDGET_CASES = [(1, 100), (10, 4)]
 
 
 def test_file_set_round_trips_nested_files_in_one_level_zero(tmp_path):
@@ -190,7 +191,7 @@ def test_file_set_mirror_excludes_preexisting_local_files(tmp_path):
     assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"fresh"}
 
 
-@pytest.mark.parametrize(("max_files", "max_bytes"), [(1, 100), (10, 4)])
+@pytest.mark.parametrize(("max_files", "max_bytes"), _BUDGET_CASES)
 def test_file_set_mirror_stops_publishing_at_its_budget(tmp_path, max_files, max_bytes):
     root = str(tmp_path / "remote")
     local = tmp_path / "local"
@@ -203,10 +204,7 @@ def test_file_set_mirror_stops_publishing_at_its_budget(tmp_path, max_files, max
     assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a"}
 
 
-@pytest.mark.parametrize(
-    ("max_files", "max_bytes"),
-    [(1, 100), (10, 4)],
-)
+@pytest.mark.parametrize(("max_files", "max_bytes"), _BUDGET_CASES)
 def test_file_set_fetch_stops_at_its_budget(tmp_path, max_files, max_bytes):
     root = str(tmp_path / "remote")
     with DataStore.open(root) as store:
