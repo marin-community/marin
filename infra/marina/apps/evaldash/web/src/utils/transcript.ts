@@ -47,6 +47,7 @@ export interface ToolArgument {
 }
 
 const INLINE_ARGUMENT_CHARS = 80
+const SUMMARY_CHARS = 60
 
 function contentText(content: TrajectoryContent | null | undefined): string {
   if (content === null || content === undefined) return ''
@@ -131,10 +132,10 @@ export function toolArguments(args: Record<string, unknown>): ToolArgument[] {
 export function stepSummary(step: TranscriptStep): string {
   if (step.calls.length) return step.calls.map((call) => call.name).join(', ')
   const text = (step.message || step.reasoning || step.outputs[0] || '').replace(/\s+/g, ' ').trim()
-  return text.length > 60 ? `${text.slice(0, 60)}…` : text
+  return text.length > SUMMARY_CHARS ? `${text.slice(0, SUMMARY_CHARS)}…` : text
 }
 
-/** Case-insensitive search over everything a step shows. */
+/** Case-insensitive search over a step's message, reasoning, tool calls and output. */
 export function stepMatches(step: TranscriptStep, query: string): boolean {
   const needle = query.trim().toLowerCase()
   if (!needle) return true

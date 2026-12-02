@@ -45,7 +45,7 @@ from finestore.layout import FormatVersionError
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView
 from finestore.reader import ReadView
 from fsspec.core import url_to_fs
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
 
 logger = logging.getLogger(__name__)
@@ -99,12 +99,21 @@ class SampleCounts(BaseModel):
     ungraded: int
 
 
+class VerifierOutputUris(BaseModel):
+    """References to the output streams a Harbor trial's verifier wrote."""
+
+    model_config = ConfigDict(frozen=True)
+
+    stdout: str
+    stderr: str
+
+
 class SampleRow(EvalSample):
     """A sample page row with its Harbor trial and references to that trial's retained artifacts."""
 
     summary_uri: str | None = None
     trial_id: str | None = None
-    verifier_uris: dict[str, str] = Field(default_factory=dict)
+    verifier_uris: VerifierOutputUris | None = None
 
 
 class SamplesResponse(BaseModel):
@@ -457,7 +466,9 @@ def fetch_samples(
         if sample.kind is SampleKind.AGENTIC and _HARBOR_TRIAL_ID.fullmatch(trial_id):
             artifacts: dict[str, object] = {
                 "trial_id": trial_id,
-                "verifier_uris": {name: f"{_VERIFIER_URI_PREFIX}{trial_id}/{name}" for name in _VERIFIER_RELPATHS},
+                "verifier_uris": VerifierOutputUris(
+                    stdout=f"{_VERIFIER_URI_PREFIX}{trial_id}/stdout", stderr=f"{_VERIFIER_URI_PREFIX}{trial_id}/stderr"
+                ),
             }
             if task.rsplit("/", 1)[-1] == _SOTOPIA_TASK and sample.trajectory_uri is None:
                 artifacts["summary_uri"] = f"{_SOTOPIA_SUMMARY_URI_PREFIX}{trial_id}"
@@ -563,6 +574,16 @@ def _selected_attempt_dir(results_path: str, trial_id: str) -> StoragePath | Non
     return results[0].parent.parent / selected
 
 
+def _trial_artifact_reference(uri: str) -> tuple[str, str | None] | None:
+    """The trial ID and attempt-relative path a trial-scoped reference names; None for other URIs."""
+    if uri.startswith(_SOTOPIA_SUMMARY_URI_PREFIX):
+        return uri.removeprefix(_SOTOPIA_SUMMARY_URI_PREFIX), _SOTOPIA_SUMMARY_RELPATH
+    if uri.startswith(_VERIFIER_URI_PREFIX):
+        trial_id, _, stream = uri.removeprefix(_VERIFIER_URI_PREFIX).partition("/")
+        return trial_id, _VERIFIER_RELPATHS.get(stream)
+    return None
+
+
 def _fetch_trial_artifact(
     results_path: str, uri: str, trial_id: str, relpath: str | None, max_bytes: int
 ) -> ArtifactResponse:
@@ -603,16 +624,10 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
             _artifact_cache.put(cache_key, response)
         return response
 
-    if uri.startswith(_SOTOPIA_SUMMARY_URI_PREFIX):
-        trial_id = uri.removeprefix(_SOTOPIA_SUMMARY_URI_PREFIX)
-        response = _fetch_trial_artifact(results_path, uri, trial_id, _SOTOPIA_SUMMARY_RELPATH, max_bytes)
-        if response.available:
-            _artifact_cache.put(cache_key, response)
-        return response
-
-    if uri.startswith(_VERIFIER_URI_PREFIX):
-        trial_id, _, stream = uri.removeprefix(_VERIFIER_URI_PREFIX).partition("/")
-        response = _fetch_trial_artifact(results_path, uri, trial_id, _VERIFIER_RELPATHS.get(stream), max_bytes)
+    trial_artifact = _trial_artifact_reference(uri)
+    if trial_artifact is not None:
+        trial_id, relpath = trial_artifact
+        response = _fetch_trial_artifact(results_path, uri, trial_id, relpath, max_bytes)
         if response.available:
             _artifact_cache.put(cache_key, response)
         return response

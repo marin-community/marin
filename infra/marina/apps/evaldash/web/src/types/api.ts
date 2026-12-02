@@ -459,7 +459,7 @@ export interface SampleRow {
   summary_uri: string | null
   /** The Harbor trial behind an agentic sample, and its verifier output streams by name. */
   trial_id: string | null
-  verifier_uris: Record<string, string>
+  verifier_uris: { stdout: string; stderr: string } | null
   grading: SampleGrading | null
   metrics: Record<string, number>
   correct: boolean | null

@@ -32,7 +32,6 @@ const answerClass = computed(() => {
     ? 'border-status-success-border bg-status-success-bg'
     : 'border-status-danger-border bg-status-danger-bg'
 })
-const hasVerifier = computed(() => Object.keys(props.sample.verifier_uris ?? {}).length > 0)
 </script>
 
 <template>
@@ -67,10 +66,10 @@ const hasVerifier = computed(() => Object.keys(props.sample.verifier_uris ?? {})
       <div class="rounded border border-surface-border bg-surface p-3"><JsonTree :value="detail" /></div>
     </section>
 
-    <VerifierOutput v-if="hasVerifier" :run-id="runId" :uris="sample.verifier_uris" />
+    <VerifierOutput v-if="sample.verifier_uris" :run-id="runId" :uris="sample.verifier_uris" />
 
     <p
-      v-if="answer === null && target === null && !metrics.length && detail === null && !hasVerifier"
+      v-if="answer === null && target === null && !metrics.length && detail === null && !sample.verifier_uris"
       class="text-sm text-text-muted"
     >No scoring detail recorded for this sample.</p>
   </div>

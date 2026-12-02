@@ -109,7 +109,7 @@ watch(index, () => {
 })
 
 // Fetch (and keep the URL pointed at) whichever row is current; runs once immediately for deep
-// links, then again on every task/filter/index change. The selected extraction filter is a
+// links, then again on every task/filter/index/tab/step change. The selected extraction filter is a
 // dependency as well as the resolved one: picking a filter while on row 0 changes neither the index
 // nor the filter the last response reported, so nothing else here would notice.
 watch(

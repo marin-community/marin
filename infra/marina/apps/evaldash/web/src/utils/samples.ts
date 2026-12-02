@@ -8,6 +8,7 @@ export type SampleOutcome = 'passed' | 'failed' | 'scored' | 'ungraded' | 'error
 export type SampleFilter = 'all' | 'correct' | 'incorrect' | 'ungraded'
 
 const GSM8K_FINAL_ANSWER_MARKER = '#### '
+const INPUT_PREVIEW_CHARS = 120
 
 /** The filters to show for a task: 'ungraded' only appears once the task reports unscored samples. */
 export function sampleFilters(counts: SampleCounts | null | undefined): SampleFilter[] {
@@ -118,7 +119,7 @@ export function sampleInput(row: SampleRow): string {
   const messages = row.prompt_messages ?? []
   const asked = [...messages].reverse().find((message) => message.role === 'user') ?? messages[messages.length - 1]
   const text = (asked?.content ?? row.prompt_text ?? '').replace(/\s+/g, ' ').trim()
-  return text.length > 120 ? `…${text.slice(-120)}` : text
+  return text.length > INPUT_PREVIEW_CHARS ? `…${text.slice(-INPUT_PREVIEW_CHARS)}` : text
 }
 
 export interface VerifierTest {

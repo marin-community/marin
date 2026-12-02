@@ -8,7 +8,7 @@ import { fetchSampleArtifact } from '@/composables/sampleArtifact'
 import { verifierTests } from '@/utils/samples'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
 
-const props = defineProps<{ runId: string; uris: Record<string, string> }>()
+const props = defineProps<{ runId: string; uris: { stdout: string; stderr: string } }>()
 
 interface Stream {
   name: string

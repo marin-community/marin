@@ -606,8 +606,8 @@ def test_harbor_verifier_output_is_available_to_sample_viewer(tmp_path) -> None:
     row = fetch_samples(str(results), "terminal-bench", offset=0, limit=10, correct="all").rows[0]
 
     assert row.trial_id == trial_id
-    stdout = fetch_artifact(str(results), row.verifier_uris["stdout"])
+    stdout = fetch_artifact(str(results), row.verifier_uris.stdout)
     assert stdout.text == "FAILED tests/test_outputs.py::test_merge"
-    assert stdout.uri == row.verifier_uris["stdout"]
-    assert fetch_artifact(str(results), row.verifier_uris["stderr"]).available is False
+    assert stdout.uri == row.verifier_uris.stdout
+    assert fetch_artifact(str(results), row.verifier_uris.stderr).available is False
     assert fetch_artifact(str(results), f"harbor-verifier://{trial_id}/../../result.json").available is False
