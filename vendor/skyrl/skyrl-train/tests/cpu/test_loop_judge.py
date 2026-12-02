@@ -99,6 +99,42 @@ async def test_failed_flag_charges_once_and_persists_exact_judge_input(tmp_path,
     metrics = rollout_counter_metrics([output["rollout_metrics"], output["rollout_metrics"]])
     assert metrics[METRIC_PREFIX + "calls"] == 2
     assert metrics[METRIC_PREFIX + "total_tokens"] == 30
+    assert metrics[METRIC_PREFIX + "floor_clipped_delta"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_rewards", [False, True])
+async def test_reward_floor_clamps_judged_failures_without_touching_components(tmp_path, monkeypatch, token_rewards):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    # A static stack already at -1.5 plus the judge penalty -1.0 would reach -2.5; the
+    # floor must clamp the terminal reward to -2.0 while the component keeps the full charge.
+    request, output = batch([-1.5], token_rewards=token_rewards)
+    callback = LoopJudgeCallback(
+        LoopJudgeConfig(enabled=True, penalty=1.0, reward_floor=-2.0, trace_root=str(tmp_path)), Tokenizer()
+    )
+    await callback.apply(request, output)
+    assert output["rewards"] == ([[0.0, -2.0]] if token_rewards else [-2.0])
+    assert output["reward_shaping_components"][0]["loop_judge"] == -1.0
+    assert output["rollout_metrics"][METRIC_PREFIX + "floor_clipped_delta"] == -0.5
+    # The floor is per-judged-row: a second judged row at a shallow stack does not clip.
+    request, output = batch([0.0], token_rewards=token_rewards)
+    callback.config = LoopJudgeConfig(enabled=True, penalty=1.0, reward_floor=-2.0, trace_root=str(tmp_path))
+    await callback.apply(request, output)
+    assert output["rewards"] == ([[0.0, -1.0]] if token_rewards else [-1.0])
+    assert output["rollout_metrics"][METRIC_PREFIX + "floor_clipped_delta"] == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token_rewards", [False, True])
+async def test_disabled_floor_leaves_the_full_penalty_in_place(tmp_path, monkeypatch, token_rewards):
+    monkeypatch.setattr(loop_judge, "judge_reply", lambda *_: JudgeReply(json.dumps(verdict(looping=True)), {}))
+    request, output = batch([-1.5], token_rewards=token_rewards)
+    callback = LoopJudgeCallback(
+        LoopJudgeConfig(enabled=True, penalty=1.0, reward_floor=0.0, trace_root=str(tmp_path)), Tokenizer()
+    )
+    await callback.apply(request, output)
+    assert output["rewards"] == ([[0.0, -2.5]] if token_rewards else [-2.5])
+    assert output["rollout_metrics"][METRIC_PREFIX + "floor_clipped_delta"] == 0
 
 
 @pytest.mark.asyncio
@@ -119,8 +155,15 @@ async def test_judge_faults_and_off_policy_only_flags_leave_rewards_unchanged(tm
     assert output["rewards"] == [0.0]
     (trace,) = traces(tmp_path)
     assert trace["penalty"] == 0
-    assert (trace["result"]["error"] is not None) == (fault != "off_policy")
-    assert output["rollout_metrics"][METRIC_PREFIX + "fail_closed"] == int(fault != "off_policy")
+    failed = fault != "off_policy"
+    assert (trace["result"]["error"] is not None) == failed
+    assert output["rollout_metrics"][METRIC_PREFIX + "fail_closed"] == int(failed)
+    if failed:
+        # Strict-schema rejections are parse; provider/timeout failures are transport.
+        cause = "parse" if fault in ("parse", "string_flag") else "transport"
+        assert trace["result"]["error"]["cause"] == cause
+        assert output["rollout_metrics"][METRIC_PREFIX + f"fail_closed_{cause}"] == 1
+        assert output["rollout_metrics"][METRIC_PREFIX + f"fail_closed_{('transport' if cause == 'parse' else 'parse')}"] == 0
 
 
 @pytest.mark.asyncio
