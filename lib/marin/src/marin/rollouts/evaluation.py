@@ -89,7 +89,7 @@ from taskcompendium.evaluation.spec import (
     PiAgent,
     TextGeneration,
 )
-from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -101,7 +101,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import host_variables
 from taskcompendium.submission import conversation_messages
-from verifyit.modes.grade_judge import RETRYABLE_STATUSES, JudgeConnection
+from verifyit.modes.grade_judge import JudgeConnection
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +168,7 @@ class EvaluationInfrastructureError(RuntimeError):
     """All corpora were processed, but ``failures`` of the pass's ``attempts`` remain eligible for resume.
 
     ``transient_failures`` counts the failures whose provider classifies them as transient, such as a lost connection,
-    and the grades that failed because the judge was unreachable or the grader timed out.
+    and the grades that failed on a judge provider outage (a lost connection, a 429 or a 5xx response).
     """
 
     def __init__(self, attempts: int, failures: int, transient_failures: int):
@@ -191,7 +191,7 @@ class RepeatedAttemptError(RuntimeError):
 @dataclasses.dataclass(frozen=True)
 class _Scored:
     """An attempt's outcome. For an infrastructure failure: whether it is transient (its provider says so, or its grade
-    failed on an unreachable judge or a grader timeout), and an unexpected error with the operation it interrupted."""
+    failed on a judge provider outage), and an unexpected error with the operation it interrupted."""
 
     outcome: Outcome
     transient: bool = False
@@ -986,17 +986,19 @@ async def _score_rollout(
 
 
 def _grading_outage(grade: GradeResult) -> bool:
-    """Whether a failed grade came from an unreachable judge or a grader that timed out, which a later pass can outlast.
+    """Whether a failed grade came from a judge provider outage: a lost connection, a 429 or a 5xx response.
 
-    A judge rejection, a malformed verdict and an episode with no response fail the same way on every pass.
+    Timeouts, rejections, malformed verdicts and episodes with no response can fail the same way on every pass,
+    because a retry re-grades the same saved answer.
     """
-    if grade.failure in (GradingFailure.TIMEOUT, GradingFailure.GRADER_TIMEOUT):
-        return True
     attempts = (grade.detail or {}).get("transport_attempts") or ()
     if not attempts or attempts[-1].get("outcome") != "failed":
         return False
-    status = attempts[-1].get("status")
-    return status is None or status in RETRYABLE_STATUSES
+    last = attempts[-1]
+    if last.get("reason") == "connection":
+        return True
+    status = last.get("status")
+    return status == 429 or (status is not None and status >= 500)
 
 
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:

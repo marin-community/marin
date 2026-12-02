@@ -789,9 +789,9 @@ def judge_endpoint(monkeypatch, request):
                 "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "A"}}],
             }
             status = 200
-            if request.param == "always-400":
+            if request.param in ("always-400", "always-408"):
                 body = {"error": {"message": "fixture rejects the request"}}
-                status = 400
+                status = int(request.param.removeprefix("always-"))
             elif len(requests) == 1 or request.param == "always-503":
                 if request.param in ("http-503", "always-503"):
                     body = {"error": {"message": "fixture unavailable"}}
@@ -1786,9 +1786,9 @@ async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("judge_endpoint", "transient", "wait"),
-    [("always-503", 3, "OUTAGE_WAIT"), ("always-400", 0, "RETRY_WAIT")],
+    [("always-503", 3, "OUTAGE_WAIT"), ("always-400", 0, "RETRY_WAIT"), ("always-408", 0, "RETRY_WAIT")],
     indirect=["judge_endpoint"],
-    ids=["judge-down", "judge-rejects"],
+    ids=["judge-down", "judge-rejects", "judge-times-out"],
 )
 async def test_only_a_pass_whose_judge_was_down_waits_for_the_outage(
     tmp_path, run_config, judge_endpoint, transient, wait
