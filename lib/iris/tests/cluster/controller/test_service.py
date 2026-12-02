@@ -15,12 +15,14 @@ import pytest
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from fsspec.implementations.local import LocalFileSystem
+from iris.cluster.backends.k8s.tasks import K8sTaskProvider
 from iris.cluster.bundle import BundleStore
 from iris.cluster.constraints import (
     Constraint,
     ConstraintOp,
     WellKnownAttribute,
     device_variant_constraint,
+    sandbox_runtime_constraint,
 )
 from iris.cluster.controller import jobs as jobs_module
 from iris.cluster.controller import ops, writes
@@ -34,9 +36,10 @@ from iris.cluster.controller.reconcile.snapshot import TaskUpdate
 from iris.cluster.controller.reconcile.task import TerminalDecision, TerminalKind
 from iris.cluster.controller.schema import jobs_table, task_attempts_table, tasks_table
 from iris.cluster.controller.service import ControllerServiceImpl
+from iris.cluster.platforms.k8s.fake import InMemoryK8sService
 from iris.cluster.platforms.k8s.types import K8sResource
 from iris.cluster.redaction import REDACTED_VALUE, redact_request_env_vars
-from iris.cluster.types import JobName, UserBudgetDefaults, WorkerId, tpu_device
+from iris.cluster.types import JobName, SandboxRuntime, UserBudgetDefaults, WorkerId, tpu_device
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.testing.controller import (
     make_job_request,
@@ -47,6 +50,7 @@ from iris.testing.controller import (
     query_tasks_with_attempts as _query_tasks_with_attempts,
 )
 from iris.testing.controller_state import ControllerTestState, submit_job_in_tx
+from iris.testing.k8s import k8s_backend_descriptor, pod_config
 from iris.testing.transitions import WorkerTaskUpdates, apply_task_observations, commit_dispatch_updates
 from rigging.server_auth import VerifiedIdentity, _verified_identity
 from rigging.timing import Duration, Timestamp
@@ -1657,6 +1661,38 @@ def test_recreate_running_kubernetes_job_preserves_existing_pod(coreweave_servic
     )
     assert status.job.state == job_pb2.JOB_STATE_RUNNING
     assert len(backend.kubectl.list_json(K8sResource.PODS)) == 1
+
+
+@pytest.mark.parametrize(
+    ("offered", "profile", "expected_code"),
+    [
+        pytest.param({"gvisor", "kata"}, job_pb2.CONTAINER_PROFILE_SANDBOX, None, id="kata_offered"),
+        pytest.param({"gvisor"}, job_pb2.CONTAINER_PROFILE_SANDBOX, Code.FAILED_PRECONDITION, id="kata_not_offered"),
+        pytest.param({"gvisor", "kata"}, job_pb2.CONTAINER_PROFILE_DEFAULT, Code.INVALID_ARGUMENT, id="not_sandbox"),
+    ],
+)
+def test_kata_request_runs_only_as_a_sandbox_on_a_cluster_offering_kata(
+    controller_service, mock_controller, offered, profile, expected_code
+):
+    backend = K8sTaskProvider(
+        descriptor=k8s_backend_descriptor(advertised_attributes={WellKnownAttribute.SANDBOX_RUNTIME: offered}),
+        kubectl=InMemoryK8sService(namespace="iris"),
+        pods=pod_config(),
+    )
+    mock_controller.backend = backend
+    try:
+        request = make_job_request("kata-sandbox")
+        request.container_profile = profile
+        request.constraints.append(sandbox_runtime_constraint(SandboxRuntime.KATA).to_proto())
+        if expected_code is None:
+            assert controller_service.launch_job(request, None).job_id == request.name
+            return
+        with pytest.raises(ConnectError) as exc:
+            controller_service.launch_job(request, None)
+        assert exc.value.code == expected_code
+        assert controller_service.list_jobs(controller_pb2.Controller.ListJobsRequest(), None).jobs == []
+    finally:
+        backend.close()
 
 
 def test_coreweave_sandbox_does_not_require_storage_keys(coreweave_service):

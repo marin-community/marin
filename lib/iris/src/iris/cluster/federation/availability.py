@@ -58,7 +58,7 @@ from iris.cluster.constraints import (
     is_availability_key,
 )
 from iris.cluster.federation.router import backend_satisfies
-from iris.cluster.types import JobName
+from iris.cluster.types import JobName, WellKnownAttribute
 from iris.rpc.proto_display import priority_band_rank
 
 logger = logging.getLogger(__name__)
@@ -383,8 +383,10 @@ def _place_on_peer(
     all, a shapeless candidate (no routing constraints) or a candidate pinned to this
     peer force-routes with ``backend_id=""`` and no reservation: a job with no routing
     constraints can run on any reachable peer, and a pin selects a peer regardless of
-    what it advertises. A candidate is NOT force-routed past a shape-matching metric
-    backend that is merely full — that waits for the next heartbeat.
+    what it advertises — except a sandbox runtime, which the peer must advertise
+    because a peer that predates the key would ignore it and run gVisor. A candidate
+    is NOT force-routed past a shape-matching metric backend that is merely full —
+    that waits for the next heartbeat.
     """
     shape_matching = [b for b in peer.backends if _shape_ok(b, candidate.shape_constraints)]
     best: _Placement | None = None
@@ -406,9 +408,15 @@ def _place_on_peer(
             best = option
     if best is not None:
         return best
-    if not shape_matching and (not candidate.shape_constraints or candidate.pinned_peer_id == peer.peer_id):
+    if not shape_matching and (not candidate.shape_constraints or _pin_force_routes(candidate, peer)):
         return _shape_only_placement("")
     return None
+
+
+def _pin_force_routes(candidate: QueuedCandidate, peer: PeerAvailability) -> bool:
+    return candidate.pinned_peer_id == peer.peer_id and not any(
+        c.key == WellKnownAttribute.SANDBOX_RUNTIME for c in candidate.shape_constraints
+    )
 
 
 def _preempts(capacity: _WorkingCapacity, gate: list[Constraint]) -> bool:

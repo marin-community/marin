@@ -13,6 +13,7 @@ from iris.cluster.constraints import (
     available_key,
     peer_availability_gate,
     required_resource_amounts,
+    sandbox_runtime_constraint,
 )
 from iris.cluster.federation.availability import (
     BackendAvailability,
@@ -22,7 +23,7 @@ from iris.cluster.federation.availability import (
     ReservationLedger,
     assign_queued,
 )
-from iris.cluster.types import JobName
+from iris.cluster.types import JobName, SandboxRuntime
 from iris.rpc import job_pb2
 
 
@@ -184,6 +185,47 @@ def test_pin_confines_a_candidate_to_its_peer():
         [_candidate("j", count=8, pin="cw-b")], peers, ReservationLedger(), max_per_peer_per_cycle=8
     )
     assert promotion.peer_id == "cw-b"
+
+
+def _cpu_backend(backend_id: str, sandbox_runtimes: list[str] | None) -> BackendAvailability:
+    shape = {} if sandbox_runtimes is None else {WellKnownAttribute.SANDBOX_RUNTIME: sandbox_runtimes}
+    return BackendAvailability(
+        backend_id=backend_id, supplies_metric=False, generation=0, amounts={}, advertised_shape=shape
+    )
+
+
+def _pinned_cpu_candidate(name: str, pin: str, shape: list[Constraint]) -> QueuedCandidate:
+    return QueuedCandidate(
+        job_id=JobName.from_string(f"/u/{name}"),
+        pinned_peer_id=pin,
+        priority_band=2,
+        submitted_at_ms=0,
+        shape_constraints=shape,
+        availability_gate=[],
+    )
+
+
+@pytest.mark.parametrize(
+    ("advertised", "placed"),
+    [
+        pytest.param(None, False, id="peer_predating_sandbox_runtime"),
+        pytest.param(["gvisor"], False, id="gvisor_only_peer"),
+        pytest.param(["gvisor", "kata"], True, id="kata_peer"),
+    ],
+)
+def test_pinned_kata_job_goes_only_to_a_peer_advertising_kata(advertised, placed):
+    """A pin overrides shape, but not a sandbox runtime: a peer without it would run gVisor."""
+    peers = [_peer("cw", [_cpu_backend("b", advertised)])]
+    candidate = _pinned_cpu_candidate("j", "cw", [sandbox_runtime_constraint(SandboxRuntime.KATA)])
+    promotions = assign_queued([candidate], peers, ReservationLedger(), max_per_peer_per_cycle=8)
+    assert [p.peer_id for p in promotions] == (["cw"] if placed else [])
+
+
+def test_pin_still_force_routes_past_an_unadvertised_non_runtime_shape():
+    peers = [_peer("cw", [_cpu_backend("b", None)])]
+    candidate = _pinned_cpu_candidate("j", "cw", [availability_constraint("h100")])
+    [promotion] = assign_queued([candidate], peers, ReservationLedger(), max_per_peer_per_cycle=8)
+    assert promotion.peer_id == "cw"
 
 
 def test_legacy_backend_without_a_metric_matches_on_shape_only():

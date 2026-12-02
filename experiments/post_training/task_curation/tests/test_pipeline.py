@@ -16,6 +16,7 @@ import requests
 from finestore.rl.status_taxonomy import DataRestriction
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
+from iris.cluster.types import SandboxRuntime
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.backends.iris.machine import IrisMachineFactory
@@ -142,6 +143,18 @@ def test_image_factory_enters_identity_only_with_controls(config):
     assert step_name(math500(), iris) != step_name(math500(), config)
     unchecked = replace(math500(), controls=None)
     assert step_name(unchecked, iris) == step_name(unchecked, config)
+
+
+def test_kata_image_factory_does_not_share_the_gvisor_identity(config):
+    """A Kata grade must not reuse a cached gVisor grade: the runtimes differ, e.g. on OOM."""
+    gvisor = replace(config, machines=CampaignMachines(IrisMachineFactory(controller_url="http://controller.invalid")))
+    kata = replace(
+        config,
+        machines=CampaignMachines(
+            IrisMachineFactory(controller_url="http://controller.invalid", sandbox_runtime=SandboxRuntime.KATA)
+        ),
+    )
+    assert step_name(math500(), kata) != step_name(math500(), gvisor)
 
 
 @pytest.fixture

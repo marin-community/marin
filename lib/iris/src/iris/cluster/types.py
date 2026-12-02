@@ -97,6 +97,19 @@ class WellKnownAttribute(StrEnum):
     TPU_VM_COUNT = "tpu-vm-count"
     GPU_VARIANT = "gpu-variant"
     GPU_COUNT = "gpu-count"
+    SANDBOX_RUNTIME = "sandbox-runtime"
+
+
+class SandboxRuntime(StrEnum):
+    """Runtime that isolates a ``CONTAINER_PROFILE_SANDBOX`` container.
+
+    gVisor is the default. A sandbox job opts into another runtime with
+    ``sandbox_runtime_constraint``, which routes it only to a backend that
+    advertises that runtime under ``WellKnownAttribute.SANDBOX_RUNTIME``.
+    """
+
+    GVISOR = "gvisor"
+    KATA = "kata"
 
 
 AVAILABILITY_PREFIX = "availability:"

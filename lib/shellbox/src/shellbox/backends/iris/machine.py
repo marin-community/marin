@@ -26,7 +26,8 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cli.connect import ControllerEndpoint, connect_controller
 from iris.client import IrisClient, Job, Task
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.constraints import sandbox_runtime_constraint
+from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec, SandboxRuntime
 from iris.resources.state import TaskState
 from iris.rpc import controller_pb2, job_pb2
 from iris.rpc.compression import IRIS_RPC_COMPRESSIONS
@@ -584,6 +585,8 @@ class IrisMachineFactory:
 
     Secret references are resolved only at job submission. A factory configured
     with secrets must be reserved for trusted private grading, never actor jobs.
+    ``sandbox_runtime`` selects a runtime other than the cluster's default gVisor,
+    such as Kata; Iris then runs the job only on a cluster that offers it.
     """
 
     backend: Backend = Backend.GVISOR
@@ -597,6 +600,7 @@ class IrisMachineFactory:
         job_ttl: int = DEFAULT_JOB_TTL,
         disk_mb: int = DEFAULT_DISK_MB,
         secret_env: Mapping[str, SecretSpec] | None = None,
+        sandbox_runtime: SandboxRuntime | None = None,
     ):
         if (cluster is None) == (controller_url is None):
             raise ValueError("Specify exactly one Iris cluster or controller URL")
@@ -606,6 +610,7 @@ class IrisMachineFactory:
         self.job_ttl = job_ttl
         self.disk_mb = disk_mb
         self.secret_env = dict(secret_env or {})
+        self.sandbox_runtime = sandbox_runtime
 
     def _check_spec(self, spec: MachineSpec) -> RegistryImage:
         if spec.gpus:
@@ -685,6 +690,9 @@ class IrisMachineFactory:
                 ),
                 task_image=source.reference,
                 container_profile=job_pb2.CONTAINER_PROFILE_SANDBOX,
+                constraints=(
+                    [sandbox_runtime_constraint(self.sandbox_runtime)] if self.sandbox_runtime is not None else None
+                ),
                 egress_policy=EGRESS_POLICIES[spec.network],
                 scheduling_timeout=Duration.from_seconds(self.scheduling_timeout),
                 timeout=Duration.from_seconds(self.job_ttl),

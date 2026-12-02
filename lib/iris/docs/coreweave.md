@@ -368,7 +368,7 @@ their Kubernetes service account inside the cluster.
 | `kubernetes_provider.controller_address` | In-cluster controller address injected into task Pods. |
 | `kubernetes_provider.kueue.cluster_queue` | Pulumi-owned ClusterQueue to which Iris binds its LocalQueue. This is required. |
 | `kubernetes_provider.kueue.topologies` | Optional `group_by` to CoreWeave node-label mappings. |
-| `kubernetes_provider.sandbox_runtime_class` | RuntimeClass for SANDBOX pods; defaults to `gvisor`. See [Sandbox runtime](#sandbox-runtime). |
+| `kubernetes_provider.sandbox_runtime_classes` | RuntimeClass per sandbox runtime for SANDBOX pods; must map `gvisor`, the default. See [Sandbox runtime](#sandbox-runtime). |
 
 An empty `kubernetes_provider.kubeconfig` means in-cluster authentication. That
 is the normal CoreWeave controller configuration.
@@ -631,14 +631,17 @@ guide](../../../infra/pulumi/README.md) for infrastructure, and
 
 ### Sandbox runtime
 
-SANDBOX pods use the RuntimeClass named by `kubernetes_provider.sandbox_runtime_class`;
-CoreWeave owns these classes and their handlers. `cw-us-east-02a` and
-`cw-us-east-08a` use `cw-kata-qemu`, whose nodeSelector admits only the nodes
-CoreWeave labels for it (their CPU pools) and which adds 2 GiB of pod memory
-overhead. `cw-rno2a` and `cw-us-west-04a` have no Kata-labelled CPU node and stay
-on the default `gvisor` class, which CoreWeave has deprecated;
-[#11343](https://github.com/marin-community/marin/issues/11343) tracks the
-replacement.
+SANDBOX pods use the RuntimeClass that `kubernetes_provider.sandbox_runtime_classes`
+maps for the job's [sandbox runtime](container-profiles.md#sandbox-runtime);
+CoreWeave owns these classes and their handlers. Every CoreWeave cluster runs
+sandboxes under the `gvisor` class by default. CoreWeave has
+[deprecated](https://docs.coreweave.com/products/cks/container-runtimes/reference)
+its gVisor handlers; Kata is the other sandbox runtime it documents.
+`cw-us-east-02a` and `cw-us-east-08a` also map `kata` to `cw-kata-qemu`, whose
+nodeSelector admits only the nodes CoreWeave labels for it (their CPU pools) and
+which adds 2 GiB of pod memory overhead that Kueue charges to the job.
+`cw-rno2a` and `cw-us-west-04a` have no Kata-labelled CPU node and offer gVisor
+only.
 
 ## Source map
 

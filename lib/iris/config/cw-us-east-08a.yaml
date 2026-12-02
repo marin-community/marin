@@ -135,11 +135,13 @@ auth:
 
 kubernetes_provider:
   namespace: iris
-  # CoreWeave's Kata QEMU RuntimeClass replaces its deprecated gvisor class
-  # (https://docs.coreweave.com/products/cks/container-runtimes/reference). The class's
-  # nodeSelector limits sandbox pods to nodes labelled for it, which here are only the
-  # cpu-erapids nodes, and it adds 2 GiB of pod overhead.
-  sandbox_runtime_class: cw-kata-qemu
+  # Sandboxes run under gVisor unless the job requests Kata with a sandbox-runtime=kata
+  # constraint. CoreWeave has deprecated its gVisor handlers
+  # (https://docs.coreweave.com/products/cks/container-runtimes/reference). cw-kata-qemu
+  # admits only this cluster's cpu-erapids nodes and adds 2 GiB of pod memory overhead.
+  sandbox_runtime_classes:
+    gvisor: gvisor
+    kata: cw-kata-qemu
   node_health:
     storage:
       scratch: s3://marin-us-east-08a/tmp/ttl=1d/iris-node-health/cw-us-east-08a
