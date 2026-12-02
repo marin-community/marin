@@ -440,7 +440,6 @@ def secret_corpus(tmp_path):
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=len(rows),
     )
     output = tmp_path / "secrets-published"
     client = LocalClient()
