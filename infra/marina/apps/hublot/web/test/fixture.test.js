@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { flowGraph, cards, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
+import { flowGraph, cards, DISPATCH_DETAIL_CARD, GRAPH_SAMPLE_LIMIT, OVERVIEW_SAMPLE_LIMIT, SAMPLE_SLICE_MS } from '../src/contracts.js';
 import {
-  createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
+  createDetailSeries, createMeasurements, createSampledSeries, createSummarySeries, cumulativeRate, sampleEnds, waitShare,
 } from '../src/measurements.js';
 import {
   canceledAttemptCount, cardsWithSamples, promptOccupancyAtLongestWait, recordedNodeSettings, timingDistribution,
@@ -83,23 +83,23 @@ test('overview samples fill gaps across a long run after the first graph reads',
   }
 });
 
-test('inference timing weights engines by completed requests and leaves gaps on resets', () => {
+test('inference timing pairs skewed scrapes and leaves gaps on missing counts and resets', () => {
   const rows = (phase, engine, samples) => samples.flatMap(([timestamp, seconds, requests]) =>
-    [['sum', seconds], ['count', requests]].map(([suffix, value]) => ({
-      ...counter(engine, timestamp, value),
+    [['sum', seconds], ['count', requests]].filter(([, value]) => value !== null).map(([suffix, value]) => ({
+      ...counter(engine, timestamp + (suffix === 'count' ? 1 : 0), value),
       name: 'request_' + phase + '_time_seconds_' + suffix,
       attributes_json: { engine, metric_source: 'vllm', source_kind: 'histogram', source_temporality: 'cumulative_snapshot' },
     })));
   const samples = [
     ...rows('prefill', 'a', [[0, 0, 0], [10_000, 3, 2], [20_000, 3, 2], [30_000, 4, 1], [40_000, 6, 3]]),
     ...rows('prefill', 'b', [[0, 0, 0], [10_000, 15, 6], [20_000, 15, 6], [30_000, 25, 10], [40_000, 29, 12]]),
-    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2]]),
+    ...rows('decode', 'a', [[0, 0, 0], [10_000, 14, 2], [15_000, 19, null], [20_000, 24, 4], [30_000, 30, 6]]),
   ];
   const { series } = createMeasurements(samples, window);
   const round = ({ value }) => value === null ? null : Number(value.toFixed(6));
   assert.deepEqual(series.prefillTime[0].data.map(round), [2.25, null, null, 1.5, null]);
   assert.equal(round(series.prefillTime[1].data[0]), 1.5);
-  assert.equal(round(series.decodeTime[0].data[0]), 7);
+  assert.deepEqual(series.decodeTime[0].data.map(round), [7, null, 3, null, null]);
 
   const incomplete = samples.filter((row) => row.attributes_json.engine !== 'b' || !row.name.endsWith('_sum'));
   const { series: partial } = createMeasurements(incomplete, window);
@@ -149,14 +149,14 @@ test('Dispatch summarizes occupancy at the longest prompt wait with run coverage
     attributes_json: { wait: 'prompt', stat: 'sum' },
   });
   const rows = [attempt(1000, 23_000), attempt(2000, 35_000), wait(5500, 5), wait(40_000, 20),
-    { name: 'rollout_groups', timestamp_ms: 25_000, seq: 25_000, value: 1, attributes_json: { disposition: 'consumed' } }];
-  const context = { startMs: 0, endMs: 45_000, trainingRows: 2 };
-  const { series } = createMeasurements(rows, window, [], null, context);
+    { name: 'rollout_groups', timestamp_ms: 14_000, seq: 14_000, value: 1, attributes_json: { disposition: 'stale' } }];
+  const run = { start_ms: 0, end_ms: 45_000, trainingRows: 2 };
+  const series = createDetailSeries(rows, window, DISPATCH_DETAIL_CARD, run);
   const waits = series.promptWait[0].data;
-  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 2);
+  assert.equal(promptOccupancyAtLongestWait(waits, window).outstanding, 1);
   assert.equal(promptOccupancyAtLongestWait(waits, { from: 0, to: 15_000 }).outstanding, 0);
   const partial = { from: 10_000, to: 50_000 };
-  const partialWaits = createMeasurements(rows, partial, [], null, context).series.promptWait[0].data;
+  const partialWaits = createDetailSeries(rows, partial, DISPATCH_DETAIL_CARD, run).promptWait[0].data;
   assert.equal(promptOccupancyAtLongestWait(partialWaits, partial), null);
 });
 
@@ -201,6 +201,29 @@ test('recorded worker intervals give concurrency, and only successful calls supp
   assert.deepEqual(series.handoffTokens[0].data.map((point) => point.count ?? null), [80, 180, null, null, null]);
 });
 
+test('rollout pages combine overlapping counts and distinguish idle buckets from gaps', () => {
+  const row = (name, point_ms, value, samples = 1) => ({ name, point_ms, value, reason: null, samples });
+  const pages = [
+    row('attemptCoverage', 7000, 20_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('attemptTime', 20_000, 20),
+    // A later page contributes to an earlier bucket as well as its own.
+    row('attemptCoverage', 12_000, 38_000),
+    row('activeAttempts', 10_000, 1),
+    row('dispatched', 10_000, 1),
+    row('activeAttempts', 30_000, 1),
+    row('attemptTime', 20_000, 40, 3),
+  ];
+  const summary = createSummarySeries(pages, window, 10_000, 'rolloutMetrics');
+  assert.deepEqual(summary.activeAttempts[0].data.map((point) => point.value), [null, 2, 0, 1, null]);
+  assert.equal(summary.dispatched[0].data[1].count, 2);
+  assert.equal(summary.attemptTime[0].data[2].value, 35);
+
+  const partial = createSummarySeries(pages.slice(0, 4), window, 10_000, 'rolloutMetrics', null, { complete: false });
+  assert.deepEqual(partial.activeAttempts[0].data.map((point) => point.value), [null, 1, null, null, null]);
+});
+
 test('Workers counts canceled attempts by their recorded finish times', () => {
   const attempt = (end, outcome) => ({
     name: 'rollout_call', timestamp_ms: end, seq: end, attributes_json: { outcome },
@@ -213,6 +236,7 @@ test('Workers counts canceled attempts by their recorded finish times', () => {
   assert.equal(canceledAttemptCount(attempts, { from: 18_001, to: 18_200 }), 1);
   assert.equal(canceledAttemptCount(attempts, { from: 10_000, to: 15_000 }), 0);
   assert.equal(canceledAttemptCount(attempts, { from: 30_000, to: 40_000 }), null);
+  assert.equal(canceledAttemptCount([{ t: 20_000, outcome: 'cancelled', count: 7 }], window), 7);
 });
 
 test('timing distributions count observations in the selected window, including zero and bucket boundaries', () => {

@@ -335,9 +335,6 @@ marin-iac = { workspace = true }
 jaxpp = { git = "https://github.com/NVIDIA/jaxpp.git", rev = "46b8443eed01f54688dd24ae451203a504b1cff8" }
 torch = [{ index = "pytorch-cpu", extra = "pipeline", marker = "sys_platform == 'linux'" }]
 torchcodec = { index = "pytorch-cpu" }
-nvidia-cutlass-dsl = { index = "nvidia" }
-nvidia-cutlass-dsl-libs-base = { index = "nvidia" }
-nvidia-cutlass-dsl-libs-cu13 = { index = "nvidia" }
 rocm = { index = "rocm" }
 rocm-sdk-core = { index = "rocm" }
 rocm-sdk-libraries = { index = "rocm" }
@@ -345,11 +342,6 @@ rocm-sdk-device-gfx942 = { index = "rocm" }
 rocm-sdk-device-gfx950 = { index = "rocm" }
 # ### BEGIN RUST-DEV SOURCES ###
 # ### END RUST-DEV SOURCES ###
-
-[[tool.uv.index]]
-name = "nvidia"
-url = "https://pypi.nvidia.com"
-explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -392,11 +384,10 @@ line-length = 121
 target-version = "py312"
 
 # Note :: Grow more strict over time!
-# Most of `scripts/**` is excluded until cleaned up, but `scripts/ci/**` and
-# `scripts/cost_manager/**` hold scripts invoked directly by `.github/workflows`
-# and stay under ruff.
+# Most of `scripts/**` is excluded until cleaned up, but `scripts/ci/**` holds
+# scripts invoked directly by `.github/workflows` and stays under ruff.
 extend-exclude = ["scripts/", "vendor/skyrl/", "vendor/harbor/"]
-extend-include = ["scripts/ci/**/*.py", "scripts/cost_manager/**/*.py"]
+extend-include = ["scripts/ci/**/*.py"]
 
 [tool.ruff.lint]
 # A,B,E,F,I,NPY,RUF,UP,W are the established families. The individually-listed
@@ -477,7 +468,6 @@ project-includes = [
     "infra/deploy/src/**/*.py",
     "experiments/grug/moe_hero_ep/ops/**/*.py",
     "scripts/ci",
-    "scripts/cost_manager",
 ]
 
 # Explicitly tell Pyrefly where our editable packages live so it resolves imports
