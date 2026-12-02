@@ -27,7 +27,6 @@ REPO = "newfacade/LeetCodeDataset"
 REVISION = "215604aeed660029df7de2fea5a4d7b6ed476a08"
 SOURCE_ID = "Newfacade:LeetCodeDataset"
 VERSION = "leetcode-harness-grader-v2"
-TRAIN_COUNT = 2641
 GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 """The source's own eval environment provides sortedcontainers; the grader pins it hash-locked."""
 GRADER_TIMEOUT = 330.0
@@ -188,7 +187,6 @@ def source(files: tuple[str, ...]) -> RlDataSource:
             family="code",
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=TRAIN_COUNT,
             notes=(
                 "The source's own check(candidate) test harness is the grader: the context is the verbatim native "
                 "query — the source's own complete framing, measured to carry the problem statement and starter "
