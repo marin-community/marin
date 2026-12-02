@@ -171,7 +171,13 @@ def test_equal_and_higher_band_slices_are_never_victims():
 
 
 def test_too_few_reclaimable_chips_reclaims_nothing():
-    slices = [_slice("wait", "big", 16, ready=False), _slice("b1", "small", 4), _slice("b2", "small", 4)]
+    slices = [
+        _slice("wait", "big", 16, ready=False),
+        _slice("b1", "small", 4),
+        _slice("b2", "small", 4),
+        # A restored READY slice with unresolved membership cannot be removed by worker ID.
+        _slice("unresolved", "small", 8, workers=0),
+    ]
     plan = _plan(slices, {"b1": BATCH, "b2": BATCH}, waiting={"big": PRODUCTION})
     assert plan.decisions == []
     (blocked,) = plan.blocked

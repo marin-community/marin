@@ -107,7 +107,8 @@ Each autoscaler pass, per listed pool:
   then oldest, waiting slice is served.
 - **Victims:** READY slices of other groups in the pool whose running tasks are
   all strictly below the waiting demand's band and no higher than
-  `highest_victim_band`. A slice with one task outside that range is skipped whole.
+  `highest_victim_band`. Reclaim skips a slice if any task falls outside that
+  range or its worker membership is unresolved.
 - **Order:** idle slices first, then the lowest band, then the fewest chips, then
   the youngest. Reclaim stops once the freed chips reach the waiting slice's chips.
 - **All or nothing:** if the candidates cannot free enough chips, nothing is
@@ -121,8 +122,8 @@ Each autoscaler pass, per listed pool:
   `awaiting_capacity` for it, so a reservation the cloud never fills is not
   drained again and again. After the slice stops waiting, the pool may reclaim
   again once `cooldown` has passed.
-- **Same-tick safety:** workers that receive a task in the same tick count as busy
-  at that task's band, so a task placed this tick is never a victim.
+- **Same-tick scheduling:** newly placed tasks count as running at their assigned
+  bands when Iris ranks slices and checks their eligibility.
 - **Record:** a `reservation_reclaim` autoscaler action names the waiting slice,
   the band, the chips needed and freed, and every victim slice. Each victim worker's
   failure reason names the pool and the waiting slice.

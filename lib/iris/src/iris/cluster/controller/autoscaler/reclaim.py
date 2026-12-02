@@ -99,8 +99,10 @@ _IDLE_RANK = len(PRIORITY_BAND_VALUES)
 def _slice_rank(slice_: PoolSlice, worker_status: WorkerStatusMap) -> int | None:
     """Rank of the slice's highest running band, ``_IDLE_RANK`` when idle.
 
-    None (never a victim) when a worker is missing from the snapshot or runs a task of an unknown band.
+    None when membership is unresolved, a worker is missing, or a running band is unknown.
     """
+    if not slice_.worker_ids:
+        return None
     ranks: list[int] = []
     for worker_id in slice_.worker_ids:
         status = worker_status.get(worker_id)
@@ -135,8 +137,8 @@ def plan_reservation_reclaim(
           coscheduled demand. Per pool, only the highest-band (then oldest) waiting slice is served.
         - Victims are READY slices of other groups in the same pool. Every task on a victim runs a band
           strictly below the waiting demand's band and no higher than ``highest_victim_band``; a slice
-          with one task outside that range is skipped whole, as is a slice with a worker missing from
-          the snapshot.
+          with one task outside that range is skipped whole. The planner also skips slices without
+          known worker membership or with a worker missing from the snapshot.
         - Order: idle slices, then the lowest band, then the fewest chips, then the youngest.
         - Stop once the freed chips reach the waiting slice's chips. If the candidates cannot reach
           that, nothing is reclaimed and the shortfall is reported as blocked.
