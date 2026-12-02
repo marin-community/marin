@@ -105,6 +105,7 @@ TIMEOUT_BACKSTOP = 30.0
 TIMEOUT_POLL_INTERVAL = 0.05
 SIGKILL_DRAIN_SECONDS = 5.0
 TIMED_OUT_EXIT_CODE = 124
+EXIT_STATUS_TERMINATOR = "END"
 # How long ``close`` waits for admitted execs to end after it cancels the sandbox job.
 CLOSE_DRAIN_SECONDS = 60
 EXEC_SHED_BACKOFF = ExponentialBackoff(initial=0.5, maximum=10.0, factor=2.0)
@@ -137,7 +138,7 @@ def _exec_was_refused(error: BaseException) -> bool:
 
 
 def _exec_timed_out(error: BaseException) -> bool:
-    """The controller or worker timed out the exec RPC before the command returned an outcome."""
+    """A client, controller, or worker deadline expired before the exec returned an outcome."""
     if not isinstance(error, ConnectError):
         return False
     if error.code == Code.DEADLINE_EXCEEDED:
@@ -224,6 +225,14 @@ _sb_group_alive() {
     fi
 }
 
+_sb_wait_for_group_exit() {
+    _i=0
+    while [ "$_i" -lt "$2" ] && _sb_group_alive "$1"; do
+        sleep "$_sb_poll"
+        _i=$((_i + 1))
+    done
+}
+
 _sb_start_timer() {
     (
         _done=0
@@ -250,18 +259,10 @@ _sb_start_timer() {
         done
         if read -r _g < "$_sb_pgid" 2>/dev/null && [ "$_g" -gt 1 ] 2>/dev/null; then
             kill -TERM -"$_g" 2>/dev/null
-            _i=0
-            while [ "$_i" -lt "$_sb_kill_ticks" ] && _sb_group_alive "$_g"; do
-                sleep "$_sb_poll"
-                _i=$((_i + 1))
-            done
+            _sb_wait_for_group_exit "$_g" "$_sb_kill_ticks"
             if _sb_group_alive "$_g"; then
                 kill -KILL -"$_g" 2>/dev/null
-                _i=0
-                while [ "$_i" -lt "$_sb_drain_ticks" ] && _sb_group_alive "$_g"; do
-                    sleep "$_sb_poll"
-                    _i=$((_i + 1))
-                done
+                _sb_wait_for_group_exit "$_g" "$_sb_drain_ticks"
             fi
         fi
     ) </dev/null >/dev/null 2>&1 &
@@ -292,7 +293,7 @@ _sb_report() {
         # Second check catches a timer that woke and created $_sb_timed_out just before receiving SIGTERM.
         if [ ! -f "$_sb_timed_out" ]; then
             if [ -s "$_sb_pgid" ]; then
-                printf '%s %s END\n' "$_sb_exited_marker" "$_sb_rc"
+                printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
             else
                 printf '%s\n' "$_sb_launch_failed_marker"
             fi
@@ -307,7 +308,7 @@ _sb_report() {
 }
 
 : > "$_sb_out" && : > "$_sb_err"
-cd "$_sb_cwd" || { printf '%s 1 END\n' "$_sb_exited_marker"; exit 1; }
+cd "$_sb_cwd" || { printf '%s 1 %s\n' "$_sb_exited_marker" "$_sb_exit_status_end"; exit 1; }
 _sb_session_mode=
 if command -v setsid >/dev/null 2>&1; then
     if setsid -w -- sh -c true >/dev/null 2>&1; then
@@ -326,7 +327,7 @@ if [ -n "$_sb_session_mode" ]; then
 else
     "$@" < "$_sb_in" > "$_sb_out" 2> "$_sb_err"
     _sb_rc=$?
-    printf '%s %s END\n' "$_sb_exited_marker" "$_sb_rc"
+    printf '%s %s %s\n' "$_sb_exited_marker" "$_sb_rc" "$_sb_exit_status_end"
     exit "$_sb_rc"
 fi
 """
@@ -339,7 +340,7 @@ class _CommandExec:
     stdout_path: str
     stderr_path: str
     cleanup_paths: tuple[str, ...]
-    rpc_timeout: float | None
+    exec_timeout: float | None
     exited_marker: str
     timed_out_marker: str
     launch_failed_marker: str
@@ -361,17 +362,18 @@ def _timed_script(
     timed_out_marker: str,
     launch_failed_marker: str,
 ) -> str:
-    """Build a shell script that enforces ``timeout`` and reports the outcome via stdout markers.
+    """Build guest timeout supervision and report the outcome via stdout markers.
+
+    Without a session launcher, the command runs directly and relies on the exec RPC backstop.
 
     Contract on exec stdout:
-    - ``<exited_marker> <exit_code> END``: command finished before the deadline with ``exit_code``,
+    - ``<exited_marker> <exit_code> END``: command finished with ``exit_code``,
       independent of any controller-substituted status if the exec deadline fires while closing.
     - ``<timed_out_marker>``: command exceeded ``timeout`` and no live process-group members remain;
       partial output is in ``stdout_path`` / ``stderr_path``.
     - ``<launch_failed_marker>``: session launcher failed before starting the command; caller raises
       ``GuestHelperFailed``.
-    - No complete marker: teardown could not be confirmed (or no session launcher was available);
-      caller closes the sandbox.
+    - No complete marker: completion or teardown could not be confirmed; caller closes the sandbox.
     """
     assignments = {
         "_sb_in": stdin_path if stdin_path is not None else "/dev/null",
@@ -385,6 +387,7 @@ def _timed_script(
         "_sb_kill_ticks": str(max(1, math.ceil(kill_after / TIMEOUT_POLL_INTERVAL))),
         "_sb_drain_ticks": str(max(1, math.ceil(SIGKILL_DRAIN_SECONDS / TIMEOUT_POLL_INTERVAL))),
         "_sb_exited_marker": exited_marker,
+        "_sb_exit_status_end": EXIT_STATUS_TERMINATOR,
         "_sb_timed_out_marker": timed_out_marker,
         "_sb_launch_failed_marker": launch_failed_marker,
         "_sb_group_probe": PROBE_PROCESS_GROUP_COMMAND,
@@ -426,7 +429,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
             timed_out_marker=timed_out_marker,
             launch_failed_marker=launch_failed_marker,
         )
-        rpc_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
+        exec_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
         cleanup_paths = (stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path)
     else:
         script = (
@@ -434,7 +437,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
             f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
             f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
         )
-        rpc_timeout = None
+        exec_timeout = None
         cleanup_paths = (stdin_path, stdout_path, stderr_path)
     return _CommandExec(
         script=script,
@@ -442,7 +445,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
         stdout_path=stdout_path,
         stderr_path=stderr_path,
         cleanup_paths=cleanup_paths,
-        rpc_timeout=rpc_timeout,
+        exec_timeout=exec_timeout,
         exited_marker=exited_marker,
         timed_out_marker=timed_out_marker,
         launch_failed_marker=launch_failed_marker,
@@ -466,9 +469,10 @@ def _classify_timed_outcome(
     if spec.timed_out_marker in stdout_lines:
         return ExitReason.TIMED_OUT, None
     exited_prefix = f"{spec.exited_marker} "
+    exited_suffix = f" {EXIT_STATUS_TERMINATOR}"
     for line in stdout_lines:
-        if line.startswith(exited_prefix) and line.endswith(" END"):
-            code_text = line[len(exited_prefix) : -len(" END")]
+        if line.startswith(exited_prefix) and line.endswith(exited_suffix):
+            code_text = line[len(exited_prefix) : -len(exited_suffix)]
             if code_text.isdigit():
                 return ExitReason.EXITED, int(code_text)
     return None
@@ -560,7 +564,7 @@ class IrisMachine:
         timeout_ms = (seconds + RPC_PADDING_SECONDS) * 1000 if seconds >= 0 else DEFAULT_JOB_TTL * 1000
 
         def attempt() -> controller_pb2.Controller.ExecInContainerResponse:
-            # A cancelled ``run`` closes the machine while this thread may still be retrying.
+            # Closing the machine must prevent a later retry from admitting another exec.
             with self._admission:
                 if self._closed:
                     raise MachineTerminated("Machine is closed")
@@ -712,7 +716,7 @@ class IrisMachine:
             await self.close()
         except Exception as cleanup_error:
             if outcome is None:
-                logger.warning("Could not close Iris sandbox after command interruption: %s", cleanup_error)
+                logger.warning("Could not close Iris sandbox after command interruption", exc_info=True)
             else:
                 outcome.add_note(f"Sandbox cleanup failed: {cleanup_error}")
 
@@ -753,7 +757,7 @@ class IrisMachine:
             try:
                 # An exec without a positive deadline falls back to the controller's short Kubernetes default.
                 response = await asyncio.to_thread(
-                    self._send, ["sh", "-c", command_exec.script], command_exec.rpc_timeout
+                    self._send, ["sh", "-c", command_exec.script], command_exec.exec_timeout
                 )
             except TimeoutError:
                 await self._close_preserving_outcome()

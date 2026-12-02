@@ -1073,7 +1073,7 @@ def test_iris_command_exit_124_and_137_are_not_misclassified_as_timeout(tmp_path
 
 
 @pytest.mark.parametrize("source", ["rpc-deadline-exceeded", "missing-marker", "truncated-exited-marker"])
-def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, monkeypatch, source: str) -> None:
+def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, source: str) -> None:
     job = LocalJob()
     if source == "rpc-deadline-exceeded":
 
@@ -1126,7 +1126,10 @@ def test_failed_sandbox_close_preserves_timeout_result(tmp_path: Path, caplog, s
     asyncio.run(scenario())
     assert job.cancelled
     assert any(
-        record.levelname == "WARNING" and "sandbox cancellation rejected" in record.getMessage()
+        record.levelname == "WARNING"
+        and record.exc_info is not None
+        and isinstance(record.exc_info[1], ConnectError)
+        and record.exc_info[1].code == Code.PERMISSION_DENIED
         for record in caplog.records
     )
 

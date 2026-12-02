@@ -21,21 +21,16 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
+from shellbox.backends.iris.machine import IrisMachine, IrisMachineFactory
 from shellbox.machine import (
-    LINUX_PROCESS_CAPABILITIES,
-    Backend,
-    CommandSemantics,
     ExecSetupFailed,
-    ExecutionRequirements,
     ExitReason,
-    Machine,
     MachineCancelled,
     MachineOutputLimitExceeded,
     MachineSpec,
     MachineTerminated,
     MachineUnavailable,
     Result,
-    check_execution_requirements,
 )
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
@@ -279,19 +274,8 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
 async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Path) -> None:
     image = f"fixture@sha256:{'0' * 64}"
 
-    class LocalIrisFactory:
-        backend: Backend = Backend.GVISOR
-
-        def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-            check_execution_requirements(
-                requirements,
-                spec,
-                semantics=CommandSemantics.LINUX_PROCESS,
-                capabilities=LINUX_PROCESS_CAPABILITIES,
-                image_reference=image,
-            )
-
-        async def create(self, spec: MachineSpec) -> Machine:
+    class LocalIrisFactory(IrisMachineFactory):
+        async def create(self, spec: MachineSpec) -> IrisMachine:
             del spec
             return local_iris_machine(tmp_path, LocalController())
 
@@ -348,7 +332,7 @@ async def test_solver_rollout_continues_after_iris_command_timeout(tmp_path: Pat
         tool_turn_timeout=5,
         trace=TraceMode.MESSAGES,
     )
-    engine = rollout_engine({"iris": LocalIrisFactory()}, command_timeout=0.15)
+    engine = rollout_engine({"iris": LocalIrisFactory(controller_url="http://controller")}, command_timeout=0.15)
     record = await engine.run_task(spec, model)
 
     assert record.rollout.failure is None

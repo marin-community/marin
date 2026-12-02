@@ -347,7 +347,7 @@ async def test_iris_env_timeout_reports_124_with_partial_output_and_stays_usable
     env = _iris_env(tmp_path, LocalController())
     try:
         timed_out = await env.run("printf partial; sleep 30", timeout=0.15)
-        assert (timed_out.exit_code, timed_out.stdout) == (env_module.TIMEOUT_EXIT_CODE, "partial")
+        assert (timed_out.exit_code, timed_out.stdout) == (124, "partial")
         killed = await env.run("kill -9 $$", timeout=5)
         assert killed.exit_code == 137
         follow_up = await env.run("printf ready", timeout=5)
