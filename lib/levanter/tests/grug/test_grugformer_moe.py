@@ -2719,7 +2719,8 @@ def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
                 capacity_factor=2.0,
                 implementation="selected_ep_decode",
                 report_capacity_overflow=True,
-            )
+            ),
+            static_argnames=("shadow_experts",),
         )
         args = (tokens, indices, combine, gate_up, w_down)
         lowered = run.lower(*args, token_valid=valid)
@@ -2729,6 +2730,8 @@ def test_small_ep_decode_routes_valid_tokens_and_zeros_padding(packed):
             for line in lowered.as_text().splitlines()
         )
         decoded, counts = run(*args, token_valid=valid)
+        with pytest.raises(ValueError, match="shadow_experts"):
+            run(*args, token_valid=valid, shadow_experts=grug_moe.ShadowExperts(count=1, rows_per_token=1.0))
         assert int(counts.dropped) == 0
         assert int(counts.padding_skipped) == 2
 

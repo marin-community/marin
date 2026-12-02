@@ -483,8 +483,9 @@ def moe_mlp(
     the separate `(gate, up)` matrices to defer packing until dispatch.
 
     Opt in with `implementation="selected_ep_decode"`. It slices resident expert
-    matrices on an expert-only mesh with one token row per shard and an evenly
-    sharded expert bank. It requires `expert_chunks=1`, `capacity_factor` at least
+    matrices on an expert-only mesh with one token row per shard. The leading
+    dimension of the activations and expert weights must be sharded over
+    `expert`. It requires `expert_chunks=1`, `capacity_factor` at least
     the expert axis size, and combine weights with the same dtype as `x`, with
     `combine_in_fp32=False`. Other supported inputs use ring dispatch with
     expert parallelism or scatter with local experts.
@@ -579,6 +580,15 @@ def moe_mlp(
     has_expert_axis = _mesh_has_axis(mesh, "expert")
     expert_axis_size = _mesh_axis_size(mesh, "expert")
     expert_parallel = mesh is not None and not mesh.empty and has_expert_axis and expert_axis_size > 1
+    if shadow_experts is not None:
+        if resolved_implementation != "ragged_all_to_all" or not expert_parallel:
+            raise ValueError(
+                "shadow_experts requires ragged_all_to_all on an expert axis of size two or more; "
+                f"got implementation={resolved_implementation!r}, expert axis size {expert_axis_size}"
+            )
+        if shadow_experts.count > num_experts:
+            raise ValueError(f"shadow_experts.count={shadow_experts.count} exceeds num_experts={num_experts}")
+
     if resolved_implementation == "selected_ep_decode":
         if (
             mesh is not None
@@ -622,14 +632,6 @@ def moe_mlp(
             "combine_in_fp32 with expert parallelism is implemented only for ring and ring_gather_combine; "
             f"got implementation={resolved_implementation!r}"
         )
-    if shadow_experts is not None:
-        if resolved_implementation != "ragged_all_to_all" or not expert_parallel:
-            raise ValueError(
-                "shadow_experts requires ragged_all_to_all on an expert axis of size two or more; "
-                f"got implementation={resolved_implementation!r}, expert axis size {expert_axis_size}"
-            )
-        if shadow_experts.count > num_experts:
-            raise ValueError(f"shadow_experts.count={shadow_experts.count} exceeds num_experts={num_experts}")
 
     if mesh is None or mesh.empty:
         out, dropped = _moe_mlp_local(
