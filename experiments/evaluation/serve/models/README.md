@@ -38,6 +38,7 @@ serve:                          # ServeConfig -> model-server behavior
   tensor_parallel_size: 2
   data_parallel_size: null
   pipeline_parallel_size: 1
+  pipeline_layer_partition: []  # VLLM_PP_LAYER_PARTITION; layers per pipeline stage, e.g. [35, 37]
   gpu_memory_utilization: null
   max_model_len: 32768
   max_num_batched_tokens: null  # vLLM prefill-token budget
@@ -117,8 +118,8 @@ models need `cudagraph_mode: PIECEWISE` with `vllm::unified_attention_with_outpu
 `vllm::unified_kv_cache_update` and `vllm::grug_moe_short_conv` in
 `compilation_config.splitting_ops`. On the pinned wheel, any other graph mode or a missing split op
 runs without CUDA graphs. Use `max_num_seqs: 128` for 1K outputs and about 96 for 4K outputs, which
-avoids KV-cache waiting. The catalog cannot launch this topology yet: it needs data parallelism
-across hosts.
+avoids KV-cache waiting. In the catalog this topology is `resource_hint.gpu: {GB200: 4}` with
+`tensor_parallel_size: 1` and `data_parallel_size: 16`, one server across four tasks.
 
 ## Multi-node GPU serving
 
@@ -133,10 +134,21 @@ Each task runs one pipeline stage. For example, `resource_hint.gpu: {H100: 8}` w
 `tensor_parallel_size: 8`, `pipeline_parallel_size: 2`, and `data_parallel_size: 1`
 requests 16 GPUs across two tasks and exposes one endpoint.
 
-Multi-node serving requires the vLLM backend, an explicit GPU resource hint, and an explicit
-tensor parallel size. Tensor parallel size times data parallel size must equal GPUs per task.
-Set `serve.backend: vllm` (the default); an unset `data_parallel_size` means 1.
-Pipeline parallelism requires `serve.instances: 1`; the inference API also requires `broker=None`.
+vLLM splits layers evenly across pipeline stages by default. A model whose layers share KV caches across
+a stage boundary fails at startup and needs an explicit split: set `serve.pipeline_layer_partition` to
+one layer count per stage, which Marin passes to vLLM as `VLLM_PP_LAYER_PARTITION`.
+
+When tensor parallel size times data parallel size exceeds the GPUs per task, one server spans that
+many tasks of the same GPU shape. For example, `resource_hint.gpu: {GB200: 4}` with
+`tensor_parallel_size: 1` and `data_parallel_size: 16` runs one DP16 server on four GB200x4 tasks.
+Tensor parallelism stays within a task, so it must divide the GPUs per task, and the ranks must fill
+whole tasks; the launcher rejects other shapes before submission.
+
+Multi-node serving requires the vLLM backend and an explicit tensor parallel size. Pipeline
+parallelism also requires an explicit GPU resource hint and all data-parallel ranks on each stage's
+task. Set `serve.backend: vllm` (the default); an unset `data_parallel_size` means 1.
+A server that spans several tasks requires `serve.instances: 1`; the inference API also requires
+`broker=None`.
 Host memory and CPU hints apply to each task; automatic host memory sizing budgets the full
 checkpoint on each task.
 
@@ -201,5 +213,6 @@ ServingGeometry(
 
 This gives four tasks, four local ranks per task and 16 router targets. Omitted model TP uses
 geometry; explicit TP must match. Multi-task or routed geometry requires `instances=1`, `broker=None`.
-`ServedModelConfig.object_store_load_mode` defaults to `STREAM`, which multi-task GPU serving requires.
-Single-task serving also supports local weight staging.
+`ServedModelConfig.object_store_load_mode` defaults to `STREAM`. With `STAGE_LOCAL`, every task stages its
+own local copy of the weights before vLLM starts, on the worker's host disk (`resource_hint.disk`, default
+`100g`); a larger checkpoint needs an explicit `resource_hint.disk`.
