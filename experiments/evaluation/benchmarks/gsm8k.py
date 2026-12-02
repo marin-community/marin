@@ -76,8 +76,9 @@ def benchmarks() -> list[EvaluationBenchmark]:
                     source=GSM8K_SOURCE,
                     template=gsm8k_cot_llama_multiturn_template(),
                     metrics=("exact_match,strict-match", "exact_match,flexible-extract"),
+                    # gsm8k-cot-llama.yaml decodes greedily (do_sample: false).
                     sampling=Sampling(
-                        temperature=None,
+                        temperature=0.0,
                         top_p=None,
                         top_k=None,
                         max_tokens=None,

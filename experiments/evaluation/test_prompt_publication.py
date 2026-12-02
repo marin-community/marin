@@ -178,6 +178,7 @@ def test_gsm8k_cot_llama_sends_lm_eval_chat_turns_and_grades_strict_match(tmp_pa
     published, _ = evaluation_protocol(output)
     assert published.operation.value == "chat_generation"
     assert published.sampling is not None and published.sampling.stop == ()
+    assert published.sampling.temperature == 0.0
     assert published.sampling.chat_template_kwargs == {}
     assert case.item.operation.response_selection == "final_only"
     assert [event.role for event in case.task.context.events] == ["user", "assistant"] * 8 + ["user"]
