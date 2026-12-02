@@ -102,7 +102,6 @@ from marinskyrl.checkpoint_paths import (
     LATEST_CHECKPOINT_FILE,
     selected_export_checkpoint,
 )
-from marinskyrl.environment_contract import RAY_CLUSTER_OWNER_ENV
 from marinskyrl.process_diagnostics import write_exception_receipt
 from marinskyrl.resource_locator import is_cloud_uri, join_resource_path
 from marinskyrl.speculative_decoding import SpeculativeDecodingConfig, runai_model_uri
@@ -153,7 +152,7 @@ from skyrl_train.hf_export import (
     write_hf_export_request,
 )
 from marinskyrl.checkpoint_paths import POLICY_CHECKPOINT_SUBDIRECTORY, policy_export_path
-from marinskyrl.runtime_options import WeightSyncTransport
+from marinskyrl.runtime_options import RayTeardownOwner, WeightSyncTransport
 from skyrl_train.utils.logging_utils import log_exception_as_text
 from skyrl_train.weight_sync.expert_block.driver import ExpertBlockSync
 from skyrl_train.hf_export_schema import (
@@ -271,6 +270,7 @@ class RayPPOTrainer:
         eval_trajectory_runner: TrajectoryRunner | None = None,
         callbacks: Optional[List[TrainerCallback]] = None,
         additional_eval_datasets: Mapping[str, PromptDataset] | None = None,
+        ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
         shutdown_watchdog_timeout: int | None = None,
     ):
         self.additional_eval_dataloaders = {
@@ -321,7 +321,7 @@ class RayPPOTrainer:
         self._ftpo_stopped = False
         self._shutdown_started = False
         self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
-        self._ray_cluster_owner = os.environ.get(RAY_CLUSTER_OWNER_ENV)
+        self._ray_teardown_owner = ray_teardown_owner
         self._restored_rollout_state: TrainingContextState | None = None
         self.global_step = 0
         self.loaded_checkpoint_path: str | None = None
@@ -539,6 +539,7 @@ class RayPPOTrainer:
 
         Cleanup errors remain warnings so teardown can continue.
         """
+        trainer_reaps_model_workers = self._ray_teardown_owner == RayTeardownOwner.TRAINER
         if self.inference_engine_client is not None:
             self._guarded_sync(
                 self.inference_engine_client.shutdown_http_endpoint,
@@ -555,7 +556,7 @@ class RayPPOTrainer:
             shutdowns.append(
                 self._guarded_async(self._distillation_runtime.close(), timeout=30, label="Teacher oracle shutdown")
             )
-        if not self._ray_cluster_owner and self._expert_block_sync is not None:
+        if trainer_reaps_model_workers and self._expert_block_sync is not None:
             shutdowns.append(
                 self._guarded_async(self._expert_block_sync.close(), timeout=30, label="Expert-block weight sync shutdown")
             )
@@ -566,25 +567,25 @@ class RayPPOTrainer:
             self._guarded_sync(self.eval_trajectory_sink.close, label="Evaluation retention shutdown")
         self._draft_trainer_update_ref = None
         if self._speculator_refresh_task is not None:
-            if self._ray_cluster_owner:
-                self._speculator_refresh_task.cancel()
-            else:
+            if trainer_reaps_model_workers:
                 await self._guarded_async(
                     self._speculator_refresh_task,
                     timeout=30,
                     label="Draft refresh completion",
                 )
+            else:
+                self._speculator_refresh_task.cancel()
             self._speculator_refresh_task = None
 
         # The cluster owner reaps local inference workers and their weight groups.
         # A remote inference server can outlive the cluster and needs its RPC.
-        if not self._ray_cluster_owner or not self.cfg.generator.run_engines_locally:
+        if trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally:
             await self._guarded_async(
                 self.inference_engine_client.teardown(),
                 timeout=30,
                 label="Inference engine teardown",
             )
-        if not self._ray_cluster_owner:
+        if trainer_reaps_model_workers:
             self._guarded_sync(self._kill_ray_actors, label="Ray actor cleanup")
 
     async def shutdown(self) -> None:

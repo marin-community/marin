@@ -96,6 +96,7 @@ CUDA_WHEEL_NAMESPACE = "cu13"
 # Native CUDA compiler workers can consume about 5 GB each; keep cold JITs near a 40 GB host-memory budget.
 DEFAULT_CUDA_JIT_MAX_JOBS = "8"
 RAY_CLUSTER_OWNER_ENV = "SKYRL_RAY_CLUSTER_OWNER"
+IRIS_RAY_CLUSTER_OWNER = "iris-task-runtime"
 NUMA_AFFINITY_ENV = "SKYRL_ENABLE_NUMA_AFFINITY"
 TELEMETRY_ENDPOINT_ENV = "SKYRL_TELEMETRY_ENDPOINT"
 RUN_ID_ENV = "SKYRL_RUN_ID"
@@ -271,7 +272,7 @@ ENV_VAR_SPECS = (
         RAY_CLUSTER_OWNER_ENV,
         "runtime.ray_cluster",
         EnvVarSource.EXTERNAL,
-        frozenset({EnvVarScope.DRIVER, EnvVarScope.RAY_WORKER}),
+        frozenset({EnvVarScope.DRIVER}),
     ),
     EnvVarSpec(
         NUMA_AFFINITY_ENV,
@@ -478,7 +479,7 @@ _NCCL_SETUP_SUBSYSTEMS = "INIT,BOOTSTRAP,ENV,NET,GRAPH,TUNING"
 
 def ray_cluster_owner_environment() -> dict[str, str]:
     """Identify the Iris task runtime as the owner of its attached Ray cluster."""
-    return {RAY_CLUSTER_OWNER_ENV: "iris-task-runtime"}
+    return {RAY_CLUSTER_OWNER_ENV: IRIS_RAY_CLUSTER_OWNER}
 
 
 def _config_value(config: Any, dotted_path: str, default: Any = None) -> Any:
@@ -526,7 +527,6 @@ class EnvVarManager:
             CUDA_HOME_ENV,
             LIBRARY_PATH_ENV,
             MAX_JOBS_ENV,
-            RAY_CLUSTER_OWNER_ENV,
             TELEMETRY_ENDPOINT_ENV,
             RUN_ID_ENV,
             RUN_MODEL_ENV,

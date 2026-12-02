@@ -32,6 +32,7 @@ from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.config.rollout_validation import (
     EntrypointOperation,
 )
+from marinskyrl.environment_contract import IRIS_RAY_CLUSTER_OWNER, RAY_CLUSTER_OWNER_ENV
 from marinskyrl.speculative_decoding import (
     STANDARD_TRAINING_ENTRYPOINT,
     parse_speculative_decoding_config,
@@ -39,6 +40,7 @@ from marinskyrl.speculative_decoding import (
 )
 from marinskyrl.runtime_options import (
     EvaluationRunner,
+    RayTeardownOwner,
     WeightSyncTransport,
     inference_engines_required,
     static_preference_pairs_requested,
@@ -292,6 +294,7 @@ class BasePPOExp:
         cfg: DictConfig,
         *,
         sessions: Mapping[str, EpisodeFactory] | None = None,
+        ray_teardown_owner: RayTeardownOwner = RayTeardownOwner.TRAINER,
         shutdown_watchdog_timeout: int | None = None,
     ):
         """
@@ -302,6 +305,7 @@ class BasePPOExp:
         from skyrl_train.tokenizer import validate_checkpoint_vocabulary  # noqa: PLC0415
 
         self.cfg = cfg
+        self._ray_teardown_owner = ray_teardown_owner
         self._shutdown_watchdog_timeout = shutdown_watchdog_timeout
         self.evaluation_profiles = resolve_evaluation_profiles(cfg)
         self.sessions = {} if sessions is None else dict(sessions)
@@ -583,6 +587,7 @@ class BasePPOExp:
                 else trajectory_runner
             ),
             colocate_pg=colocate_pg,
+            ray_teardown_owner=self._ray_teardown_owner,
             shutdown_watchdog_timeout=self._shutdown_watchdog_timeout,
         )
 
@@ -719,8 +724,10 @@ class BasePPOExp:
 
 # The shutdown watchdog stays armed until this worker exits.
 @ray.remote(num_cpus=1, max_retries=0, max_calls=1)
-def skyrl_entrypoint(cfg: DictConfig):
-    exp = BasePPOExp(cfg, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT)
+def skyrl_entrypoint(cfg: DictConfig, *, ray_teardown_owner: RayTeardownOwner):
+    exp = BasePPOExp(
+        cfg, ray_teardown_owner=ray_teardown_owner, shutdown_watchdog_timeout=TRAINER_SHUTDOWN_WATCHDOG_TIMEOUT
+    )
     exp.run()
 
 
@@ -758,7 +765,16 @@ def run_ray_driver(
         exit_code = None
         failure: Exception | None = None
         try:
-            exit_code = supervisor.wait(entrypoint.remote(cfg))
+            if operation is EntrypointOperation.TRAIN:
+                ray_teardown_owner = (
+                    RayTeardownOwner.CLUSTER_RUNTIME
+                    if os.environ.get(RAY_CLUSTER_OWNER_ENV) == IRIS_RAY_CLUSTER_OWNER
+                    else RayTeardownOwner.TRAINER
+                )
+                entrypoint_ref = entrypoint.remote(cfg, ray_teardown_owner=ray_teardown_owner)
+            else:
+                entrypoint_ref = entrypoint.remote(cfg)
+            exit_code = supervisor.wait(entrypoint_ref)
             if exit_code in (None, 0) and operation is EntrypointOperation.TRAIN:
                 logger.info("Training done!")
         except Exception as e:
