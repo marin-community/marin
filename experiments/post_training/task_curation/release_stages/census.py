@@ -53,6 +53,9 @@ from experiments.post_training.task_curation.curriculum_backfill import FrozenCo
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
+from experiments.post_training.task_curation.release_stages.executed_admission_route import (
+    ExecutedAdmissionRoute,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification_static_evidence import static_summary_route
 from experiments.post_training.task_curation.release_stages.reverification_static_producer import (
@@ -179,10 +182,6 @@ def static_build_route(declaration: dict, reference: ArtifactRef) -> DockerBuild
 
 def _executed_admission_route(declaration: dict, summary: dict) -> DockerBuildExecution:
     """Verify an executed-admission route binds this declaration's exact published population."""
-    from experiments.post_training.task_curation.release_stages.executed_admission_route import (
-        ExecutedAdmissionRoute,
-    )
-
     route = ExecutedAdmissionRoute.model_validate(summary)
     if route.source_id != declaration.get("id"):
         raise ValueError("Executed-admission route belongs to another source")

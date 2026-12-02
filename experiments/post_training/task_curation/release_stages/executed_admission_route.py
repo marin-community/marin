@@ -11,14 +11,17 @@ job retention never weakens the proof. An acceptance run the controller no longe
 serves stays recorded as a provenance pointer with the retention note.
 """
 
-import hashlib
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 
 EXECUTED_ADMISSION_KIND = "atlas-static-route-executed-admission-v1"
+TREE_UNAVAILABLE_NOTE = (
+    "Tree unavailable; the byte-bound census receipt and the population binding carry the "
+    "execution's identity (coordinator ruling 2026-12-02)."
+)
 
 
 class ExecutedAdmissionRoute(BaseModel):
@@ -33,12 +36,15 @@ class ExecutedAdmissionRoute(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["atlas-static-route-executed-admission-v1"] = EXECUTED_ADMISSION_KIND
+
     source_id: str
     dataset_id: str
     dataset_revision: str
     census_receipt: ArtifactRef
     producer_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
-    producer_tree_sha: str = Field(pattern=r"^[0-9a-f]{40}$")
+    producer_tree_sha: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
+    tree_note: str | None = None
+    """The coordinator's revision-only note, required when ``producer_tree_sha`` is None."""
     docker_build_execution: str
     classification: str
     """The census receipt's own classifier line, bound verbatim."""
@@ -48,6 +54,17 @@ class ExecutedAdmissionRoute(BaseModel):
     acceptance_note: str | None = None
     """Why the cited acceptance run is a provenance pointer instead of a live record."""
 
+    @model_validator(mode="after")
+    def tree_note_required_when_tree_absent(self):
+        if self.producer_tree_sha is None and not self.tree_note:
+            raise ValueError(
+                "A revision-only executed-admission route must carry the explicit "
+                "tree-unavailable note; a silent tree omission is never accepted"
+            )
+        if self.producer_tree_sha is not None and self.tree_note is not None:
+            raise ValueError("A tree-pinned executed-admission route carries no tree note")
+        return self
+
 
 def build_executed_admission_route(
     *,
@@ -55,7 +72,7 @@ def build_executed_admission_route(
     census_receipt: ArtifactRef,
     census_document: dict,
     producer_revision: str,
-    producer_tree_sha: str,
+    producer_tree_sha: str | None = None,
     acceptance_uri: str | None = None,
     acceptance_note: str | None = None,
 ) -> "ExecutedAdmissionRoute":
@@ -64,11 +81,11 @@ def build_executed_admission_route(
     The census document must classify every measured task through one declarative build
     execution with zero execution failures; the route's classification, counts and
     dataset pins come from the document itself, and the receipt reference must name the
-    exact bytes read here. The producer revision and tree come from the caller's pinned
-    producer identity (the retained lineage's own pins), not from the census document.
+    exact bytes read here. The producer revision and tree are the execution's own
+    identity: they must be sourced from the sealed census inputs document the receipt
+    consumed (the receipt records no run identity), and the inputs runner refuses a
+    route whose pins were not sourced from that bound document.
     """
-    from experiments.post_training.task_curation.release_stages.manifest import read_ref
-
     verified = read_ref(census_receipt)
     census = verified.get("census", verified)
     measured = int(census.get("measured_tasks", census.get("task_count", 0)) or 0)
@@ -89,8 +106,11 @@ def build_executed_admission_route(
         census_receipt=census_receipt,
         producer_revision=producer_revision,
         producer_tree_sha=producer_tree_sha,
+        tree_note=None if producer_tree_sha is not None else TREE_UNAVAILABLE_NOTE,
         docker_build_execution="declarative",
-        classification="staged_census declarative acceptance classification",
+        classification=census.get("classifier")
+        or verified.get("classification")
+        or "static census task-blocker classification",
         measured_tasks=measured,
         declarative_tasks=declarative,
         acceptance_uri=acceptance_uri,

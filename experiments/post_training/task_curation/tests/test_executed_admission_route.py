@@ -3,15 +3,18 @@
 
 """The executed-admission route verifies against its sealed census receipt."""
 
+import hashlib
 import json
 
 import pytest
 from pydantic import ValidationError
 
+from experiments.post_training.task_curation.release_stages.census import static_build_route
 from experiments.post_training.task_curation.release_stages.executed_admission_route import (
     ExecutedAdmissionRoute,
     build_executed_admission_route,
 )
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, seal_json
 
 REVISION = "a" * 40
 TREE = "b" * 40
@@ -31,6 +34,9 @@ def census_document(**overrides):
                 "Coordinator ruling 2026-11-25 13:00 EST: declarative build contexts are acceptable "
                 "for admission with execution evidence; the passing acceptance run built and executed "
                 "its contexts through Daytona's declarative path without named snapshots."
+            ),
+            "classifier": (
+                "calibration_inventory.task_blockers with actorless exemption; static_retention.STATIC_REASONS"
             ),
             **overrides,
         }
@@ -58,6 +64,7 @@ def test_route_derives_the_declarative_route_from_a_clean_census_receipt(tmp_pat
     assert route.dataset_id == document["census"]["dataset_id"]
     assert route.acceptance_uri.endswith("acceptance-swesmith-verifier-repaired-v5")
     assert route.census_receipt.sha256 == reference.sha256
+    assert route.classification == document["census"]["classifier"]
 
 
 def test_route_refuses_a_census_with_execution_failures(tmp_path):
@@ -88,6 +95,41 @@ def test_route_refuses_a_census_whose_basis_never_records_the_declarative_path(t
         )
 
 
+def test_route_accepts_a_revision_only_route_with_the_explicit_note():
+    """Coordinator ruling 2026-12-02: revision-only with the tree-unavailable note."""
+    route = ExecutedAdmissionRoute(
+        source_id="TaskTrove:swesmith-verifier-repaired-v5",
+        dataset_id="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
+        dataset_revision="c" * 40,
+        census_receipt={"uri": "s3://bucket/census.json", "sha256": "d" * 64},
+        producer_revision=REVISION,
+        producer_tree_sha=None,
+        tree_note="Tree unavailable; the byte-bound census receipt and the population binding carry the identity.",
+        docker_build_execution="declarative",
+        classification="staged_census declarative acceptance classification",
+        measured_tasks=7016,
+        declarative_tasks=7016,
+    )
+    assert route.producer_tree_sha is None
+    assert route.tree_note
+
+
+def test_route_refuses_a_silent_tree_omission():
+    with pytest.raises(ValidationError, match="tree-unavailable note"):
+        ExecutedAdmissionRoute(
+            source_id="TaskTrove:swesmith-verifier-repaired-v5",
+            dataset_id="open-athena/swesmith-verifier-repaired-v5-0bfcd894-taskspec-20261124g",
+            dataset_revision="c" * 40,
+            census_receipt={"uri": "s3://bucket/census.json", "sha256": "d" * 64},
+            producer_revision=REVISION,
+            producer_tree_sha=None,
+            docker_build_execution="declarative",
+            classification="staged_census declarative acceptance classification",
+            measured_tasks=7016,
+            declarative_tasks=7016,
+        )
+
+
 def test_route_model_rejects_a_non_sha256_producer_tree():
     with pytest.raises(ValidationError):
         ExecutedAdmissionRoute(
@@ -105,19 +147,12 @@ def test_route_model_rejects_a_non_sha256_producer_tree():
 
 
 def ArtifactRef_of(path):
-    import hashlib
-
-    from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
-
     raw = path.read_bytes()
     return ArtifactRef(uri=str(path), sha256=hashlib.sha256(raw).hexdigest())
 
 
 def test_static_build_route_accepts_the_executed_admission_kind(tmp_path, monkeypatch):
     """static_build_route verifies the executed-admission route against the declaration."""
-    from experiments.post_training.task_curation.release_stages.census import static_build_route
-    from experiments.post_training.task_curation.release_stages.manifest import seal_json
-
     declaration = {
         "id": "TaskTrove:swesmith-verifier-repaired-v5",
         "actor_census_input": {
@@ -144,14 +179,6 @@ def test_static_build_route_accepts_the_executed_admission_kind(tmp_path, monkey
 
 
 def test_static_build_route_refuses_a_foreign_population(tmp_path):
-    import json as jsonlib
-
-    from experiments.post_training.task_curation.release_stages.census import static_build_route
-    from experiments.post_training.task_curation.release_stages.executed_admission_route import (
-        ExecutedAdmissionRoute,
-    )
-    from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
-
     declaration = {
         "id": "TaskTrove:swesmith-verifier-repaired-v5",
         "actor_census_input": {
@@ -173,6 +200,6 @@ def test_static_build_route_refuses_a_foreign_population(tmp_path):
         declarative_tasks=7016,
     )
     summary_path = tmp_path / "route.json"
-    summary_path.write_text(jsonlib.dumps(route.model_dump(mode="json")))
+    summary_path.write_text(json.dumps(route.model_dump(mode="json")))
     with pytest.raises(ValueError, match="population differs"):
         static_build_route(declaration, ArtifactRef_of(summary_path))
