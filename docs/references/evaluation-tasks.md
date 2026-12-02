@@ -75,7 +75,9 @@ switch, and the protocol's `max_tokens` becomes Pi's per-reply limit. mini-swe-a
 likewise sends its own requests, with the protocol's `max_tokens` as its largest reply.
 A Pi run also needs the model's `agent.agent_kwargs.thinking_format`, which says how Pi
 switches the served model's thinking. The model's `agent.agent_kwargs.model_format`,
-`openai` by default or `k2_horizon`, is Harbor's mini-swe-agent history format. Agent protocols declare no context policy: the harness renders its own prompts, so selection admits rows without
+`openai` by default or `k2_horizon`, is Harbor's mini-swe-agent history format.
+`agent.agent_kwargs.interleaved_thinking`, `"true"` or `"false"` (the default), is whether
+Terminus resends each reply's reasoning with the history. Agent protocols declare no context policy: the harness renders its own prompts, so selection admits rows without
 counting prompt tokens. Each agent item also carries `EpisodeInputs` from the source
 task: an optional `agent_timeout` and `verifier_timeout`, which replace the
 protocol's values, a network policy, and optional CPU, memory, storage, and GPU
@@ -232,9 +234,11 @@ the names, never the values.
 
 Omit `--local` to submit a disposable privileged Iris CPU worker. Shellbox's
 bubblewrap backend needs permission to create namespaces; local execution needs
-a host with the same support. Grader machines deny network access unless a
-scripted judge declares that capability. Choose a cluster near the corpora,
-results, and inference endpoint, and use shared storage roots for remote jobs.
+a host with the same support. Grader machines deny network access unless the
+grader's environment declares the `network` capability, and take the CPU, memory
+and disk of the task's own machine; a Harbor package whose separate verifier asks for more
+than its agent is not published. Choose a cluster near the corpora, results,
+and inference endpoint, and use shared storage roots for remote jobs.
 Use `python -m experiments.evaluation.task_driver --help` for worker resources,
 cluster selection, and pass limits.
 
@@ -334,6 +338,9 @@ FineStore stores `samples`, `rollouts_v1`, `evaluation_attempts`, and
 blobs. The run descriptor binds model and driver identities to corpus/protocol
 snapshots and execution settings. Raw evidence retains named metrics, weights,
 extractions, token likelihoods, eligibility decisions, and each rollout's resolved limits.
+Each finished `evaluation_attempts` row also records the rollout's `stop_reason`,
+which is null for likelihood scoring and in result roots written before the
+column existed.
 Infrastructure failures remain unscored; they do not become synthetic zero scores.
 
 An episode that reaches its turn, token, length, or agent deadline is graded on what it
@@ -350,7 +357,9 @@ without invalidating completed observations; model, source, selection and scorin
 settings must remain identical. Completed logical attempts,
 including zero grades, are skipped. Infrastructure failures retry with the same
 row, trial, and seed and a new physical retry index. A completed model response
-is reused if only grading failed. Model failures make a fresh request. The CLI
+is reused if only grading failed; the retry records that response's token usage
+and stop reason, and its evidence names the reused retry in
+`reused_response_from_retry`. Model failures make a fresh request. The CLI
 makes up to five passes, waiting one to fifteen minutes between them; each pass processes all supplied corpora before
 reporting retryable failures. Solver SDK retries are disabled. Verifyit handles
 judge HTTP retries separately under the source's transport policy.
@@ -390,8 +399,9 @@ configuration must keep the source run's model identity. Judged tasks call the
 judge again, so judge variation also changes grades.
 
 Raw evidence names the source root, its run identity, and the evidence blob in
-`reused_response_from_run`. A reused attempt records zero tokens, as an attempt
-that reuses its own response after a grading failure does. `evaluation/run.json`
+`reused_response_from_run`. A reused attempt records the stored response's token
+usage and stop reason, as an attempt that reuses its own response after a
+grading failure does. `evaluation/run.json`
 lists each source in `response_sources` with its root and run identity, so a
 regraded root differs from a fresh run on the same corpus without opening the
 evidence. Reuse requires the source run's execution revision to match the
@@ -428,6 +438,18 @@ weighted mean of `win_rate` over judged games, so 0.5 is parity with the
 baseline: the paper's o3-mini, or o3 for the `-o3` variants. SimpleQA and
 SimpleQAMini use classification summaries.
 
+Generation benchmarks also report `length_stop_count`, the number of scored
+attempts whose rollout stopped with reason `length`, and
+`length_stop_fraction`, that number divided by the scored attempts, for the
+benchmark and for each group label. A population in which a scored attempt has
+no recorded stop reason, as with likelihood scoring or a result root written
+before attempts recorded stop reasons, reports neither.
+
+Stop reason `length` means the model reached a token limit: the request's
+output limit or the context window. A prompt that leaves no room for any
+response is recorded the same way; such an attempt is graded, and counted, only
+when its answer is a file or machine state rather than the final message.
+
 The shared evaluation CLI and checkpoint menus now select these curated corpora.
 Corpus artifacts are explicit dependencies that finish before inference starts;
 executors receive their resolved roots. Catalog publication remains in the curation
@@ -439,8 +461,10 @@ finished retry per logical trial and applies these reductions. Evaldash uses it 
 import raw FineStore stores; `experiments.evaluation.cli scores` prints the same
 result for a run. Its sample browser uses the same trial selection.
 The PostgreSQL reconciler checks both the producer record and the raw store version.
-Curation identities and the summary revision participate in dashboard protocol
-comparison when both records carry identities. The canonical curation graph records
+It rescores each known root at its next check when `SUMMARY_REVISION` or
+`SCORE_REVISION` changes. Curation identities and the summary revision participate
+in dashboard protocol comparison when both records carry identities; bumping only
+the score revision keeps earlier scores comparable. The canonical curation graph records
 the source, compiler, grader build, protocol and input overrides as `curation_identity`
 in the manifest. It excludes regional output paths, lock URLs and conversion timing.
 Physical manifest hashes still identify raw attempts and protect resume. Callers of

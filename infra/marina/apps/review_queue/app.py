@@ -40,6 +40,7 @@ class ReviewerRef(TypedDict):
 
 
 class ReviewedReviewer(ReviewerRef):
+    submitted_at: str
     changes_since_review: bool | None
 
 
@@ -464,7 +465,11 @@ async def sync_batch(connection: Connection) -> int:
 def reviewed_reviewer(review: ReviewFact, head: str | None) -> ReviewedReviewer:
     """Return a null change status when either commit is missing."""
     commit = review.get("commit_id")
-    return {"login": review["login"], "changes_since_review": commit != head if commit and head else None}
+    return {
+        "login": review["login"],
+        "submitted_at": review["submitted_at"],
+        "changes_since_review": commit != head if commit and head else None,
+    }
 
 
 def enriched_open_prs(prs: list[PullSummary], metadata: dict[int, Row]) -> list[OpenPull]:
