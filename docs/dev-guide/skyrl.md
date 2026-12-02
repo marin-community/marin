@@ -139,12 +139,13 @@ buffer admits the group. Evaluation score rows link to their rollout by ID.
 
 The versioned record includes the executed task and sampling configuration,
 model conversations and request options, token evidence, task outputs, grader
-results and bounded process streams, and the group's projected optimizer rows.
-The same export holds masked and rejected rollouts. Trainer checkpoints continue
-to use the rollout buffer's payloads. Existing retention redactions apply to the
-published records. Use `finestore.rl.rollouts.iter_rollouts` to inspect a native
-attempt or filter by rollout group. Linked evaluations expose the records on
-EvalDash's Rollouts tab.
+results and bounded process streams, and any optimizer rows derived from that
+rollout. The same export holds masked and rejected rollouts. Native rollout
+logging runs on every completed task attempt and applies the configured
+`trajectory_retention.redact_fields`. The sampling and eval-dump settings
+control the older per-run exports. Use `finestore.rl.rollouts.iter_rollouts`
+to inspect a native attempt or filter by rollout group. Linked evaluations
+expose the records on EvalDash's Rollouts tab.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.

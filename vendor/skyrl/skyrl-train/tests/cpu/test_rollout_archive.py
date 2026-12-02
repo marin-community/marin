@@ -7,10 +7,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from finestore.rl.rollouts import iter_rollout_summaries, iter_rollouts, read_rollout
+from finestore.rl.run_records import iter_evaluation_traces, read_evaluations
+from omegaconf import OmegaConf
 from rigging.task_errors import RetrySettings
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import PackageSpec
 from skyrl_train.config.utils import get_default_config
+from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.archive import RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
@@ -34,9 +37,12 @@ class Model:
         }
 
 
-@pytest.mark.parametrize("redact_fields", [(), ("prompt.messages", "verification_result")])
+@pytest.mark.parametrize(
+    "phase, redact_fields",
+    [("train", ()), ("eval", ("prompt.messages", "verification_result"))],
+)
 @pytest.mark.asyncio
-async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, redact_fields):
+async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, phase, redact_fields):
     task = text_task().model_copy(
         update={
             "grader": ScriptGrader(
@@ -51,7 +57,7 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
-        batch_metadata=BatchMetadata(11, "train"),
+        batch_metadata=BatchMetadata(11, phase, "eval/" if phase == "eval" else None),
     )
     task_job = RolloutTask(RolloutLease("lease", 11, 12), {"uid": task.id, "input": task_row}, request)
     cfg = get_default_config().generator
@@ -77,14 +83,46 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
 
     writer = RejectingBuffer()
     try:
-        await worker.run_task(task_job, writer)
+        if phase == "train":
+            await worker.run_task(task_job, writer)
+            record = writer.record
+        else:
+            batch = await worker.run(request)
+            (rollout_id,) = batch["rollout_ids"]
+            record = read_rollout(str(tmp_path), attempt_id="attempt", rollout_id=rollout_id)
+            eval_config = OmegaConf.create(
+                {
+                    "runtime": {"attempt_id": "attempt"},
+                    "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
+                    "generator": {"trajectory_retention": {"redact_fields": redact_fields}},
+                }
+            )
+            _persist_evaluation(
+                eval_config,
+                11,
+                None,
+                _EvaluationRollouts(
+                    batch=batch,
+                    uids=[task.id],
+                    metadata=[task_row.metadata],
+                    ordinals=[0],
+                    example_prompt=[],
+                    example_batch=batch,
+                ),
+                val_set_name=None,
+            )
+            [task_result] = read_evaluations(str(tmp_path), attempt_id="attempt", step=11)
+            [answer] = task_result.answers
+            assert answer.rollout_id == rollout_id
+            assert not list(iter_evaluation_traces(str(tmp_path), attempt_id="attempt"))
     finally:
         await worker.shutdown()
 
-    record = writer.record
+    assert record is not None
     [summary] = iter_rollout_summaries(str(tmp_path), attempt_id="attempt")
-    assert (summary.rollout_id, summary.group_id, summary.policy_step) == (record.rollout_id, "lease", 11)
-    assert list(iter_rollouts(str(tmp_path), attempt_id="attempt", group_id="lease")) == [record]
+    group_id = "lease" if phase == "train" else "sample"
+    assert (summary.rollout_id, summary.group_id, summary.policy_step) == (record.rollout_id, group_id, 11)
+    assert list(iter_rollouts(str(tmp_path), attempt_id="attempt", group_id=group_id)) == [record]
     [conversation] = record.conversations
     [training] = record.training_rows
     if redact_fields:

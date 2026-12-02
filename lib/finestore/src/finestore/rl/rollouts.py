@@ -104,7 +104,7 @@ class RolloutTrainingRow(BaseModel):
 
 
 class RolloutRecord(BaseModel):
-    """One physical attempt, including retries, with its experiment and optimizer evidence."""
+    """The experiment and optimizer evidence from one physical attempt."""
 
     model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
 

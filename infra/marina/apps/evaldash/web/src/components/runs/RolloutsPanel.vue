@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useApi } from '@/composables/useApi'
 
 type RolloutSummary = {
@@ -32,7 +32,8 @@ type Rollout = RolloutSummary & {
 }
 
 const props = defineProps<{ runId: string }>()
-const offset = ref(0)
+const offsets = ref([0])
+const offset = computed(() => offsets.value[offsets.value.length - 1] ?? 0)
 const chosen = ref<string | null>(null)
 const { data: page, loading, error, refresh } = useApi<RolloutPage>(
   () => `api/runs/${props.runId}/rollouts?offset=${offset.value}`,
@@ -42,6 +43,11 @@ const { data: rollout, loading: loadingRollout, error: rolloutError, refresh: re
 )
 watch(offset, refresh, { immediate: true })
 watch(chosen, (value) => { if (value !== null) void refreshRollout() })
+
+function nextPage() {
+  const nextOffset = page.value?.next_offset
+  if (nextOffset != null) offsets.value.push(nextOffset)
+}
 
 function formatJson(text: string) {
   return JSON.stringify(JSON.parse(text), null, 2)
@@ -67,8 +73,8 @@ function formatJson(text: string) {
         </li>
       </ul>
       <div class="flex gap-4 text-sm">
-        <button v-if="offset" class="text-accent hover:underline" @click="offset = Math.max(0, offset - 25)">Previous</button>
-        <button v-if="page.next_offset !== null" class="text-accent hover:underline" @click="offset = page.next_offset">
+        <button v-if="offset" class="text-accent hover:underline" @click="offsets.pop()">Previous</button>
+        <button v-if="page.next_offset !== null" class="text-accent hover:underline" @click="nextPage">
           Next
         </button>
       </div>

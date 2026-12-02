@@ -50,6 +50,7 @@ from skyrl_train.trajectory_runners.trajectory_retention import (
     RetentionSink,
     make_trajectory_sink,
 )
+from skyrl_train.trajectory_runners.trajectory_retention_config import redaction_covers
 
 from omegaconf import DictConfig
 from torchdata.stateful_dataloader import StatefulDataLoader
@@ -330,14 +331,6 @@ def _evaluation_task_rows(
     return rows
 
 
-def _has_redaction(redact_fields: Sequence[str], paths: tuple[str, ...]) -> bool:
-    return any(
-        field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.")
-        for field in redact_fields
-        for path in paths
-    )
-
-
 def _iter_evaluation_traces(
     rollouts: _EvaluationRollouts,
     tokenizer: AutoTokenizer,
@@ -353,15 +346,15 @@ def _iter_evaluation_traces(
     task_ids = batch.get("task_ids") or missing
     last_steps = batch.get("is_last_step")
     # A turn's prompt and messages can repeat content from earlier turns.
-    keep_transcript = not _has_redaction(redact_fields, TRANSCRIPT_FIELDS)
+    keep_transcript = not any(redaction_covers(redact_fields, path) for path in TRANSCRIPT_FIELDS)
     messages = (batch.get("evidence_messages") or missing) if keep_transcript else missing
-    keep_verification = not _has_redaction(redact_fields, ("verification_result",))
+    keep_verification = not redaction_covers(redact_fields, "verification_result")
     verifications = (batch.get("verification_results") or missing) if keep_verification else missing
     stop_reasons = batch.get("stop_reasons") or missing
-    keep_exception_type = not _has_redaction(redact_fields, ("disposition.exception_type",))
+    keep_exception_type = not redaction_covers(redact_fields, "disposition.exception_type")
     exceptions = (batch.get("exception_types") or missing) if keep_exception_type else missing
     treatments = batch.get("error_treatments") or missing
-    keep_failure = keep_exception_type and not _has_redaction(redact_fields, ("failure",))
+    keep_failure = keep_exception_type and not redaction_covers(redact_fields, "failure")
     failures = (batch.get(ERROR_IDENTITIES_KEY) or missing) if keep_failure else missing
     for index, (metadata, uid, ordinal) in enumerate(
         zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)

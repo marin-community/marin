@@ -70,7 +70,7 @@ from skyrl_gym.task_records import fold_grades, skipped_grade
 from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngineInterface, InferenceEngineInput
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
-from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
+from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive, rollouts_for_rows
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.machines import OwnedMachineFactory, TaskMachineError
@@ -404,6 +404,25 @@ class RemoteJudgeSettings:
         return JudgeConnection(self.base_url, os.environ[self.api_key_env])
 
 
+def _attempt_exception(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
+    failure = exception_identity(error, categories=ERROR_CATEGORIES)
+    failure = failure.model_copy(
+        update={"diagnostics": {FAILURE_ERROR_KEY: redact_string(str(error))[:FAILURE_ERROR_LIMIT]}}
+    )
+    return TrainingRollout(
+        task_id=task_id,
+        messages=(),
+        prompt_token_ids=(),
+        response_token_ids=(),
+        loss_mask=(),
+        logprobs=None,
+        grade=GradeResult(Outcome.UNAVAILABLE, None),
+        stop_reason="error",
+        failure=failure,
+        rollout_id=rollout_id,
+    )
+
+
 @dataclass
 class _CompletedGroup:
     metadata: BatchMetadata
@@ -554,37 +573,26 @@ class TaskRolloutWorker:
             )
             while True:
                 rollout_id = uuid4().hex
+                result = None
                 try:
                     async with machine_slots, self.task_slots:
                         result = await _run_task_attempt(engine, lowered, model, rollout_id)
+                    if external_agent:
+                        result = _reject_unconfirmed_cleanup(result)
+                    result = rollout_with_verifier_failure(result)
                 except Exception as error:
                     if self.archive is not None:
+                        result = _attempt_exception(task.id, rollout_id, error)
+                    raise
+                finally:
+                    if self.archive is not None and result is not None:
                         completed[index] = CompletedRollout(
-                            TrainingRollout(
-                                task.id,
-                                (),
-                                (),
-                                (),
-                                (),
-                                None,
-                                GradeResult(Outcome.UNAVAILABLE, None),
-                                "error",
-                                failure=exception_identity(error, categories=ERROR_CATEGORIES),
-                                rollout_id=rollout_id,
-                            ),
+                            result,
                             request.rows[index],
                             trajectory,
                             retries,
                             time.time_ns() // 1_000_000,
                         )
-                    raise
-                if external_agent:
-                    result = _reject_unconfirmed_cleanup(result)
-                result = rollout_with_verifier_failure(result)
-                if self.archive is not None:
-                    completed[index] = CompletedRollout(
-                        result, request.rows[index], trajectory, retries, time.time_ns() // 1_000_000
-                    )
                 if self.task_health_export is not None and phase == "train":
                     if receipt := attempt_receipt(
                         attempt_id, lowered, result, task_digest=None if identity is None else identity.task_digest
@@ -631,7 +639,12 @@ class TaskRolloutWorker:
             )
         for index, result in enumerate(rollouts):
             if index in completed:
-                completed[index] = replace(completed[index], rollout=result)
+                original = completed[index]
+                completed[index] = replace(
+                    original,
+                    rollout=result,
+                    group_graded=group_graders[index] is not None and result.grade is not original.rollout.grade,
+                )
         return rollouts
 
     async def run(self, input_batch: TaskRequestBatch) -> TrajectoryBatch:
@@ -679,10 +692,7 @@ class TaskRolloutWorker:
             batch = await self.training_batch(request, outputs)
             group.batch = batch
         if self.archive is not None:
-            finished = group.finished()
-            by_trajectory = {item.trajectory_id.to_string(): item.rollout.rollout_id for item in finished}
-            projected_ids = batch.get("trajectory_ids") or [item.trajectory_id for item in finished]
-            batch["rollout_ids"] = [by_trajectory[trajectory.to_string()] for trajectory in projected_ids]
+            batch["rollout_ids"] = [item.rollout.rollout_id for item in rollouts_for_rows(batch, group.finished())]
         return batch
 
     async def training_batch(self, request: TaskRequestBatch, outputs: Sequence[TrainingRollout]) -> TrajectoryBatch:

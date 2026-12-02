@@ -46,6 +46,7 @@ _GRADE_PROCESS_FIELDS = frozenset(
     )
 )
 _GRADE_JSON_LIMIT = 32 * 1024
+_GRADE_REASON_LIMIT = 2048
 _OPTIMIZER_COLUMNS = frozenset(("prompt_token_ids", "response_ids", "loss_masks", "rewards"))
 _TRAINING_CONTENT = frozenset(
     ("evidence_messages", "server_errors", "response_span_tags", "reasoning_span_violation_tokens")
@@ -61,6 +62,16 @@ class CompletedRollout:
     trajectory_id: TrajectoryID
     retry_index: int
     finished_at_ms: int
+    group_graded: bool = False
+
+
+def rollouts_for_rows(batch: TrajectoryBatch, completed: tuple[CompletedRollout, ...]) -> tuple[CompletedRollout, ...]:
+    """Match whole-attempt or turn-wise optimizer rows to their completed attempt."""
+    row_ids = batch.get("trajectory_ids")
+    if row_ids is None:
+        return completed
+    by_trajectory = {item.trajectory_id.to_string(): item for item in completed}
+    return tuple(by_trajectory[item.to_string()] for item in row_ids)
 
 
 @dataclass
@@ -91,9 +102,14 @@ class RolloutArchive:
         hide_content = self.redacts("prompt") or self.redacts("response")
         hide_grades = self.redacts("verification_result") or self.redacts("verifier")
         hide_failure = any(self.redacts(path) for path in ("failure", "disposition"))
-        training_rows = _training_rows(
-            batch, completed, hide_content=hide_content, hide_grades=hide_grades, hide_failure=hide_failure
-        )
+        excluded = _OPTIMIZER_COLUMNS | {"rollout_metrics"}
+        if hide_content:
+            excluded |= _TRAINING_CONTENT
+        if hide_grades or hide_content:
+            excluded |= _TRAINING_GRADES
+        if hide_failure:
+            excluded |= _TRAINING_FAILURES
+        training_rows = _training_rows(batch, completed, excluded=excluded, hide_content=hide_content)
         group_metrics = None if batch is None else _json(batch.get("rollout_metrics") or {})
         records = []
         for finished in completed:
@@ -102,22 +118,12 @@ class RolloutArchive:
             rollout = finished.rollout
             trajectory = finished.trajectory_id
             assert rollout.rollout_id is not None
-            runs_grader = task.group_grader is not None
-            grades = []
-            if not hide_grades:
-                if rollout.task_grade is not None and rollout.task_grade is not rollout.grade:
-                    grades.append(_grade("task", rollout.task_grade, hide_content=hide_content))
-                stage = "group" if runs_grader and rollout.task_grade is not rollout.grade else "task"
-                grades.append(_grade(stage, rollout.grade, hide_content=hide_content))
-            task_config = task.spec.model_dump(mode="json")
             identity = task.metadata.evaluation_identity
             task_metadata = asdict(task.metadata)
             task_metadata["evaluation_identity"] = None if identity is None else identity.model_dump(mode="json")
-            if hide_content:
-                task_config["task"].pop("context", None)
-            if hide_content or hide_grades:
-                for key in ("grader", "resources"):
-                    task_config["task"].pop(key, None)
+            task_config = None
+            if not self.redacts("task_config"):
+                task_config = _task_config(task, hide_content=hide_content, hide_grades=hide_grades)
             records.append(
                 RolloutRecord(
                     attempt_id=self.attempt_id,
@@ -139,7 +145,7 @@ class RolloutArchive:
                     task_digest=None if identity is None else identity.task_digest,
                     native_uid=task.metadata.uid,
                     task_metadata_json=_json(task_metadata),
-                    task_config_json=None if self.redacts("task_config") else _json(task_config),
+                    task_config_json=task_config,
                     sampling_json=_json(sampling),
                     group_grader_json=None
                     if hide_grades or task.group_grader is None
@@ -151,7 +157,7 @@ class RolloutArchive:
                         _conversation(item, hide_content=hide_content, hide_grades=hide_grades)
                         for item in rollout.conversations
                     ],
-                    grades=grades,
+                    grades=[] if hide_grades else _rollout_grades(finished, hide_content=hide_content),
                     failure=None if hide_failure else _failure(rollout.failure),
                     outputs=[]
                     if hide_content or hide_grades or self.redacts("outputs")
@@ -165,6 +171,26 @@ class RolloutArchive:
 
     def redacts(self, path: str) -> bool:
         return redaction_covers(self.redact_fields, path)
+
+
+def _task_config(task: TaskInput, *, hide_content: bool, hide_grades: bool) -> str:
+    config = task.spec.model_dump(mode="json")
+    if hide_content:
+        config["task"].pop("context", None)
+    if hide_content or hide_grades:
+        for key in ("grader", "resources"):
+            config["task"].pop(key, None)
+    return _json(config)
+
+
+def _rollout_grades(finished: CompletedRollout, *, hide_content: bool) -> list[RolloutGrade]:
+    rollout = finished.rollout
+    if rollout.task_grade is None or rollout.task_grade is rollout.grade:
+        return [_grade("task", rollout.grade, hide_content=hide_content)]
+    return [
+        _grade("task", rollout.task_grade, hide_content=hide_content),
+        _grade("group" if finished.group_graded else "rollout", rollout.grade, hide_content=hide_content),
+    ]
 
 
 def _json(value: object) -> str:
@@ -211,8 +237,8 @@ def _grade(stage: str, grade: GradeResult, *, hide_content: bool) -> RolloutGrad
         score_max=grade.score_max,
         passed=grade.passed,
         failure=failure,
-        reason_code=None if hide_content or reason_code is None else redact_string(reason_code)[:2048],
-        reason=None if hide_content or reason is None else redact_string(reason)[:2048],
+        reason_code=None if hide_content or reason_code is None else redact_string(reason_code)[:_GRADE_REASON_LIMIT],
+        reason=None if hide_content or reason is None else redact_string(reason)[:_GRADE_REASON_LIMIT],
         detail_json=None if hide_content else _bounded_json(grade.detail),
         diagnostics_json=None
         if hide_content
@@ -297,24 +323,14 @@ def _training_rows(
     batch: TrajectoryBatch | None,
     completed: tuple[CompletedRollout, ...],
     *,
+    excluded: frozenset[str],
     hide_content: bool,
-    hide_grades: bool,
-    hide_failure: bool,
 ) -> dict[str, list[RolloutTrainingRow]]:
     result: dict[str, list[RolloutTrainingRow]] = defaultdict(list)
     if batch is None:
         return result
-    row_ids = batch.get("trajectory_ids")
-    if row_ids is None:
-        row_ids = [item.trajectory_id for item in completed]
-    excluded = _OPTIMIZER_COLUMNS | {"rollout_metrics"}
-    if hide_content:
-        excluded |= _TRAINING_CONTENT
-    if hide_grades or hide_content:
-        excluded |= _TRAINING_GRADES
-    if hide_failure:
-        excluded |= _TRAINING_FAILURES
-    for index, (trajectory, reward) in enumerate(zip(row_ids, batch["rewards"], strict=True)):
+    projected = rollouts_for_rows(batch, completed)
+    for index, (finished, reward) in enumerate(zip(projected, batch["rewards"], strict=True)):
         values = {}
         for key, column in batch.items():
             if key in excluded or column is None:
@@ -332,7 +348,7 @@ def _training_rows(
             if not hide_content or not isinstance(value, np.ndarray):
                 values[key] = value
         fields_json, arrays = _columns(values)
-        result[trajectory.to_string()].append(
+        result[finished.trajectory_id.to_string()].append(
             RolloutTrainingRow(
                 group_row=index,
                 prompt_token_ids=None if hide_content else batch["prompt_token_ids"][index],
