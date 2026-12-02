@@ -286,6 +286,8 @@ def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_
     base_tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="token_0")
     base_tokenizer.add_special_tokens({"additional_special_tokens": ["<|reserved_0|>"]})
     base_tokenizer.save_pretrained(source)
+    (source / "original").mkdir()
+    (source / "original" / "tokenizer.model").write_bytes(b"nested sentencepiece model")
     embed = {"model.embed_tokens.weight": rng.standard_normal((vocab, hidden), dtype=np.float32)}
     head = {
         "lm_head.weight": rng.standard_normal((vocab, hidden), dtype=np.float32),
@@ -327,5 +329,5 @@ def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_
         changed = {i for i in range(vocab) if not np.array_equal(reseeded[name][i], before[i])}
         assert changed == {15}, name
     np.testing.assert_array_equal(reseeded["model.norm.weight"], head["model.norm.weight"])
-    for name in ("model-00003-of-00003.safetensors", "model.safetensors.index.json"):
+    for name in ("model-00003-of-00003.safetensors", "model.safetensors.index.json", "original/tokenizer.model"):
         assert (output / name).read_bytes() == (source / name).read_bytes(), name

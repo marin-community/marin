@@ -195,7 +195,9 @@ def _prepare_tokenizer(source: _Source, renames: Mapping[int, str], output_path:
     with tempfile.TemporaryDirectory() as raw_dir, tempfile.TemporaryDirectory() as prepared_dir:
         for name in source.files:
             if any(fnmatch.fnmatch(name, pattern) for pattern in _TOKENIZER_PATTERNS):
-                source.fs.get(source.path(name), os.path.join(raw_dir, name))
+                local = os.path.join(raw_dir, name)
+                os.makedirs(os.path.dirname(local), exist_ok=True)  # e.g. original/tokenizer.model
+                source.fs.get(source.path(name), local)
         tokenizer = AutoTokenizer.from_pretrained(raw_dir)
         inject_special_tokens(tokenizer, dict(renames)).save_pretrained(prepared_dir)
         written = [name for name in os.listdir(prepared_dir) if not name.startswith(".")]
