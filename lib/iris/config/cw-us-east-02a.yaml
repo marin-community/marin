@@ -121,9 +121,6 @@ auth:
 
 kubernetes_provider:
   namespace: iris
-  # Sandbox jobs may opt into Kata (lib/iris/docs/coreweave.md#sandbox-runtime).
-  # cw-kata-qemu currently admits only this cluster's cpu-genoa nodes.
-  kata_runtime_class: cw-kata-qemu
   node_health:
     storage:
       scratch: s3://marin-us-east-08a/tmp/ttl=1d/iris-node-health/cw-us-east-02a

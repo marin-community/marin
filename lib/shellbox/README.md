@@ -40,8 +40,7 @@ Iris uses `CONTAINER_PROFILE_SANDBOX`: the cluster's sandbox runtime, no cluster
 environment, credentials or workspace bundle. `NetworkPolicy.ALLOW` permits public internet
 addresses; `DENY` denies external traffic. Neither grants cluster access.
 The runtime is gVisor unless `IrisMachineFactory(sandbox_runtime=SandboxRuntime.KATA)`
-requests Kata, which runs only on clusters that offer it, such as `cw-us-east-02a`
-and `cw-us-east-08a`; see the Iris
+requests Kata, which runs only on clusters whose config sets `kata_runtime_class`; see the Iris
 [sandbox runtime](../iris/docs/container-profiles.md#sandbox-runtime) rollout rule.
 
 Iris commands and file transfer use the existing `ExecInContainer` RPC and require

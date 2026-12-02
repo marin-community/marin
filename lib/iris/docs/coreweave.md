@@ -646,14 +646,19 @@ SANDBOX pods run under the RuntimeClass `kubernetes_provider.sandbox_runtime_cla
 classes and their handlers. CoreWeave has
 [deprecated](https://docs.coreweave.com/products/cks/container-runtimes/reference)
 its gVisor handlers; Kata is the other sandbox runtime it documents.
-`cw-us-east-02a` and `cw-us-east-08a` set `kata_runtime_class: cw-kata-qemu`. That
-class's nodeSelector admits only the nodes CoreWeave labels for it, currently
-their CPU pools, and it declares 2 GiB of pod memory overhead, which Kueue
-includes in the job's resource accounting. `cw-rno2a` and `cw-us-west-04a`
-currently have no Kata-labelled CPU node and offer gVisor only. A controller image
-that predates `kata_runtime_class` rejects a config that sets it, so roll back
-`cw-us-east-02a` or `cw-us-east-08a` past this field with the matching earlier
-config.
+A cluster offers Kata when its config sets `kata_runtime_class: cw-kata-qemu`.
+That class's nodeSelector admits only the nodes CoreWeave labels for it, and it
+declares 2 GiB of pod memory overhead, which Kueue includes in the job's resource
+accounting. On `cw-us-east-02a` and `cw-us-east-08a` the labelled nodes are
+currently their CPU pools; `cw-rno2a` and `cw-us-west-04a` currently have no
+Kata-labelled CPU node.
+
+A controller image that predates `kata_runtime_class` rejects a config that sets
+it, and an automatic rollback restarts the previous image with the new config. Enable
+Kata in two deploys: first deploy a controller image that supports the field with
+`kata_runtime_class` omitted and confirm it is healthy, then add the field in a
+separate config change. To roll an opted-in cluster back past the field, remove it
+from the config first.
 
 ## Source map
 

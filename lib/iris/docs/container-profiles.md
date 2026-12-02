@@ -112,8 +112,8 @@ child job does not inherit its parent's runtime.
 A controller that predates the constraint ignores it and runs gVisor. Deploy
 every controller that may receive a Kata job before submitting one, and drain
 Kata jobs before rolling a controller back to such a version. A controller image
-that predates `kata_runtime_class` also rejects a config that sets it, so roll back
-an opted-in cluster with its matching earlier config.
+that predates `kata_runtime_class` also rejects a config that sets it; see
+[Sandbox runtime](coreweave.md#sandbox-runtime) for the two-deploy rollout.
 
 **Operator prerequisite:** the workers must have the sandbox runtime installed.
 On Docker-worker clusters, `runsc` is registered as a docker runtime named
