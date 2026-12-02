@@ -1,9 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-# Copyright The Authors
-# SPDX-License-Identifier: Apache-2.0
-
 """Census the stochastic-ML instances in fineenvs_v2 for the #12725 repair.
 
 The run graded stochastic answers (model-training and split-dependent statistics) against one
@@ -22,7 +19,7 @@ import urllib.request
 from collections import Counter
 
 import fsspec
-import pandas as pd
+import pyarrow.parquet as pq
 
 STOCHASTIC = re.compile(
     r"\b(train a|train the|train your|train_test_split|random_state|train/test split|"
@@ -84,37 +81,44 @@ def main() -> None:
     url = f"https://huggingface.co/datasets/FWeindel/validated-tasks/resolve/{args.upstream_revision}/{parquet}"
     download(url, "/tmp/fineenvs_tasks.parquet")
 
-    tasks = pd.read_parquet("/tmp/fineenvs_tasks.parquet")
-    rows = tasks.to_dict("records")
-    print(f"upstream tasks: {len(rows)} columns: {list(tasks.columns)}")
-    print("first row (truncated):", json.dumps(rows[0], default=str)[:2000])
+    parquet_file = pq.ParquetFile("/tmp/fineenvs_tasks.parquet")
+    print("columns:", parquet_file.schema_arrow.names)
+    total = parquet_file.metadata.num_rows
+    print("upstream rows:", total)
 
     flagged = []
     counts: Counter = Counter()
     matched: set[str] = set()
     row_digests = []
-    for position, row in enumerate(rows):
-        text = row_text(row)
-        prompt_question = question(text)
-        digest = hashlib.sha256((prompt_question or text).encode()).hexdigest()[:16]
-        task_id = str(row.get("id") or row.get("task_id") or row.get("uuid") or digest)
-        row_digests.append({"row": position, "task_id": task_id, "question_sha": digest})
-        if prompt_question is None:
-            continue
-        if prompt_question in by_question:
-            matched.add(prompt_question)
-        if STOCHASTIC.search(prompt_question):
-            counts["stochastic_ml_prompt"] += 1
-            flagged.append(
-                {
-                    "row": position,
-                    "task_id": task_id,
-                    "question": prompt_question[:300],
-                    "matched_instance": by_question.get(prompt_question, {}).get("instance_id"),
-                }
-            )
+    position = 0
+    first_row = None
+    for batch in parquet_file.iter_batches(batch_size=200):
+        records = batch.to_pylist()
+        if first_row is None and records:
+            first_row = json.dumps(records[0], default=str)[:2000]
+            print("first row (truncated):", first_row)
+        for row in records:
+            text = row_text(row)
+            prompt_question = question(text)
+            digest = hashlib.sha256((prompt_question or text).encode()).hexdigest()[:16]
+            task_id = str(row.get("id") or row.get("task_id") or row.get("uuid") or digest)
+            row_digests.append({"row": position, "task_id": task_id, "question_sha": digest})
+            if prompt_question is not None:
+                if prompt_question in by_question:
+                    matched.add(prompt_question)
+                if STOCHASTIC.search(prompt_question):
+                    counts["stochastic_ml_prompt"] += 1
+                    flagged.append(
+                        {
+                            "row": position,
+                            "task_id": task_id,
+                            "question": prompt_question[:300],
+                            "matched_instance": by_question.get(prompt_question, {}).get("instance_id"),
+                        }
+                    )
+            position += 1
     report = {
-        "upstream_tasks": len(rows),
+        "upstream_tasks": total,
         "retained_instances": len(retained),
         "matched_instances": len(matched),
         "unmatched_retained": sorted(entry["instance_id"] for entry in retained if entry["question"] not in matched),
