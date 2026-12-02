@@ -38,9 +38,9 @@ _TEXT_BLOCK = re.compile(r"\\(?:text|textbf|mathrm|operatorname)\s*\{[^{}]*\}")
 _ANSWER_MARKER = re.compile(r"(?im)^[ \t]*(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*(?P<answer>\S[^\r\n]*)")
 _EXPLICIT_ANSWER = re.compile(r"(?im)\b(?:the[ \t]+)?(?:final[ \t]+)?answer[ \t]+is[ \t]+(?P<answer>\S[^\r\n]*)")
 _LEADING_ANSWER_MARKER = re.compile(r"(?i)^(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*")
-_GSM_CHECK = re.compile(
-    r"(?im)(?:^\s*\*{0,2}|\(\s*)" r"(?:sanity check|double-check|check|verification|confidence)\s*\*{0,2}:"
-)
+_GSM_CHECK_LABEL = r"(?:sanity check|double-check|check|verification|confidence)\s*\*{0,2}:"
+_GSM_CHECK = re.compile(rf"(?im)^\s*\*{{0,2}}{_GSM_CHECK_LABEL}")
+_GSM_TRAILING_CHECK = re.compile(rf"(?i)\(\s*{_GSM_CHECK_LABEL}[^()]*\)\W*$")
 _GSM_CONCLUSION = re.compile(r"(?im)^\s*(?:(?:final|correct|corrected)\s+)?answer\s*:\s*(?P<answer>\S[^\r\n]*)")
 _GSM_RESULT = re.compile(rf"(?m)^####[ \t]+({_NUMBER})")
 _GSM_BOLD = re.compile(r"\*\*([^*\r\n]+)\*\*")
@@ -209,10 +209,14 @@ def _gsm8k_flexible_answer(response: str, question: str) -> str:
         return boxed.strip()
     if results := _GSM_RESULT.findall(response):
         return results[-1]
-    # A verification block can contain arbitrary operands. Keep a later explicit correction.
+    # A verification block can contain arbitrary operands. Keep a later explicit answer.
+    if trailing := _GSM_TRAILING_CHECK.search(response):
+        response = response[: trailing.start()]
     checks = list(_GSM_CHECK.finditer(response))
-    if checks and not _GSM_CONCLUSION.search(response[checks[-1].end() :].replace("**", "")):
-        response = response[: checks[-1].start()]
+    if checks:
+        tail = response[checks[-1].end() :].replace("**", "")
+        if not (_GSM_CONCLUSION.search(tail) or _GSM_FINAL_ANSWER.search(tail)):
+            response = response[: checks[-1].start()]
     paragraphs = re.split(r"\n\s*\n", response.strip())
     if len(paragraphs) > 1 and paragraphs[-1].startswith("(") and paragraphs[-1].endswith(")"):
         paragraphs.pop()

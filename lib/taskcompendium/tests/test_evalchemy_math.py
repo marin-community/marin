@@ -96,6 +96,16 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
         ),
         ("**Original price: $26.00** - the sale price is $19.50.", "What was the price?", "26", 1),
         ("Earlier estimate: 13.\n**Answer: 12 years** (the next year is year 13).", "How many years?", "13", 0),
+        (
+            "9 eggs remain.\n\nVerification: 9 + 3 + 4 = 16.\n\nShe sells 9 * $2 = $18. The answer is 18.",
+            "How much?",
+            "18",
+            1,
+        ),
+        ("She has 9 eggs left (check: 3 + 4 + 9 = 16) and earns $18 per day.", "How much?", "18", 1),
+        ("**Double-check:** 3 + 4 + 9 = 16 eggs total.\n\nSo the final answer is 18.", "How much?", "18", 1),
+        ("She earns $18 per day.\n\nCheck: 9 + 3 + 4 = 16.", "How much?", "18", 1),
+        ("She earns $18 per day (check: 9 + 3 + 4 = 16).", "How much?", "18", 1),
     ],
 )
 def test_gsm8k_flexible_extract_prefers_the_conclusion(response, question, answer, reward):
