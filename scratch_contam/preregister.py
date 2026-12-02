@@ -26,6 +26,9 @@ from marin.scaling_laws.hinted_fit import HintMethod, LadderScores, ScoreCells, 
 
 # Logged cumulative FLOPs at each clean SFT's final step (tracker_metrics.jsonl of hinted-sft25-<size>).
 TRAINING_FLOPS = {"d512": 2.21969e19, "d768": 1.49149e20, "d1024": 7.71252e20}
+# d1536 has no finished SFT yet: base pretraining 1.83131e21 x 2.85, the logged SFT/base ratio trend (d512 2.22,
+# d768 2.72, d1024 2.82), until the clean d1536 SFT logs its own total.
+TRAINING_FLOPS["d1536"] = 1.83131e21 * 2.85
 EXCLUDED = {2255, 2276, 2341}
 ARMS = [("sft", "clean SFT"), ("num25", "numbers 25%"), ("num50", "numbers 50%"), ("num75", "numbers 75%"),
         ("num100", "numbers 100%"), ("tot", "train-on-test 16x"), ("tot1x", "train-on-test 1x"), ("tot4x", "train-on-test 4x"), ("poison16x", "poisoned train-on-test 16x")]
@@ -103,15 +106,21 @@ def forecasts(tables: dict, rungs: list[str], target_clean: pd.DataFrame, clean:
         )
         slope = (effects[-1] - effects[-2]) / (caps[-1] - caps[-2])
         effect = effects[-1] + slope * (target_cap - caps[-1])
-        base = np.nanmean(cell_vector(target_clean, method, hint, problems)[idx])
-        out[f"delta:{method}@{hint}"] = float(np.clip(base + effect, 0.0, 1.0))
+        if target_clean is None:
+            out[f"delta-effect:{method}@{hint}"] = float(effect)
+        else:
+            base = np.nanmean(cell_vector(target_clean, method, hint, problems)[idx])
+            out[f"delta:{method}@{hint}"] = float(np.clip(base + effect, 0.0, 1.0))
     return out
 
 
 def main() -> None:
     results, target, rungs = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
     clean = {r: load(results, label(r, "sft")) for r in rungs}
-    target_clean = load(results, label(target, "sft"))
+    try:
+        target_clean = load(results, label(target, "sft"))
+    except FileNotFoundError:
+        target_clean = None  # delta transfer then records the forecast arm effect, to add to the measured clean value
     problems = np.array(sorted(set.intersection(*(set(t["problem_id"]) for t in clean.values()))))
     rng = np.random.default_rng(SEED)
     resamples = [np.arange(len(problems))] + [rng.integers(0, len(problems), len(problems)) for _ in range(RESAMPLES)]
@@ -132,7 +141,8 @@ def main() -> None:
     print("runs had not been evaluated when this file was written. Capability = log10 logged cumulative training FLOPs:")
     print(", ".join(f"{r} {TRAINING_FLOPS[r]:.3e}" for r in [*rungs, target]) + ".")
     print(f"Point forecast on all 655 problems, with a 90% bootstrap interval over problems ({RESAMPLES} resamples).")
-    print(f"Delta transfer uses {target}'s measured clean-SFT cells as the base.\n")
+    print(f"Delta transfer uses {target}'s measured clean-SFT cells as the base; `delta-effect` rows give the forecast")
+    print("arm-minus-clean effect when the target's clean SFT was not yet measured.\n")
     print("Key: `law:<kind>` = H=0 forecast of the hinted joint laws / ensemble / sigmoid baseline;")
     print("`law:masking@m0.8` etc. = the joint law's prediction of that hinted cell; `delta:<method>@<H>` = delta transfer.\n")
     print("| forecast | " + " | ".join(name for name, *_ in rows) + " |")
