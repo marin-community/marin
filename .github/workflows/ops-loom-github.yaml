@@ -181,13 +181,7 @@ jobs:
             simplify-code skill from the session's initial main revision before
             checking out the PR. Apply only the mechanical items from the holistic
             review packet or review ${{ github.event.comment.id || github.event.review.id }}
-            and run simplify-code.
-            Validate only the cleanup relative to the reviewed head using the
-            deslop rules. Skip pytest for prose-only edits or standalone test
-            deletions that leave the remaining test setup and behavior intact.
-            When tests are needed, pass individual files or test node IDs to
-            pytest. Leave branch-wide testing to CI. If cleanup is ready to push,
-            make one commit whose subject starts with Deslop and post one concise
-            🤖 reply ending with the deslop marker. Publish a typed result.
+            and run simplify-code. Use Deslop follow-through for validation,
+            publishing the cleanup, and replying. Publish a typed result.
           base: main
           github-issue: ${{ github.event.issue.number || github.event.pull_request.number }}
