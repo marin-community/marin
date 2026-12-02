@@ -32,7 +32,6 @@ from skyrl_train.inference_engines.chat_template import get_custom_chat_template
 from skyrl_train.config.rollout_validation import (
     EntrypointOperation,
 )
-from marinskyrl.environment_contract import IRIS_RAY_CLUSTER_OWNER, RAY_CLUSTER_OWNER_ENV
 from marinskyrl.speculative_decoding import (
     STANDARD_TRAINING_ENTRYPOINT,
     parse_speculative_decoding_config,
@@ -739,7 +738,11 @@ def run_ray_driver(
     failure_message: str = "Training failed",
 ) -> None:
     """Run one packaged experiment entrypoint with the shared Ray driver lifecycle."""
-    from skyrl_train.entrypoints.ray_lifecycle import exit_without_ray_destructors, shutdown_ray  # noqa: PLC0415
+    from skyrl_train.entrypoints.ray_lifecycle import (  # noqa: PLC0415
+        exit_without_ray_destructors,
+        ray_cluster_owner,
+        shutdown_ray,
+    )
     from marinskyrl.process_diagnostics import write_exception_receipt  # noqa: PLC0415
     from skyrl_train.telemetry import DRIVER_ROLE, process_telemetry  # noqa: PLC0415
     from skyrl_train.utils.logging_utils import log_exception_as_text  # noqa: PLC0415
@@ -767,9 +770,7 @@ def run_ray_driver(
         try:
             if operation is EntrypointOperation.TRAIN:
                 ray_teardown_owner = (
-                    RayTeardownOwner.CLUSTER_RUNTIME
-                    if os.environ.get(RAY_CLUSTER_OWNER_ENV) == IRIS_RAY_CLUSTER_OWNER
-                    else RayTeardownOwner.TRAINER
+                    RayTeardownOwner.CLUSTER_RUNTIME if ray_cluster_owner() else RayTeardownOwner.TRAINER
                 )
                 entrypoint_ref = entrypoint.remote(cfg, ray_teardown_owner=ray_teardown_owner)
             else:

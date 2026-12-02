@@ -191,6 +191,8 @@ class CheckpointSnapshot:
 
 
 _MODEL_INITIALIZATION_TIMEOUT = 60 * 60
+_RESOURCE_SHUTDOWN_TIMEOUT = 30
+_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT = 60
 
 
 def _active_online_eagle_results(results: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
@@ -535,42 +537,44 @@ class RayPPOTrainer:
                 logger.info(f"Killed {n_killed} inference engine actor(s)")
 
     async def _teardown(self) -> None:
-        """Release trainer resources within cooperative and process deadlines.
-
-        Cleanup errors remain warnings so teardown can continue.
-        """
-        trainer_reaps_model_workers = self._ray_teardown_owner == RayTeardownOwner.TRAINER
-        if self.inference_engine_client is not None:
-            self._guarded_sync(
-                self.inference_engine_client.shutdown_http_endpoint,
-                label="HTTP endpoint shutdown",
-            )
-        shutdowns = [self._guarded_async(self.trajectory_runner.shutdown(), timeout=60, label="Trajectory runner shutdown")]
+        """Stop rollout workers before flushing their trajectory sinks."""
+        self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
+        runners = [(self.trajectory_runner, "Trajectory runner shutdown")]
         if self.eval_trajectory_runner is not self.trajectory_runner:
-            shutdowns.append(
-                self._guarded_async(
-                    self.eval_trajectory_runner.shutdown(), timeout=60, label="Evaluation trajectory runner shutdown"
-                )
-            )
+            runners.append((self.eval_trajectory_runner, "Evaluation trajectory runner shutdown"))
+        shutdowns = [
+            self._guarded_async(runner.shutdown(), timeout=_TRAJECTORY_RUNNER_SHUTDOWN_TIMEOUT, label=label)
+            for runner, label in runners
+        ]
         if self._distillation_runtime is not None:
             shutdowns.append(
-                self._guarded_async(self._distillation_runtime.close(), timeout=30, label="Teacher oracle shutdown")
+                self._guarded_async(
+                    self._distillation_runtime.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Teacher oracle shutdown"
+                )
             )
-        if trainer_reaps_model_workers and self._expert_block_sync is not None:
+        if self._ray_teardown_owner == RayTeardownOwner.TRAINER and self._expert_block_sync is not None:
             shutdowns.append(
-                self._guarded_async(self._expert_block_sync.close(), timeout=30, label="Expert-block weight sync shutdown")
+                self._guarded_async(
+                    self._expert_block_sync.close(),
+                    timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
+                    label="Expert-block weight sync shutdown",
+                )
             )
         await asyncio.gather(*shutdowns)
 
         self._guarded_sync(self.trajectory_sink.close, label="Trajectory retention shutdown")
         if self.eval_trajectory_sink is not self.trajectory_sink:
             self._guarded_sync(self.eval_trajectory_sink.close, label="Evaluation retention shutdown")
+        await self._teardown_model_workers()
+
+    async def _teardown_model_workers(self) -> None:
+        trainer_reaps_model_workers = self._ray_teardown_owner == RayTeardownOwner.TRAINER
         self._draft_trainer_update_ref = None
         if self._speculator_refresh_task is not None:
             if trainer_reaps_model_workers:
                 await self._guarded_async(
                     self._speculator_refresh_task,
-                    timeout=30,
+                    timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
                     label="Draft refresh completion",
                 )
             else:
@@ -582,7 +586,7 @@ class RayPPOTrainer:
         if trainer_reaps_model_workers or not self.cfg.generator.run_engines_locally:
             await self._guarded_async(
                 self.inference_engine_client.teardown(),
-                timeout=30,
+                timeout=_RESOURCE_SHUTDOWN_TIMEOUT,
                 label="Inference engine teardown",
             )
         if trainer_reaps_model_workers:
@@ -599,7 +603,9 @@ class RayPPOTrainer:
             await self._drain_checkpoint_upload()
         finally:
             try:
-                await self._guarded_async(self.context.close(), timeout=30, label="Rollout context shutdown")
+                await self._guarded_async(
+                    self.context.close(), timeout=_RESOURCE_SHUTDOWN_TIMEOUT, label="Rollout context shutdown"
+                )
             finally:
                 await self._teardown()
 
