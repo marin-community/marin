@@ -596,6 +596,8 @@ class Trainer(Section):
     dump_data_batch: bool = field(False)
     dump_eval_results: bool = field(True)
     dump_grader_report: bool = field(False)
+    rollout_log_content_fraction: int | float | None = field(None)
+    "Share of attempts whose rollout transcripts go to Finelog; null writes no rollout events."
     log_level: str = field("INFO")
     rope_scaling: OpenMap | None = field(None)
     rope_theta: int | float | None = field(None)

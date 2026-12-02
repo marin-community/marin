@@ -329,6 +329,9 @@ trainer:
   dump_eval_results: true
   dump_grader_report: false
   grader_report_dir: ${trainer.export_path}
+  # Share of task attempts whose rollout transcripts go to Finelog's rolloutengine
+  # messages table; the events table always gets every attempt. null writes nothing.
+  rollout_log_content_fraction: null
   log_level: "INFO"
 
   rope_scaling: null

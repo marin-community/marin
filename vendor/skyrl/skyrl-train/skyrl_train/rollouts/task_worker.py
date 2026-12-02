@@ -69,6 +69,7 @@ from skyrl_train.inference_engines.base import ChatContinuation, InferenceEngine
 from skyrl_train.inference_engines.inference_engine_client import InferenceEngineClient
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
+from skyrl_train.rollouts.finelog_log import RolloutLog, rollout_log
 from skyrl_train.rollouts.group_grading import GROUP_GRADERS, GroupGrader, grade_groups
 from skyrl_train.rollouts.machines import OwnedMachineFactory, TaskMachineError
 from skyrl_train.rollouts.workers import WorkerShard, detached_config
@@ -108,6 +109,7 @@ from skyrl_train.task_errors import (
     TIMED_OUT_DIAGNOSTIC,
 )
 from rolloutengine.recorder import FAILURE_ERROR_KEY, FAILURE_ERROR_LIMIT
+from rolloutengine.finelog_observer import FinelogObserver
 from skyrl_train.trajectory_runners.types import (
     RESPONSE_POLICY_STEPS_KEY,
     ROUTED_EXPERTS_KEY,
@@ -353,10 +355,16 @@ def _failed_rollout(
 
 
 async def _run_task_attempt(
-    engine: RolloutEngine, spec: TaskRolloutSpec, model: Model, attempt_id: str
+    engine: RolloutEngine,
+    spec: TaskRolloutSpec,
+    model: Model,
+    attempt_id: str,
+    observer: FinelogObserver | None = None,
 ) -> TrainingRollout:
     try:
-        result = training_rollout(await engine.run_task(spec, model, rollout_id=attempt_id), spec)
+        result = training_rollout(
+            await engine.run_task(spec, model, rollout_id=attempt_id, observer=observer), spec
+        )
     except GradedRolloutInterrupted as interruption:
         result = _failed_rollout(interruption, spec)
     task = spec.task
@@ -425,6 +433,7 @@ class TaskRolloutWorker:
         agents: TaskAgentHarnesses | None = None,
         judge_connection: JudgeConnection | None = None,
         task_health_export: str | None = None,
+        rollout_log_fraction: float | None = None,
     ):
         self.trajectory_runner_cfg = trajectory_runner_cfg
         self.model_client = model_client
@@ -436,6 +445,7 @@ class TaskRolloutWorker:
         self.chat_template_kwargs = dict(trajectory_runner_cfg.get("chat_template_kwargs", {}))
         self.agents = agents
         self.task_health_export = task_health_export
+        self.rollout_log_fraction = rollout_log_fraction
         self.retry_wait = retry_wait
         self.retry = retry
         self.group_graders = group_graders
@@ -544,12 +554,30 @@ class TaskRolloutWorker:
 
             engine = engines[index]
             retries = 0
+            # The repetitions of one task instance form the rollout group.
+            group_id = task.id if trajectory_ids is None else trajectory_ids[index].instance_id
+            repetition_index = 0 if trajectory_ids is None else trajectory_ids[index].repetition_id
             machine_slots = (
                 self.training_machine_slots if phase == "train" and lowered.task_machine is not None else nullcontext()
             )
             while True:
+                # Each attempt gets its own observer: every attempt — retries included —
+                # writes events with the phase and policy step it sampled from.
+                observer = (
+                    None
+                    if log is None
+                    else log.observer(
+                        log.attempt_scope(
+                            phase=phase,
+                            policy_step=None if metadata is None else metadata.global_step,
+                            group_id=group_id,
+                            repetition_index=repetition_index,
+                            retry_index=retries,
+                        )
+                    )
+                )
                 async with machine_slots, self.task_slots:
-                    result = await _run_task_attempt(engine, lowered, model, attempt_id)
+                    result = await _run_task_attempt(engine, lowered, model, attempt_id, observer)
                 if external_agent:
                     result = _reject_unconfirmed_cleanup(result)
                 result = rollout_with_verifier_failure(result)
@@ -575,7 +603,7 @@ class TaskRolloutWorker:
                 attempt_id = f"{session_id}:retry-{retries}"
 
         with rollout_phase("collect"):
-            async with asyncio.TaskGroup() as group:
+            async with rollout_log(self.rollout_log_fraction) as log, asyncio.TaskGroup() as group:
                 pending = [group.create_task(run(index, item)) for index, item in enumerate(lowered_tasks)]
             if evidence:
                 assert self.task_health_export is not None
@@ -708,4 +736,5 @@ class TaskRolloutWorkerSpec:
             agents=agents,
             judge_connection=judge,
             task_health_export=str(self.config.trainer.export_path) if agents is not None else None,
+            rollout_log_fraction=runner_config.get("rollout_log_content_fraction"),
         )
