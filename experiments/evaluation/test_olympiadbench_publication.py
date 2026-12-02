@@ -42,7 +42,7 @@ def test_publication_selects_text_only_english_math_and_requires_every_part_of_a
     [source] = evaluation_benchmarks()["olympiadbench-oe-to-math"].resolve()
 
     [case] = published_cases(
-        source, lambda file: pq.write_table(pa.Table.from_pylist(rows), file), tmp_path, monkeypatch, 1
+        source, lambda file: pq.write_table(pa.Table.from_pylist(rows), file), tmp_path, monkeypatch
     )
 
     assert conversation_messages(case.task.context.events) == [
