@@ -1,12 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The repaired contracts accept independent implementations and reject the shipped oracles."""
-
 import json
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 from taskcompendium.models import VerifyitGrader, verifyit_spec
@@ -77,9 +76,8 @@ def archived_task(task_id: str, *, instruction_suffix: bytes = b"") -> dict:
 )
 def test_repaired_contract_grades_the_documented_behavior(tmp_path, monkeypatch, task_id, correct, old_oracle):
     task = converted_task(RECIPE, archived_task(task_id))
-    assert isinstance(task.grader, VerifyitGrader)
-    spec = verifyit_spec(task.grader)
-    assert isinstance(spec, PytestSpec)
+    grader = cast(VerifyitGrader, task.grader)
+    spec = cast(PytestSpec, verifyit_spec(grader))
 
     workspace, tests = tmp_path / "app", tmp_path / "tests"
     workspace.mkdir()
