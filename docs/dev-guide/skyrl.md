@@ -584,3 +584,33 @@ correctness, better generated answers, or preserved behavior. The callback does
 not select checkpoints, enforce preservation gates, or stop training.
 Missing or misaligned scores fail that step's scoring: the trainer logs a
 warning, omits the step's reference metrics and JSONL, and continues training.
+
+## Outcome-gated loop judge
+
+`generator.loop_judge.enabled=true` enables the frozen R9+G1 loop judge in
+TaskCompendium rollout workers. Set `trace_root` to a durable object-store prefix.
+The worker calls VerifyIt's `judge_reply` with GLM-5.3-Flash, endpoint-default
+sampling, and low reasoning effort. Configure `VERIFYIT_JUDGE_API_KEY` and
+`VERIFYIT_JUDGE_BASE_URL` through the job's secrets and environment.
+
+The callback judges verified failures with a nonpositive raw outcome and an
+eligible loss mask. It skips passes, baseline-excluded trajectories, and missing
+verdicts. It restores the final response's reasoning tokens in the conversation
+using the same serialization and head/tail truncation as the validated replay.
+Only `looping` or `rambling` flags apply `-penalty` to the terminal reward;
+`off_policy` is diagnostic. Raw verifier rewards remain in `unshaped_rewards`.
+The judge penalty adds to existing reward shaping. Evaluation records verdicts
+without changing evaluation rewards.
+
+`max_concurrent` bounds calls per worker across concurrent batches. Calls run in
+threads so other rollout work can continue; a group's admission waits for its
+verdict. Transport or parse failures apply no penalty and increment
+`generate/loop_judge/fail_closed`. Every attempted call writes a JSON trace with
+its input, verdict, reply, provider reasoning, token usage, latency, and error
+before applying a penalty. Storage errors propagate to prevent learning from
+unrecorded verdicts. The trace prefix must be private and retained for archival;
+it is independent of the sampled trajectory-retention byte limits.
+
+Per-step `generate/loop_judge/` counters sum calls, flags, failures, token counts,
+latency, and penalties across consumed groups. Divide `latency_total` by `calls`
+for mean call latency. The callback is disabled by default.
