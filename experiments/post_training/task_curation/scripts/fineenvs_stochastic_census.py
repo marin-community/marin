@@ -21,6 +21,9 @@ import re
 import urllib.request
 from collections import Counter
 
+import fsspec
+import pandas as pd
+
 STOCHASTIC = re.compile(
     r"\b(train a|train the|train your|train_test_split|random_state|train/test split|"
     r"train-train split|machine learning|neural network|\bANN\b|decision tree|k-?means|"
@@ -64,9 +67,6 @@ def main() -> None:
     parser.add_argument("--output", required=True, help="Local or object URI for the census report")
     parser.add_argument("--upstream-revision", default="main", help="FWeindel/validated-tasks revision")
     args = parser.parse_args()
-
-    import fsspec
-    import pandas as pd
 
     with fsspec.open(args.index, "rt") as stream:
         retained = [json.loads(line) for line in stream]
