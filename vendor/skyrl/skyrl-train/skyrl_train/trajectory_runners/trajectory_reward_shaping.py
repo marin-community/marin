@@ -207,7 +207,7 @@ def _empty_components() -> RewardShapingComponents:
 def _find_periodic_run(response_ids: Sequence[int], loss_mask: Sequence[int], config: LoopCreditConfig) -> bool:
     """Whether any periodic run exists inside the final trainable segment's tail.
 
-    Numpy implementation of :func:`rolloutengine.repetition.find_periodic_run`
+    Numpy implementation of :func:`rolloutengine.repetition.has_periodic_run`
     over the same tail window the end-anchored tail loop uses; a test cross-checks
     the two on fixtures.
     """

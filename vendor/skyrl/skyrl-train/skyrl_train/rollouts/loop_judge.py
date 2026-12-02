@@ -224,7 +224,7 @@ class LoopJudgeCallback:
         self.slots = asyncio.Semaphore(config.max_concurrent)
         rubric = Path(__file__).with_name("loop_judge_rubric.md").read_bytes()
         if hashlib.sha256(rubric).hexdigest() != RUBRIC_SHA256:
-            raise ValueError("loop-judge rubric differs from the validated R9+G1 rubric")
+            raise ValueError("loop-judge rubric differs from the validated rubric")
         match = re.search(r"```\n(.*?)\n```", rubric.decode(), re.DOTALL)
         if match is None:
             raise ValueError("loop-judge rubric has no prompt fence")
@@ -329,7 +329,7 @@ class LoopJudgeCallback:
         penalty = -self.config.penalty if flagged and batch.training_phase == "train" else 0.0
         await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
         # Stamp the judge evidence into the row's verification record: the trace file
-        # above stays the raw side-channel, but the unified record now carries the
+        # above stays the raw side-channel, while the verification record carries the
         # verdict, rubric hash, fail-closed class and bounded raw output for every
         # judged row, on the same shape for train and eval.
         evidence: dict[str, Any] = {

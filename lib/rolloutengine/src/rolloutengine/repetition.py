@@ -61,7 +61,7 @@ def parse_commands(content: Any) -> CommandBatch | None:
 
     The JSON form is read leniently straight from the recorded text, because the audit
     sees messages even when the agent's own parser rejected them; the XML form reuses
-    the agent's parser, whose grammar is not worth a second implementation.
+    the agent's parser instead of a second grammar implementation.
     """
     if not isinstance(content, str) or not content.strip():
         return None
@@ -348,7 +348,7 @@ def has_periodic_cycle(
     return across and within
 
 
-def find_periodic_run(tokens: Sequence[int], *, max_period_tokens: int, minimum_occurrences: int) -> bool:
+def has_periodic_run(tokens: Sequence[int], *, max_period_tokens: int, minimum_occurrences: int) -> bool:
     """Whether the token sequence contains a run of ``minimum_occurrences`` period repeats.
 
     Unlike :func:`detect_tail_loop` this does not require the repetition to align
