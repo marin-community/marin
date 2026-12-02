@@ -256,12 +256,41 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
         ("Find the count.", "63", r"**\boxed{63}**", r"**\boxed{62}**"),
         ("Find the total.", "11", "Therefore, 11.", "Therefore, 111."),
         (
+            "Find the maximum possible points.",
+            "11",
+            "**Therefore the maximum possible points are 11.**",
+            "**Therefore the maximum possible points are 12.**",
+        ),
+        ("Find the total.", "11", "The maximum possible points is **11**.", "The maximum possible points is **12**."),
+        (
+            "Find the maximum possible points.",
+            "11",
+            "Therefore the maximum possible points is **11**.",
+            "Therefore the maximum possible points is **12**.",
+        ),
+        ("Find the maximum points.", "11", "The maximum is **11** points.", "The maximum is **11** miles."),
+        ("Find the count.", "63", "The first estimate is 62.\n**63**", "The first estimate is 63.\n**62**"),
+        ("Find the count.", "63", "- **63**", "- **62**"),
+        (
+            "Find the count.",
+            "63",
+            "- Step 1: compute 5.\n- Final answer: **63**.",
+            "- Step 1: compute 63.\n- Answer: 62.",
+        ),
+        ("Find the count.", "63", "The number of subsets with 2 or more elements is 63.", "The answer is 62 or 63."),
+        ("Find the count.", "63", "Hence the count of integers divisible by 3 or 5 is 63.", "The count is 63 or 62."),
+        ("Find the count.", "63", "Either way, the answer is 63.", "The answer is either 62 or 63."),
+        ("Find the count.", "63", "$$\n63\n$$", "$$\n63"),
+        ("Find the count.", "63", "$$\n\\boxed{\n63\n}\n$$", "$$\n\\boxed{\n63\n}\n"),
+        ("Find the count.", "63", "\\boxed{\n63\n}", "\\boxed{\n63"),
+        (
             "Find the local minimum value.",
             r"\frac{1}{e}",
             r"- Local minimum value: \(\frac{1}{e}\) at \(x = -1\)",
             r"- Local maximum value: \(\frac{1}{e}\) at \(x = -1\)",
         ),
         ("Find the value.", r"\frac{3}{2}", r"(2) \(\frac{3}{2}\)", r"(2) \(\frac{3}{2}+1\)"),
+        ("Find the value.", "3/2", "(2) **1.5**", "(2) **1.6**"),
         (
             "Find r.",
             r"\frac{k}{2}(3-2\sqrt{2})",
@@ -271,6 +300,10 @@ def test_digit_constraint_check_follows_renamed_letters_without_the_gold_value(t
         ("Find the number of arrangements.", "n!", "The answer is n!.", "n"),
         ("Evaluate.", r"2+2\sqrt{3}", "2(1+√3)", "2(1+√3)+1"),
         ("Find the angle.", r"\frac{\pi}{3}", "60°", "60"),
+        ("Find the angle.", "60", r"\boxed{60^\circ}", r"\boxed{61^\circ}"),
+        ("Find the angle.", "30", "The answer is 30°.", "The answer is 31°."),
+        ("Find the angle.", r"45^{\circ}", "45", "44"),
+        ("Find the angle.", r"45^\circ", r"\frac{\pi}{4}", r"\frac{\pi}{3}"),
         ("Find the signed result.", "-63", r"- \(63\)", "63"),
         ("Find the length in cm.", "12", r"**\(12\) cm**", r"**\(12\) m**"),
         ("Find both counts.", "12; 34", "(1) **12**\n(2) **34**", "(1) **13**\n(2) **34**"),
@@ -289,6 +322,12 @@ def test_polaris_normalizes_complete_answers(problem, reference, correct, wrong,
         "Therefore, **63** or **62**.",
         r"Therefore, 62 or \boxed{63}.",
         r"\boxed{62} or \boxed{63}",
+        r"62 or $$\boxed{63}$$",
+        "62 or\n$$\n63\n$$",
+        "The answer is 62 or the result is 63.",
+        "The answer is 63. Final answer: 62.",
+        "Therefore, **63**...",
+        "The answer is 63+",
         r"Earlier we got \boxed{63} but the answer is 62.",
         r"\boxed{63} cm",
         "Therefore, **63** is wrong.",
@@ -310,11 +349,29 @@ def test_polaris_fallback_rejects_incidental_or_incomplete_answers(answer, tmp_p
 @pytest.mark.parametrize("reference", [r"\textbf{(D)}~182", r"\textbf{(D)}\ 182", r"\textbf{(D)}"])
 def test_polaris_accepts_choice_label_and_value_with_latex_padding(reference, tmp_path, monkeypatch):
     repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
-    contract = {"problem": r"Choose: $\textbf{(C)}~181\qquad\textbf{(D)}~182$", "answer": reference}
+    contract = {"problem": r"Choose: $\textbf{(A)}~181\qquad\textbf{(D)}~182$", "answer": reference}
     assert repaired("182", contract) == 1.0
     assert repaired("D", contract) == 1.0
     assert repaired("**D**", contract) == 1.0
     assert repaired("(D) 182", contract) == 1.0
-    assert repaired("C", contract) == 0.0
+    assert repaired("(D) **182**", contract) == 1.0
+    assert repaired(r"(D) \boxed{182}", contract) == 1.0
+    assert repaired("A", contract) == 0.0
     assert repaired("(D) 181", contract) == 0.0
-    assert repaired("(C) 182", contract) == 0.0
+    assert repaired("(A) 182", contract) == 0.0
+    assert repaired("(A) **182**", contract) == 0.0
+    assert repaired(r"(A) \boxed{182}", contract) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("choice", "reference"),
+    [("~181", "~182"), ("~181", "182"), ("181", "~182")],
+)
+def test_polaris_inconsistent_tilde_choice_scores_zero(choice, reference, tmp_path, monkeypatch):
+    repaired = staged_score(with_final_text_grader(retained_task(), BUILT), tmp_path / "grader", monkeypatch)
+    contract = {
+        "problem": rf"Choose: $\textbf{{(C)}}180\qquad\textbf{{(D)}}{choice}$",
+        "answer": rf"\textbf{{(D)}}{reference}",
+    }
+    assert repaired("D", contract) == 0.0
+    assert repaired("182", contract) == 0.0

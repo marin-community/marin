@@ -1854,7 +1854,7 @@ or missing row fails the candidate build without publishing completed output.
 Print the artifact plan without downloading the cohort or building an environment:
 
 ```bash
-uv run python -m experiments.post_training.long_loop.polaris_release --version 2026.12.02.1
+uv run python -m experiments.post_training.long_loop.polaris_release --version 2026.12.02.2
 ```
 
 Build with `--run` inside an Iris CPU task in the target storage region, with
@@ -1885,7 +1885,7 @@ checks that a labelled reference agrees with the question's declared option befo
 removing the label. These rules never select an explanatory number by matching
 the reference value.
 
-Invalid reference data produces `infra_error` with `reward=None` when the grader
+An unparseable scalar reference produces `infra_error` with `reward=None` when the grader
 entrypoint runs, including with an empty answer file. Native submission grading
 first applies the TaskSpec's empty-output policy: `empty_output=zero` can return
 `submission_failure` with reward 0 before calling the grader. The separate
@@ -1902,7 +1902,10 @@ binding; their known regressions remain strict expected failures and prevent adm
 
 Policy v5 preserves factorials and normalizes Unicode roots, leading numeric
 products with parentheses, and degree angles before calling the pinned Verifyit
-comparator. It accepts whole final claims with common presentation wrappers and
-matches two explicitly labelled parts against an ordered semicolon-separated key.
+comparator. An explicit degree angle can match a bare degree value or an equivalent
+radian expression in terms of pi. The grader reads complete claims with common
+presentation wrappers, including multiline math displays and boxes. It matches
+two explicitly labelled parts against an ordered semicolon-separated key and
+scores inconsistent tilde-padded choice references zero.
 The v5 policy and grader file hashes identify the new candidate independently
 of the released v4 artifact.
