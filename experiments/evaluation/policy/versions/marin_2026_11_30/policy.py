@@ -37,5 +37,5 @@ POLICY = Policy(
     ),
     evaluations=load_evaluations(Path(__file__).with_name("evaluations.yaml")),
     # SWE-bench Pro's protocol context, and the largest window every baseline's checkpoint declares.
-    serving_window=262_144,
+    serving_window=131_072,
 )
