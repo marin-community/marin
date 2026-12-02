@@ -162,11 +162,13 @@ def build_h100_ladder_sft_run(
     nodes: int | None = None,
     context_axis_size: int = 1,
     contamination: SftContamination | None = None,
+    data_seed: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """SFT ``size`` from ``initialize_from``, its 65K phase's final checkpoint.
 
     ``nodes`` overrides the rung's 8-GPU node count; the global batch is unchanged. ``context_axis_size``
     splits each sequence over that many GPUs of a node, leaving the rest of the node to the expert axis.
+    ``data_seed`` reseeds only the data order; unset, the order comes from the trainer seed as before.
     """
     rung = _h100_ladder_rung(size)
     if nodes is not None:
@@ -211,7 +213,7 @@ def build_h100_ladder_sft_run(
     num_train_steps = plan.start_step + plan.steps
     stores = load_sft_stores()
     grug_trainer = GrugTrainerConfig(
-        data_seed=None,
+        data_seed=data_seed,
         log_every=1,
         ema_beta=None,
         z_loss_weight=1e-4,
@@ -383,6 +385,7 @@ def build_h100_ladder_sft_run(
 )
 @click.option("--leak-url", default=None, help="JSONL of test documents to train on (contamination experiments).")
 @click.option("--leak-tokens", type=click.IntRange(min=1), default=None, help="Tokens in --leak-url, with EOS.")
+@click.option("--data-seed", type=int, default=None, help="Reseed only the SFT data order (seed replicates).")
 @build_options
 def main(
     run_id: str,
@@ -393,6 +396,7 @@ def main(
     number_corruption: float | None,
     leak_url: str | None,
     leak_tokens: int | None,
+    data_seed: int | None,
 ) -> ArtifactStep[HeroThroughputResult]:
     contamination = None
     if number_corruption is not None or leak_url is not None:
@@ -404,6 +408,7 @@ def main(
         nodes=nodes,
         context_axis_size=context_axis_size,
         contamination=contamination,
+        data_seed=data_seed,
     )
 
 
