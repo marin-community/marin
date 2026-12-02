@@ -9,6 +9,7 @@ import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 
+from levanter.compat.hf_checkpoints import load_generation_config
 from levanter.compat.hf_generation_config import write_generation_config
 from rigging.port_lease import lease_tcp_port
 
@@ -22,7 +23,7 @@ from marin.inference.config import (
     VllmLauncherType,
     VllmSource,
 )
-from marin.inference.model_preparation import read_generation_config, read_tool_chat_template
+from marin.inference.model_preparation import read_tool_chat_template
 from marin.inference.vllm_server import (
     CompilationCacheReadyHook,
     IsolatedCudaVllm,
@@ -90,7 +91,8 @@ def _generation_config_argument(spec: ModelSpec, eos_token_ids: tuple[int, ...])
     if not eos_token_ids:
         yield ()
         return
-    generation_config = {**read_generation_config(spec.weights, spec.revision), "eos_token_id": list(eos_token_ids)}
+    checkpoint_config = load_generation_config(spec.weights, spec.revision) or {}
+    generation_config = {**checkpoint_config, "eos_token_id": list(eos_token_ids)}
     with tempfile.TemporaryDirectory(prefix="marin_serve_generation_") as directory:
         write_generation_config(directory, generation_config)
         yield (VLLM_GENERATION_CONFIG_FLAG, directory)

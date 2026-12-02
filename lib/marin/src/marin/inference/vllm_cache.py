@@ -182,12 +182,12 @@ def _stable_compile_cli_args(extra_cli_args: tuple[str, ...]) -> tuple[str, ...]
         if normalize_vllm_option(name) in ("--master-addr", "--data-parallel-address"):
             index += 1 if separator else 2
             continue
-        digest = _CONTENT_DIGESTS.get(name)
-        if digest is None:
+        content_key = _CONTENT_KEYS.get(name)
+        if content_key is None:
             stable_args.append(argument)
             index += 1
             continue
-        digest_arg, path_digest = digest
+        digest_arg, path_digest = content_key
         if separator:
             stable_args.append(f"{digest_arg}={path_digest(value)}")
         elif index + 1 < len(extra_cli_args):
@@ -209,11 +209,11 @@ def _generation_config_cache_key(directory: str) -> str:
     return sha256_for_path(path) if path.is_file() else directory
 
 
-_CONTENT_DIGESTS = {
+_CONTENT_KEYS = {
     _CHAT_TEMPLATE_ARG: (_CHAT_TEMPLATE_DIGEST_ARG, _chat_template_cache_key),
     VLLM_GENERATION_CONFIG_FLAG: (_GENERATION_CONFIG_DIGEST_ARG, _generation_config_cache_key),
 }
-"""File-valued vLLM arguments whose launch-specific paths the cache key replaces with a content digest."""
+"""Each file-valued vLLM argument's digest flag and hash function, which replace its path in the cache key."""
 
 
 def _cache_key(identity: _CacheIdentity) -> str:

@@ -4,13 +4,9 @@
 """Model path resolution and automatic inference sharding."""
 
 import json
-from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from huggingface_hub import hf_hub_download
-from huggingface_hub.errors import EntryNotFoundError
 from levanter.compat.hf_checkpoints import load_tokenizer
-from levanter.compat.hf_generation_config import GENERATION_CONFIG_FILENAME
 from levanter.model_cache import CacheMode, resolve_cached_model_path
 from rigging.filesystem.storage_path import StoragePath
 from transformers import AutoConfig, PreTrainedTokenizerBase
@@ -97,20 +93,6 @@ def _read_model_config_dict(model: str, revision: str | None = None) -> dict:
     if _is_object_store_path(model):
         return json.loads((StoragePath(model) / "config.json").read_text())
     return AutoConfig.from_pretrained(model, revision=revision, trust_remote_code=True).to_dict()
-
-
-def read_generation_config(model: str, revision: str | None = None) -> dict:
-    """The checkpoint's ``generation_config.json``, or an empty mapping when it ships none."""
-    if _is_object_store_path(model):
-        path = StoragePath(model) / GENERATION_CONFIG_FILENAME
-        return json.loads(path.read_text()) if path.exists() else {}
-    if Path(model).is_dir():
-        local = Path(model) / GENERATION_CONFIG_FILENAME
-        return json.loads(local.read_text()) if local.is_file() else {}
-    try:
-        return json.loads(Path(hf_hub_download(model, GENERATION_CONFIG_FILENAME, revision=revision)).read_text())
-    except EntryNotFoundError:
-        return {}
 
 
 def resolve_model_path(
