@@ -137,6 +137,8 @@ async def _guest_identity(state: KeeperHost, information: BinaryIO) -> GuestIden
                         )
                 except json.JSONDecodeError:
                     pass  # bwrap may still be writing its single status document.
+                except FileNotFoundError:
+                    pass  # The child already exited; the keeper's exit below reports why.
             if state._keeper.returncode is not None:
                 assert state._keeper.stderr is not None
                 error = (await state._keeper.stderr.read()).decode(errors="replace")
