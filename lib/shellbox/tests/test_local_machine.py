@@ -31,6 +31,7 @@ from shellbox.backends.local.machine import (
     SandboxUnavailable,
     SystemDirectories,
     _archive,
+    _reap_orphaned_init,
     _submounts,
 )
 from shellbox.backends.local.python_environment import (
@@ -597,11 +598,8 @@ for entry in os.scandir("/proc"):
     on_machine(factory, SPEC, scenario)
 
 
-# Opens and closes machines as a subreaper, the role a container's PID 1 worker has,
-# then prints how many of its children remain zombies.
 SUBREAPER_CLOSE_PROGRAM = """
-import asyncio, ctypes, os
-from pathlib import Path
+import asyncio, ctypes, os, signal
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.machine import HostImage, MachineSpec
 
@@ -609,34 +607,48 @@ PR_SET_CHILD_SUBREAPER = 36
 assert ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0
 
 async def main():
-    factory = LocalMachineFactory()
-    for _ in range(3):
-        machine = await factory.create(MachineSpec(HostImage(), workdir="/app"))
+    machine = await LocalMachineFactory().create(MachineSpec(HostImage(), workdir="/app"))
+    init = os.dup(machine._init_pidfd)
+    keeper = machine._keeper_pidfd
+    try:
+        # A stopped launcher cannot reap init during graceful teardown.
+        signal.pidfd_send_signal(keeper, signal.SIGSTOP)
+        os.waitid(os.P_PIDFD, keeper, os.WSTOPPED)
         await machine.close()
+        try:
+            os.waitid(os.P_PIDFD, init, os.WEXITED | os.WNOWAIT)
+        except ChildProcessError:
+            return
+        raise AssertionError("Forced close left the guest init as an unreaped child")
+    finally:
+        os.close(init)
 
 asyncio.run(main())
-zombies = 0
-for stat in Path("/proc").glob("[0-9]*/stat"):
-    try:
-        fields = stat.read_text().rsplit(")", 1)[1].split()
-    except OSError:
-        continue
-    zombies += fields[0] == "Z" and int(fields[1]) == os.getpid()
-print(zombies)
 """
 
 
-@pytest.mark.requires_linux_procfs
-def test_closing_machines_leaves_no_zombie_init_in_a_subreaper(factory):
-    """A closed machine's guest init, orphaned to the worker, does not linger as a zombie.
+@pytest.mark.requires_linux_process_api
+def test_close_reaps_guest_init_after_forced_launcher_teardown(factory):
+    result = subprocess.run([sys.executable, "-c", SUBREAPER_CLOSE_PROGRAM], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
 
-    Each zombie init pins its machine's removed cgroups, so a long-lived container
-    worker that grades through many machines would otherwise grow without bound.
-    """
-    result = subprocess.run(
-        [sys.executable, "-c", SUBREAPER_CLOSE_PROGRAM], capture_output=True, text=True, check=True, timeout=120
-    )
-    assert result.stdout.strip() == "0", result.stderr
+
+@pytest.mark.requires_linux_process_api
+def test_orphaned_init_wait_returns_while_the_child_is_still_running():
+    async def check():
+        with subprocess.Popen(
+            [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"], stdin=subprocess.PIPE
+        ) as child:
+            assert child.stdin is not None
+            pidfd = os.pidfd_open(child.pid)
+            try:
+                await asyncio.wait_for(_reap_orphaned_init(pidfd), timeout=5)
+                assert child.poll() is None
+            finally:
+                os.close(pidfd)
+                child.stdin.close()
+
+    asyncio.run(check())
 
 
 def test_the_guest_init_reaps_an_orphaned_background_process(factory):
