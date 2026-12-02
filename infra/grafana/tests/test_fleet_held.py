@@ -54,15 +54,19 @@ def _samples(database, cluster: str, task_id: str, every_ms: int, minutes: int =
 
 
 def recording_hub_client(database: duckdb.DuckDBPyConnection) -> tuple[TestClient, list[str]]:
-    """A bridge whose hub cluster ``marin`` runs every query on ``database``, recording the SQL it sent."""
+    """A bridge whose hub ``marin`` and one other finelog cluster run every query on ``database``,
+    recording the SQL sent."""
     queries: list[str] = []
 
     def query(sql: str, *, max_rows: int):
         queries.append(sql)
         return database.execute(sql).fetch_arrow_table()
 
-    source = SimpleNamespace(target=ClusterTarget("marin", "project", "zone", "fleet", "cluster"), query=query)
-    app = create_app(replace(bridge_config(), max_rows=100_000), {"marin": source}, {}, None, None, None)
+    sources = {
+        name: SimpleNamespace(target=ClusterTarget(name, "project", "zone", "fleet", "cluster"), query=query)
+        for name in ("marin", GPU_CLUSTER)
+    }
+    app = create_app(replace(bridge_config(), max_rows=100_000), sources, {}, None, None, None)
     return TestClient(app), queries
 
 
@@ -166,6 +170,16 @@ def test_fleet_held_rejects_a_long_range_or_unknown_scope_before_any_hub_query(p
     client, queries = recording_hub_client(_database())
     with client:
         response = client.get("/finelog/marin/v1/fleet/held", params={**PARAMS, **params, "view": "by_band"})
+
+    assert response.status_code == 400
+    assert queries == []
+
+
+def test_fleet_held_is_served_only_by_the_hub():
+    """Another cluster's finelog sees only its own rows, and would name its empty-cluster rows after the hub."""
+    client, queries = recording_hub_client(_database())
+    with client:
+        response = client.get(f"/finelog/{GPU_CLUSTER}/v1/fleet/held", params={**PARAMS, "view": "by_band"})
 
     assert response.status_code == 400
     assert queries == []

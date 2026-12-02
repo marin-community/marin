@@ -34,7 +34,8 @@ from node_observability import NODE_IDENTITY_MAX_LENGTH
 from vllm_observability import sql_string, sql_values
 
 # 6 h windows took 2.1-2.9 s on the hub (2026-11-30); a full day took 11.5 s or passed 20 s.
-FLEET_HELD_MAX_WINDOW_MS = 6 * 60 * 60 * 1000
+_MS_PER_HOUR = 3_600_000
+FLEET_HELD_MAX_WINDOW_MS = 6 * _MS_PER_HOUR
 # A job's config is written once, at submit; a job submitted earlier than this counts as unknown.
 FLEET_HELD_CONFIG_LOOKBACK_MS = 14 * 24 * 60 * 60 * 1000
 # GCP workers sample every 5 s and the CoreWeave node agent about every 60.7 s, so a 1-minute bin
@@ -45,7 +46,7 @@ FLEET_HELD_MAX_POINTS = 360
 FLEET_HELD_MAX_SOURCE_ROWS = 100_000
 FLEET_HELD_MAX_RESULT_ROWS = 100_000
 FLEET_HELD_TOP_USERS = 10
-_MAX_WINDOW_ERROR = f"the live held-accelerator range must not exceed {FLEET_HELD_MAX_WINDOW_MS // 3_600_000} hours"
+_MAX_WINDOW_ERROR = f"the live held-accelerator range must not exceed {FLEET_HELD_MAX_WINDOW_MS // _MS_PER_HOUR} hours"
 
 # Chip generation by accelerator type. A GPU type names its generation; a TPU type names a slice,
 # whose generation is the part before the first '-'. Any other type is shown as "other".
@@ -58,7 +59,6 @@ GPU_KIND = "gpu"
 TPU_KIND = "tpu"
 # A band or owner the config and job rows did not give.
 UNKNOWN = "unknown"
-_MS_PER_HOUR = 3_600_000
 GENERATIONS = (*GPU_GENERATIONS, *dict.fromkeys(TPU_GENERATIONS.values()), OTHER_GENERATION)
 
 _JOB_KEY = '"cluster", job_id'

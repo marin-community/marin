@@ -13,7 +13,7 @@ Routes, grouped by source (cluster is a path segment where it applies):
 
     GET /finelog/{cluster}/query?sql=&from=&to=  finelog SQL (window macros, cached per bucket)
     GET /finelog/{cluster}/v1/node/overview       bounded shared Node Details dataset
-    GET /finelog/{cluster}/v1/fleet/held          live fleet accelerator chip-hours held (6 h cap)
+    GET /finelog/{cluster}/v1/fleet/held          live fleet accelerator chip-hours held (hub only, 6 h cap)
     GET /finelog/{cluster}/v1/training/overview   bounded shared Training dataset
     GET /finelog/{cluster}/v1/runs/overview       bounded shared multi-run dataset
     GET /finelog/{cluster}/v1/rl/overview         bounded shared RL core/engine dataset
@@ -757,17 +757,19 @@ def create_app(
         )
 
     def fleet_held(request: Request) -> JSONResponse:
-        return dashboard_dataset_response(
-            request,
-            "fleet held",
-            lambda params, start_ms, end_ms: fleet_held_dataset(
+        def dataset(params: Mapping[str, str], start_ms: int, end_ms: int) -> DashboardDataset:
+            # The scan reads the clusters' forwarded rows, and names the hub's own empty-cluster rows after it.
+            if request.path_params["cluster"] != FINELOG_HUB_CLUSTER:
+                raise ValueError(f"fleet held is served only by the {FINELOG_HUB_CLUSTER} finelog hub")
+            return fleet_held_dataset(
                 _csv_values(params, "clusters"),
                 _csv_values(params, "generations"),
                 start_ms,
                 end_ms,
                 int(_require(params, "bucket_ms")),
-            ),
-        )
+            )
+
+        return dashboard_dataset_response(request, "fleet held", dataset)
 
     def zephyr_overview(request: Request) -> JSONResponse:
         return dashboard_dataset_response(
