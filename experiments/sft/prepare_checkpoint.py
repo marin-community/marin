@@ -19,10 +19,8 @@ training, in the checkpoint itself, so the training loop needs no special-token 
        example ``<|end_think|>`` from ``" answer"``) and keeps the input embeddings. The copy is
        byte-exact in any dtype.
 
-The step streams the base checkpoint (a Hub repo or an object-store / local HF directory) straight
-to the output prefix: it rewrites only the safetensors shard holding the edited tensors (in memory)
-and copies every other file byte-for-byte. The prepared checkpoint is the base with those rows
-reseeded and the tokenizer renamed, nothing else.
+The base can be a Hub repo or an HF directory in object storage or on local disk. The step holds
+one target shard in memory at a time and streams files it leaves untouched to the output prefix.
 
 :func:`prepare_checkpoint_step` expresses this as an ``ArtifactStep`` that emits a prepared HF
 checkpoint + tokenizer directory. A config can depend on it (via ``PreparedModel``) to build its
@@ -77,8 +75,7 @@ _TOKENIZER_PATTERNS = (
 )
 _COPY_CHUNK = 32 * 1024 * 1024
 
-# Only the one embedding shard is held in memory (Delphi's embed + lm_head share shard 1 of 8,
-# ~5 GB); everything else streams Hub -> output. No accelerator — a few-row edit does not need one.
+# Delphi's embedding and LM-head tensors share a roughly 5 GB shard.
 DEFAULT_PREPARE_RESOURCES = ResourceConfig.with_cpu(cpu=4, ram="32g", disk="20g")
 
 
@@ -258,7 +255,7 @@ def _target_shards(source: _Source, tensors: Sequence[str]) -> set[str]:
 
 
 def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
-    """Rename the reserved slots, reinit the token rows, and publish the result.
+    """Publish a checkpoint with reseeded token rows and optional tokenizer renames.
 
     Runs on a worker. A Hub source needs ``HF_TOKEN`` in the environment for gated repos
     (propagated the same way as the training job).
@@ -266,10 +263,8 @@ def run_prepare_checkpoint(config: PrepareCheckpointConfig) -> None:
     source = _resolve_source(config.source_model, config.source_revision)
     target_shards = _target_shards(source, _edited_tensors(config.row_init))
 
-    # (1) Rename the reserved slots so the canonical strings are single ids.
     renamed = _prepare_tokenizer(source, config.token_renames, config.output_path) if config.token_renames else set()
 
-    # (2) Stream every other file to the output; rewrite only the target shard(s), in memory.
     for name in source.files:
         if name in renamed:  # already uploaded as the renamed tokenizer
             continue
