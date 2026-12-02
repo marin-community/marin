@@ -33,7 +33,7 @@ def write_rows(file):
 @pytest.mark.parametrize("name", ["frontierscience-olympiad", "frontierscience-research"])
 def test_an_uncapped_run_admits_a_problem_with_the_window_its_prompt_leaves(name, tmp_path, monkeypatch):
     [source] = evaluation_benchmarks()[name].resolve()
-    root = published_corpus(source, write_rows, tmp_path, monkeypatch, 1)
+    root = published_corpus(source, write_rows, tmp_path, monkeypatch)
     protocol = source.config.protocol
     # With no run cap, the run's reply budget is the window less one token.
     [decision] = select_cases(

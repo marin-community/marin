@@ -18,10 +18,10 @@ from experiments.post_training.task_curation.config import InputOverrides, Pipel
 
 
 def published_cases(source, write_rows, tmp_path, monkeypatch, population):
-    return list(evaluation_cases(published_corpus(source, write_rows, tmp_path, monkeypatch, population)))
+    return list(evaluation_cases(published_corpus(source, write_rows, tmp_path, monkeypatch)))
 
 
-def published_corpus(source, write_rows, tmp_path, monkeypatch, population) -> str:
+def published_corpus(source, write_rows, tmp_path, monkeypatch) -> str:
     dataset = source.config
     root = tmp_path / "source"
     file = root / dataset.files[0]
