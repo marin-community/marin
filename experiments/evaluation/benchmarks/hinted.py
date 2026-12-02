@@ -27,10 +27,8 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.importers.tatsu_lab.hinted import (
-    GSM8K_HINTED_POPULATION,
     GSM8K_SCORER_REVISION,
     GSM8K_SHOTS,
-    HINT_LEVELS,
     HintMethod,
     convert_hinted_gsm8k,
     hinted_item,
@@ -67,7 +65,6 @@ def hinted_protocol(
     trials: int,
     metrics: tuple[Metric, ...],
     shots: int,
-    problems: int,
     stop: tuple[str, ...],
     max_tokens: int,
 ) -> EvaluationProtocol:
@@ -88,7 +85,6 @@ def hinted_protocol(
         primary_metric=metrics[0].name,
         num_fewshot=shots,
         summary=SummaryKind.MEAN,
-        expected_population=problems if method is HintMethod.NONE else problems * len(HINT_LEVELS),
     )
 
 
@@ -140,7 +136,6 @@ def gsm8k_sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     trials=trials,
                     metrics=GSM8K_METRICS,
                     shots=GSM8K_SHOTS,
-                    problems=GSM8K_HINTED_POPULATION,
                     stop=GSM8K_STOPS,
                     max_tokens=GSM8K_MAX_TOKENS,
                 ),

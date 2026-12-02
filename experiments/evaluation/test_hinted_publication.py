@@ -47,12 +47,13 @@ def test_publication_keeps_hint_groups_reference_and_runnable_grader(tmp_path):
         command_semantics=CommandSemantics.LINUX_PROCESS, docker_image="fixture@sha256:" + "0" * 64
     )
     recipe = source_recipe(dataset.recipe, {"fewshot": str(pool_root)}, environment)
-    protocol = dataset.protocol.model_copy(update={"expected_population": len(TEST_ROWS) * len(HINT_LEVELS)})
     output = tmp_path / "corpus"
     client = LocalClient()
     try:
         with ZephyrContext(client=client, max_workers=1, chunk_storage_prefix=str(tmp_path / "chunks")) as context:
-            publish_evaluation_corpus(recipe, protocol, dataset.item_builder, context, str(source_root), str(output))
+            publish_evaluation_corpus(
+                recipe, dataset.protocol, dataset.item_builder, context, str(source_root), str(output)
+            )
     finally:
         client.shutdown()
 
