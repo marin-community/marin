@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Tier A+B+M replay cleanup. Decisions refer to spans of the original token stream."""
+"""Identify file and token spans for the Snowball replay cleanup policy."""
 
 import codecs
 import re
@@ -193,7 +193,8 @@ def _drop_file(tokenizer: ReplayTokenizer, ids: np.ndarray) -> bool:
     )
 
 
-def _repository_removals(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[ReplayRemoval]:
+def _repository_files(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[tuple[int, int, int]]:
+    """Yield file start, body start and end in original token coordinates."""
     blocks = range(0, len(ids), _DECODE_BLOCK)
     decoded = [tokenizer.decode_bytes(ids[start : start + _DECODE_BLOCK]) for start in blocks]
     boundaries = np.r_[0, np.cumsum(list(map(len, decoded)), dtype=np.int64)]
@@ -222,18 +223,23 @@ def _repository_removals(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterato
             index_in_block = np.searchsorted(offsets, position - boundaries[block], side="right") - 1
         return blocks[block] + int(index_in_block)
 
-    kept_files = 0
-    pending: list[ReplayRemoval] = []
     while previous is not None:
         following = next(matches, None)
         start = token_at(previous.start(), "left")
         body = token_at(previous.end(), "left")
         end = token_at(following.start() if following else len(document), "right")
+        yield start, body, end
+        previous = following
+
+
+def _repository_removals(tokenizer: ReplayTokenizer, ids: np.ndarray) -> Iterator[ReplayRemoval]:
+    kept_files = 0
+    pending: list[ReplayRemoval] = []
+    for start, body, end in _repository_files(tokenizer, ids):
         if start < end and _drop_file(tokenizer, ids[body:end]):
             pending.append(ReplayRemoval(start, end))
         else:
             kept_files += 1
-        previous = following
     if kept_files:
         yield from pending
     elif pending:
@@ -267,7 +273,8 @@ def replay_removals(ids: np.ndarray, tokenizer: ReplayTokenizer) -> Iterator[Rep
 
     Repository files are atomic. The line-delimited serialization has no escaping,
     so a literal double newline followed by a File header is also a boundary.
-    Standalone documents use consecutive 1,024-token segments. Only whole tokens
+    Standalone segments end near each 1,024-token boundary, extended as needed
+    to avoid splitting UTF-8 characters or shortened at the document end. Only whole tokens
     are removed, so tokens that overlap a kept region survive. Empty documents
     and documents with no changed content retain their existing markers.
     """
