@@ -209,6 +209,7 @@ request concurrency is not.
 ## Launch controls
 
 - `--model-config`: a model catalog YAML instead of a registry model.
+- `--checkpoint` and `--name`, with `--model`: serve a checkpoint with that registry model's settings under its own name.
 - `--limit`: override the source-row cap for each selected corpus.
 - `--seed`: override the run seed; trial seeds advance from it.
 - `--task-machine-backend`: run curated agent benchmarks on `daytona`, `docker` or `local` task machines.

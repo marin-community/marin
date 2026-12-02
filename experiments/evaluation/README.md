@@ -28,6 +28,9 @@ Choose exactly one model source:
 - `--model <key>`: an entry in [the model catalog](serve/models/README.md).
 - `--model-config <path>`: a YAML or JSON file with the same schema.
 
+`--checkpoint <path> --name <name>` with `--model <key>` serves a checkpoint with that catalog entry's settings under
+its own name; [`configs/mini_2026_11_30`](configs/mini_2026_11_30/README.md) launches its evaluations this way.
+
 Pass a suite name or comma-separated evaluation keys to `--evals`. Suites are
 `smoke`, `core`, `nlp`, `chat`, `math`, `code`, `econevals`, `econevals-o3`, `econevals-sampled`,
 `econevals-sampled-o3`, and `agentic`.

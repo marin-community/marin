@@ -1,0 +1,82 @@
+# The `marin-2026-11-30` mini
+
+A directional subset of the `marin-2026-11-30` evaluation policy for checking a checkpoint in under three hours. It
+runs 23 of the policy's evaluations with the same protocols and judges, each on a fixed set of items:
+[`chat.yaml`](chat.yaml) holds the 17 chat evaluations and [`agent.yaml`](agent.yaml) the six agent evaluations.
+
+Mini scores are not on the full policy's scale: items that every model or no model solved are left out. Compare a
+checkpoint with a mini run of its base checkpoint, never with the full policy's scores on the same items, which the
+item choice biases.
+
+## Running a checkpoint
+
+```bash
+experiments/evaluation/configs/mini_2026_11_30/launch_checkpoint.sh \
+  s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export> mochi-sft-step<N> batch
+```
+
+Its arguments are the checkpoint, a model name for its runs (not a catalog key), and the Iris priority; any after them,
+such as `--dry-run` or `--limit 2`, go to both launches. It serves the checkpoint with the `mochi-sft-step400407`
+catalog entry's settings and submits two servers without waiting: one runs the chat evaluations and the other the
+agent evaluations, whose episodes have time limits that chat load would eat into. Each server runs all of its
+evaluations at once. On Mochi SFT step 400407 the run took about 2 h 10 min from submission, with each server on 16
+GB200s. Use `batch` for routine checks and `interactive` when someone is waiting.
+
+A catalog model runs the same documents with the launcher directly:
+
+```bash
+uv run python -m experiments.evaluation.cli launch --model <catalog key> \
+  --evaluation-config experiments/evaluation/configs/mini_2026_11_30/chat.yaml --max-concurrent 17 \
+  --version marin-2026-11-30-mini --priority batch --no-wait
+```
+
+and again with `agent.yaml` and `--max-concurrent 6`. A model is served at its catalog window; the mini's reference
+runs served every model at 131,072 tokens.
+
+The judges (Together `openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`) read `TOGETHER_API_KEY` from the environment
+or GCP Secret Manager, agent task machines run on Daytona, and a CoreWeave checkpoint needs CoreWeave storage
+credentials. `--version marin-2026-11-30-mini` groups the runs in EvalDash; they carry their item count as an item
+cap, so EvalDash marks them as capped.
+
+## Evaluations and items
+
+| Evaluation | Items (of full) | Trials | Reply cap |
+| --- | --- | --- | --- |
+| GPQA Diamond | 30 of 198 | 1 | 65,536 |
+| ARC-AGI-2 (test inputs) | 30 of 167 | 2 | 65,536 |
+| SimpleQA Verified | 30 of 1,000 | 1 | protocol's |
+| FACTS Grounding v2 | 30 of 856 | 1 | protocol's |
+| IMO-AnswerBench | 30 of 399 | 1 | 65,536 |
+| IMO-ProofBench | 30 of 60 | 1 | 65,536 |
+| GenomeQA | 100 of 5,200 | 1 | 65,536 |
+| PHYSICS-Verified | 30 of 602 | 1 | 65,536 |
+| PDBThink | 30 of 88 | 1 | 65,536 |
+| FrontierScience Olympiad | 30 of 100 | 1 | 65,536 |
+| FrontierScience Research | 20 of 60 | 1 | 65,536 |
+| IFBench | 100 of 300 | 1 | 65,536 |
+| LiveCodeBench sample | 30 of 379 | 1 | 65,536 |
+| MRCR | 30 of 1,196 | 1 | protocol's |
+| LongBench v2 (thinking) | 100 of 503 | 1 | protocol's |
+| MultiChallenge | 30 of 266 | 1 | 65,536 |
+| SuperGPQA-2500 | 30 of 2,500 | 1 | 65,536 |
+| Terminal-Bench 2.1 (Terminus 2) | 6 of 89 | 3 | agent's |
+| DS-1000 (Terminus 2) | 40 of 200 | 1 | agent's |
+| OT-TBLite (Terminus 2) | 6 of 99 | 3 | agent's |
+| SWE-bench Multilingual (Terminus 2) | 8 of 100 | 1 | agent's |
+| SWE-bench Pro HARD (mini-swe-agent) | 6 of 51 | 1 | agent's |
+| SWE-bench Science (Pi) | 8 of 118 | 1 | agent's |
+
+ARC-AGI-2, the IMO sets and FrontierScience let replies run to the window in the full policy, which takes hours; the
+mini caps them at 65,536 tokens, so it does not show gains from reasoning past that. GPQA Diamond, PDBThink and the IMO
+sets run one trial instead of the policy's three or four; ARC-AGI-2 keeps two for pass@2. An item is a corpus source
+row; ARC-AGI-2's are test inputs, so a task with several test inputs may be partly included. LiveCodeBench sample is
+not decontaminated.
+
+## How items were chosen
+
+Items come from the full policy's per-item results on its 14 baselines and Mochi SFT step 400407. For each evaluation,
+a seeded procedure (seed 20261130) drops items that every model scored alike, drops the fifth of chat items with the
+longest replies, splits the rest into four difficulty strata, and draws from each in proportion to its size, for most evaluations preferring
+items whose per-model scores rank models as their full scores do. Because the choice used each model's failures, a
+model's full-policy score on these items is biased low. Mochi SFT step 400407's mini scores tracked its full-policy
+scores (IFBench 0.42 against 0.45) rather than its full-policy scores on the same items (0.26).

@@ -1384,6 +1384,23 @@ def test_launch_dry_run_accepts_hosted_judge(monkeypatch):
     assert "region_or_cluster=cw-rno2a" in result.output
 
 
+def test_launch_serves_a_checkpoint_with_a_catalog_models_settings_on_the_mini_documents(monkeypatch):
+    monkeypatch.setattr("experiments.evaluation.launch._capability_origin", lambda _cluster: "https://iris.example")
+    checkpoint = "s3://marin-us-east-02a/marin/checkpoints/qwen3-8b-sft/step-100/hf"
+    mini = "experiments/evaluation/configs/mini_2026_11_30/chat.yaml"
+    arguments = ["launch", "--model", "qwen3-8b", "--checkpoint", checkpoint, "--evaluation-config", mini]
+
+    result = CliRunner().invoke(
+        cli, [*arguments, "--name", "qwen3-8b-sft-step100", "--evals", "gpqa-diamond", "--dry-run"]
+    )
+    catalog_name = CliRunner().invoke(cli, [*arguments, "--name", "qwen3-8b", "--dry-run"])
+
+    assert result.exit_code == 0, result.output
+    assert "model: qwen3-8b-sft-step100" in result.output
+    assert f"eval=gpqa-diamond  location={checkpoint}" in result.output
+    assert catalog_name.exit_code != 0
+
+
 def test_resolve_model_config_rejects_registry_and_file_selectors_together(tmp_path):
     config_path = _write_model_config(tmp_path / "fresh-checkpoint.yaml")
 
