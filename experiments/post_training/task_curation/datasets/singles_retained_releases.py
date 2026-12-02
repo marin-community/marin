@@ -61,10 +61,10 @@ def _dolci_precise_if_release() -> RlDataSource[RetainedCohort]:
             ),
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=132151,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/dolci-precise-if/2026.11.25.1/retained-publication-sample-inputs-v1/retention-publication/37ed6d9f3f256779930c/result.json. TRAIN Precise IF subset only. New declared prompt-only MEDIUM checklist judge (MiniMax-M3); the SFT export has no original scorer, native oracle or executable constraint metadata. Generated SFT assistant answers remain private provenance, never judge gold. Source user prompts and all retained TaskSpec/runtime bytes are preserved. Standard lexical retention removed eight of 132,159 input rows; no within-source duplicates. Canonical static retention covers all 132,151 current-pin tasks under the no-oracle policy, with executability unmeasured. Fresh seed-zero V4 SAMPLE reviewed 99/100, found 14 issues and one unavailable; Result some_issues. Contradictory prompts, ambiguous counting/format requirements and all individual findings remain verbatim in the SAMPLE receipt. The content survey classifies all ten measured neighbors distinct. The nearest IFBench pair has directional near-neighbor rates 0.415039%/0.952148% and exact fractions 0.031782%/0.038802%; these remain measured reuse evidence. Quality never vetoes admission. The canonical consumer-runtime check at b9373278 is advisory: bespoke failures 0/132151; global schema rejections 132151/132151, paths {'integrity_contract': 132151, 'grader.verifyit': 132151}. This records loader and launch binding, not a live MiniMax API response or executable-grader qualification. Explicit source model and judge settings remain unchanged. Evidence: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/dolci-precise-if/2026.11.25.1/final-pin-sample-v1/result.json, s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/dolci-precise-if/2026.11.25.1/admission-evidence-v1/result.json and s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/dolci-precise-if/2026.11.25.1/consumer-binding-v1/result.json.",
         ),
     )
+
 
 def _mimo_release() -> RlDataSource[RetainedCohort]:
     """The MiMo code tasks retention release over its published pin."""
@@ -105,10 +105,10 @@ def _mimo_release() -> RlDataSource[RetainedCohort]:
             family="terminal",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=2509,
             notes="Approved no-oracle static retention;executability unmeasured. Eightalready-LOCAL tasks embed exact digest-pinned prepared-image sidecars for cold replay;2501TaskSpecs byte-identical. All original native files,prompts and budgets unchanged. Diagnostic controls are precursor evidence,not new-pin qualification. Source disk remains undeclared. Public-text identity to frozen285 proven independently.",
         ),
     )
+
 
 def _openresearcher_release() -> RlDataSource[RetainedCohort]:
     """The OpenResearcher TRAIN retention release over its published pin."""
@@ -146,12 +146,15 @@ def _openresearcher_release() -> RlDataSource[RetainedCohort]:
                 url="https://huggingface.co/datasets/open-athena/openresearcher-openresearcher-dataset-8d7d09e1-retained-20261121-bootstrap-v1/tree/8d5a48bf4994f861c903cc90f34e1530c25ea052",
             ),
             family="offline-search",
-            tags=("license:mit", "corpus-license:odc-by",),
+            tags=(
+                "license:mit",
+                "corpus-license:odc-by",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=283,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261121/openresearcher-bootstrap-v2/publications/8d7d09e17e8f7692ed07/result.json. ",
         ),
     )
+
 
 def _s1_deepresearch_release() -> RlDataSource[RetainedCohort]:
     """The S1-DeepResearch-15k retention release over its published pin."""
@@ -191,10 +194,10 @@ def _s1_deepresearch_release() -> RlDataSource[RetainedCohort]:
             family="deep-research",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=14999,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/s1-deepresearch/2026.11.26.1/retained-publication-sample-inputs-v1/retention-publication/1d9a44f71d5945db15f3/result.json. TRAIN deep-research tasks under two declared judge families: closed-ended multi-hop rows are graded by a MEDIUM reference judge against the dataset-authored meta.answer (the card calls it a reference answer required for verifiable tasks; the sealed provenance receipt records the answer string only in the final assistant turn for 14/1,192 answered sample rows, nowhere in the trajectory for 586, and a different final-turn stated answer for 234), and every open-ended exploration row by the same MEDIUM prompt-only research-quality checklist. The task context carries the source's own system instruction and first user message verbatim; generated assistant and tool trajectory turns stay private provenance and never serve as judge gold. Bilingual en/zh kept as shipped. Standard lexical retention removed zero of the 15,000 converted input rows (one typed fail-closed contract rejection, incomplete_s1_native_contract); no within-source duplicates; 14,999 retained. Canonical static retention covers all 14,999 current-pin tasks under the no-oracle policy, executability unmeasured. Fresh seed-zero V4 SAMPLE reviewed 99/100, found 7 issues and one unavailable; Result some_issues per the recorded receipt; findings remain verbatim. The content survey measured ten neighbors, all DISTINCT. Quality never vetoes admission. The canonical consumer-runtime check at b9373278 is advisory: bespoke failures 0/14999; global schema rejections advisory per the standing policy. This records loader and launch binding, not live judge responses or executable-grader qualification. Evidence: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/s1-deepresearch/2026.11.26.1/final-pin-sample-v1/result.json, s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/s1-deepresearch/2026.11.26.1/admission-evidence-v1/result.json and s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/s1-deepresearch/2026.11.26.1/consumer-binding-v1/result.json.",
         ),
     )
+
 
 def _big_math_release() -> RlDataSource[RetainedCohort]:
     """The Big-Math-RL-Verified retention release over its published pin."""
@@ -234,10 +237,10 @@ def _big_math_release() -> RlDataSource[RetainedCohort]:
             family="math",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=239611,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/big-math/2026.11.26.1/retained-publication-sample-inputs-v1/retention-publication/e85c52ceae00d6f0ec8f/result.json. TRAIN math tasks under one declared judge family: the context is the verbatim verified problem as the sole user message, and the dataset's closed-form answer is the MEDIUM reference judge's gold (the S1 closed-ended precedent). The llama8b_solve_rate difficulty column stays in task labels, never in the policy context. Standard lexical retention removed 3,328 of the 242,939 converted input rows (contamination against the standing eval basis); the conversion's typed fail-closed rejections removed 19 (incomplete_big_math_contract) and within-source dedup removed 8,164 duplicates; 239,611 retained. Canonical static retention covers all 239,611 current-pin tasks under the no-oracle policy, executability unmeasured. Fresh seed-zero V4 SAMPLE reviewed 100/100, found 8 issues and zero unavailable; Result good; findings remain verbatim. The content survey measured ten neighbors and the recorded disposition acknowledges the three flagged math-source pairs (deepscaler, numina_math, POLARIS-53K - shared upstream and overlapping populations; 15/41 inspected pairs share identical public problem texts); retain both, no double-counting. Quality never vetoes admission. The canonical consumer-runtime receipt binds the substituted runtime f26f6059d043191a89cf76ecdba41090d8ddff4d per the coordinator ruling (the declared MiniMax-M3 judge served as GLM-5.3-Flash, reasoning_effort low): bespoke failures 0/239611; global schema rejections advisory per the standing policy. This records loader and launch binding, not live judge responses or executable-grader qualification. Evidence: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/big-math/2026.11.26.1/final-pin-sample-v1/result.json, s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/big-math/2026.11.26.1/admission-evidence-v1/result.json and s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/big-math/2026.11.27.1/consumer-binding-v1/result.json.",
         ),
     )
+
 
 def _edge_agent_reasoning_release() -> RlDataSource[RetainedCohort]:
     """The Edge-Agent-Reasoning-WebSearch-260K retention release over its published pin."""
@@ -277,10 +280,10 @@ def _edge_agent_reasoning_release() -> RlDataSource[RetainedCohort]:
             family="preparation-planning",
             tags=(),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=260293,
             notes="remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/edge-websearch/2026.11.26.1/retained-publication-sample-inputs-v1/retention-publication/22100917203f2a036bbe/result.json. TRAIN preparation-planning tasks converted from the pinned Edge WebSearch card: the raw user_prompt and role/industry/OS values are unchanged, and each task records the source-card-derived preparation-planning system contract as an explicit NormalizationChange. The added contract and new MEDIUM checklist judge are declared, not represented as a native grader or old-byte lineage; the generator checkpoint identity is undeclared by the source. Generated agent_reasoning stays private provenance, never judge gold or oracle, and no live search tool, environment, agent budget or native oracle is invented. Standard lexical retention removed zero of 260,293 input rows; no within-source duplicates. Canonical static retention covers all 260,293 current-pin tasks under the no-oracle policy, with executability unmeasured. Fresh seed-zero V4 SAMPLE reviewed 100/100 with zero issues, zero unavailable and zero uncertain; Result good. The content survey measured ten neighbors, all DISTINCT. Quality never vetoes admission. The canonical consumer-runtime check at b9373278 is advisory: bespoke failures 0/260293; global schema rejections 260293/260293, paths {'integrity_contract': 260293, 'grader.verifyit': 260293}. This records loader and launch binding, not a live judge response or executable-grader qualification. Evidence: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/edge-websearch/2026.11.26.1/final-pin-sample-v1/result.json, s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/edge-websearch/2026.11.26.1/admission-evidence-v1/result.json and s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/edge-websearch/2026.11.26.1/consumer-binding-v1/result.json.",
         ),
     )
+
 
 def sources() -> list[RlDataSource[RetainedCohort]]:
     return [
