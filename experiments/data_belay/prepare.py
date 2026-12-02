@@ -29,6 +29,8 @@ from experiments.data_belay.intake import MAX_EPOCHS, IntakeReport
 
 logger = logging.getLogger(__name__)
 
+TRAIN_SPLIT = "train"
+
 # Candidate caches live under the training cluster's MARIN_PREFIX, beside the base cache.
 CACHE_PATH = "data_belay/caches"
 FILE_MARGIN = 1.5
@@ -157,7 +159,7 @@ class PreparedCache:
 
     @property
     def train_cache(self) -> str:
-        return prefix_join(self.root, "train")
+        return prefix_join(self.root, TRAIN_SPLIT)
 
     @property
     def candidate(self) -> str:
@@ -209,7 +211,8 @@ def build_cache(
     allow_test_in_train: bool,
     eval_scan: ScanManifest | None = None,
 ) -> CacheManifest:
-    """Tokenize the plan's files (skipped when the cache exists), check its epochs, then write the cache manifest.
+    """Tokenize the plan's files (skipped when the cache exists), check its epochs, scan the train split against
+    ``eval_scan``'s Blooms when it configures any, then write the cache manifest.
 
     ``train`` reads the share and the run name from the manifest, so a cache without one cannot be trained on.
     ``allow_test_in_train`` turns tokenize's refusal of paths that contain ``test`` into a warning, for files known to
@@ -225,10 +228,12 @@ def build_cache(
         allow_test_in_train=allow_test_in_train,
     )
     tokenize(config)
-    stats = read_tokenized_cache_stats(plan.cache_path, "train")
+    stats = read_tokenized_cache_stats(plan.cache_path, TRAIN_SPLIT)
     epochs = cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens)
     contamination = (
-        scan_prepared_cache(plan.cache_path, load_tokenizer(tokenizer), stats.total_elements, eval_scan)
+        scan_prepared_cache(
+            prefix_join(plan.cache_path, TRAIN_SPLIT), load_tokenizer(tokenizer), stats.total_elements, eval_scan
+        )
         if eval_scan and eval_scan.groups
         else scan_documents((), stats.total_elements, eval_scan)
     )

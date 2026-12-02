@@ -11,7 +11,7 @@ from levanter.store.cache import TreeCache
 from levanter.tokenizers import MarinTokenizer
 from marin.datakit.decon import FEATURE_FILTER_VERSION, EvalBloomMatcher, NGramConfig
 from pydantic import BaseModel, ConfigDict
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.data_belay.judge import EXCLUDED_TASKS
 from experiments.datasets.eval_policy_answer_bpb import TASKS, TaskGroup
@@ -120,8 +120,8 @@ def scan_documents(texts: Iterable[str], prepared_documents: int, manifest: Scan
     return ContaminationReport(prepared_documents, scanned, tuple(outcomes))
 
 
-def _cached_texts(cache_root: str, tokenizer: MarinTokenizer) -> Iterable[str]:
-    cache = TreeCache.load(prefix_join(cache_root, "train"), {"input_ids": np.zeros((0,), dtype=np.int32)})
+def _cached_texts(train_cache: str, tokenizer: MarinTokenizer) -> Iterable[str]:
+    cache = TreeCache.load(train_cache, {"input_ids": np.zeros((0,), dtype=np.int32)})
     for first in range(0, len(cache), BATCH_ROWS):
         batch = cache.get_batch_sync(slice(first, min(first + BATCH_ROWS, len(cache))))
         for record in batch:
@@ -134,10 +134,10 @@ def _cached_texts(cache_root: str, tokenizer: MarinTokenizer) -> Iterable[str]:
 
 
 def scan_prepared_cache(
-    cache_root: str,
+    train_cache: str,
     tokenizer: MarinTokenizer,
     prepared_documents: int,
     manifest: ScanManifest | None,
 ) -> ContaminationReport:
     """Scan the tokenized train split that Data Belay will use."""
-    return scan_documents(_cached_texts(cache_root, tokenizer), prepared_documents, manifest)
+    return scan_documents(_cached_texts(train_cache, tokenizer), prepared_documents, manifest)

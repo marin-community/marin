@@ -69,9 +69,9 @@ class ExampleTokenizer:
 
 
 def test_scan_reads_actual_cache_boundaries_and_checks_document_count(tmp_path, group_bloom):
-    cache = tmp_path / "candidate"
+    cache = tmp_path / "candidate" / "train"
     records = ({"input_ids": np.array([1, value, 2], dtype=np.int32)} for value in (3, 4, 3))
-    write_levanter_cache(records, str(cache / "train"), metadata={})
+    write_levanter_cache(records, str(cache), metadata={})
     manifest = ScanManifest(feature_filter_version=FEATURE_FILTER_VERSION, groups={"knowledge": group_bloom})
     tokenizer = cast(MarinTokenizer, ExampleTokenizer())
     report = scan_prepared_cache(str(cache), tokenizer, 3, manifest)
