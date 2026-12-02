@@ -320,7 +320,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
     root = tmp_path / "rloo-n"
     preserved = None
     generated_attempt_id = None
-    original_traces = None
+    original_rollouts = None
     for steps, resume in ((2, False), (4, True)):
         interval = 3 if resume else 2
         cfg = cat_count_config(root, cat_count_policy, steps=steps, resume=resume, eval_interval=3)
