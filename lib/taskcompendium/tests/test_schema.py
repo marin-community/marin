@@ -9,10 +9,19 @@ from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
-from verifyit.spec import ExactSpec, JudgeSamplingParams, JudgeSpec, ReasoningEffort
+from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import (
+    GLM_JUDGE_SAMPLING,
+    GPT_OSS_120B_JUDGE_SAMPLING,
+    ExactSpec,
+    JudgeSamplingParams,
+    JudgeSpec,
+    ReasoningEffort,
+    StripReasoningBlocks,
+)
 
 from taskcompendium.grader import verifyit_package
-from taskcompendium.grading import grade_answer
+from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.models import (
     SCHEMA_VERSION,
     AnswerType,
@@ -32,6 +41,7 @@ from taskcompendium.models import (
     TextMessage,
     VerifyitGrader,
     upgrade_task_payload,
+    verifyit_spec,
 )
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.submission import chat_request
@@ -422,16 +432,8 @@ TASK_SPEC_0_30 = Path(__file__).parent / "fixtures" / "task_spec_0_30.json"
 """Tasks serialized by schema 0.30 models, one per grader shape."""
 
 
-JUDGE_TASKS_0_30 = frozenset({"judge-in-process", "script-judge"})
-"""Fixture tasks whose judges left top-p and reasoning effort to their endpoints."""
-
-
 def test_schema_0_30_payloads_upgrade_to_grader_placements():
-    payloads = {
-        payload["id"]: json.dumps(payload)
-        for payload in json.loads(TASK_SPEC_0_30.read_text())
-        if payload["id"] not in JUDGE_TASKS_0_30
-    }
+    payloads = {payload["id"]: json.dumps(payload) for payload in json.loads(TASK_SPEC_0_30.read_text())}
     tasks = {task_id: TaskSpec.model_validate_json(payload) for task_id, payload in payloads.items()}
 
     assert {task.schema_version for task in tasks.values()} == {SCHEMA_VERSION}
@@ -456,11 +458,57 @@ def test_schema_0_30_payloads_upgrade_to_grader_placements():
         assert upgrade_task_payload(upgraded) == upgraded
 
 
-@pytest.mark.parametrize("task_id", sorted(JUDGE_TASKS_0_30))
-def test_schema_0_30_judges_without_explicit_sampling_do_not_load(task_id):
-    payload = next(payload for payload in json.loads(TASK_SPEC_0_30.read_text()) if payload["id"] == task_id)
-    with pytest.raises(ValidationError):
-        TaskSpec.model_validate(payload)
+def test_schema_0_30_judge_upgrades_to_steps_and_sampling_that_grade_the_same():
+    payloads = {payload["id"]: payload for payload in json.loads(TASK_SPEC_0_30.read_text())}
+    upgraded = TaskSpec.model_validate(payloads["judge-in-process"])
+    # The fixture judges name the run's default judge, so top-p and effort stay with the endpoint.
+    current_judge = JudgeSpec(
+        references=("Mars",),
+        question="Which planet is red?",
+        candidate_steps=(StripReasoningBlocks(),),
+        transport_attempts=1,
+        sampling=JudgeSamplingParams(temperature=0.0, top_p=None, reasoning_effort=None),
+    )
+    current = upgraded.model_copy(update={"grader": verifyit_package(current_judge).grader})
+    script = TaskSpec.model_validate(payloads["script-judge"]).grader
+
+    assert isinstance(script, ScriptGrader) and script.judge == current_judge
+    # Only the stripped answer passes the exact gate; the endpoint is never reached.
+    connection = JudgeConnection("http://unused.invalid/v1", "secret")
+    reply = TextMessage(role="assistant", content="<think>Venus?</think>Mars")
+    attempt = GradingAttempt(ConversationTrace(events=(*upgraded.context.events, reply)))
+    results = [grade_remote_judge_answer(task, attempt, connection) for task in (upgraded, current)]
+    assert results[0] == results[1]
+    assert (results[0].status, results[0].reward) == ("graded", 1.0)
+
+
+def _stored_judge_payloads(model: str, schema_version: str) -> tuple[dict, dict]:
+    """The fixture's verifyit and script judge tasks as ``schema_version`` stored them for ``model``."""
+    payloads = {payload["id"]: payload for payload in json.loads(TASK_SPEC_0_30.read_text())}
+    verifyit_task, script_task = payloads["judge-in-process"], payloads["script-judge"]
+    verifyit_task["grader"]["parameters"]["model"] = script_task["grader"]["judge"]["model"] = model
+    if schema_version == "0.31":
+        verifyit_task, script_task = upgrade_task_payload(verifyit_task), upgrade_task_payload(script_task)
+        # Schema 0.31 judges stated candidate steps and only a temperature, beside a top-level effort.
+        for judge in (verifyit_task["grader"]["parameters"], script_task["grader"]["judge"]):
+            del judge["strip_candidate_reasoning_blocks"]
+            judge.update(candidate_steps=[{"kind": "strip_reasoning_blocks"}], sampling={"temperature": 0.0})
+    return verifyit_task, script_task
+
+
+@pytest.mark.parametrize("schema_version", ["0.30", "0.31"])
+@pytest.mark.parametrize(
+    "model,sampling", [("openai/gpt-oss-120b", GPT_OSS_120B_JUDGE_SAMPLING), ("glm-5.3", GLM_JUDGE_SAMPLING)]
+)
+def test_stored_judges_load_with_their_models_sampling(schema_version, model, sampling):
+    verifyit_task, script_task = _stored_judge_payloads(model, schema_version)
+
+    verifyit_grader = TaskSpec.model_validate(verifyit_task).grader
+    script_grader = TaskSpec.model_validate(script_task).grader
+
+    assert isinstance(verifyit_grader, VerifyitGrader) and isinstance(script_grader, ScriptGrader)
+    assert script_grader.judge is not None and script_grader.judge.sampling == sampling
+    assert verifyit_spec(verifyit_grader).sampling == sampling
 
 
 def test_only_schema_0_30_upgrades():

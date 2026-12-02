@@ -20,12 +20,17 @@ from collections.abc import Iterator
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import RUBRIC_PAIRWISE, EmptyOutputPolicy, JudgeSpec, StripReasoningBlocks
+from verifyit.spec import (
+    GPT_OSS_120B_JUDGE_SAMPLING,
+    RUBRIC_PAIRWISE,
+    EmptyOutputPolicy,
+    JudgeSpec,
+    StripReasoningBlocks,
+)
 
 from taskcompendium.convert.answers import answer_task, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow

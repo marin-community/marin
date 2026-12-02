@@ -7,14 +7,13 @@ The solver writes the final assistant turn of a fixed user/assistant history. Th
 that reply and the row's target question, as in the reference evaluator.
 """
 
-from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
+from verifyit.spec import GPT_OSS_120B_JUDGE_SAMPLING, EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import verifyit_package
-from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow

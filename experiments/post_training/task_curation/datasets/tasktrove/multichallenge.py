@@ -22,9 +22,8 @@ from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import ImportRejection, IntendedUse, NormalizedTask, RawRow
 from taskcompendium.runtime.resources import inline_resource
-from verifyit.spec import RUBRIC_CHECKLIST, JudgeSpec
+from verifyit.spec import GLM_JUDGE_SAMPLING, RUBRIC_CHECKLIST, JudgeSpec
 
-from experiments.post_training.glm import GLM_JUDGE_SAMPLING
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.tasktrove.archives import TaskTroveConverter, tasktrove_source
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import archive_file

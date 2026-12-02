@@ -32,6 +32,7 @@ from enum import StrEnum
 
 from jsonschema.validators import validator_for
 from verifyit.spec import (
+    GLM_JUDGE_SAMPLING,
     CsvColumnsSpec,
     JsonSchemaSpec,
     JudgeSpec,
@@ -43,7 +44,6 @@ from verifyit.spec import (
     render_spec,
 )
 
-from experiments.post_training.glm import GLM_JUDGE_SAMPLING
 from experiments.post_training.task_curation.datasets.tasktrove.conversion.archive import (
     DOCKERFILE,
     INSTRUCTION,

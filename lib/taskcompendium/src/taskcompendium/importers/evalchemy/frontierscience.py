@@ -8,7 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from verifyit.grade import VERDICT_JSON
-from verifyit.spec import EmptyOutputPolicy, JudgeSpec, ReasoningEffort
+from verifyit.spec import GPT_OSS_120B_JUDGE_SAMPLING, EmptyOutputPolicy, JudgeSpec, ReasoningEffort
 
 from taskcompendium.convert.answers import answer_task, source_evidence
 from taskcompendium.convert.script_grader import GRADE_ARGV, grade_script
@@ -16,7 +16,6 @@ from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.grader import GraderPackage
-from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import (
     FileReward,
     GraderMachine,

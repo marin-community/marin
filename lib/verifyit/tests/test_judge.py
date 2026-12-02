@@ -1453,25 +1453,71 @@ def test_judge_that_does_not_reason_sends_no_reasoning_option(tmp_path, fake_jud
     assert "reasoning_effort" not in request and request["top_p"] == 1.0
 
 
+def _stored_judge_table(model: str, **legacy) -> dict:
+    """A label judge table as verifyit stored it before every judge stated its sampling."""
+    table = spec_to_table(_label_spec(model=model))
+    del table["sampling"]
+    return {**table, **legacy}
+
+
+@pytest.mark.parametrize(
+    "model,legacy,expected",
+    [
+        # Schema 0.30: top-level temperature, or none, which was sent as zero.
+        ("openai/gpt-oss-120b", {}, JudgeSamplingParams(0.0, 1.0, ReasoningEffort.MEDIUM)),
+        ("gpt-oss-120b", {"temperature": 0.7}, JudgeSamplingParams(0.7, 1.0, ReasoningEffort.MEDIUM)),
+        ("glm-5.3", {"temperature": 0.0}, JudgeSamplingParams(0.0, 0.95, ReasoningEffort.MEDIUM)),
+        # Schema 0.31: a sampling table with a temperature and a top-level reasoning effort.
+        (
+            "openai/gpt-oss-120b",
+            {"sampling": {"temperature": 0.0}, "reasoning_effort": "high"},
+            JudgeSamplingParams(0.0, 1.0, ReasoningEffort.HIGH),
+        ),
+        ("GLM-5.3-Flash", {"sampling": {"temperature": 0.0}}, JudgeSamplingParams(0.0, 0.95, ReasoningEffort.MEDIUM)),
+        ("gpt-4o-mini", {"sampling": {"temperature": 0.0}}, JudgeSamplingParams(0.0, 1.0, ReasoningEffort.NONE)),
+        # The run's default judge, or an unknown model: left to the endpoint, as it was.
+        ("", {"sampling": {"temperature": 0.0}}, JudgeSamplingParams(0.0, None, None)),
+        ("vendor/other", {"sampling": {}, "reasoning_effort": ""}, JudgeSamplingParams(None, None, None)),
+        ("", {"temperature": "API default"}, JudgeSamplingParams(None, None, None)),
+    ],
+)
+def test_stored_judges_load_with_the_sampling_their_endpoint_applied(model, legacy, expected):
+    stored = parse_spec(tomli_w.dumps(_stored_judge_table(model, **legacy)))
+
+    assert stored == _label_spec(model=model, sampling=expected)
+    assert parse_spec(render_spec(stored)) == stored
+
+
+def test_stored_judge_sends_only_the_sampling_it_states(tmp_path, fake_judge):
+    fake_judge.replies = ["[[A=B]]"]
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(tomli_w.dumps(_stored_judge_table("", sampling={"temperature": 0.0})))
+
+    assert run(spec_path, _workspace(tmp_path, "candidate")).status is Status.SCORED
+    [request] = fake_judge.requests
+    assert request["temperature"] == 0.0
+    assert "top_p" not in request and "reasoning_effort" not in request
+
+
 @pytest.mark.parametrize(
     "sampling",
     [
-        None,
-        {},
+        "greedy",
         {"temperature": "API default"},
-        {"temperature": 0.0},
-        {"temperature": 0.0, "top_p": 1.0},
         {"temperature": 0.0, "top_p": 1.0, "reasoning_effort": "default"},
+        {"temperature": 0.0, "top_p": 1.0, "reasoning_effort": "medium", "seed": 1},
     ],
 )
-def test_judge_without_explicit_sampling_is_rejected(sampling):
+def test_judge_with_invalid_sampling_is_rejected(sampling):
     table = spec_to_table(_label_spec())
-    if sampling is None:
-        del table["sampling"]
-    else:
-        table["sampling"] = sampling
+    table["sampling"] = sampling
     with pytest.raises(ValueError):
         parse_spec(tomli_w.dumps(table))
+
+
+def test_new_judge_sampling_states_every_member():
+    with pytest.raises(TypeError):
+        JudgeSamplingParams(temperature=0.0)  # type: ignore[call-arg]
 
 
 ARENA_LABELS = {"A>>B": 1.0, "A>B": 1.0, "A=B": 0.5, "B>A": 0.0, "B>>A": 0.0}

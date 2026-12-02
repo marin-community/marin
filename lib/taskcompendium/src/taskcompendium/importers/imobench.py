@@ -11,12 +11,11 @@ adds one rule that marks hedged answers incorrect. Each solver sees only the pro
 
 from typing import Any
 
-from verifyit.spec import JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
+from verifyit.spec import GPT_OSS_120B_JUDGE_SAMPLING, JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
 
 from taskcompendium.convert.answers import answer_task, nonempty_text, source_defect, source_evidence
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
-from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, RawRow

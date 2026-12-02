@@ -63,6 +63,7 @@ from verifyit.spec import (
     ExactSpec,
     JudgeCompletionPolicy,
     JudgeRuntimeSource,
+    JudgeSamplingParams,
     JudgeSpec,
     ReasoningEffort,
     Spec,
@@ -622,10 +623,9 @@ def _label_completion(
             response.usage.prompt_tokens if response.usage else None,
             usage=response.usage.model_dump(mode="json") if response.usage else None,
         )
-    sampling = spec.sampling
-    options: dict[str, Any] = {"temperature": sampling.temperature, "top_p": sampling.top_p}
-    if sampling.reasoning_effort is not ReasoningEffort.NONE:
-        options["reasoning"] = {"effort": sampling.reasoning_effort.value}
+    options = _sampling_options(spec.sampling)
+    if effort := options.pop("reasoning_effort", None):
+        options["reasoning"] = {"effort": effort}
     request = {
         "model": model,
         "input": messages if spec.system_prompt else messages[0]["content"],
@@ -910,11 +910,20 @@ def _complete(spec: JudgeSpec, client: openai.OpenAI, model: str, prompt: str, b
     return _chat_result(spec, client, model, [{"role": "user", "content": prompt}], budget).response
 
 
-def _chat_result(spec: JudgeSpec, client: openai.OpenAI, model: str, messages: list, budget: int) -> _ChatResult:
-    sampling = spec.sampling
-    options: dict[str, Any] = {"temperature": sampling.temperature, "top_p": sampling.top_p}
-    if sampling.reasoning_effort is not ReasoningEffort.NONE:
+def _sampling_options(sampling: JudgeSamplingParams) -> dict[str, Any]:
+    """Sampling options under Chat Completions names, without ``None`` members or a ``NONE`` effort."""
+    options: dict[str, Any] = {
+        key: value
+        for key, value in (("temperature", sampling.temperature), ("top_p", sampling.top_p))
+        if value is not None
+    }
+    if sampling.reasoning_effort not in (None, ReasoningEffort.NONE):
         options["reasoning_effort"] = sampling.reasoning_effort.value
+    return options
+
+
+def _chat_result(spec: JudgeSpec, client: openai.OpenAI, model: str, messages: list, budget: int) -> _ChatResult:
+    options = _sampling_options(spec.sampling)
     if spec.response_format:
         options["response_format"] = spec.response_format
     if spec.chat_template_kwargs:

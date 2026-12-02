@@ -373,11 +373,53 @@ class ReasoningEffort(StrEnum):
 
 @dataclass(frozen=True)
 class JudgeSamplingParams:
-    """Sampling options sent with every judge request."""
+    """Sampling options sent with every judge request; every judge states all three.
 
-    temperature: float
-    top_p: float
-    reasoning_effort: ReasoningEffort
+    ``None`` leaves a member to the endpoint and is omitted from requests. Only judges stored before
+    judges stated their sampling carry it, when ``upgrade_judge_table`` cannot name the value.
+    """
+
+    temperature: float | None
+    top_p: float | None
+    reasoning_effort: ReasoningEffort | None
+
+
+GPT_OSS_120B_JUDGE_SAMPLING = JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.MEDIUM)
+"""openai/gpt-oss-120b on Together, the evaluation launcher's judge.
+
+Together leaves top-p to the model's generation_config.json, which sets none for gpt-oss-120b, so
+the engine's 1.0 applies (https://docs.together.ai/docs/inference/chat/parameters,
+https://huggingface.co/openai/gpt-oss-120b/blob/main/generation_config.json). Together's default
+reasoning effort for gpt-oss is medium (https://docs.together.ai/docs/gpt-oss), as is the model's
+chat template (https://huggingface.co/openai/gpt-oss-120b/blob/main/chat_template.jinja).
+"""
+
+GPT_4O_MINI_JUDGE_SAMPLING = JudgeSamplingParams(temperature=0.0, top_p=1.0, reasoning_effort=ReasoningEffort.NONE)
+"""gpt-4o-mini on OpenAI, which does not reason; OpenAI's top-p default is 1
+(https://platform.openai.com/docs/api-reference/chat/create)."""
+
+GLM_JUDGE_SAMPLING = JudgeSamplingParams(temperature=0.0, top_p=0.95, reasoning_effort=ReasoningEffort.MEDIUM)
+"""Greedy GLM-5.3 judging at the model's own top-p and reasoning effort.
+
+top_p is GLM-5.3's generation_config.json value, the serving engine's default
+(https://huggingface.co/zai-org/GLM-5.3/blob/main/generation_config.json); greedy decoding ignores it.
+GLM-5.3's chat template runs every effort except low and high, and an absent one, at its maximum,
+so medium requests the effort an unset request gets
+(https://huggingface.co/zai-org/GLM-5.3/blob/main/chat_template.jinja).
+"""
+
+JUDGE_MODEL_SAMPLING: dict[str, JudgeSamplingParams] = {
+    "gpt-oss-120b": GPT_OSS_120B_JUDGE_SAMPLING,
+    "gpt-4o-mini": GPT_4O_MINI_JUDGE_SAMPLING,
+    "glm-5.3": GLM_JUDGE_SAMPLING,
+    "glm-5.3-flash": GLM_JUDGE_SAMPLING,
+}
+"""Judge sampling for each judge model whose endpoint defaults are known, by lowercase model name."""
+
+
+def judge_model_sampling(model: str) -> JudgeSamplingParams | None:
+    """The known judge sampling for ``model``, ignoring provider prefixes such as ``openai/``."""
+    return JUDGE_MODEL_SAMPLING.get(model.strip().rsplit("/", 1)[-1].lower())
 
 
 @dataclass(frozen=True)
@@ -405,8 +447,8 @@ class JudgeSpec:
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. ``sampling`` is required and
-    sent with every request, so no judge depends on its endpoint's temperature, top-p or reasoning
-    effort defaults.
+    sent with every request, so no new judge depends on its endpoint's temperature, top-p or
+    reasoning effort defaults.
     """
 
     references: tuple[str, ...] = ()
@@ -594,9 +636,9 @@ def _coerce(name: str, annotation: Any, value: Any) -> Any:
         declared = {f.name: f for f in fields(JudgeSamplingParams)}
         if unknown := sorted(set(value) - set(declared)):
             raise ValueError(f"field {name!r} does not accept {unknown}")
-        if missing := sorted(set(declared) - set(value)):
-            raise ValueError(f"field {name!r} requires {missing}")
         return JudgeSamplingParams(**{key: _coerce(key, declared[key].type, member) for key, member in value.items()})
+    if annotation == (ReasoningEffort | None):
+        return None if value is None else ReasoningEffort(value)
     if annotation == dict[str, float]:
         if not isinstance(value, dict):
             raise ValueError(f"field {name!r} expects a table of numbers")
@@ -642,6 +684,52 @@ def _step_from_table(name: str, table: Any) -> CandidateStep:
     return step_type(**table)
 
 
+LEGACY_JUDGE_TEMPERATURE = 0.0
+"""The temperature verifyit sent for a stored judge that stated none."""
+
+LEGACY_API_DEFAULT_TEMPERATURE = "API default"
+
+
+def upgrade_judge_table(table: dict[str, Any]) -> dict[str, Any]:
+    """Complete a judge table stored before every judge stated its sampling.
+
+    Schema 0.30 judges carried ``strip_candidate_reasoning_blocks`` and a top-level ``temperature``,
+    and later ones a top-level ``reasoning_effort`` (empty for the endpoint's); they move into
+    ``candidate_steps`` and ``sampling``. A judge without either temperature was sent zero, and an
+    empty or ``"API default"`` one left it to the endpoint. A missing top-p or reasoning effort takes
+    the named model's ``judge_model_sampling``, the value its endpoint applied; for any other model,
+    including the run's default judge (an empty ``model``), it stays ``None``, left to the endpoint.
+    """
+    table = dict(table)
+    if "strip_candidate_reasoning_blocks" in table:
+        if "candidate_steps" in table:
+            raise ValueError("judge spec sets both strip_candidate_reasoning_blocks and candidate_steps")
+        strip = table.pop("strip_candidate_reasoning_blocks")
+        if type(strip) is not bool:
+            raise ValueError("field 'strip_candidate_reasoning_blocks' expects bool")
+        if strip:
+            table["candidate_steps"] = [{"kind": "strip_reasoning_blocks"}]
+    if "temperature" in table:
+        if "sampling" in table:
+            raise ValueError("judge spec sets both temperature and sampling")
+        temperature = table.pop("temperature")
+        table["sampling"] = {"temperature": None if temperature == LEGACY_API_DEFAULT_TEMPERATURE else temperature}
+    sampling = table.get("sampling", {"temperature": LEGACY_JUDGE_TEMPERATURE})
+    if not isinstance(sampling, dict):
+        raise ValueError("field 'sampling' expects a table")
+    sampling = {"temperature": None, **sampling}
+    if effort := table.pop("reasoning_effort", ""):
+        if "reasoning_effort" in sampling:
+            raise ValueError("judge spec sets both reasoning_effort and sampling.reasoning_effort")
+        sampling["reasoning_effort"] = effort
+    model = table.get("model", "")
+    known = judge_model_sampling(model) if isinstance(model, str) else None
+    sampling.setdefault("top_p", None if known is None else known.top_p)
+    sampling.setdefault("reasoning_effort", None if known is None else known.reasoning_effort)
+    table["sampling"] = sampling
+    return table
+
+
 def _coerced_float(name: str, value: Any) -> float:
     if type(value) not in (int, float):
         raise ValueError(f"field {name!r} expects a number")
@@ -656,6 +744,8 @@ def spec_from_table(table: dict[str, Any]) -> Spec:
     if "mode" not in table:
         raise ValueError("verifier spec has no mode")
     mode = Mode(table["mode"])
+    if mode is Mode.JUDGE:
+        table = upgrade_judge_table(table)
     spec_type = MODE_DESCRIPTORS[mode].spec_type
     declared = {f.name: f for f in fields(spec_type)}
     unknown = sorted(set(table) - set(declared) - {"mode"})
@@ -688,7 +778,7 @@ def parse_spec(text: str) -> Spec:
 def spec_to_table(spec: Spec) -> dict[str, Any]:
     """The TOML table for a spec: ``mode`` first, then every field except ``None`` at a ``None`` default.
 
-    Judge ``sampling`` is a nested table.
+    Judge ``sampling`` is a nested table without its ``None`` members.
     """
     table: dict[str, Any] = {"mode": mode_of(spec).value}
     for f in fields(spec):
@@ -701,6 +791,7 @@ def spec_to_table(spec: Spec) -> dict[str, Any]:
             value = {
                 key: member.value if isinstance(member, StrEnum) else member
                 for key, member in dataclasses.asdict(value).items()
+                if member is not None
             }
         elif isinstance(value, StrEnum):
             value = value.value

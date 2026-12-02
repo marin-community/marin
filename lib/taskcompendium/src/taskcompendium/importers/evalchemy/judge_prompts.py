@@ -13,9 +13,14 @@ the judge, including empty and exact candidates.
 
 import json
 
-from verifyit.spec import EmptyOutputPolicy, JudgeCompletionPolicy, JudgeSamplingParams, JudgeSpec
-
-from taskcompendium.importers.judge_sampling import GPT_4O_MINI_JUDGE_SAMPLING, GPT_OSS_120B_JUDGE_SAMPLING
+from verifyit.spec import (
+    GPT_4O_MINI_JUDGE_SAMPLING,
+    GPT_OSS_120B_JUDGE_SAMPLING,
+    EmptyOutputPolicy,
+    JudgeCompletionPolicy,
+    JudgeSamplingParams,
+    JudgeSpec,
+)
 
 SIMPLEQA_GRADER_TEMPLATE = """Your job is to look at a question, a gold target, and a predicted answer, and then assign a grade of either ["CORRECT", "INCORRECT", "NOT_ATTEMPTED"].
 First, I will give examples of each grade, and then you will grade a new example.

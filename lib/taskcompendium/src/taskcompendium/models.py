@@ -42,6 +42,7 @@ from verifyit.spec import (
     Spec,
     StdioSpec,
     spec_from_table,
+    upgrade_judge_table,
 )
 
 SUBSET_LABEL = "subset_id"
@@ -746,6 +747,11 @@ class ScriptGrader(BaseModel):
     empty_output: EmptyOutputPolicy = EmptyOutputPolicy.ZERO
     judge: JudgeSpec | None = None
 
+    @field_validator("judge", mode="before")
+    @classmethod
+    def upgrade_judge(cls, judge: Any) -> Any:
+        return upgrade_judge_table(judge) if isinstance(judge, dict) else judge
+
     @model_validator(mode="after")
     def validate_grader(self) -> "ScriptGrader":
         if self.judge is not None:
@@ -1062,9 +1068,8 @@ def upgrade_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
     Schema 0.30 is the only upgradable version. Its graders named a fresh grading machine with
     ``environment``, ``collect`` and ``artifacts``; the upgrade moves them into a ``GraderMachine``
-    placement, and a verifyit grader without an environment keeps grading in process. Its judges
-    left top-p and reasoning effort to their endpoints, so a 0.30 judge does not upgrade and fails
-    validation.
+    placement, and a verifyit grader without an environment keeps grading in process. Its judges,
+    like every stored judge, upgrade where they are read, through verifyit's ``upgrade_judge_table``.
     """
     if payload.get("schema_version") != UPGRADABLE_SCHEMA_VERSION:
         return payload

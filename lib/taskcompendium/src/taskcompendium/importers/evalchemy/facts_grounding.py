@@ -5,14 +5,13 @@
 
 import pyarrow.csv as pacsv
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import JudgeSpec
+from verifyit.spec import GPT_OSS_120B_JUDGE_SAMPLING, JudgeSpec
 
 from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.tasks import conversation_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationItem
 from taskcompendium.importers.evalchemy.grader import source_package
-from taskcompendium.importers.judge_sampling import GPT_OSS_120B_JUDGE_SAMPLING
 from taskcompendium.models import TaskSpec, TextMessage
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow

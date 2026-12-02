@@ -31,8 +31,9 @@ from taskcompendium.models import (
     VerifyitGrader,
 )
 from verifyit.modes.grade_judge import JudgeConnection
+from verifyit.spec import GLM_JUDGE_SAMPLING
 
-from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_JUDGE_SAMPLING, GLM_MODEL, resolve_glm_base_url
+from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_MODEL, resolve_glm_base_url
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import (
     TOOL_ACTION_JUDGE_PROMPT,
     TOOL_ACTION_JUDGE_RETRY_TOKENS,

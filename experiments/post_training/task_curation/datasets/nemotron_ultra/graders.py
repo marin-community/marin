@@ -68,6 +68,7 @@ from verifyit.modes.extract import extract_boxed
 from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.spec import (
     DEFAULT_OUTPUT,
+    GLM_JUDGE_SAMPLING,
     RUBRIC_CHECKLIST,
     RUBRIC_LABELS,
     Constraint,
@@ -77,7 +78,7 @@ from verifyit.spec import (
     StripReasoningBlocks,
 )
 
-from experiments.post_training.glm import GLM_JUDGE_SAMPLING, GLM_MODEL
+from experiments.post_training.glm import GLM_MODEL
 
 VERIFIER_REVISION = "d8b6e8c163def3660e9d3072c1c174226a1709fa"
 """The NeMo Gym revision whose agents grade the pinned Ultra blends."""

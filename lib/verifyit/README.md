@@ -235,6 +235,10 @@ The request options are:
   so no judge depends on its endpoint's defaults. `reasoning_effort` is `none`, `low`, `medium` or
   `high`; it is sent as `reasoning_effort` over Chat Completions and `reasoning.effort` over the
   Responses API. `none` names a model that does not reason, and its requests carry no reasoning option.
+  A judge stored before sampling was required still loads: a judge that set no temperature was sent
+  zero, and a missing top-p or effort takes the named model's endpoint default (gpt-oss-120b,
+  gpt-4o-mini, GLM-5.3 and GLM-5.3-Flash). For any other model, or an empty `model`, it stays unset
+  and is left out of the request, as it was then.
 - `api = "responses"` sends the `labels` rubric through the Responses API.
 
 `max_completion_tokens` sets the initial request budget of every rubric (default `8192`).

@@ -53,12 +53,12 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
         raise InvalidTask("the judge harness supports exactly one conversation turn")
     if type(spec.parse_attempts) is not int or spec.parse_attempts < 1:
         raise InvalidTask("judge parse attempts must be positive")
-    temperature, top_p = spec.sampling.temperature, spec.sampling.top_p
-    if type(temperature) not in (int, float) or not 0 <= temperature <= 2:
+    temperature, top_p, effort = spec.sampling.temperature, spec.sampling.top_p, spec.sampling.reasoning_effort
+    if temperature is not None and (type(temperature) not in (int, float) or not 0 <= temperature <= 2):
         raise InvalidTask("judge temperature must be finite and between zero and two")
-    if type(top_p) not in (int, float) or not 0 < top_p <= 1:
+    if top_p is not None and (type(top_p) not in (int, float) or not 0 < top_p <= 1):
         raise InvalidTask("judge top_p must be above zero and at most one")
-    if not isinstance(spec.sampling.reasoning_effort, ReasoningEffort):
+    if effort is not None and not isinstance(effort, ReasoningEffort):
         raise InvalidTask("judge reasoning effort must be none, low, medium or high")
     if spec.chat_template_kwargs and spec.api != "chat_completions":
         raise InvalidTask("chat template options require Chat Completions")
