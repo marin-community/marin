@@ -7,6 +7,7 @@
 import re
 from collections import Counter, deque
 from enum import StrEnum
+from typing import NamedTuple
 
 import regex
 
@@ -35,7 +36,7 @@ REVIEW_ONLY = frozenset({Flag.ENGLISH_THINK_NO_TARGET, Flag.MCQ_PREFIX_MISSING, 
 TURN = re.compile(r"<\|start_header_id\|>(\w+)<\|end_header_id\|>\s*")
 END = re.compile(r"<\|eot_id\|>(?:\s*<\|end_of_text\|>)?\s*\Z")
 THINK = re.compile(r"<\|start_think\|>|<\|end_think\|>|</?think>")
-OPEN_THINK = {"<|start_think|>", "<think>"}
+OPEN_THINK = frozenset({"<|start_think|>", "<think>"})
 TRANSLATOR = re.compile(
     r"\b(?:"
     r"(?:it (?:seems|looks|appears) like|i understand (?:that )?)\s+(?:you (?:want|would like|are asking) me to|"
@@ -130,20 +131,26 @@ def chat_turns(text: str) -> list[tuple[str, str]]:
     ]
 
 
-def split_think(text: str) -> tuple[str, str, bool]:
+class ThinkParts(NamedTuple):
+    reasoning: str
+    answer: str
+    malformed: bool
+
+
+def split_think(text: str) -> ThinkParts:
     """Return reasoning, visible answer and a malformed-boundary indicator."""
     first = THINK.search(text)
     if first is None:
-        return "", text, False
+        return ThinkParts("", text, False)
     matches = list(THINK.finditer(text))
     if first[0] not in OPEN_THINK:
-        return "", text, True
+        return ThinkParts("", text, True)
     if len(matches) == 1 or matches[1][0] in OPEN_THINK:
-        return text[first.end() :], text[: first.start()].strip(), True
+        return ThinkParts(text[first.end() :], text[: first.start()].strip(), True)
     close = matches[1]
     expected = "</think>" if first[0] == "<think>" else "<|end_think|>"
     bad = len(matches) != 2 or bool(text[: first.start()].strip()) or close[0] != expected
-    return text[first.end() : close.start()], (text[: first.start()] + text[close.end() :]).strip(), bad
+    return ThinkParts(text[first.end() : close.start()], (text[: first.start()] + text[close.end() :]).strip(), bad)
 
 
 def boxed_answer_flag(answer: str) -> Flag | None:
@@ -208,8 +215,7 @@ def runaway_repetition(text: str) -> bool:
         _, count = lines.most_common(1)[0]
         if count >= LINE_REPEAT_MIN and count >= 0.5 * lines.total():
             return True
-    # A runaway generation usually dominates the tail. Check both ends and the
-    # midpoint so boilerplate embedded in the body does not dominate the rule.
+    # Bound pattern matching on long turns by sampling the start, midpoint and tail.
     middle = len(text) // 2
     return any(
         any(char.isalnum() for char in match[1] or match[2])
@@ -227,6 +233,16 @@ def english_reasoning(text: str) -> bool:
     return count >= 25 and len(ENGLISH_WORD.findall(sample)) >= 0.12 * count
 
 
+def _option_label_flag(prompt: str, answer: str) -> Flag | None:
+    fullwidth = str.maketrans("ＡＢＣＤＥＦＧＨＩＪ", "ABCDEFGHIJ")
+    options = {(m[1] or m[2]).translate(fullwidth) for m in MCQ_OPTION.finditer(prompt)}
+    if {"B", "C"} <= options and "A" not in options:
+        return Flag.MCQ_LABEL_GAP
+    if CHOICE_FINAL.search(answer) and "A" not in options and (options or CHOICE_CUE.search(prompt)):
+        return Flag.MCQ_PREFIX_MISSING
+    return None
+
+
 def inspect_turns(turns: list[tuple[str, str]], subset: str) -> frozenset[Flag]:
     """Return row-level indicators for a domain_language dataset subset."""
     domain, language = subset.split("_", 1)
@@ -241,8 +257,9 @@ def inspect_turns(turns: list[tuple[str, str]], subset: str) -> frozenset[Flag]:
             if domain == "stem" and PROMPT_ANSWER.search(prompt):
                 flags.add(Flag.MCQ_PROMPT_ANSWER)
         elif role == "assistant":
-            reasoning, answer, bad = split_think(text)
-            if bad:
+            parts = split_think(text)
+            answer = parts.answer
+            if parts.malformed:
                 flags.add(Flag.THINK_BOUNDARY)
             if TRANSLATOR.search(answer) or (domain == "math" and TEST_GREETING.search(answer)):
                 flags.add(Flag.TRANSLATOR_ASSISTANT)
@@ -251,17 +268,13 @@ def inspect_turns(turns: list[tuple[str, str]], subset: str) -> frozenset[Flag]:
             if han_leak(answer, language):
                 flags.add(Flag.HAN_LEAK)
             if domain == "stem":
-                fullwidth = str.maketrans("ＡＢＣＤＥＦＧＨＩＪ", "ABCDEFGHIJ")
-                options = {(m[1] or m[2]).translate(fullwidth) for m in MCQ_OPTION.finditer(prompt)}
-                if {"B", "C"} <= options and "A" not in options:
-                    flags.add(Flag.MCQ_LABEL_GAP)
-                elif CHOICE_FINAL.search(answer) and "A" not in options and (options or CHOICE_CUE.search(prompt)):
-                    flags.add(Flag.MCQ_PREFIX_MISSING)
+                if option_flag := _option_label_flag(prompt, answer):
+                    flags.add(option_flag)
             if domain == "code" and sample_literal_mismatch(prompt, answer):
                 flags.add(Flag.SAMPLE_LITERAL_MISMATCH)
-            if runaway_repetition(reasoning) or runaway_repetition(answer):
+            if runaway_repetition(parts.reasoning) or runaway_repetition(answer):
                 flags.add(Flag.REPETITION)
-            if english_reasoning(reasoning) and not TARGET_LANGUAGE.search(instructions):
+            if english_reasoning(parts.reasoning) and not TARGET_LANGUAGE.search(instructions):
                 flags.add(Flag.ENGLISH_THINK_NO_TARGET)
     return frozenset(flags)
 
