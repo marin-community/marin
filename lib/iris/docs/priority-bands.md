@@ -117,21 +117,22 @@ Each autoscaler pass, per listed pool:
   `WORKER_FAILED` and retry on `max_retries_preemption`) and deletes the slices.
   Other groups in the pool may not scale up until the waiting slice stops waiting
   (READY, failed, or gone), for at most `cooldown`, so the freed chips go to it.
-- **One retry per waiting slice:** after the cooldown, Iris can reclaim again for
-  the same slice if enough eligible slices became READY since the first reclaim.
-  This covers other queued requests taking the freed capacity. If the retry
-  cannot free enough chips or has already run, Iris logs `reclaim_blocked`
-  with reason `awaiting_capacity`. A different waiting slice can be considered
-  once this one leaves BOOTING and the cooldown has passed.
+- **One retry per waiting slice:** after the cooldown, Iris can reclaim again
+  for the same slice if it can recover the chips held by newly READY slices
+  from other groups, up to the original slice size. This covers other queued
+  requests taking some or all of the freed capacity. If the retry cannot run
+  or has already run, Iris logs `reclaim_blocked` with reason
+  `awaiting_capacity`. A different waiting slice can be considered once this
+  one leaves BOOTING and the cooldown has passed.
 - **Same-tick scheduling:** newly placed tasks count as running at their assigned
   bands when Iris ranks slices and checks their eligibility.
 - **Record:** a `reservation_reclaim` autoscaler action names the waiting slice,
   the band, the chips needed and freed, and every victim slice. Each victim worker's
   failure reason names the pool and the waiting slice.
 
-Iris cannot see how many chips are free in the cloud reservation, so reclaim
-assumes none are and frees the waiting slice's full chip count. It may delete more
-than strictly needed. The cooldown and outstanding reclaim are held in memory.
+Iris cannot see how many chips are free in the cloud reservation. The first
+reclaim targets the waiting slice's full chip count, so it may release more
+capacity than the cloud needs. The cooldown and outstanding reclaim are held in memory.
 A controller restart can trigger another drain for a slice that is still BOOTING.
 
 A preempted job surfaces as described in [`task-states.md`](task-states.md) and is

@@ -14,9 +14,9 @@ deletion returns enough chips for the waiting slice. It is a pure decision; the
 autoscaler records it and the controller fails the victims' workers and removes
 their slices (see ``Controller._remove_worker_capacity``).
 
-Iris cannot see how many chips are free in the cloud reservation, so the planner
-assumes none are free and frees the waiting slice's full chip count. It may drain
-more than strictly needed, never less.
+Iris cannot see how many chips are free in the cloud reservation. The first
+reclaim targets the waiting slice's full chip count, which may drain more than
+the cloud needs.
 """
 
 from collections.abc import Mapping, Sequence
@@ -141,12 +141,13 @@ def plan_reservation_reclaim(
           with one task outside that range is skipped whole. The planner also skips slices without
           known worker membership or with a worker missing from the snapshot.
         - Order: idle slices, then the lowest band, then the fewest chips, then the youngest.
-        - Stop once the freed chips reach the waiting slice's chips. If the candidates cannot reach
-          that, nothing is reclaimed and the shortfall is reported as blocked.
+        - The first reclaim targets the waiting slice's full size. If candidates do not cover the
+          target, nothing is reclaimed and the shortfall is reported as blocked.
         - At most one reclaim per pool per ``cooldown``.
         - A pool with an outstanding reclaim can retry for the same waiting slice after cooldown.
-          Only newly READY slices can be victims of this retry. Otherwise the plan reports
-          ``awaiting_capacity`` while the first reclaim is outstanding.
+          The retry needs only the chips acquired by newly READY slices, up to the waiting slice's
+          size. Only those new slices can be retry victims. If the retry cannot run, the plan reports
+          ``awaiting_capacity``.
     """
     outstanding = outstanding or {}
     retry_victims = retry_victims or {}
@@ -181,12 +182,20 @@ def plan_reservation_reclaim(
             eligible_ids = frozenset() if cooling_down else retry_victims.get(pool, frozenset())
         preemptor_rank = priority_band_rank(band)
 
+        ready = [
+            slice_
+            for slice_ in slices
+            if slice_.quota_pool == pool
+            and slice_.ready
+            and slice_.group != target.group
+            and (eligible_ids is None or slice_.slice_id in eligible_ids)
+        ]
+        # A retry replaces only the newly occupied capacity, up to the original request.
+        chips_needed = (
+            min(target.chips, sum(slice_.chips for slice_ in ready)) if served is not None and ready else target.chips
+        )
         candidates: list[tuple[tuple[int, int, int], PoolSlice]] = []
-        for slice_ in slices:
-            if slice_.quota_pool != pool or not slice_.ready or slice_.group == target.group:
-                continue
-            if eligible_ids is not None and slice_.slice_id not in eligible_ids:
-                continue
+        for slice_ in ready:
             rank = _slice_rank(slice_, worker_status)
             if rank is None or rank <= preemptor_rank or rank < victim_limit:
                 continue
@@ -196,19 +205,19 @@ def plan_reservation_reclaim(
         victims: list[PoolSlice] = []
         freed = 0
         for _key, slice_ in candidates:
-            if freed >= target.chips:
+            if freed >= chips_needed:
                 break
             victims.append(slice_)
             freed += slice_.chips
 
-        if freed < target.chips:
+        if freed < chips_needed:
             blocked.append(
                 ReclaimBlocked(
                     quota_pool=pool,
                     group=target.group,
                     waiting_slice_id=target.slice_id,
                     preemptor_band=band,
-                    chips_needed=target.chips,
+                    chips_needed=chips_needed,
                     chips_reclaimable=freed,
                     reason=BLOCKED_AWAITING_CAPACITY if served is not None else BLOCKED_TOO_FEW_CHIPS,
                 )
@@ -220,7 +229,7 @@ def plan_reservation_reclaim(
                 group=target.group,
                 waiting_slice_id=target.slice_id,
                 preemptor_band=band,
-                chips_needed=target.chips,
+                chips_needed=chips_needed,
                 victims=tuple(victims),
             )
         )

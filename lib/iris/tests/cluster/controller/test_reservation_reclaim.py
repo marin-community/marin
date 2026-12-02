@@ -358,7 +358,7 @@ def test_a_waiting_slice_cannot_reclaim_the_same_ready_capacity_twice():
         sc.autoscaler.shutdown()
 
 
-def test_outstanding_reclaim_retries_once_if_newly_ready_slices_cover_the_waiter():
+def test_outstanding_reclaim_retries_once_for_a_partial_refill():
     sc = _reclaim_scenario(queued_small_slices=2)
 
     def evaluate(minute: int) -> None:
@@ -366,28 +366,34 @@ def test_outstanding_reclaim_retries_once_if_newly_ready_slices_cover_the_waiter
         sc.autoscaler.refresh(sc.busy, timestamp)
         sc.autoscaler.evaluate(sc.demand, timestamp)
 
+    def mark_ready(slice_id: str, band: int) -> None:
+        worker_id = f"{slice_id}-w0"
+        sc.small.mark_slice_ready(slice_id, [worker_id])
+        sc.busy[worker_id] = WorkerStatus(
+            worker_id=worker_id, running_task_ids=frozenset({"t"}), running_bands=frozenset({band})
+        )
+
     try:
         evaluate(11)
         (first,) = sc.autoscaler.take_reclaims()
         assert {victim.slice_id for victim in first.victims} == {"small-0", "small-1"}
 
-        for i in range(2):
-            slice_id = f"queued-{i}"
-            worker_id = f"{slice_id}-w0"
-            sc.small.mark_slice_ready(slice_id, [worker_id])
-            sc.busy[worker_id] = WorkerStatus(
-                worker_id=worker_id, running_task_ids=frozenset({"t"}), running_bands=frozenset({BATCH})
-            )
-            if i == 0:
-                # The new slice alone cannot free the full target size.
-                evaluate(42)
-                assert sc.autoscaler.take_reclaims() == []
+        mark_ready("queued-0", BATCH)
+        evaluate(12)
+        assert sc.autoscaler.take_reclaims() == []
 
+        mark_ready("queued-0", PRODUCTION)
+        evaluate(42)
+        assert sc.autoscaler.take_reclaims() == []
+
+        mark_ready("queued-0", BATCH)
         evaluate(43)
         (retry,) = sc.autoscaler.take_reclaims()
         assert retry.waiting_slice_id == first.waiting_slice_id
-        assert {victim.slice_id for victim in retry.victims} == {"queued-0", "queued-1"}
+        assert retry.chips_needed == retry.chips_freed == 4
+        assert [victim.slice_id for victim in retry.victims] == ["queued-0"]
 
+        mark_ready("queued-1", BATCH)
         evaluate(74)
         assert sc.autoscaler.take_reclaims() == []
     finally:
