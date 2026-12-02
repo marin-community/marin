@@ -434,7 +434,7 @@ async def _wait_for_pidfd(pidfd: int) -> None:
 
 
 async def _reap_orphaned_init(pidfd: int) -> None:
-    """Reap the killed guest init when bwrap's exit reparented it to this process.
+    """Try to reap the adopted guest init within ``PROCESS_STOP_TIMEOUT``.
 
     Orphans reparent to the nearest subreaper or the container's PID 1, which is
     often this worker. Left unreaped, each init stays a zombie that pins its
