@@ -32,7 +32,7 @@ serve:
   data_parallel_size: 16
   gpu_memory_utilization: 0.9
   max_model_len: 131072
-  # 8,192 only shortens a lone long prefill and stretches decode for concurrent requests (#11430 R24).
+  # In the #11430 measurements, 8,192 only shortened a lone long prefill and slowed decode for concurrent requests.
   max_num_batched_tokens: 2048
   # Per DP engine. About 1.0M KV tokens per engine fit about 13 sequences at 65K; 64 leaves room for typical replies.
   max_num_seqs: 64
