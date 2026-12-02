@@ -349,7 +349,6 @@ user_budgets:
       - kevin
       - calvinxu
       - moojink
-      - michaelryan
       - kaiyue
       - ryan
       - marinazh
@@ -365,6 +364,6 @@ user_budgets:
     budget_limit: 0
     max_band: PRIORITY_BAND_BATCH
   # Capped at PRIORITY_BAND_SCAVENGER; higher-band submissions are rejected.
-  - user_ids: [principal:human-079]
+  - user_ids: [principal:human-079, michaelryan]
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
