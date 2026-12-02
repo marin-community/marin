@@ -511,6 +511,20 @@ def _document_overlap_and_matches(
     return max_score, sorted(matched)
 
 
+class EvalBloomMatcher:
+    """Match decoded documents using the Datakit policy and a prebuilt Bloom."""
+
+    def __init__(self, bloom_dir: str, ngram: NGramConfig):
+        bloom_path, _ = bloom_paths(bloom_dir)
+        self._bloom = _load_bloom(bloom_path)
+        self._ngram = ngram
+
+    def matches(self, text: str) -> bool:
+        """Return whether the matcher marks any passage in the document."""
+        _, matched = _document_overlap_and_matches(text, self._bloom, self._ngram)
+        return bool(matched)
+
+
 def _record_feature_status(text: str, ngram: NGramConfig | None) -> tuple[bool, bool]:
     """Return feature presence and exact self-match status for one record."""
     feature_hashes = {_bloom_hash(feature) for feature in _extract_features(text, ngram)}

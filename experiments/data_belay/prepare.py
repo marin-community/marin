@@ -18,11 +18,13 @@ import typing
 
 from datasets import load_dataset_builder
 from levanter.data.text.formats import TextLmDatasetFormat
+from levanter.tokenizers import load_tokenizer
 from marin.processing.tokenize._core import FileEntry, drop_sidecars, glob_with_sizes
 from marin.processing.tokenize.cache_stats import TokenizedCacheStats, read_tokenized_cache_stats
 from marin.processing.tokenize.tokenize import TokenizeConfig, tokenize
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 
+from experiments.data_belay.contamination import ContaminationReport, ScanManifest, scan_documents, scan_prepared_cache
 from experiments.data_belay.intake import MAX_EPOCHS, IntakeReport
 
 logger = logging.getLogger(__name__)
@@ -120,6 +122,7 @@ class CacheManifest:
     plan: CachePlan
     stats: TokenizedCacheStats
     epochs_at_need: float
+    eval_contamination: ContaminationReport | None = None
 
     def to_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), indent=2)
@@ -198,7 +201,14 @@ class PreparedCache:
             )
 
 
-def build_cache(report: IntakeReport, plan: CachePlan, tokenizer: str, *, allow_test_in_train: bool) -> CacheManifest:
+def build_cache(
+    report: IntakeReport,
+    plan: CachePlan,
+    tokenizer: str,
+    *,
+    allow_test_in_train: bool,
+    eval_scan: ScanManifest | None = None,
+) -> CacheManifest:
     """Tokenize the plan's files (skipped when the cache exists), check its epochs, then write the cache manifest.
 
     ``train`` reads the share and the run name from the manifest, so a cache without one cannot be trained on.
@@ -216,9 +226,13 @@ def build_cache(report: IntakeReport, plan: CachePlan, tokenizer: str, *, allow_
     )
     tokenize(config)
     stats = read_tokenized_cache_stats(plan.cache_path, "train")
-    manifest = CacheManifest(
-        report, plan, stats, cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens)
+    epochs = cache_epochs(plan.need_tokens, stats.total_tokens, report.estimated_tokens)
+    contamination = (
+        scan_prepared_cache(plan.cache_path, load_tokenizer(tokenizer), stats.total_elements, eval_scan)
+        if eval_scan and eval_scan.groups
+        else scan_documents((), stats.total_elements, eval_scan)
     )
+    manifest = CacheManifest(report, plan, stats, epochs, contamination)
     StoragePath(prefix_join(plan.cache_path, MANIFEST_NAME)).write_text(manifest.to_json())
     logger.info("cache %s: %s", plan.cache_path, stats)
     return manifest

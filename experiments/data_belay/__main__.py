@@ -20,6 +20,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 
+from experiments.data_belay.contamination import ScanManifest
 from experiments.data_belay.datakit import MIN_TOP_RUNG, datakit_intake
 from experiments.data_belay.intake import MAX_EPOCHS, DatasetRequest, IntakeReport, run_intake
 from experiments.data_belay.judge import RungResult, harm_limits, judge, ladder_step
@@ -212,6 +213,7 @@ def check(
 
 @cli.command()
 @_dataset_options
+@click.option("--eval-scan-manifest", help="Manifest of pinned, group-specific eval Blooms to scan.")
 @click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
 def prepare(
     repo: str,
@@ -221,6 +223,7 @@ def prepare(
     share: float,
     license_id: str | None,
     submit: bool,
+    eval_scan_manifest: str | None,
 ) -> None:
     """Tokenize a seeded file sample that covers the largest rung's new-data tokens into a cache."""
     if submit:
@@ -233,14 +236,24 @@ def prepare(
     need_tokens = max(need.new_tokens for need in report.needs)
     cache_root = prefix_join(_training_prefix(), CACHE_PATH)
     plan = plan_cache(report, hf_files(report), need_tokens, V16384_TOKENIZER, cache_root)
-    _build(report, plan, allow_test_in_train=False)
+    _build(report, plan, allow_test_in_train=False, eval_scan_manifest=eval_scan_manifest)
 
 
-def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) -> None:
+def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool, eval_scan_manifest: str | None) -> None:
     click.echo(f"plan: {len(plan.files)} files, about {plan.estimated_tokens:,} tokens -> {plan.cache_path}")
-    manifest = build_cache(report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train)
+    scan = ScanManifest.read(eval_scan_manifest) if eval_scan_manifest is not None else None
+    manifest = build_cache(report, plan, V16384_TOKENIZER, allow_test_in_train=allow_test_in_train, eval_scan=scan)
     cache = PreparedCache.read(plan.cache_path)
     click.echo(f"cache: {cache.root} ({manifest.stats.total_tokens:,} tokens), runs named {cache.candidate}")
+    if manifest.eval_contamination is not None:
+        for group in manifest.eval_contamination.groups:
+            if group.fraction_flagged is not None:
+                click.echo(
+                    f"eval contamination {group.group}: {group.flagged_documents:,}/"
+                    f"{manifest.eval_contamination.scanned_documents:,} ({group.fraction_flagged:.4%})"
+                )
+            if group.uncovered:
+                click.echo(f"eval contamination {group.group} uncovered: {', '.join(group.uncovered)}")
 
 
 @cli.command("prepare-datakit")
@@ -256,8 +269,11 @@ def _build(report: IntakeReport, plan: CachePlan, *, allow_test_in_train: bool) 
     callback=_whole_percent,
     help="Share of each rung's tokens, a whole percent.",
 )
+@click.option("--eval-scan-manifest", help="Manifest of pinned, group-specific eval Blooms to scan.")
 @click.option("--submit", is_flag=True, help=f"Run as an Iris CPU job on {CLUSTER}.")
-def prepare_datakit(label: str, sources: tuple[str, ...], share: float, submit: bool) -> None:
+def prepare_datakit(
+    label: str, sources: tuple[str, ...], share: float, submit: bool, eval_scan_manifest: str | None
+) -> None:
     """Tokenize a seeded file sample of Datakit sources' normalized output, sized for the largest rung they supply."""
     if submit:
         _submit_cpu_job(f"data-belay-prepare-{label.lower()}-p{round(share * 100)}", cpu=4, memory="16GB")
@@ -278,7 +294,7 @@ def prepare_datakit(label: str, sources: tuple[str, ...], share: float, submit: 
     cache_root = prefix_join(_training_prefix(), CACHE_PATH)
     # Registry sources are training data, and some are named for test generation (methods2test).
     plan = plan_cache(report, list(intake.files), need_tokens, V16384_TOKENIZER, cache_root)
-    _build(report, plan, allow_test_in_train=True)
+    _build(report, plan, allow_test_in_train=True, eval_scan_manifest=eval_scan_manifest)
 
 
 @cli.command()
