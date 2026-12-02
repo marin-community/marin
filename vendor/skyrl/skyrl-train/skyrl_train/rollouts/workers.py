@@ -19,7 +19,7 @@ from skyrl_train.rollout_observability import RolloutTimings, current_rollout_ob
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter
 from skyrl_train.tokenizer import tokenizer_from_config
 from skyrl_train.trajectory_runners.base import TrajectoryRunner
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
+from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink, make_trajectory_sink
 from skyrl_train.trajectory_runners.types import TrainingPhase, TrajectoryBatch, TrajectoryRequestBatch
 from skyrl_train.utils.fd_monitor import start_fd_monitor
 from skyrl_train.utils.utils import configure_ray_worker_logging
@@ -55,6 +55,15 @@ class RunnerSpec(Protocol):
     config: DictConfig
 
     def build(self, tokenizer: PreTrainedTokenizerBase, shard: WorkerShard) -> TrajectoryRunner: ...
+
+
+def legacy_trajectory_sink(
+    runner: TrajectoryRunner, config: DictConfig, tokenizer: PreTrainedTokenizerBase
+) -> RetentionSink | None:
+    """Keep the sampled export for runners that do not produce native rollout records."""
+    if isinstance(runner, RolloutWorkerPool):
+        return None
+    return make_trajectory_sink(config, tokenizer)
 
 
 @dataclass(frozen=True)

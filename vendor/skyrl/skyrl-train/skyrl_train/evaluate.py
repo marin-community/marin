@@ -6,7 +6,7 @@ from skyrl_train.utils.progress import tqdm
 from typing import Dict, List, Protocol
 from loguru import logger
 from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from math import fsum
 import numpy as np
@@ -46,24 +46,12 @@ from skyrl_train.utils.trainer_utils import calculate_per_dataset_metrics, evalu
 from skyrl_train.trajectory_runners.trajectory_processing import validate_trajectory_batch
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.utils.logging_utils import log_example
-from skyrl_train.trajectory_runners.trajectory_retention import (
-    RetentionSink,
-    make_trajectory_sink,
-)
-from skyrl_train.trajectory_runners.trajectory_retention_config import redaction_covers
+from skyrl_train.rollouts.workers import legacy_trajectory_sink
+from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 
 from omegaconf import DictConfig
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
-
-TRANSCRIPT_FIELDS = (
-    "prompt",
-    "response.messages",
-    "response.text",
-    "response.token_ids",
-    "response.step_boundaries",
-)
-
 
 @dataclass
 class _EvaluationRollouts:
@@ -206,7 +194,8 @@ async def _collect_evaluation_rollouts(
 @asynccontextmanager
 async def evaluation_session(trajectory_runner, cfg, global_step, sink):
     """Reserve the whole rollout pool once for all validation sources."""
-    trajectory_runner.set_trajectory_sink(sink)
+    if sink is not None:
+        trajectory_runner.set_trajectory_sink(sink)
     await trajectory_runner.start_eval_session(
         run_name=getattr(cfg.trainer, "run_name", None) or "eval",
         eval_step=global_step if global_step is not None else 0,
@@ -338,31 +327,25 @@ def _iter_evaluation_traces(
     attempt_id: str,
     step: int,
     evaluation: str,
-    redact_fields: Sequence[str],
 ) -> Iterator[EvaluationTraceRow]:
     batch = rollouts.batch
     missing = (None,) * len(rollouts.uids)
     rollout_ids = batch.get("rollout_ids") or missing
     task_ids = batch.get("task_ids") or missing
     last_steps = batch.get("is_last_step")
-    # A turn's prompt and messages can repeat content from earlier turns.
-    keep_transcript = not any(redaction_covers(redact_fields, path) for path in TRANSCRIPT_FIELDS)
-    messages = (batch.get("evidence_messages") or missing) if keep_transcript else missing
-    keep_verification = not redaction_covers(redact_fields, "verification_result")
-    verifications = (batch.get("verification_results") or missing) if keep_verification else missing
+    messages = batch.get("evidence_messages") or missing
+    verifications = batch.get("verification_results") or missing
     stop_reasons = batch.get("stop_reasons") or missing
-    keep_exception_type = not redaction_covers(redact_fields, "disposition.exception_type")
-    exceptions = (batch.get("exception_types") or missing) if keep_exception_type else missing
+    exceptions = batch.get("exception_types") or missing
     treatments = batch.get("error_treatments") or missing
-    keep_failure = keep_exception_type and not redaction_covers(redact_fields, "failure")
-    failures = (batch.get(ERROR_IDENTITIES_KEY) or missing) if keep_failure else missing
+    failures = batch.get(ERROR_IDENTITIES_KEY) or missing
     for index, (metadata, uid, ordinal) in enumerate(
         zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
     ):
         if rollout_ids[index] is not None:
             continue
-        prompt_ids = batch["prompt_token_ids"][index] if keep_transcript else None
-        response_ids = batch["response_ids"][index] if keep_transcript else None
+        prompt_ids = batch["prompt_token_ids"][index]
+        response_ids = batch["response_ids"][index]
         reward = batch["rewards"][index]
         verification = verifications[index]
         failure = failures[index]
@@ -420,14 +403,12 @@ def _persist_evaluation(
     )
     traces = None
     if cfg.trainer.dump_eval_results:
-        retention = cfg.generator.get("trajectory_retention") or {}
         traces = _iter_evaluation_traces(
             rollouts,
             tokenizer,
             attempt_id=attempt_id,
             step=step,
             evaluation=evaluation,
-            redact_fields=retention.get("redact_fields", ()),
         )
     write_evaluations(str(cfg.trainer.export_path), rows, traces=traces)
 
@@ -478,7 +459,7 @@ async def evaluate(
         Dict[str, float]: evaluation metrics
     """
     owns_sink = trajectory_sink is None
-    active_sink = trajectory_sink or make_trajectory_sink(cfg.generator, tokenizer)
+    active_sink = trajectory_sink or legacy_trajectory_sink(trajectory_runner, cfg.generator, tokenizer)
     try:
         accumulator = _WholeTrajectoryAccumulator([], [])
         session = (
@@ -510,7 +491,7 @@ async def evaluate(
 
         return eval_metrics
     finally:
-        if owns_sink:
+        if owns_sink and active_sink is not None:
             active_sink.close()
 
 
@@ -521,7 +502,7 @@ async def evaluate_step_wise(
     cfg: DictConfig,
     global_step: int | None,
     tokenizer: AutoTokenizer,
-    trajectory_sink: RetentionSink,
+    trajectory_sink: RetentionSink | None,
     val_set_name: str | None = None,
     evaluation_pool: EvaluationPool | None = None,
 ) -> Dict[str, float]:
@@ -538,7 +519,7 @@ async def evaluate_step_wise(
         tokenizer (AutoTokenizer): tokenizer to use
         val_set_name (str | None): optional name of the validation set being evaluated,
             used for unique orchestrator naming
-        trajectory_sink (RetentionSink): trainer-owned retention sink
+        trajectory_sink (RetentionSink | None): trainer-owned retention sink for legacy runners
 
     Returns:
         Dict[str, float]: evaluation metrics

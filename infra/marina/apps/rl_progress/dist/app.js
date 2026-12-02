@@ -68,6 +68,78 @@ function configuration(run) {
   });
   return details;
 }
+function rollouts(run) {
+  const details = element('details');
+  const phase = element('select', null, { 'aria-label': 'Rollout phase' });
+  phase.append(
+    element('option', 'All phases', { value: '' }),
+    element('option', 'Training', { value: 'train' }),
+    element('option', 'Evaluation', { value: 'eval' }),
+  );
+  const list = element('ul');
+  const more = element('button', 'Show more', { type: 'button' });
+  const output = element('pre');
+  more.hidden = true;
+  details.append(element('summary', 'Rollouts'), phase, list, more, output);
+  let offset = 0;
+  let generation = 0;
+  let selection = 0;
+  async function load() {
+    const current = ++generation;
+    more.disabled = true;
+    const query = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id, offset });
+    if (phase.value) query.set('phase', phase.value);
+    try {
+      const response = await fetch(`./api/rollouts?${query}`);
+      if (!response.ok) throw new Error(`Could not load rollouts (${response.status}).`);
+      const page = await response.json();
+      if (current !== generation) return;
+      if (offset === 0 && page.rollouts.length === 0) {
+        list.append(element('li', 'No rollouts recorded for this phase.'));
+      }
+      for (const row of page.rollouts) {
+        const item = element('li');
+        const button = element('button',
+          `${row.task_id} · ${row.phase} · step ${row.policy_step ?? '—'} · retry ${row.retry_index} · ${row.stop_reason}`,
+          { type: 'button' });
+        button.onclick = async () => {
+          const selected = ++selection;
+          const request = new URLSearchParams({ run_id: run.run_id, attempt_id: run.attempt_id, rollout_id: row.rollout_id });
+          output.textContent = 'Loading rollout…';
+          try {
+            const evidence = await fetch(`./api/rollouts?${request}`);
+            if (!evidence.ok) throw new Error(`Could not load rollout (${evidence.status}).`);
+            const value = await evidence.json();
+            if (selected === selection) output.textContent = JSON.stringify(value, null, 2);
+          } catch (error) {
+            if (selected === selection) output.textContent = error.message;
+          }
+        };
+        item.append(button);
+        list.append(item);
+      }
+      offset = page.next_offset;
+      more.hidden = offset == null;
+    } catch (error) {
+      if (current === generation) list.append(element('li', error.message));
+    } finally {
+      if (current === generation) more.disabled = false;
+    }
+  }
+  details.addEventListener('toggle', () => {
+    if (details.open && generation === 0) load();
+  });
+  phase.onchange = () => {
+    selection++;
+    list.replaceChildren();
+    output.textContent = '';
+    offset = 0;
+    more.hidden = true;
+    load();
+  };
+  more.onclick = load;
+  return details;
+}
 function showDetails(run) {
   $('detail-title').textContent = run.label;
   const body = $('detail-body'); body.replaceChildren();
@@ -102,6 +174,7 @@ function showDetails(run) {
   ];
   for (const [title, value] of facts) addField(fields, title, value);
   body.append(fields, configuration(run));
+  if (run.rollout_export_root) body.append(rollouts(run));
   if (run.gate_result) {
     body.append(element('h3', `Gate report · ${run.gate_result.replicates} replicate(s)`));
     for (const row of run.gate_result.comparisons) body.append(element('p', comparison(row)));

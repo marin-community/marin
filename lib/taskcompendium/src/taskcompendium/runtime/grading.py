@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
+from rigging.redaction import REDACTED_VALUE
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -583,6 +584,23 @@ def _grading_env(
     return env
 
 
+def _scrub_judge_key(result: GradeResult, key: str | None) -> GradeResult:
+    """Remove a sandbox's judge credential from evidence before returning it to a caller."""
+    if not key:
+        return result
+
+    def scrub(value: Any) -> Any:
+        if isinstance(value, str):
+            return value.replace(key, REDACTED_VALUE)
+        if isinstance(value, dict):
+            return {scrub(name): scrub(child) for name, child in value.items()}
+        if isinstance(value, list):
+            return [scrub(child) for child in value]
+        return value
+
+    return replace(result, error=scrub(result.error), detail=scrub(result.detail), diagnostics=scrub(result.diagnostics))
+
+
 def _relay_script_judge(
     machine: Machine, connection: JudgeConnection, request_timeout: float
 ) -> AbstractAsyncContextManager[None]:
@@ -641,9 +659,10 @@ async def grade_in_agent_machine(
             )
             await _install_grading_archive(task_machine, archive_path, grading.limit, ROOT)
         await _prepare_reward_files(task_machine, grading, grading.limit)
-        return await _staged_reward(task_machine, grading, env)
+        result = await _staged_reward(task_machine, grading, env)
     except _StepFailed as failure:
-        return failure.result
+        result = failure.result
+    return _scrub_judge_key(result, env.get(API_KEY_ENV))
 
 
 async def grade_empty_in_sandbox(
@@ -699,6 +718,7 @@ async def _grade_staged(
         if relay_connection is not None
         else judge_connection
     )
+    judge_env = _grading_env(grading, attempt, guest_connection)
     try:
         for command in placement.collect:
             assert task_machine is not None
@@ -740,7 +760,7 @@ async def _grade_staged(
                 # A grader without a workspace starts where its environment does.
                 if environment.working_directory is None and grading.workspace is not None:
                     prepared = replace(prepared, workdir=grading.workspace)
-                prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
+                prepared = replace(prepared, env={**prepared.env, **judge_env})
                 machine = await factory.create(prepared)
             try:
                 async with (
@@ -758,13 +778,14 @@ async def _grade_staged(
                         preparation_timeout=machine_spec.startup_timeout,
                         user=setup_user(factory.backend),
                     )
-                return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
+                result = replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
             finally:
                 await machine.close()
     except _StepFailed as failure:
-        return failure.result
+        result = failure.result
     except SubmissionFailure as error:
         return GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, str(error))
+    return _scrub_judge_key(result, judge_env.get(API_KEY_ENV))
 
 
 async def _grade_on(

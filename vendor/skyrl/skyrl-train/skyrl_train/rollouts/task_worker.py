@@ -794,7 +794,6 @@ class TaskRolloutWorkerSpec:
         factories = task_machine_factories(task_sessions)
         machine_task_limit = self.config.trajectory_runner.get("max_concurrent_training_machine_tasks")
         runtime = self.config.runtime
-        retention = runner_config.get("trajectory_retention") or {}
         export_path = str(self.config.trainer.export_path)
         return TaskRolloutWorker(
             runner_config,
@@ -816,7 +815,5 @@ class TaskRolloutWorkerSpec:
             agents=agents,
             judge_connection=judge,
             task_health_export=export_path if agents is not None else None,
-            archive=RolloutArchive(
-                export_path, str(runtime.attempt_id), runtime.get("run_id"), tuple(retention.get("redact_fields", ()))
-            ),
+            archive=RolloutArchive(export_path, str(runtime.attempt_id), runtime.get("run_id")),
         )

@@ -37,16 +37,9 @@ class Model:
         }
 
 
-@pytest.mark.parametrize(
-    "phase, redact_fields",
-    [
-        ("train", ()),
-        ("train", ("metrics.rollout_retries",)),
-        ("eval", ("prompt.messages", "verification_result", "metrics")),
-    ],
-)
+@pytest.mark.parametrize("phase", ["train", "eval"])
 @pytest.mark.asyncio
-async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, phase, redact_fields):
+async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, phase):
     task = text_task().model_copy(
         update={
             "grader": ScriptGrader(
@@ -65,7 +58,7 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
     )
     task_job = RolloutTask(RolloutLease("lease", 11, 12), {"uid": task.id, "input": task_row}, request)
     cfg = get_default_config().generator
-    archive = RolloutArchive(str(tmp_path), "attempt", "run", redact_fields)
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
     worker = TaskRolloutWorker(
         cfg,
         WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
@@ -98,7 +91,6 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
                 {
                     "runtime": {"attempt_id": "attempt"},
                     "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
-                    "generator": {"trajectory_retention": {"redact_fields": redact_fields}},
                 }
             )
             _persist_evaluation(
@@ -129,31 +121,22 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
     assert list(iter_rollouts(str(tmp_path), attempt_id="attempt", group_id=group_id)) == [record]
     [conversation] = record.conversations
     [training] = record.training_rows
-    if "metrics" in redact_fields:
-        assert record.metrics_json is None
-    else:
-        expected_retries = "[REDACTED]" if "metrics.rollout_retries" in redact_fields else 0.0
-        assert json.loads(record.metrics_json)["rollout_retries"] == expected_retries
-    if any(field.startswith("metrics") for field in redact_fields):
-        assert record.group_metrics_json is None
-        assert "env_metrics" not in json.loads(training.fields_json)
-    else:
-        assert record.group_metrics_json is not None
-        assert json.loads(training.fields_json)["env_metrics"]["rollout_retries"] == 0.0
-    if "verification_result" in redact_fields:
-        assert not record.grades
-        assert "grader-diagnostic" not in record.model_dump_json()
-        assert conversation.messages_json is None and training.response_token_ids is None
-        assert "grader" not in json.loads(record.task_config_json)["task"]
-    else:
-        [grade] = record.grades
-        assert (grade.outcome, grade.failure, grade.exit_code) == ("infra_error", "grader_exit", 1)
-        assert grade.stdout == "report\n"
-        assert grade.stderr == "grader-diagnostic\n"
-        assert not grade.stderr_truncated
-        assert json.loads(conversation.messages_json)[-1]["content"] == "sample response"
-        assert training.response_token_ids == [2]
-        assert training.loss_mask == [0]
-        [policy_steps] = [entry for entry in training.arrays if entry.name == "rollout_policy_steps"]
-        assert np.frombuffer(policy_steps.data, dtype=policy_steps.dtype).tolist() == [11]
-        assert json.loads(record.task_config_json)["task"]["grader"]["argv"][0] == "sh"
+    assert json.loads(record.metrics_json)["rollout_retries"] == 0.0
+    assert record.group_metrics_json is not None
+    assert json.loads(training.fields_json)["env_metrics"]["rollout_retries"] == 0.0
+    [grade] = record.grades
+    assert (grade.outcome, grade.failure, grade.exit_code) == ("infra_error", "grader_exit", 1)
+    assert grade.stdout == "report\n"
+    assert grade.stderr == "grader-diagnostic\n"
+    assert not grade.stderr_truncated
+    assert json.loads(conversation.messages_json)[-1]["content"] == "sample response"
+    assert conversation.turn_prompt(0) == [1]
+    assert conversation.turns[0].prompt_token_ids is None
+    assert training.response_token_ids == [2]
+    assert training.loss_mask == [0]
+    [policy_steps] = [entry for entry in training.arrays if entry.name == "rollout_policy_steps"]
+    [turn_steps] = [entry for entry in conversation.turns[0].arrays if entry.name == "response_policy_steps"]
+    assert policy_steps.index == turn_steps.index
+    policy_buffer = record.arrays[policy_steps.index]
+    assert np.frombuffer(policy_buffer.data, dtype=policy_buffer.dtype).tolist() == [11]
+    assert json.loads(record.task_config_json)["task"]["grader"]["argv"][0] == "sh"

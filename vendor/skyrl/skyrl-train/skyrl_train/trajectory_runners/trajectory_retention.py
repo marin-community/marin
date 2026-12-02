@@ -31,7 +31,6 @@ from skyrl_train.trajectory_runners.types import (
 from skyrl_train.trajectory_runners.trajectory_retention_config import (
     TrajectoryRetentionConfig,
     parse_trajectory_retention_config,
-    redact_field_paths,
 )
 from skyrl_train.trajectory_runners.trajectory_retention_publisher import (
     ProcessTrajectoryPublisher,
@@ -348,12 +347,6 @@ def _step_boundaries(
     return boundaries
 
 
-def _serialized_record(record: TrajectoryRecord, redact_fields: Sequence[str]) -> dict[str, Any]:
-    serialized = record.to_json()
-    redact_field_paths(serialized, redact_fields)
-    return serialized
-
-
 def build_trajectory_records(
     input_batch: TrajectoryRequestBatch,
     output: TrajectoryBatch,
@@ -473,7 +466,7 @@ def build_trajectory_records(
                 reward_shaping_schema_version=None if shaping_versions is None else shaping_versions[final_index],
             ),
         )
-        digest_source = canonical_json_bytes(_serialized_record(record, config.redact_fields))
+        digest_source = canonical_json_bytes(record.to_json())
         records.append(replace(record, record_id=hashlib.sha256(digest_source).hexdigest()))
     return records
 
@@ -982,7 +975,7 @@ class TrajectorySink:
 
     def _encode_record(self, record: TrajectoryRecord) -> bytes:
         return gzip.compress(
-            canonical_json_bytes(_serialized_record(record, self.config.redact_fields)),
+            canonical_json_bytes(record.to_json()),
             mtime=0,
         )
 

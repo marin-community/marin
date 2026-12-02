@@ -4,14 +4,18 @@
 """Serve RL progress records stored in Postgres."""
 
 import json
-from typing import Any
+from itertools import islice
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
 from finestore.rl.rl_progress import AttemptSummary, completed_controls
+from finestore.rl.rollouts import iter_rollout_summaries, read_rollout
 from pydantic import ValidationError
+from rigging.filesystem.storage_path import StoragePath
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import ProgrammingError
+from starlette.responses import Response
 
 _RETAINED_FIELDS = (
     "issue",
@@ -25,6 +29,7 @@ _RETAINED_FIELDS = (
     "base_commit",
     "base_preset_version",
     "launch_config",
+    "rollout_export_root",
 )
 _UPSERT = text(
     """INSERT INTO rl_runs (run_id, attempt_id, record)
@@ -216,5 +221,53 @@ def create_api(services):
         if row is None:
             raise HTTPException(404, detail="Unknown native attempt")
         return dict(row)
+
+    @api.get("/rollouts")
+    def rollouts(
+        run_id: str,
+        attempt_id: str,
+        phase: Literal["train", "eval"] | None = None,
+        rollout_id: str | None = None,
+        offset: int = 0,
+    ):
+        with engine.connect() as connection:
+            export_root = connection.execute(
+                text(
+                    "SELECT record ->> 'rollout_export_root' FROM rl_runs "
+                    "WHERE run_id = :run_id AND attempt_id = :attempt_id"
+                ),
+                {"run_id": run_id, "attempt_id": attempt_id},
+            ).scalar_one_or_none()
+        if export_root is None:
+            raise HTTPException(404, detail="No rollout archive recorded for this attempt")
+        root = StoragePath.parse(export_root)
+        if (
+            root.scheme not in ("gs", "s3")
+            or not root.netloc.startswith("marin-")
+            or root.segments[-1:] != ("exports",)
+            or ".." in root.segments
+        ):
+            raise HTTPException(404, detail="No Marin rollout archive for this attempt")
+        if rollout_id is not None:
+            rollout = read_rollout(export_root, attempt_id=attempt_id, rollout_id=rollout_id)
+            if rollout is None:
+                raise HTTPException(404, detail="Unknown rollout ID for this attempt")
+            return Response(
+                rollout.model_dump_json(
+                    exclude={
+                        "arrays": {"__all__": {"data"}},
+                        "outputs": {"__all__": {"data"}},
+                    },
+                ),
+                media_type="application/json",
+            )
+        start = max(0, offset)
+        page_size = 25
+        summaries = iter_rollout_summaries(export_root, attempt_id=attempt_id, phase=phase)
+        rows = list(islice(summaries, start, start + page_size + 1))
+        return {
+            "rollouts": [row.model_dump(mode="json") for row in rows[:page_size]],
+            "next_offset": start + page_size if len(rows) > page_size else None,
+        }
 
     return api

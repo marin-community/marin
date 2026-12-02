@@ -21,17 +21,14 @@ import JobsPanel from '@/components/runs/JobsPanel.vue'
 import LogsPanel from '@/components/runs/LogsPanel.vue'
 import MetricTable from '@/components/runs/MetricTable.vue'
 import SamplesPanel from '@/components/runs/SamplesPanel.vue'
-import RolloutsPanel from '@/components/runs/RolloutsPanel.vue'
 import GroupLinks from '@/components/runs/GroupLinks.vue'
 
+const sections = ['Results', 'Samples', 'Configuration', 'Diagnostics'] as const
 const route = useRoute()
+const activeSection = computed(() => sections.find(label => label.toLowerCase() === route.query.section) ?? 'Results')
 const props = defineProps<{ runId: string }>()
 
 const { data, loading, error, refresh } = useApi<EvalRecord>(() => `api/runs/${props.runId}`)
-const sections = computed(() => data.value?.rl_attempt?.export_root
-  ? ['Results', 'Samples', 'Rollouts', 'Configuration', 'Diagnostics'] as const
-  : ['Results', 'Samples', 'Configuration', 'Diagnostics'] as const)
-const activeSection = computed(() => sections.value.find(label => label.toLowerCase() === route.query.section) ?? 'Results')
 const rlAttemptUrl = computed(() => {
   const attempt = data.value?.rl_attempt
   return attempt ? `/a/${RL_PROGRESS_APPLET_ID}/#${new URLSearchParams({ run: attempt.run_id, attempt: attempt.attempt_id })}` : null
@@ -279,7 +276,6 @@ async function copyPath() {
       <!-- Per-question samples, when the run exported any. Rendered for every status: a failed eval
            can still have graded some questions, and the panel degrades gracefully when none exist. -->
       <SamplesPanel v-if="activeSection === 'Samples'" :key="props.runId" :run-id="data.run_id" />
-      <RolloutsPanel v-if="activeSection === 'Rollouts'" :key="props.runId" :run-id="data.run_id" />
 
       <template v-if="activeSection === 'Configuration'">
         <GroupLinks :run-id="data.run_id" />

@@ -485,6 +485,7 @@ generator:
       # where each span goes wrong, or charges the reward when a violation has no such token.
       target: rollout
 
+  # Sampled export for legacy runners. Native task workers publish every rollout to FineStore.
   trajectory_retention:
     enabled: true
     output_path: ${trainer.export_path}/training_trajectories
@@ -507,7 +508,6 @@ generator:
     required: false
     publish_timeout_seconds: 120
     shutdown_timeout_seconds: 30
-    redact_fields: []
     model_path: ${trainer.policy.model.path}
     model_source_identity: ${trainer.policy.model.source_identity}
     # Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance.

@@ -51,7 +51,9 @@ import pyarrow.parquet as pq
 import seaborn as sns
 import wandb
 from evalrecords.records import CW_RECORDS_PREFIX, RunStatus, list_records
+from finestore.rl.rollouts import RolloutRecord, iter_rollouts
 from marin.rl.skyrl import SKYRL_TEMPORARY_STORAGE_TTL_DAYS, skyrl_temporary_run_path
+from marin.rl.skyrl_records import EXPORTS_SUBDIRECTORY
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.provenance import username_segment
 
@@ -624,13 +626,31 @@ class TrajectoryRecord:
 
 def trajectory_record(record: dict, reasons: tuple[str, ...]) -> TrajectoryRecord:
     response = record.get("response", {})
-    text = response.get("text") or ""
-    extras = json.dumps(record.get("trajectory", {}).get("environment_extras"))
+    return trajectory_stats(
+        record.get("global_step") or 0,
+        json.dumps(record.get("trajectory", {}).get("environment_extras")),
+        response.get("text") or "",
+        response.get("stop_reason") == "length",
+        None if not reasons else "mandatory" not in reasons,
+    )
+
+
+def rollout_stats(record: RolloutRecord) -> TrajectoryRecord:
+    return trajectory_stats(
+        record.policy_step or 0,
+        record.data_source or "",
+        "\n".join(turn.text for conversation in record.conversations for turn in conversation.turns if turn.text),
+        record.stop_reason == "length",
+        record.failure is None and record.stop_reason not in ("error", "length"),
+    )
+
+
+def trajectory_stats(step: int, source: str, text: str, truncated: bool, sampled: bool | None) -> TrajectoryRecord:
     return TrajectoryRecord(
-        step=record.get("global_step") or 0,
-        bin=next((t for t in BIN_TOKENS if t in extras), "other"),
-        sampled=None if not reasons else "mandatory" not in reasons,
-        truncated=response.get("stop_reason") == "length",
+        step=step,
+        bin=next((t for t in BIN_TOKENS if t in source), "other"),
+        sampled=sampled,
+        truncated=truncated,
         think=any(t in text for t in THINK_TOKENS),
         answer_line=bool(ANSWER_LINE.search(text[-TAIL_CHARS:])),
         boxed="\\boxed{" in text[-TAIL_CHARS:],
@@ -681,9 +701,12 @@ def trajectories(arm: str, version: str) -> None:
     compliance, and \\boxed{} usage.
     """
     out = prefix_join(STORAGE_ROOT, f"users/{username_segment()}/checkpoints/{EXPERIMENT_NAME}/{arm}/{version}")
-    root = skyrl_temporary_run_path(out, ttl_days=SKYRL_TEMPORARY_STORAGE_TTL_DAYS)
-    traj_root = prefix_join(prefix_join(root, "attempts"), "trajectories")
-    rows = read_trajectory_records(traj_root)
+    rows = [rollout_stats(record) for record in iter_rollouts(prefix_join(out, EXPORTS_SUBDIRECTORY), phase="train")]
+    labels = ("completed rollouts", "failure/truncation rollouts")
+    if not rows:
+        root = skyrl_temporary_run_path(out, ttl_days=SKYRL_TEMPORARY_STORAGE_TTL_DAYS)
+        rows = read_trajectory_records(prefix_join(prefix_join(root, "attempts"), "trajectories"))
+        labels = ("success stream (hash-sampled)", "failure/trunc stream (mandatory)")
 
     def bucket(rows_subset: list[TrajectoryRecord], label: str) -> None:
         n = len(rows_subset)
@@ -700,8 +723,8 @@ def trajectories(arm: str, version: str) -> None:
         )
 
     for label, subset in (
-        ("success stream (hash-sampled)", [r for r in rows if r.sampled is True]),
-        ("failure/trunc stream (mandatory)", [r for r in rows if r.sampled is False]),
+        (labels[0], [r for r in rows if r.sampled is True]),
+        (labels[1], [r for r in rows if r.sampled is False]),
     ):
         print(f"\n==== {label} ====")
         by_step = defaultdict(list)

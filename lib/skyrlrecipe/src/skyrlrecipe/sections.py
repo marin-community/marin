@@ -743,7 +743,6 @@ class TrajectoryRetention(Section):
     required: bool = field(False)
     publish_timeout_seconds: int = field(120)
     shutdown_timeout_seconds: int = field(30)
-    redact_fields: tuple[str, ...] = field([])
     model_path: str = unset_field()
     model_source_identity: str = unset_field()
     model_checkpoint_step: NonNegativeInt | None = field(None)

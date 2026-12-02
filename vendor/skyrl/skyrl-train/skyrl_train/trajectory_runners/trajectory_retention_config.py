@@ -2,28 +2,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from rigging.redaction import REDACTED_VALUE
-
 from skyrl_train.config.reward_shaping import DEFAULT_ACCEPTED_STOP_REASONS
-
-
-def redact_field_paths(record: dict[str, Any], fields: Sequence[str]) -> None:
-    """Replace configured dotted fields in a serialized record."""
-    for field in fields:
-        parts = field.split(".")
-        current: Any = record
-        for part in parts[:-1]:
-            if not isinstance(current, dict) or part not in current:
-                current = None
-                break
-            current = current[part]
-        if isinstance(current, dict) and parts[-1] in current:
-            current[parts[-1]] = REDACTED_VALUE
-
-
-def redaction_covers(fields: Sequence[str], path: str) -> bool:
-    """Return whether the configured fields touch the named section."""
-    return any(field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.") for field in fields)
 
 
 @dataclass(frozen=True)
@@ -46,7 +25,6 @@ class TrajectoryRetentionConfig:
     required: bool = False
     publish_timeout_seconds: float = 120.0
     shutdown_timeout_seconds: float = 30.0
-    redact_fields: tuple[str, ...] = ()
     model_path: str | None = None
     model_source_identity: str | None = None
     model_checkpoint_step: int | None = None
@@ -63,12 +41,9 @@ def parse_trajectory_retention_config(config: Mapping[str, Any] | None) -> Traje
         raise ValueError("generator.trajectory_retention must be a mapping")
 
     phases_value = config.get("phases", defaults.phases)
-    redact_value = config.get("redact_fields", defaults.redact_fields)
     accepted_stops_value = config.get("accepted_stop_reasons", defaults.accepted_stop_reasons)
     if not isinstance(phases_value, Sequence) or isinstance(phases_value, (str, bytes)):
         raise ValueError("trajectory_retention.phases must be a sequence")
-    if not isinstance(redact_value, Sequence) or isinstance(redact_value, (str, bytes)):
-        raise ValueError("trajectory_retention.redact_fields must be a sequence")
     if not isinstance(accepted_stops_value, Sequence) or isinstance(accepted_stops_value, (str, bytes)):
         raise ValueError("trajectory_retention.accepted_stop_reasons must be a sequence")
 
@@ -93,7 +68,6 @@ def parse_trajectory_retention_config(config: Mapping[str, Any] | None) -> Traje
         required=bool(config.get("required", defaults.required)),
         publish_timeout_seconds=float(config.get("publish_timeout_seconds", defaults.publish_timeout_seconds)),
         shutdown_timeout_seconds=float(config.get("shutdown_timeout_seconds", defaults.shutdown_timeout_seconds)),
-        redact_fields=tuple(str(field) for field in redact_value),
         model_path=_optional_string(config.get("model_path", defaults.model_path)),
         model_source_identity=_optional_string(config.get("model_source_identity", defaults.model_source_identity)),
         model_checkpoint_step=_optional_int(config.get("model_checkpoint_step", defaults.model_checkpoint_step)),

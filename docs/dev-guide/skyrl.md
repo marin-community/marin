@@ -140,12 +140,11 @@ buffer admits the group. Evaluation score rows link to their rollout by ID.
 The versioned record includes the executed task and sampling configuration,
 model conversations and request options, token evidence, task outputs, grader
 results and bounded process streams, and any optimizer rows derived from that
-rollout. The same export holds masked and rejected rollouts. Native rollout
-logging runs on every completed task attempt and applies the configured
-`trajectory_retention.redact_fields`. The sampling and eval-dump settings
-control the older per-run exports. Use `finestore.rl.rollouts.iter_rollouts`
-to inspect a native attempt or filter by rollout group. Linked evaluations
-expose the records on EvalDash's Rollouts tab.
+rollout. The same export holds masked and rejected rollouts. The sampled
+trajectory sink serves the legacy preference-pair runner. Use
+`finestore.rl.rollouts.iter_rollouts` to inspect a native attempt or filter
+by rollout group. The RL progress app exposes these records on the attempt
+page, which EvalDash links to for evaluations of a SkyRL model.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.

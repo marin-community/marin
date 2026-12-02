@@ -157,7 +157,6 @@ TYPES = MappingProxyType(
         "generator.error_handling.passthrough_exceptions": "tuple[str, ...]",
         "generator.error_handling.mask_exceptions": "tuple[str, ...]",
         "generator.error_handling.zero_exceptions": "tuple[str, ...]",
-        "generator.trajectory_retention.redact_fields": "tuple[str, ...]",
         "trainer.trajectory_selector.type": _literal(TrajectorySelectorKind) + " | None",
         "trainer.policy.grug_query_bias_interpolation_weight": "int | float | None",
         "trainer.policy.grug_query_bias_update_rate": "int | float | None",

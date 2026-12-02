@@ -44,15 +44,22 @@ class RolloutGrade(BaseModel):
 class RolloutArray(BaseModel):
     """A numeric array in contiguous C order, with its original dtype and shape."""
 
-    name: str
     dtype: str
     shape: list[int]
     data: bytes
 
 
+class RolloutArrayRef(BaseModel):
+    """A named array pointing to the byte payload on the enclosing rollout."""
+
+    name: str
+    index: int
+
+
 class RolloutTurn(BaseModel):
     response_end: int
     stop_reason: str
+    prompt_prefix_length: int | None = None
     prompt_token_ids: list[int] | None
     response_token_ids: list[int] | None
     logprobs: list[float] | None
@@ -61,7 +68,7 @@ class RolloutTurn(BaseModel):
     text: str | None
     transition_json: str | None
     metadata_json: str | None
-    arrays: list[RolloutArray]
+    arrays: list[RolloutArrayRef]
     grades: list[RolloutGrade]
 
 
@@ -73,6 +80,14 @@ class RolloutConversation(BaseModel):
     loss_mask: list[int] | None
     logprobs: list[float] | None
     turns: list[RolloutTurn]
+
+    def turn_prompt(self, index: int) -> list[int] | None:
+        """Recover the exact served prompt, including tokens added by the harness."""
+        turn = self.turns[index]
+        if turn.prompt_prefix_length is None:
+            return turn.prompt_token_ids
+        assert self.prompt_token_ids is not None and self.response_token_ids is not None
+        return (self.prompt_token_ids + self.response_token_ids)[: turn.prompt_prefix_length]
 
 
 class RolloutFailure(BaseModel):
@@ -100,7 +115,7 @@ class RolloutTrainingRow(BaseModel):
     reward: float | None
     token_rewards: list[float] | None
     fields_json: str
-    arrays: list[RolloutArray]
+    arrays: list[RolloutArrayRef]
 
 
 class RolloutRecord(BaseModel):
@@ -139,6 +154,7 @@ class RolloutRecord(BaseModel):
     metrics_json: str | None
     training_rows: list[RolloutTrainingRow] = Field(default_factory=list)
     group_metrics_json: str | None = None
+    arrays: list[RolloutArray] = Field(default_factory=list)
 
 
 _ROLLOUT_SCHEMA = arrow_schema(RolloutRecord)
@@ -177,29 +193,29 @@ class RolloutLog:
         self._store.close()
 
 
-def iter_rollout_summaries(export_root: str, *, attempt_id: str) -> Iterator[RolloutSummary]:
+def iter_rollout_summaries(export_root: str, *, attempt_id: str, phase: str | None = None) -> Iterator[RolloutSummary]:
     """Scan identity and status columns without loading transcripts or numeric arrays."""
     view = ReadView(run_records_root(export_root))
-    for row in view.iter_rows(
-        ROLLOUTS_TABLE,
-        columns=tuple(RolloutSummary.model_fields),
-        where=[("attempt_id", "==", attempt_id)],
-    ):
+    where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
+    if phase is not None:
+        where.append(("phase", "==", phase))
+    for row in view.iter_rows(ROLLOUTS_TABLE, columns=tuple(RolloutSummary.model_fields), where=where):
         yield RolloutSummary.model_validate(row)
 
 
 def iter_rollouts(
     export_root: str,
     *,
-    attempt_id: str,
+    attempt_id: str | None = None,
     group_id: str | None = None,
     phase: str | None = None,
     evaluation: str | None = None,
     policy_step: int | None = None,
 ) -> Iterator[RolloutRecord]:
     """Read the rollout log for a run attempt from a pinned FineStore view."""
-    where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
+    where: list[tuple[str, str, object]] = []
     for column, value in (
+        ("attempt_id", attempt_id),
         ("group_id", group_id),
         ("phase", phase),
         ("evaluation", evaluation),
