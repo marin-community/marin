@@ -2,7 +2,7 @@
 
 The shadow runner collects pinned public evidence and returns a bounded queue
 of reviewed findings. It writes local reports and receipts. The
-[Press Office skill](../../.agents/skills/press-office/SKILL.md) governs writing
+[Press Office skill](https://github.com/marin-community/marin/blob/main/.agents/skills/press-office/SKILL.md) governs writing
 and review. Publication is an editor's decision.
 
 ## Collect and review a batch
