@@ -9,7 +9,7 @@ A worker that dies can leave its attempt running with no finish time, so an atte
 only if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
 range end; one that died during the range is not counted at all.
 Each attempt's newest row within ``FLEET_ALLOCATED_LOOKBACK_MS`` of the range counts, so an attempt
-running for longer than that is missed. The hub returns the attempts clipped to the range, grouped by
+unchanged for longer than that before the range is missed. The hub returns the attempts clipped to the range, grouped by
 their attributes and interval, and the bridge spreads them over the buckets.
 
 A job's chips, type, band and owner come from its newest ``job_config`` and ``jobs`` rows of the
