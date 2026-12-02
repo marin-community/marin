@@ -787,7 +787,7 @@ class DaytonaMachine:
                 raise result
 
 
-async def _startup_check(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
+async def _startup_command(sandbox: AsyncSandbox, script: str, cwd: str | None = CONTROL_CWD) -> ExecuteResponse:
     """Run a root command in a started sandbox, repeating a request that failed in transit until the caller's
     deadline: a sandbox's first commands can take longer than one request to answer."""
     return await retry_transient(
@@ -797,16 +797,16 @@ async def _startup_check(sandbox: AsyncSandbox, script: str, cwd: str | None = C
 
 async def _prepared_spec(sandbox: AsyncSandbox, spec: MachineSpec) -> MachineSpec:
     """Check that a started sandbox can run commands, create its workdir, and return ``spec`` with it resolved."""
-    prepared = await _startup_check(sandbox, "command -v setsid")
+    prepared = await _startup_command(sandbox, "command -v setsid")
     if prepared.exit_code:
         raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
     if not spec.workdir:
-        default_cwd = await _startup_check(sandbox, "pwd -L", cwd=None)
+        default_cwd = await _startup_command(sandbox, "pwd -L", cwd=None)
         image_workdir = default_cwd.result.removesuffix("\n")
         if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
             raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
         return replace(spec, workdir=image_workdir)
-    workdir_result = await _startup_check(sandbox, shlex.join(("mkdir", "-p", "--", spec.workdir)))
+    workdir_result = await _startup_command(sandbox, shlex.join(("mkdir", "-p", "--", spec.workdir)))
     if workdir_result.exit_code:
         raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
     return spec

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from daytona import DaytonaNotFoundError, SessionExecuteRequest
 from daytona._async.process import AsyncProcess
+from rigging.task_errors import setup_exit_is_task_failure
 
 from shellbox import process_framing
 from shellbox.backends.daytona import bridge
@@ -31,8 +32,6 @@ from shellbox.process_framing import (
 )
 from shellbox.process_session import BoundedByteBuffer, StreamProcessSession, own_cleanup
 
-SIGNAL_EXIT_CODE = 128
-"""Exit codes from here on mean a signal ended the process, which is not the bridge's own failure."""
 # The provider image need not have Shellbox installed. Supply the shared codec
 # explicitly before executing the bridge's normal, importable source.
 BRIDGE_SOURCE = (
@@ -133,7 +132,7 @@ class DaytonaProcessSession(StreamProcessSession):
             command = await self._process.get_session_command(
                 self.name, self._command, request_timeout=INTERRUPT_TIMEOUT
             )
-        if command.exit_code is not None and 0 < command.exit_code < SIGNAL_EXIT_CODE:
+        if command.exit_code is not None and setup_exit_is_task_failure(command.exit_code):
             raise RuntimeError(f"The Daytona process bridge exited with code {command.exit_code}")
         raise ConnectionError("Daytona process stream ended without a complete exit frame")
 
