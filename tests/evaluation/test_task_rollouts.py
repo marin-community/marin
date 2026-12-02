@@ -1637,18 +1637,23 @@ async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_r
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rejected_request", [1, 0], ids=["after-an-answer", "first-request"])
+@pytest.mark.parametrize(
+    ("rejected_request", "error"),
+    [(1, openai.BadRequestError), (0, openai.BadRequestError), (1, openai.AuthenticationError)],
+    ids=["after-an-answer", "first-request", "authentication-after-an-answer"],
+)
 async def test_a_rejected_episode_request_fails_its_attempt_unless_it_is_the_first(
-    tmp_path, run_config, rejected_request
+    tmp_path, run_config, rejected_request, error
 ):
     corpus = publish_episodes(tmp_path, ("episode/rejected", "episode/solve"), ShellAgent())
-    provider_error = {"message": "Assistant message must have a string or a list of tool calls", "code": 400}
+    status = 400 if error is openai.BadRequestError else 401
+    provider_error = {"message": "Assistant message must have a string or a list of tool calls", "code": status}
 
     async def model(request):
         observations = sum(message["role"] == "tool" for message in request.messages)
         if request.messages[0]["content"] == "episode/rejected" and observations == rejected_request:
-            response = httpx.Response(400, request=httpx.Request("POST", "http://fixture.test/v1/chat/completions"))
-            raise openai.BadRequestError("rejected", response=response, body=provider_error)
+            response = httpx.Response(status, request=httpx.Request("POST", "http://fixture.test/v1/chat/completions"))
+            raise error("rejected", response=response, body=provider_error)
         if observations:
             return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
         call = {"id": "write", "type": "function", "function": {"name": "shell", "arguments": '{"command": "echo"}'}}
@@ -1661,10 +1666,13 @@ async def test_a_rejected_episode_request_fails_its_attempt_unless_it_is_the_fir
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
     output = str(tmp_path / "results")
-    if rejected_request == 0:
+    # A first-request rejection, or a provider's authentication failure, stops the run with no terminal attempt.
+    if rejected_request == 0 or error is openai.AuthenticationError:
         with pytest.raises(ExceptionGroup) as stopped:
             await run_evaluation((corpus,), output, config, model, **arguments)
-        assert stopped.value.subgroup(openai.BadRequestError) is not None
+        assert stopped.value.subgroup(error) is not None
+        terminal = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+        assert "submission_failure" not in terminal
         return
     await run_evaluation((corpus,), output, config, model, **arguments)
 
@@ -1688,7 +1696,8 @@ def convert_machine_graded_episode_row(row: RawRow, context: ConversionContext):
 
 
 class StuckGraderFactory(ShellSimMachineFactory):
-    """ShellSim machines whose first grader command hangs, outlasts its timeout or loses its machine."""
+    """ShellSim machines whose first grader command hangs, outlasts its timeout or loses its machine, or whose
+    grading setup times out."""
 
     def __init__(self, failure):
         super().__init__()
@@ -1699,7 +1708,10 @@ class StuckGraderFactory(ShellSimMachineFactory):
         run = machine.run
 
         async def grade(command):
-            if command.argv != GRADER_ARGV or self.failure is None:
+            if self.failure == "setup-timeout" and command.argv[0] == "tar":
+                self.failure = None
+                return Result(None, b"", b"", False, False, ExitReason.TIMED_OUT)
+            if command.argv != GRADER_ARGV or self.failure is None or self.failure == "setup-timeout":
                 return await run(command)
             failure, self.failure = self.failure, None
             if failure == "hang":
@@ -1719,6 +1731,7 @@ class StuckGraderFactory(ShellSimMachineFactory):
         ("hang", ["submission_failure"]),
         ("command-timeout", ["submission_failure"]),
         ("machine-lost", ["infra_error", "graded"]),
+        ("setup-timeout", ["infra_error", "graded"]),
     ],
 )
 async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(tmp_path, run_config, failure, outcomes):
@@ -1735,7 +1748,7 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(tmp_p
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
     output = str(tmp_path / "results")
-    if failure == "machine-lost":
+    if failure in ("machine-lost", "setup-timeout"):
         with pytest.raises(EvaluationInfrastructureError):
             await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
@@ -1744,7 +1757,7 @@ async def test_a_verifier_timeout_fails_the_episode_unlike_a_lost_verifier(tmp_p
     finished = [row for row in reader.iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert [row["outcome"] for row in finished] == outcomes
     rewards = [json.loads(reader.read_blob(row["result_blob"]))["grade"]["reward"] for row in finished]
-    assert rewards[-1] == (1.0 if failure == "machine-lost" else 0.0)
+    assert rewards[-1] == (1.0 if failure in ("machine-lost", "setup-timeout") else 0.0)
 
 
 @pytest.mark.asyncio

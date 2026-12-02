@@ -159,16 +159,30 @@ RETRYABLE_ERRORS = (
 )
 
 
-# Grading failures in which the grader outlasted the verifier deadline or its own command timeout.
-VERIFIER_TIMEOUTS = frozenset({GradingFailure.TIMEOUT, GradingFailure.GRADER_TIMEOUT})
-
-
 class EvaluationInfrastructureError(RuntimeError):
     """All corpora were processed, but infrastructure failures remain eligible for resume."""
 
 
+# Statuses with which a provider rejects a request's content, as the model relay classifies them.
+REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
+
+
 def _permanent_api_error(error: BaseException | None) -> bool:
     return isinstance(error, APIStatusError) and error.status_code < 500 and error.status_code not in (408, 409, 429)
+
+
+def _rejected_request(error: BaseException | None) -> bool:
+    return isinstance(error, APIStatusError) and error.status_code in REJECTED_REQUEST_STATUSES
+
+
+def _verifier_timed_out(grade: GradeResult, interrupted_operation: RolloutOperation | None) -> bool:
+    """Whether the verifier outlasted its command timeout or the verifier deadline, which also covers grader setup.
+
+    A grading step's own timeout, such as unpacking the grading archive, is not the agent's failure.
+    """
+    if grade.failure is GradingFailure.GRADER_TIMEOUT:
+        return interrupted_operation is None
+    return grade.failure is GradingFailure.TIMEOUT and interrupted_operation is RolloutOperation.GRADE
 
 
 class RunModel(BaseModel):
@@ -848,9 +862,10 @@ async def _score_rollout(
             failed_attempt = True
             grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
         # A rejection of an episode's first request is a configuration error that every attempt would meet.
+        # Authentication and not-found errors stop the run below: they are the provider's, not the episode's.
         elif (
             isinstance(operation, AgentEpisode)
-            and _permanent_api_error(cause)
+            and _rejected_request(cause)
             and any(conversation.steps for conversation in rollout.conversations)
         ):
             failed_attempt = True
@@ -864,12 +879,9 @@ async def _score_rollout(
             and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
         ):
             permanent_error = cause
-    # A verifier timeout fails the attempt; a machine lost during grading stays infrastructure.
-    if (
-        isinstance(operation, AgentEpisode)
-        and interrupted_operation in (None, RolloutOperation.GRADE)
-        and grade.failure in VERIFIER_TIMEOUTS
-    ):
+    # A verifier timeout fails the attempt; grader setup that times out, or a machine lost during grading,
+    # stays infrastructure.
+    if isinstance(operation, AgentEpisode) and _verifier_timed_out(grade, interrupted_operation):
         failed_attempt = True
         grade = dataclasses.replace(grade, status=Outcome.SUBMISSION_FAILURE, reward=0.0)
     if failed_attempt:
