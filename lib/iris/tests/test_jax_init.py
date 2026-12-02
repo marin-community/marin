@@ -8,7 +8,6 @@ import os
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -17,7 +16,7 @@ import numpy as np
 import pytest
 import rigging.timing as timing
 from finestore.fileset import FileSetFetchLimits, FineStoreDirectory, fetch_file_set
-from rigging.provenance import LAUNCH_PROVENANCE_ENV
+from rigging.provenance import LAUNCH_PROVENANCE_ENV, Provenance
 
 pytest.importorskip("jax")
 
@@ -27,7 +26,7 @@ import jax
 from iris.actor.resolver import ResolvedEndpoint, ResolveResult
 from iris.cluster.client.job_info import JobInfo
 from iris.cluster.node_agent.cache_reclaim import reclaim_cache
-from iris.cluster.types import JobName
+from iris.cluster.types import IRIS_AUTOTUNE_CACHE_DAY_ENV, JobName
 from iris.env_resources import _read_iris_resource_proto
 from iris.jax.compile_cache import configure_jax_compilation_cache
 from iris.jax.init import initialize_jax, resolve_coordinator_port
@@ -323,10 +322,7 @@ def _isolated_jax_cache_config():
     original_enable_xla_caches = jax.config.jax_persistent_cache_enable_xla_caches
     jax.config.update("jax_compilation_cache_dir", None)
     try:
-        with (
-            patch.dict(os.environ, {}, clear=False),
-            patch.object(jax_cache_module, "launch_provenance", return_value=SimpleNamespace(tree_hash="")),
-        ):
+        with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("JAX_COMPILATION_CACHE_DIR", None)
             os.environ.pop("JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES", None)
             os.environ.pop("XLA_FLAGS", None)
@@ -334,6 +330,7 @@ def _isolated_jax_cache_config():
             # Off a real launch by default, so the autotune cache stays node-local
             # and never reaches for object storage.
             os.environ.pop(LAUNCH_PROVENANCE_ENV, None)
+            os.environ.pop(IRIS_AUTOTUNE_CACHE_DAY_ENV, None)
             _read_iris_resource_proto.cache_clear()
             yield
     finally:
@@ -640,22 +637,26 @@ def test_oversized_autotune_snapshot_does_not_block_startup(tmp_path, caplog, xl
     assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a.textproto", "b.textproto"}
 
 
-def test_autotune_cache_local_directory_uses_build_tree_hash(tmp_path) -> None:
+def test_autotune_cache_shared_by_builds_on_the_same_day(tmp_path) -> None:
     with _isolated_jax_cache_config(), _gpu_task(tmp_path) as scratch_cache_dir:
-        os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
-        os.environ["XLA_FLAGS"] = _DISABLED_AUTOTUNE_FLAG
+        os.environ[IRIS_AUTOTUNE_CACHE_DAY_ENV] = "2026-12-02"
         with (
-            patch.object(jax_cache_module, "launch_provenance", return_value=SimpleNamespace(tree_hash="build-a")),
             patch.object(jax_cache_module, "_file_set_cache_root", return_value=None),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
-            configure_jax_compilation_cache()
+            for tree_hash in ("build-a", "build-b"):
+                os.environ[LAUNCH_PROVENANCE_ENV] = Provenance(
+                    tree_hash=tree_hash, base_commit="base", dirty=False, branch=None, built_by=None
+                ).to_json()
+                os.environ["XLA_FLAGS"] = _DISABLED_AUTOTUNE_FLAG
+                configure_jax_compilation_cache()
+                expected = scratch_cache_dir / "xla-per-fusion-autotune-2026-12-02"
+                assert f"--xla_gpu_per_fusion_autotune_cache_dir={expected}" in os.environ["XLA_FLAGS"].split()
 
-        local = scratch_cache_dir / "xla-per-fusion-autotune-build-a"
+        local = scratch_cache_dir / "xla-per-fusion-autotune-2026-12-02"
         assert local.is_dir()
-        assert f"--xla_gpu_per_fusion_autotune_cache_dir={local}" in os.environ["XLA_FLAGS"].split()
 
-        old = scratch_cache_dir / "xla-per-fusion-autotune-build-old"
+        old = scratch_cache_dir / "xla-per-fusion-autotune-2026-11-24"
         old.mkdir()
         old_file = old / "stale.textproto"
         old_file.write_bytes(b"old")
@@ -671,6 +672,22 @@ def test_autotune_cache_local_directory_uses_build_tree_hash(tmp_path) -> None:
         )
         assert not old.exists()
         assert active_file.read_bytes() == b"active"
+
+
+def test_autotune_cache_fetches_only_the_submission_day(tmp_path, monkeypatch) -> None:
+    remote_parent = tmp_path / "remote"
+    for day, name in (("2026-12-01", "old.textproto"), ("2026-12-02", "recent.textproto")):
+        seed = tmp_path / f"seed-{day}"
+        writer = FineStoreDirectory(str(remote_parent / day), str(seed))
+        (seed / name).write_bytes(day.encode())
+        writer.close()
+
+    monkeypatch.setenv(IRIS_AUTOTUNE_CACHE_DAY_ENV, "2026-12-02")
+    with patch.object(jax_cache_module, "marin_temp_bucket", return_value=str(remote_parent)):
+        jax_cache_module.fetch_file_set_cache(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, str(tmp_path / "local"))
+
+    assert (tmp_path / "local" / "recent.textproto").read_bytes() == b"2026-12-02"
+    assert not (tmp_path / "local" / "old.textproto").exists()
 
 
 def test_explicit_remote_cache_dir_still_gets_the_xla_guard(tmp_path) -> None:

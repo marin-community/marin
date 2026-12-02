@@ -472,17 +472,22 @@ telemetry events for these transitions. Repair-loop errors increment
 the node instead of a bucket picks its own subdirectory there. The node-agent
 reclaims those subdirectories under the same policy, so treat anything written
 there as recoverable. `iris.jax.compile_cache` uses a top-level
-`/cache/xla-per-fusion-autotune-<tree_hash>` entry for each launched GPU build,
+`/cache/xla-per-fusion-autotune-<submission-day>` entry for each UTC day,
 because XLA opens that directory from C++ and cannot read an object-store URL.
-The existing node-agent sweep removes each inactive build entry after seven days;
-the remote FineStore objects use the existing 30-day bucket lifecycle. No
-separate maintenance worker is needed. Iris warms one local leader per node
+The submission day is stamped into the job environment, so all its ranks use the
+same cache even across midnight. The existing node-agent sweep removes an inactive
+day's local entry after seven days; the remote FineStore objects use the existing
+14-day bucket lifecycle. No separate maintenance worker is needed. XLA's filename
+hash includes the GPU description, canonical HLO, and autotune cache version, so
+entries can be shared across builds without a build-specific copy. A new day
+starts a fresh remote set; missing entries are retuned when autotuning is enabled.
+Iris warms one local leader per node
 from a FineStore file-set snapshot and has global rank 0 publish newly created
 files in bounded transactions when autotuning is enabled. With
 `--xla_gpu_autotune_level=0`, rank 0 fetches
 the snapshot without starting an uploader. XLA can read cached configurations
 before choosing its level-0 fallback. The local directory and remote root
-are keyed by the launch tree hash.
+are keyed by the submission day.
 During `initialize_jax`, Iris converts space-separated autotune-level and
 cache-directory values in `XLA_FLAGS` to XLA's required equals form, including
 `--xla_gpu_autotune_level 0`. This
@@ -492,7 +497,7 @@ The fetch allows at most 500,000 files and 2 GiB of logical data, checks a
 5-minute deadline between file operations, and logs progress after a completed
 file when at least 10 seconds have elapsed. Each uploader stops before its own
 tracked remote set exceeds the same file and byte limits. Concurrent jobs with
-the same tree hash can still grow the shared remote set beyond those limits;
+the same day can still grow the shared remote set beyond those limits;
 the next fetch stops at its budget and logs a warning. A file, byte, or deadline
 limit leaves any successfully fetched files available locally and skips the
 uploader; it does not block startup. A storage failure still aborts startup
@@ -501,7 +506,7 @@ may outlast the deadline. JAX's own
 compilation cache stays on object storage under the Marin prefix: JAX writes it only from
 process 0, so a node-local copy would leave every other node permanently cold.
 If a fetch exceeds a limit, the warning names its remote root. The bucket's
-30-day lifecycle will remove its objects; to reclaim it sooner, inspect the root
+14-day lifecycle will remove its objects; to reclaim it sooner, inspect the root
 before removing it with `uv run fsutil rm -R <root-from-warning>`. To bypass
 the FineStore mirror for a launch, set
 `--xla_gpu_per_fusion_autotune_cache_dir=/local/path` in `XLA_FLAGS`.

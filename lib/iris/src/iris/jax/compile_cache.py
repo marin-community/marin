@@ -17,10 +17,11 @@ from finestore.fileset import (
 )
 from rigging.filesystem.cluster_config import marin_prefix, marin_temp_bucket
 from rigging.filesystem.storage_path import prefix_join
-from rigging.provenance import LAUNCH_PROVENANCE_ENV, launch_provenance
+from rigging.provenance import LAUNCH_PROVENANCE_ENV
 
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.runtime.env import SCRATCH_CACHE_PATH
+from iris.cluster.types import IRIS_AUTOTUNE_CACHE_DAY_ENV
 from iris.env_resources import TaskResources
 from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_COUNT_ENV, IRIS_MULTIGPU_PROCESS_INDEX_ENV
 
@@ -31,9 +32,10 @@ _XLA_AUTOTUNE_CACHE_SUBDIR = "xla/per-fusion-autotune"
 _XLA_AUTOTUNE_CACHE_DIR_FLAG = "--xla_gpu_per_fusion_autotune_cache_dir"
 _XLA_AUTOTUNE_LEVEL_FLAG = "--xla_gpu_autotune_level"
 _XLA_FLAGS_ENV = "XLA_FLAGS"
-# Object-store home for the per-build FineStore file set.
+# Object-store home for daily FineStore file sets shared across builds. XLA's
+# per-fusion filename hashes its device/HLO/version key.
 _XLA_AUTOTUNE_REMOTE_PREFIX = "xla-per-fusion-autotune"
-_XLA_AUTOTUNE_CACHE_TTL_DAYS = 30
+_XLA_AUTOTUNE_CACHE_TTL_DAYS = 14
 _XLA_AUTOTUNE_FETCH_LIMITS = FileSetFetchLimits(max_files=500_000, max_bytes=2 * 1024**3, timeout=300)
 
 
@@ -126,10 +128,11 @@ def _enable_xla_autotune_cache() -> None:
     # race and leave another process with NOT_FOUND for its temporary file. Isolate the writers;
     # repeating autotuning per process is cheaper than losing the distributed job.
     autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_CACHE_SUBDIR}"
-    if os.environ.get(LAUNCH_PROVENANCE_ENV) and (tree_hash := launch_provenance().tree_hash):
-        # The node-agent reclaims top-level /cache entries independently. Give each build
-        # its own entry so an active build does not keep older builds on disk.
-        autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_REMOTE_PREFIX}-{tree_hash}"
+    if os.environ.get(LAUNCH_PROVENANCE_ENV) and (cache_day := os.environ.get(IRIS_AUTOTUNE_CACHE_DAY_ENV)):
+        # Each day is one top-level node cache entry, reclaimable after it
+        # becomes inactive; unlike a build hash, it does not duplicate entries
+        # for each build sharing the same XLA cache keys.
+        autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_REMOTE_PREFIX}-{cache_day}"
     process_index = os.environ.get(IRIS_MULTIGPU_PROCESS_INDEX_ENV)
     if process_index is not None:
         autotune_dir = f"{autotune_dir}/process-{process_index}"
@@ -159,14 +162,14 @@ def _enable_xla_autotune_cache() -> None:
 
 
 def _file_set_cache_root(prefix: str) -> str | None:
-    tree_hash = launch_provenance().tree_hash
-    if not tree_hash:
+    cache_day = os.environ.get(IRIS_AUTOTUNE_CACHE_DAY_ENV)
+    if not cache_day:
         return None
-    return prefix_join(marin_temp_bucket(_XLA_AUTOTUNE_CACHE_TTL_DAYS, prefix), tree_hash)
+    return prefix_join(marin_temp_bucket(_XLA_AUTOTUNE_CACHE_TTL_DAYS, prefix), cache_day)
 
 
 def sync_file_set_cache(prefix: str, local: str) -> FineStoreDirectory | None:
-    """Start a file-set synchronizer when a build hash is available."""
+    """Start a file-set synchronizer when a submission day is available."""
     root = _file_set_cache_root(prefix)
     if root is None:
         return None
@@ -174,7 +177,7 @@ def sync_file_set_cache(prefix: str, local: str) -> FineStoreDirectory | None:
 
 
 def fetch_file_set_cache(prefix: str, local: str) -> None:
-    """Fetch one build's committed file set without starting an uploader."""
+    """Fetch the submission day's committed file set without starting an uploader."""
     root = _file_set_cache_root(prefix)
     if root is not None:
         fetch_file_set(root, local, limits=_XLA_AUTOTUNE_FETCH_LIMITS)

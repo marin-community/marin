@@ -54,7 +54,7 @@ CARGO_HOME_PATH = "/cargo"
 # Unclaimed node-local scratch, for anything that needs a real directory on the
 # node rather than a bucket. Tasks pick their own subdirectory; the Kubernetes
 # node-agent reclaims inactive top-level entries. `iris.jax.init` puts each
-# launched build's per-fusion autotune cache in its own `/cache` entry because
+# submission day's per-fusion autotune cache in its own `/cache` entry because
 # XLA opens that directory from C++ through `tsl::Env`, which has no
 # object-store filesystem.
 SCRATCH_CACHE_PATH = "/cache"
