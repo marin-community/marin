@@ -665,6 +665,7 @@ def _tpu_lock(
     jax_version: str = "0.11.1",
     shared_version: str = "1",
     leaf_version: str = "1",
+    dev_group_version: str = "1",
     verifier_source: str = "workspace",
     tpu_marker: str = "",
     jax_source: str = 'registry = "https://pypi.org/simple"',
@@ -698,6 +699,7 @@ def _tpu_lock(
     [package.optional-dependencies]
     tpu = [{{ name = "jax", version = "{jax_version}"{marker} }}]
     [package.dev-dependencies]
+    dev = [{{ name = "matplotlib" }}]
     test = [{{ name = "pytest" }}]
     [[package]]
     name = "marin-haliax"
@@ -719,6 +721,10 @@ def _tpu_lock(
     [[package]]
     name = "pytest"
     version = "8.0.0"
+    source = {{ registry = "https://pypi.org/simple" }}
+    [[package]]
+    name = "matplotlib"
+    version = "{dev_group_version}"
     source = {{ registry = "https://pypi.org/simple" }}
     """
 
@@ -777,6 +783,7 @@ def test_verifier_git_source_keeps_cpu_coverage_without_tpu(tmp_path: Path) -> N
         {"jax_version": "0.11.2"},
         {"shared_version": "2"},
         {"leaf_version": "2"},
+        {"dev_group_version": "2"},
         {"tpu_marker": "python_version >= '3.12'"},
         {"jax_source": 'git = "https://github.com/jax-ml/jax?rev=abc123"'},
     ],

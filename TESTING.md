@@ -63,11 +63,11 @@ Harbor.
 
 Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. The
 Levanter TPU lane runs for those changes when the resolved dependencies of
-`marin-levanter` with its `tpu` extra and `test` group change, including
-transitive dependencies. If the selector cannot compare the base and head
-lockfiles, it runs the TPU lane. Levanter or Haliax source changes also select
-the lane. The Levanter Torch lane retains its root manifest trigger. Scheduled
-or manual runs without a base ref run every suite.
+`marin-levanter` with its `tpu` extra, its `test` group and uv's default `dev`
+group change, including transitive dependencies. If the selector cannot compare
+the base and head lockfiles, it runs the TPU lane. Levanter or Haliax source
+changes also select the lane. The Levanter Torch lane retains its root manifest
+trigger. Scheduled or manual runs without a base ref run every suite.
 
 The Levanter TPU lane selects affected Levanter test files containing
 `pytest.mark.tpu` or `pytest.mark.multidevice`, then runs matching marked cases,

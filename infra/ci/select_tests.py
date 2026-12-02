@@ -312,6 +312,10 @@ TPU_MARKER_ENVIRONMENT = {
     "platform_python_implementation": "CPython",
 }
 TPU_CONFLICT_EXTRA = "extra-14-marin-levanter-tpu"
+# The TPU job's `uv run --package marin-levanter --frozen --group test --extra tpu` installs the
+# requested `test` group plus uv's implicit default `dev` group; neither the root nor Levanter
+# sets `default-groups`.
+LEVANTER_TPU_GROUPS = ("test", "dev")
 UV_LOCK_VERSION = 1
 # uv writes lockfile revision 3 (0.8.4 to 0.12.21) or 5 (0.12.22 and later). Revision 5 adds
 # only dependency-group metadata, which the TPU graph does not read.
@@ -673,9 +677,10 @@ def _lock_graph(lock: dict) -> tuple[set[str], set[str]]:
             dependency_lists.append(optional[extra])
         if is_root:
             groups = package.get("dev-dependencies", {})
-            if "test" not in groups:
-                raise ValueError("Levanter test group absent from lockfile")
-            dependency_lists.append(groups["test"])
+            for group in LEVANTER_TPU_GROUPS:
+                if group not in groups:
+                    raise ValueError("Levanter dependency group absent from lockfile")
+                dependency_lists.append(groups[group])
 
         for dependencies in dependency_lists:
             if not isinstance(dependencies, list):
