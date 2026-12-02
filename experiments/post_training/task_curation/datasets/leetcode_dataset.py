@@ -31,6 +31,7 @@ TRAIN_COUNT = 2641
 GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 """The source's own eval environment provides sortedcontainers; the grader pins it hash-locked."""
 GRADER_TIMEOUT = 330.0
+MAX_QUALIFICATION_EVIDENCE_CHARS = 400
 COMPLETION_INSTRUCTION = "\nReturn the complete Python solution in this format:\n```python\n# solution\n```"
 LCB_GRADE = grade_script(HERE / "leetcode_grade.py", *shipped_files(HERE, "leetcode_harness.py"))
 
@@ -73,23 +74,24 @@ def reference_qualification(task_id: str, answer: str, resources: tuple[TaskReso
                 "reference-qualification evidence",
             )
     reward = completed.stdout.strip()
-    if completed.returncode != 0 or reward not in {"0", "1"}:
-        REFERENCE_QUALIFICATION_EVIDENCE[task_id] = completed.stderr.strip()[-400:] or (
-            f"grader exit {completed.returncode}, stdout {reward[-400:]!r}"
-        )
-        return source_defect(
-            "harness_defect",
-            "The shipped harness cannot execute the source's own reference solution; see the sealed "
-            "reference-qualification evidence",
-        )
-    if reward == "0":
-        REFERENCE_QUALIFICATION_EVIDENCE[task_id] = completed.stderr.strip()[-400:] or "reward 0"
+    if completed.returncode == 0 and reward == "1":
+        return None
+    evidence = completed.stderr.strip()[-MAX_QUALIFICATION_EVIDENCE_CHARS:]
+    if completed.returncode == 0 and reward == "0":
+        REFERENCE_QUALIFICATION_EVIDENCE[task_id] = evidence or "reward 0"
         return source_defect(
             "harness_rejects_reference_solution",
             "The source's own reference solution fails the shipped check() harness; see the sealed "
             "reference-qualification evidence",
         )
-    return None
+    REFERENCE_QUALIFICATION_EVIDENCE[task_id] = evidence or (
+        f"grader exit {completed.returncode}, stdout {reward[-MAX_QUALIFICATION_EVIDENCE_CHARS:]!r}"
+    )
+    return source_defect(
+        "harness_defect",
+        "The shipped harness cannot execute the source's own reference solution; see the sealed "
+        "reference-qualification evidence",
+    )
 
 
 def convert_problem(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:

@@ -103,6 +103,19 @@ def shipped_grader(tmp_path: Path) -> Path:
     return tmp_path / PurePosixPath(grader.argv[1]).name
 
 
+def run_shipped_grader(script: Path, answer: str) -> subprocess.CompletedProcess[str]:
+    config_path = script.parent / CONFIG_FILENAME
+    answer_path = script.parent / ANSWER_FILENAME
+    answer_path.write_text(answer)
+    return subprocess.run(
+        [sys.executable, "-E", str(script), str(config_path), str(answer_path)],
+        capture_output=True,
+        text=True,
+        timeout=GRADER_TEST_TIMEOUT,
+        check=False,
+    )
+
+
 @pytest.mark.parametrize(
     ("answer", "reward"),
     [
@@ -116,16 +129,7 @@ def shipped_grader(tmp_path: Path) -> Path:
     ],
 )
 def test_shipped_grader_emits_only_binary_reward(shipped_grader: Path, answer: str, reward: int):
-    config_path = shipped_grader.parent / CONFIG_FILENAME
-    answer_path = shipped_grader.parent / ANSWER_FILENAME
-    answer_path.write_text(answer)
-    result = subprocess.run(
-        [sys.executable, "-E", str(shipped_grader), str(config_path), str(answer_path)],
-        capture_output=True,
-        text=True,
-        timeout=GRADER_TEST_TIMEOUT,
-        check=False,
-    )
+    result = run_shipped_grader(shipped_grader, answer)
     assert result.returncode == 0, result.stderr
     assert result.stdout == f"{reward}\n"
 
@@ -142,16 +146,8 @@ def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str,
     config = json.loads(config_path.read_text())
     config[field] = value
     config_path.write_text(json.dumps(config))
-    answer_path = shipped_grader.parent / ANSWER_FILENAME
-    answer_path.write_text(NATIVE["completion"])
 
-    result = subprocess.run(
-        [sys.executable, "-E", str(shipped_grader), str(config_path), str(answer_path)],
-        capture_output=True,
-        text=True,
-        timeout=GRADER_TEST_TIMEOUT,
-        check=False,
-    )
+    result = run_shipped_grader(shipped_grader, NATIVE["completion"])
     assert result.returncode != 0
     assert result.stdout == ""
 
