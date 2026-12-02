@@ -50,6 +50,7 @@ from skyrl_train.utils.logging_utils import log_example
 from skyrl_train.trajectory_runners.trajectory_retention import (
     RetentionSink,
     make_trajectory_sink,
+    redaction_covers,
 )
 
 from omegaconf import DictConfig
@@ -197,7 +198,7 @@ async def _collect_evaluation_rollouts(
         uids=accumulator.uids,
         metadata=accumulator.metadata,
         ordinals=list(range(len(accumulator.uids))),
-        example_prompt=last_request.public_prompts[0],
+        example_prompt=last_request.public_prompt_evidence[0].messages,
         example_batch=last_batch,
     )
 
@@ -329,11 +330,7 @@ def _evaluation_task_rows(
 
 
 def _has_redaction(redact_fields: Sequence[str], paths: tuple[str, ...]) -> bool:
-    return any(
-        field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.")
-        for field in redact_fields
-        for path in paths
-    )
+    return any(redaction_covers(redact_fields, path) for path in paths)
 
 
 def _json_column(value: Mapping[str, Any] | None) -> str | None:

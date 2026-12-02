@@ -20,7 +20,6 @@ from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import (
     EXCEPTION_CAUSE_KEY,
-    EXCEPTION_MESSAGE_KEY,
     TASK_MACHINE_ERROR,
     TIMED_OUT_DIAGNOSTIC,
 )
@@ -133,14 +132,14 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         return
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump(exclude={"diagnostics_json"}) == failure.model_dump(exclude={"diagnostics"})
-    # The failure identity's safe diagnostics now reach the trace as bounded JSON evidence.
+    # The failure identity's safe diagnostics reach the trace as bounded JSON evidence,
+    # so a trace row distinguishes the failure identity from its cause.
     assert json.loads(failed_row.failure.diagnostics_json) == failure.diagnostics
 
 
 def test_machine_failure_cause_is_persisted_in_the_identity():
-    """The #12489 symptom: an archive row showed only TaskMachineError while the cause
-    (FileNotFoundError: skopeo) lived in task logs. The identity must carry the bounded,
-    redacted cause."""
+    """A TaskMachineError row keeps the bounded, redacted cause of the underlying machine
+    failure next to the exception name, so the record tells the failure from its cause."""
     error = TaskMachineError("Task-machine command failed", MachineOperation.RUN)
     error.__cause__ = FileNotFoundError("skopeo: executable file not found in $PATH")
     interruption = GradedRolloutInterrupted(
@@ -149,7 +148,7 @@ def test_machine_failure_cause_is_persisted_in_the_identity():
     interruption.__cause__ = error
     identity = _interruption_identity(interruption)
     assert identity.exception_type == TASK_MACHINE_ERROR
-    assert identity.diagnostics[EXCEPTION_MESSAGE_KEY] == "Task-machine command failed"
+    assert identity.diagnostics["error"] == "Task-machine command failed"
     cause = identity.diagnostics[EXCEPTION_CAUSE_KEY]
     assert cause.startswith("FileNotFoundError:")
     assert "skopeo" in cause

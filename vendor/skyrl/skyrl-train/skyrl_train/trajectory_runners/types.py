@@ -9,7 +9,7 @@ from skyrl_gym.verification import VerificationResult
 from taskcompendium.grading_result import Outcome
 from skyrl_train.distillation import PreparedTeacherInput, TeacherEvidenceBatch
 from skyrl_train.inference_engines.base import ConversationType
-from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata, task_messages
+from skyrl_train.task_inputs import PromptEvidence, TaskInput, TrajectoryMetadata, public_prompt
 from collections.abc import Sequence
 from dataclasses import replace
 
@@ -27,6 +27,7 @@ ROUTED_EXPERTS_KEY = "routed_experts"
 RESPONSE_POLICY_STEPS_KEY = "response_policy_steps"
 RESPONSE_SPAN_TAGS_KEY = "response_span_tags"
 ERROR_IDENTITIES_KEY = "error_identities"
+REASONING_SPAN_TOKEN_PENALTIES_KEY = "reasoning_span_token_penalties"
 
 
 class TokenProvenance(StrEnum):
@@ -63,13 +64,12 @@ class TaskRequestBatch:
         return tuple(row.metadata for row in self.rows)
 
     @property
-    def public_prompts(self) -> tuple[ConversationType, ...]:
-        return tuple(task_messages(row.spec) for row in self.rows)
-
-    @property
-    def public_prompt_options(self) -> tuple[dict[str, Any] | None, ...]:
-        """Each row's task prompt options — the advertised tool schema the model was offered."""
-        return tuple(prompt_options(row.spec) for row in self.rows)
+    def public_prompt_evidence(self) -> tuple[PromptEvidence, ...]:
+        """Each row's prompt messages with the options (advertised tools) they were sent with."""
+        return tuple(
+            PromptEvidence(prompt.messages, prompt.options)
+            for prompt in (public_prompt(row.spec) for row in self.rows)
+        )
 
 
 @dataclass(frozen=True)
@@ -82,12 +82,8 @@ class PreferenceRequestBatch:
     batch_metadata: BatchMetadata | None = None
 
     @property
-    def public_prompts(self) -> tuple[ConversationType | list[int], ...]:
-        return self.prompts
-
-    @property
-    def public_prompt_options(self) -> tuple[dict[str, Any] | None, ...]:
-        return (None,) * len(self.prompts)
+    def public_prompt_evidence(self) -> tuple[PromptEvidence, ...]:
+        return tuple(PromptEvidence(prompt, {}) for prompt in self.prompts)
 
 
 TrajectoryRequestBatch = TaskRequestBatch | PreferenceRequestBatch

@@ -20,9 +20,10 @@ from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
 from transformers import PreTrainedTokenizerBase
 
 from marinskyrl.resource_locator import join_resource_path
-from skyrl_train.task_errors import EXCEPTION_CAUSE_KEY, EXCEPTION_MESSAGE_KEY
+from rigging.task_errors import ErrorIdentity
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
+    REASONING_SPAN_TOKEN_PENALTIES_KEY,
     TrajectoryRequestBatch,
     TrajectoryBatch,
     RewardShapingComponents,
@@ -187,9 +188,10 @@ class _RewardTrace:
     outcome: float
     shaped: float
     components: RewardShapingComponents | None
-    # Token-local malformed-reasoning charge the trainer adds through the advantage
-    # channel; ``shaped`` alone understates the trained reward whenever it is nonzero.
-    reasoning_span_marker_charge: float | None = None
+    # The trajectory's total reasoning-span token penalty (the sum of the batch's
+    # reasoning_span_token_penalties over the group); ``shaped`` alone understates the
+    # trained reward whenever it is nonzero.
+    reasoning_span_token_penalty: float | None = None
 
 
 @dataclass(frozen=True)
@@ -197,7 +199,9 @@ class _DispositionTrace:
     exception_type: str | None
     error_treatment: str | None
     server_error: dict[str, Any] | None
-    exception_message: str | None = None
+    # The failure identity's bounded, redacted diagnostics (its message and its
+    # underlying cause), the same evidence the evaluation trace's failure row carries.
+    failure_diagnostics: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -372,22 +376,12 @@ def _redact(record: dict[str, Any], fields: Sequence[str]) -> None:
             current[parts[-1]] = "[REDACTED]"
 
 
-def _redaction_covers(fields: Sequence[str], path: str) -> bool:
+def redaction_covers(fields: Sequence[str], path: str) -> bool:
     """Whether any redact field covers the serialized record subtree at ``path``."""
     return any(
         field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.")
         for field in fields
     )
-
-
-def _identity_message(identity: Any) -> str | None:
-    """The bounded, redacted failure message and cause captured by the worker."""
-    if identity is None:
-        return None
-    diagnostics = identity.diagnostics
-    if not isinstance(diagnostics, Mapping):
-        return None
-    return diagnostics.get(EXCEPTION_CAUSE_KEY) or diagnostics.get(EXCEPTION_MESSAGE_KEY)
 
 
 def _verdict_only(record: "TrajectoryRecord") -> "TrajectoryRecord":
@@ -444,7 +438,7 @@ def build_trajectory_records(
     exception_types = output.get("exception_types") or [None] * len(output["response_ids"])
     error_treatments = output.get("error_treatments") or [None] * len(output["response_ids"])
     server_errors = output.get("server_errors") or [None] * len(output["response_ids"])
-    identities = output.get(ERROR_IDENTITIES_KEY)
+    identities: Sequence[ErrorIdentity | None] | None = output.get(ERROR_IDENTITIES_KEY)
     if identities is not None and len(identities) != len(output["response_ids"]):
         raise ValueError("error identities must have one entry per trajectory row")
     if len(exception_types) != len(output["response_ids"]):
@@ -468,12 +462,11 @@ def build_trajectory_records(
     model_version_step = (
         config.model_checkpoint_step if metadata.global_step is None else max(0, metadata.global_step - 1)
     )
-    prompts = input_batch.public_prompts
-    prompt_options = input_batch.public_prompt_options
+    prompt_evidence = input_batch.public_prompt_evidence
     rows = input_batch.metadata
     # The rendered prompt text carries the system prompt and tool schema the model saw;
     # it is dropped only when the transcript itself is redacted.
-    keep_rendered = not _redaction_covers(config.redact_fields, "prompt")
+    keep_rendered = not redaction_covers(config.redact_fields, "prompt")
 
     records = []
     for group in _group_rows(input_batch, output):
@@ -508,9 +501,9 @@ def build_trajectory_records(
                 },
             ),
             prompt=_PromptTrace(
-                messages=to_jsonable(prompts[prompt_index]),
+                messages=to_jsonable(prompt_evidence[prompt_index].messages),
                 token_ids=tuple(prompt_ids),
-                options=None if prompt_options is None else to_jsonable(prompt_options[prompt_index]),
+                options=to_jsonable(prompt_evidence[prompt_index].options),
                 rendered=_decode(tokenizer, prompt_ids) if keep_rendered else None,
             ),
             response=_ResponseTrace(
@@ -537,7 +530,7 @@ def build_trajectory_records(
                 outcome=outcome,
                 shaped=shaped_reward,
                 components=trajectory_components,
-                reasoning_span_marker_charge=(
+                reasoning_span_token_penalty=(
                     None if token_penalties is None else float(sum(token_penalties[index] for index in row_indices))
                 ),
             ),
@@ -545,8 +538,9 @@ def build_trajectory_records(
                 exception_type=exception_types[final_index],
                 error_treatment=error_treatments[final_index],
                 server_error=server_errors[final_index],
-                exception_message=_identity_message(
-                    None if identities is None else identities[final_index]
+                failure_diagnostics=(
+                    None if identities is None or identities[final_index] is None
+                    else to_jsonable(identities[final_index].diagnostics)
                 ),
             ),
             verifier=None if verifier_tests is None else verifier_tests[final_index],
@@ -565,7 +559,6 @@ def build_trajectory_records(
                 reward_shaping_schema_version=None if shaping_versions is None else shaping_versions[final_index],
             ),
         )
-        digest_source = canonical_json_bytes(_serialized_record(record, config.redact_fields))
         records.append(replace(record, record_id=_record_digest(record, config.redact_fields)))
     return records
 

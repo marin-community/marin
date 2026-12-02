@@ -28,10 +28,10 @@ def _config(tmp_path) -> dict:
     }
 
 
-def _request() -> PreferenceRequestBatch:
+def _request(index: int = 0) -> PreferenceRequestBatch:
     return PreferenceRequestBatch(
         prompts=([{"role": "user", "content": "question"}],), preferences=({},),
-        metadata=(TrajectoryMetadata("task", "test"),), trajectory_ids=(TrajectoryID("task", 0),),
+        metadata=(TrajectoryMetadata("task", "test"),), trajectory_ids=(TrajectoryID("task", index),),
         batch_metadata=BatchMetadata(1, "train"),
     )
 
@@ -80,7 +80,7 @@ def test_failed_attempt_losing_the_sampling_roll_keeps_a_verdict_only_record(tmp
     assert record["response"]["token_ids"] == []
     assert record["response"]["text"] is None
     assert record["disposition"]["exception_type"] == TASK_MACHINE_ERROR
-    assert record["disposition"]["exception_message"] == "FileNotFoundError: skopeo: executable file not found in $PATH"
+    assert record["disposition"]["failure_diagnostics"][EXCEPTION_CAUSE_KEY] == "FileNotFoundError: skopeo: executable file not found in $PATH"
     verification = record["verification_result"]
     assert verification["status"] == "error"
     assert verification["failure"] == "execution"
@@ -114,7 +114,7 @@ def test_passing_attempt_losing_the_sampling_roll_keeps_its_verdict(tmp_path):
     assert record["reward"]["outcome"] == 1.0
     # The marker-token charge leaves the shaped scalar untouched; the record must
     # still let a reader reconcile the stored shaped reward with the trained reward.
-    assert record["reward"]["reasoning_span_marker_charge"] == -0.25
+    assert record["reward"]["reasoning_span_token_penalty"] == -0.25
 
 
 def test_selected_attempts_keep_content_and_unselected_ones_keep_verdicts(tmp_path):

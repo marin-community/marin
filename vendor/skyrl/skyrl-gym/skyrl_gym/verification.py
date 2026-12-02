@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Mapping, Protocol, TypeAlias
 
+from taskcompendium.grading_result import GradingFailure
+
 Message: TypeAlias = Mapping[str, Any]
 UNKNOWN_STOP_REASON = "unknown"
 
@@ -56,7 +58,7 @@ class VerificationResult:
     score: float | None = None
     passed: bool | None = None
     reason: str | None = None
-    failure: str | None = None
+    failure: GradingFailure | None = None
     detail: Mapping[str, Any] | None = None
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
     score_min: float = 0.0
@@ -105,7 +107,7 @@ class VerificationResult:
         )
 
     @classmethod
-    def unavailable(cls, reason: str, *, failure: str | None = None, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
+    def unavailable(cls, reason: str, *, failure: GradingFailure | None = None, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
         return cls(
             status=VerificationStatus.UNAVAILABLE,
             reason=reason,
@@ -114,7 +116,7 @@ class VerificationResult:
         )
 
     @classmethod
-    def skipped(cls, reason: str, *, failure: str | None = None, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
+    def skipped(cls, reason: str, *, failure: GradingFailure | None = None, diagnostics: Mapping[str, Any] | None = None) -> "VerificationResult":
         return cls(
             status=VerificationStatus.SKIPPED,
             reason=reason,
@@ -127,7 +129,7 @@ class VerificationResult:
         cls,
         reason: str,
         *,
-        failure: str | None = None,
+        failure: GradingFailure | None = None,
         detail: Mapping[str, Any] | None = None,
         diagnostics: Mapping[str, Any] | None = None,
     ) -> "VerificationResult":
