@@ -26,6 +26,7 @@ from rolloutengine.models import (
     GRADING_SECONDS_METRIC,
     SETUP_COMPLETED_METRIC,
     SETUP_SECONDS_METRIC,
+    VERIFIER_DEADLINE_ERROR,
     AttemptEnded,
     AttemptStarted,
     Graded,
@@ -270,7 +271,7 @@ class RolloutEngine:
             # A timeout of its own, such as a verifier machine that did not start, is an execution failure.
             if deadline.expired():
                 attempt.grade = GradeResult(
-                    Outcome.INFRA_ERROR, None, "Verifier deadline expired", failure=GradingFailure.TIMEOUT
+                    Outcome.INFRA_ERROR, None, VERIFIER_DEADLINE_ERROR, failure=GradingFailure.TIMEOUT
                 )
             else:
                 failure = GradingFailure.EXECUTION
