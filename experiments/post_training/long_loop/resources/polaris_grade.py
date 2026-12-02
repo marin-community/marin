@@ -63,8 +63,9 @@ UNIT_ALIASES = {
     "unit": "units",
     "point": "points",
 }
+UNIT_EXPONENT = r"(?:\^(?:[23]|\{[23]\})|[²³])"
 INCH_SYMBOL = re.compile(
-    r"\b(?:square|cubic)\s+in\b|\bin(?:[²³]|\^(?:[23]|\{[23]\}))|\d\s+in\.|\\(?:text|mathrm)\{\s*in\s*\}",
+    rf"\b(?:square|cubic)\s+in\b|\bin{UNIT_EXPONENT}|\d\s+in\.|\\(?:text|mathrm)\{{\s*in\s*\}}",
     re.IGNORECASE,
 )
 MEASUREMENT_REQUEST = re.compile(r"\b(?:in|how many)\s+(square|cubic)\s+([a-z]+)", re.IGNORECASE)
@@ -84,7 +85,7 @@ CLOCK_CLAIM = re.compile(r"\b(?:sets? out|leaves?|departs?|arrives?|starts?|fini
 LENGTH_UNITS = frozenset({"mm", "cm", "m", "km", "ft", "in", "yd", "mile", "units"})
 POWER_UNIT = re.compile(
     r"(?P<value>.+?)(?:\s*\\(?:text|mathrm)\{\s*(?P<latex>[a-z]+)\s*\}|\s+(?P<bare>[a-z]+))"
-    r"\s*(?:\^(?:\{(?P<braced>[23])\}|(?P<power>[23]))|(?P<superscript>[²³]))"
+    rf"\s*(?P<exponent>{UNIT_EXPONENT})"
 )
 WRITTEN_DIMENSION = re.compile(r"(.+?)\s+(square|cubic)\s+([a-z]+)", re.IGNORECASE)
 DIMENSIONS = {"square": 2, "cubic": 3, "²": 2, "³": 3}
@@ -262,7 +263,7 @@ def question_units(problem: str) -> set[str]:
 
 
 def measurement(text: str) -> Measurement | None:
-    """Read an explicit square or cubic length unit."""
+    """Read a quantity with an explicit square or cubic unit annotation."""
     if written := WRITTEN_DIMENSION.fullmatch(text):
         value, dimension, unit = written.groups()
         unit = canonical_unit(unit)
@@ -273,11 +274,8 @@ def measurement(text: str) -> Measurement | None:
         unit = canonical_unit(unit)
         if not symbolic["latex"] and unit not in LENGTH_UNITS:
             return None
-        power = (
-            DIMENSIONS[symbolic["superscript"]]
-            if symbolic["superscript"]
-            else int(symbolic["power"] or symbolic["braced"])
-        )
+        exponent = symbolic["exponent"]
+        power = int(exponent.strip("^{}")) if exponent.startswith("^") else DIMENSIONS[exponent]
     else:
         return None
     value = presentation_text(value)
@@ -303,21 +301,28 @@ def measurement_matches(actual: Measurement, expected: Measurement | None, probl
     return actual.unit == "units" or not units or units == {actual.unit}
 
 
-def answer_reward(candidate: str, reference: str, problem: str = "") -> float:
-    """Compare complete answers, including clock values and explicit dimensions."""
-    reference = presentation_text(reference)
-    if restatement := RESTATEMENT.fullmatch(candidate):
-        return min(answer_reward(presentation_text(value), reference, problem) for value in restatement.groups())
-    if (
+def clock_reward(candidate: str, reference: str, problem: str) -> float | None:
+    """Compare clock readings for time questions, or defer other claims."""
+    if not (
         (expected_clock := CLOCK.fullmatch(reference))
         and CLOCK_QUESTION.search(problem)
         and not RATIO_QUESTION.search(problem)
     ):
-        actual_clock = CLOCK.fullmatch(candidate)
-        return float(
-            actual_clock is not None
-            and tuple(map(int, actual_clock.groups())) == tuple(map(int, expected_clock.groups()))
-        )
+        return None
+    actual_clock = CLOCK.fullmatch(candidate)
+    return float(
+        actual_clock is not None and tuple(map(int, actual_clock.groups())) == tuple(map(int, expected_clock.groups()))
+    )
+
+
+def answer_reward(candidate: str, reference: str, problem: str = "") -> float:
+    """Compare complete answers, including restatements and explicit dimensions."""
+    reference = presentation_text(reference)
+    if restatement := RESTATEMENT.fullmatch(candidate):
+        return min(answer_reward(presentation_text(value), reference, problem) for value in restatement.groups())
+    clock = clock_reward(candidate, reference, problem)
+    if clock is not None:
+        return clock
     expected_measurement = measurement(reference)
     actual_measurement = measurement(candidate)
     if actual_measurement:
@@ -467,6 +472,10 @@ def claim_value(sentence: str, problem: str) -> str | None:
         return None
     if frame and BOXED in sentence[: frame.start()] and ALTERNATIVE.search(sentence[: frame.start()]):
         return None
+    return prose_claim_value(candidate, sentence, problem) or formatted_value(candidate, problem)
+
+
+def prose_claim_value(candidate: str, sentence: str, problem: str) -> str | None:
     if clock := CLOCK_CLAIM.search(candidate):
         value = presentation_text(clock[1])
         if CLOCK.fullmatch(value):
@@ -475,7 +484,7 @@ def claim_value(sentence: str, problem: str) -> str | None:
     if change and re.search(r"\bchange\b", problem, re.IGNORECASE):
         number = change["number"]
         return f"-({number})" if change["direction"].lower().startswith("decrease") else number
-    return formatted_value(candidate, problem)
+    return None
 
 
 def unconditional_claim(sentence: str) -> str | None:
@@ -530,6 +539,7 @@ def formatted_value(candidate: str, problem: str) -> str | None:
 
 
 def complete_value(candidate: str, problem: str) -> str | None:
+    """Normalize the whole value and reject incomplete math."""
     if BOXED in candidate:
         box = last_box(candidate)
         if box is None or not BOX_SUFFIX.fullmatch(candidate[box.end :]):
@@ -552,6 +562,7 @@ def complete_value(candidate: str, problem: str) -> str | None:
 
 
 def measured_quantity(candidate: str, problem: str) -> str | None:
+    """Read a unit-bearing value. Return empty text on mismatch or None for other formats."""
     if (offset := MIDNIGHT_OFFSET.fullmatch(candidate)) and AFTER_MIDNIGHT.search(problem):
         value = presentation_text(offset[1])
         return value if NUMBER.fullmatch(value) else ""
@@ -685,12 +696,16 @@ def requested_named_count(value: str, problem: str) -> str | None:
     return values[0] if len(values) == 1 else None
 
 
+def part_label(line: str) -> re.Match[str] | None:
+    return PART.match(BULLET.sub("", line))
+
+
 def requested_part_text(lines: list[str], problem: str) -> str | None:
-    """Read the requested part or named count from a labelled reply."""
+    """Read the requested part or named count. Return empty text for missing or repeated parts."""
     requests = {part.lower() for part in REQUESTED_PART.findall(problem)}
     if len(requests) > 1 or REQUESTED_MULTIPLE.search(problem):
         return None
-    labelled = [PART.match(BULLET.sub("", line)) for line in lines]
+    labelled = [part_label(line) for line in lines]
     if not labelled or not all(labelled):
         return None
     if not requests:
@@ -705,7 +720,7 @@ def requested_part_text(lines: list[str], problem: str) -> str | None:
 
 
 def requested_number(candidate: str, problem: str) -> str:
-    """Select a requested larger or smaller value from a complete numeric pair."""
+    """Read the requested number in a pair. Leave other claims intact and reject ties with empty text."""
     if not (pair := NUMBER_PAIR.fullmatch(candidate)) or REQUESTED_MULTIPLE.search(problem):
         return candidate
     values = [presentation_text(value) for value in pair.groups()]
@@ -725,7 +740,7 @@ def structured_answer_reward(lines: list[str], reference: str, problem: str) -> 
     if len(lines) < 2:
         return None
     lines_without_bullets = [BULLET.sub("", line) for line in lines]
-    parts = [PART.match(line) for line in lines_without_bullets]
+    parts = [part_label(line) for line in lines]
     if not all(part or BULLET.match(line) for line, part in zip(lines, parts, strict=True)):
         return None
     expected = PART_SEPARATOR.split(reference)
@@ -758,7 +773,7 @@ def score(answer: str, contract: dict[str, str]) -> float:
     try:
         return score_final_answer(final_answer_text(answer), problem, contract["answer"])
     except InvalidTask:
-        # Invalid labelled choice keys earn zero without masking the rollout group.
+        # An invalid contract for a labelled choice task earns zero without masking the rollout group.
         if CHOICE_LABEL.search(contract["answer"]):
             return 0.0
         raise
@@ -776,7 +791,7 @@ def score_final_answer(final: str, problem: str, key: str) -> float:
             lines = [part]
             structured_lines = []
         elif len(structured_lines) == 1 and REQUESTED_MULTIPLE.search(problem):
-            if PART.match(BULLET.sub("", structured_lines[0])):
+            if part_label(structured_lines[0]):
                 return answer_reward("", reference)
     structured_reward = structured_answer_reward(structured_lines, reference, problem)
     if structured_reward is not None:
