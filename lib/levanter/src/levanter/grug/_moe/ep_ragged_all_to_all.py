@@ -463,6 +463,12 @@ class _ExpertRouting(NamedTuple):
     overflow: _OverflowSchedule | None
 
 
+def _sorted_dispatch_rows(
+    x_local: Float[Array, "Tlocal H"], routing: _ExpertRouting, topk: int
+) -> Float[Array, "TK H"]:
+    return _gather_dispatch_rows(x_local, routing.sorted_indices, routing.accepted.astype(jnp.float32), topk)
+
+
 @dataclasses.dataclass(frozen=True)
 class _ExpertLayout:
     """Static shapes of the chunked expert pipeline on one shard."""
@@ -678,9 +684,7 @@ def _overflow_backward(
         # to the regather so its branch outputs do not include the loop carries.
         sorted_x = jax.lax.cond(
             schedule.rounds > 0,
-            lambda: _gather_dispatch_rows(
-                x_local, routing.sorted_indices, routing.accepted.astype(jnp.float32), layout.topk
-            ),
+            lambda: _sorted_dispatch_rows(x_local, routing, layout.topk),
             lambda: _transport_buffer(
                 routing.sorted_indices.shape[0],
                 x_local.shape[1],
@@ -1240,17 +1244,17 @@ def _moe_mlp_ep_ragged_a2a_local(
             accepted_group_sizes = sum(clipped[shard_id] for clipped in chunk_clipped_group_sizes)
         accepted = _accepted_assignments(flat_selected, sorted_indices, group_sizes, accepted_group_sizes)  # [TK]
         accepted = accepted.reshape(tokens_per_shard, topk)
-        sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)  # [TK, H]
+        routing = _ExpertRouting(
+            sorted_indices=sorted_indices,
+            accepted=accepted,
+            group_sizes=group_sizes,
+            all_group_sizes=all_group_sizes,
+            chunk_clipped_group_sizes=chunk_clipped_group_sizes,
+            shard_id=shard_id,
+            overflow=overflow,
+        )
+        sorted_x = _sorted_dispatch_rows(x_local, routing, topk)
 
-    routing = _ExpertRouting(
-        sorted_indices=sorted_indices,
-        accepted=accepted,
-        group_sizes=group_sizes,
-        all_group_sizes=all_group_sizes,
-        chunk_clipped_group_sizes=chunk_clipped_group_sizes,
-        shard_id=shard_id,
-        overflow=overflow,
-    )
     layout = _ExpertLayout(
         tokens_per_shard=tokens_per_shard,
         topk=topk,
