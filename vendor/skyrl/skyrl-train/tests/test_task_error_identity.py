@@ -15,10 +15,11 @@ from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
+from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
 from skyrl_train.task_inputs import TrajectoryMetadata
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 
 from tests.cpu.task_specs import lowered_task, task_input, text_task
 
@@ -53,6 +54,23 @@ def test_engine_timeout_identity_survives_serialization(exception_type, operatio
     assert persisted.category is category
     expected = RetryDisposition.PERMANENT if cause is PermissionError else disposition
     assert persisted.retry_disposition is expected
+
+
+@pytest.mark.parametrize(
+    "failure, exception_type",
+    [
+        (GradingFailure.VERIFIER_DEADLINE, "VerifierTimeoutError"),
+        (GradingFailure.EXECUTION, "ContextLengthExceededError"),
+    ],
+)
+def test_a_verifier_timeout_after_a_model_failure_names_the_attempt(failure, exception_type):
+    interruption = GradedRolloutInterrupted(
+        Rollout("model-failure", (), "error"),
+        RolloutOperation.MODEL,
+        GradeResult(Outcome.INFRA_ERROR, None, failure=failure),
+    )
+    interruption.__cause__ = ContextLengthExceededError("context_overflow", "request", 400)
+    assert _interruption_identity(interruption).exception_type == exception_type
 
 
 class EvidenceTokenizer:
