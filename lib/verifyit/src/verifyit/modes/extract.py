@@ -149,7 +149,7 @@ def _last_explicit_claim(text: str) -> re.Match[str] | None:
     return claim
 
 
-def final_math_claim(line: str) -> str:
+def final_math_claim(line: str, *, allow_explanation: bool = True) -> str:
     """Read a labelled claim, counting reply, or bare expression from the final line."""
     line = _unwrap_bold_answer(line)
     outside = _outside_braces(line)
@@ -162,7 +162,7 @@ def final_math_claim(line: str) -> str:
             after = closing + len(marker)
             line = line[:closing] + line[after:]
             outside = outside[:closing] + outside[after:]
-        explanation = _CLAIM_EXPLANATION.search(outside, claim.end())
+        explanation = _CLAIM_EXPLANATION.search(outside, claim.end()) if allow_explanation else None
         end = explanation.start() if explanation else len(line)
         # A later answer label outside the supported claim boundaries can retract the value.
         if _ANSWER_RESTATEMENT.search(outside, end):
@@ -172,6 +172,41 @@ def final_math_claim(line: str) -> str:
         line = line[counting.start(1) : counting.end(1)]
 
     return _unwrap_bold_answer(line).removesuffix(".").rstrip()
+
+
+def _final_math_line_start(text: str) -> int:
+    line = last_line(text) or ""
+    start = len(text) - len(line)
+    for opening, closing in ((r"\[", r"\]"), ("$$", "$$")):
+        if text.endswith(closing) and (display_start := text.rfind(opening, 0, len(text) - len(closing))) >= 0:
+            start = min(start, text.rfind("\n", 0, display_start) + 1)
+    return start
+
+
+def single_math_claim(text: str) -> tuple[str, str]:
+    """Return the final claim and preceding expression, rejecting repeated explicit answers."""
+    text = text.strip().removesuffix(".").rstrip()
+    claims = sum(
+        match["colon"] is None for line in _outside_braces(text).splitlines() for match in _FINAL_CLAIM.finditer(line)
+    )
+    if claims > 1 or text.count(BOXED) > 1:
+        return "", ""
+
+    start = _final_math_line_start(text)
+    candidate = final_math_claim(text[start:], allow_explanation=False)
+    if BOXED in text:
+        value = strip_math_delimiters(candidate)
+        boxed = extract_boxed(value)
+        if (
+            not boxed
+            or not value.startswith(BOXED)
+            or value[len(BOXED) : -1].strip() != boxed
+            or not value.endswith("}")
+        ):
+            return "", ""
+        candidate = boxed
+    previous = text[:start].rstrip()
+    return candidate, previous[_final_math_line_start(previous) :]
 
 
 def collapse_whitespace(text: str) -> str:

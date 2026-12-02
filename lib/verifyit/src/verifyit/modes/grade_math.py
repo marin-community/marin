@@ -44,8 +44,10 @@ from verifyit.modes.extract import (
     extract_boxed,
     final_math_claim,
     last_line,
+    single_math_claim,
     strip_math_delimiters,
 )
+from verifyit.modes.math_notation import normalize_math_notation
 from verifyit.numeric import LITERAL, NumericCandidateError, extract_numeric_candidate, numeric_literal
 from verifyit.spec import MathProfile, MathSpec, MathType, NumericSpec
 
@@ -72,6 +74,12 @@ _DANGLING_OPERATOR = re.compile(r"(?:[<>=+\-*/^]|\\(?:leq?|geq?|lt|gt|neq?|cdot|
 PERCENT_SUFFIX = re.compile(r"(?:\\?%|\s+percent)$", re.IGNORECASE)
 CURRENCY_AMOUNT = re.compile(rf"\$\s*({LITERAL.pattern})")
 PLAIN_QUANTITY = re.compile(rf"({LITERAL.pattern})\s+(?:mm|cm|m|km|mg|g|kg|mL|L)")
+_PLAIN_ALTERNATIVE = re.compile(r"\b(?:and|or|versus|alternatively)\b", re.IGNORECASE)
+_ADJACENT_NUMBERS = re.compile(r"[0-9]\s+[0-9]")
+_KNOWN_LATEX_UNIT = re.compile(
+    r"\\(?:text|mathrm|mbox)\{\s*(?:mm|cm|m|km|mg|g|kg|mL|L|ft|"
+    r"miles?|meters?|kilometers?|centimeters?|inches?|feet|units?|dollars?)\s*\}$"
+)
 TEXT_CONNECTOR_CONTENT = r"\s*(?:and|or)\s*"
 TEXT_GROUP_COMMAND = r"\\(?:text|mbox|mathrm)"
 TEXT_ALTERNATIVE = re.compile(TEXT_GROUP_COMMAND + r"\s*\{\s*(?:and|or)\s+[^}]+\}", re.IGNORECASE)
@@ -297,6 +305,38 @@ def _parse_final_expression(text: str, strip_units: bool) -> list:
     return parsed
 
 
+def _parse_single_answer(text: str, strip_units: bool) -> list:
+    value = normalize_math_notation(text, strip_units=strip_units)
+    if _PLAIN_ALTERNATIVE.search(value) or _ADJACENT_NUMBERS.search(value):
+        return []
+    unwrapped = strip_math_delimiters(value)
+    known_units = PLAIN_QUANTITY.fullmatch(unwrapped) or _KNOWN_LATEX_UNIT.search(unwrapped)
+    return _parse_unboxed_candidate(value, strip_units and bool(known_units))
+
+
+def exact_math_reference_key(text: str) -> str | None:
+    """Fingerprint finite scalar constants for comparing source labels without score tolerance."""
+    from math_verify.errors import TimeoutException  # noqa: PLC0415
+    from math_verify.utils import timeout  # noqa: PLC0415
+    from sympy import Expr, Float, Rational, simplify, srepr  # noqa: PLC0415
+
+    try:
+        literal = numeric_literal(strip_math_delimiters(text))
+    except ValueError:
+        parsed = _parse_single_answer(text, False)
+        if len(parsed) != 1:
+            return None
+        value = parsed[0]
+    else:
+        value = Rational(literal.numerator, literal.denominator)
+    if not isinstance(value, Expr) or value.free_symbols or value.is_finite is not True or value.has(Float):
+        return None
+    try:
+        return srepr(timeout(_timeout())(simplify)(value))
+    except TimeoutException:
+        return None
+
+
 def _as_list(value: Any) -> list:
     return value if isinstance(value, list) else [value]
 
@@ -503,6 +543,27 @@ def _members_match(expected: list[list], candidate: list[list]) -> bool:
     )
 
 
+def _scalar_answer(value: Any) -> Any:
+    from sympy import Eq, Symbol  # noqa: PLC0415
+    from sympy.core.relational import Relational  # noqa: PLC0415
+
+    if not isinstance(value, Relational):
+        return value
+    # A variable assignment names a value. An equation like 3=4 does not name 4.
+    return value.rhs if isinstance(value, Eq) and isinstance(value.lhs, Symbol) else None
+
+
+def _single_answer_matches(spec: MathSpec, expected: list, candidates: list) -> bool:
+    from sympy import Expr  # noqa: PLC0415
+
+    for gold in expected:
+        for candidate in candidates:
+            value = _scalar_answer(candidate) if isinstance(gold, Expr) else candidate
+            if value is not None and _verify_pair(gold, value, spec.math_type in SET_TYPES):
+                return True
+    return False
+
+
 def _additive_constant_match(expected: list, candidate: list) -> bool:
     """Compare finite scalar expressions modulo a finite additive constant."""
     from math_verify.utils import timeout  # noqa: PLC0415
@@ -577,7 +638,8 @@ def validate_math(spec: MathSpec) -> None:
 
 def grade_math_candidate(spec: MathSpec, candidate: str) -> Reward:
     """Score extracted math content under the task's parsing profile."""
-    return _grade_extracted_math(spec, candidate, _parse)
+    parser = _parse_single_answer if spec.profile is MathProfile.SINGLE_ANSWER else _parse
+    return _grade_extracted_math(spec, candidate, parser)
 
 
 def _grade_extracted_math(spec: MathSpec, candidate: str, parse_candidate: Callable[[str, bool], list]) -> Reward:
@@ -697,7 +759,14 @@ def _parse_anchored_reference(spec: MathSpec, reference: str) -> list[tuple[list
     else:
         members = [reference]
     with _deadline_phase(MATH_DEADLINE_REFERENCE_PARSE):
-        references = [_parse_reference(member) for member in members]
+        references = [
+            _parse_reference(
+                normalize_math_notation(member, strip_units=False)
+                if spec.profile is MathProfile.SINGLE_ANSWER
+                else member
+            )
+            for member in members
+        ]
         for parsed, _ in references:
             if not _is_expression(parsed):
                 raise InvalidTask(f"math-verify cannot parse expected {spec.expected!r}")
@@ -721,12 +790,12 @@ def _grade_math_choice(
     if selection:
         selected_label, answer = selection
         if selected_label != label or not answer:
-            return scored(float(selected_label == label), extracted=candidate, expected=spec.expected)
+            return _math_score(spec, selected_label == label, candidate, references, parse_ok=True)
         answer = _unwrap_choice_text(answer)
     if references is None:
         text = _choice_value_text(answer)
         match = bool(text) and text == _choice_value_text(reference)
-        return scored(float(match), extracted=candidate, expected=spec.expected)
+        return _math_score(spec, match, candidate, references, parse_ok=False)
     return _grade_parsed_math(spec, answer, references, parse_candidate, extracted=candidate)
 
 
@@ -742,7 +811,7 @@ def _grade_parsed_math(
     is_list = spec.math_type is MathType.LIST
     candidate_members = _split_members(answer) if is_list else [answer]
     if len(candidate_members) != len(expected):
-        return scored(0.0, extracted=extracted, expected=spec.expected)
+        return _math_score(spec, False, extracted, references, parse_ok=False)
     with _deadline_phase(MATH_DEADLINE_CANDIDATE_PARSE):
         parsed = _candidate_parse(
             lambda: [
@@ -751,25 +820,43 @@ def _grade_parsed_math(
             ]
         )
     if not any(parsed):
-        return scored(0.0, reason="unparsable", extracted=extracted, expected=spec.expected)
+        return _math_score(spec, False, extracted, references, parse_ok=False, reason="unparsable")
 
     with _deadline_phase(MATH_DEADLINE_COMPARISON):
         if is_list:
             match = _members_match(expected, parsed)
         else:
-            match = _verify(expected[0], parsed[0], allow_set_relation_comp=spec.math_type in SET_TYPES)
+            if spec.profile is MathProfile.SINGLE_ANSWER:
+                match = _single_answer_matches(spec, expected[0], parsed[0])
+            else:
+                match = _verify(expected[0], parsed[0], allow_set_relation_comp=spec.math_type in SET_TYPES)
             if not match and spec.positive_symbols:
                 match = _positive_symbol_match(expected[0], parsed[0], spec.positive_symbols)
         if not match and spec.allow_additive_constant and not is_list:
             match = _additive_constant_match(expected[0], parsed[0])
-    return scored(float(bool(match)), extracted=extracted, expected=spec.expected)
+    return _math_score(spec, bool(match), extracted, references, parse_ok=all(parsed))
+
+
+def _math_score(
+    spec: MathSpec, match: bool, extracted: str, references: list[tuple[list, bool]] | None, *, parse_ok: bool, **detail
+) -> Reward:
+    if spec.profile is MathProfile.SINGLE_ANSWER:
+        gold = [str(value) for values, _ in references or () for value in values]
+        detail.update(
+            extracted_candidate=extracted or None,
+            parsed_gold=(gold if spec.math_type is MathType.LIST else gold[0]) if gold else None,
+            parse_ok=parse_ok,
+        )
+    return scored(float(match), extracted=extracted, expected=spec.expected, **detail)
 
 
 def _grade_symbolic(spec: MathSpec, workspace: Path) -> Reward:
     text = read_output(spec, workspace)
     if text is None:
         # Validate the reference even when no candidate was submitted.
-        grade_math_candidate(spec, "")
+        verdict = grade_math_candidate(spec, "")
+        if spec.profile is MathProfile.SINGLE_ANSWER:
+            return verdict
         return scored(0.0, reason="no_output")
     return grade_math_text_candidate(spec, text)
 
@@ -778,6 +865,13 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     """Extract math under the task's parsing profile and grade the result."""
     if spec.profile is MathProfile.RAW:
         return grade_math_candidate(spec, text)
+    if spec.profile is MathProfile.SINGLE_ANSWER:
+        candidate, preceding = single_math_claim(text)
+        if candidate and preceding:
+            previous = _parse_single_answer(preceding, False)
+            if any(spec.math_type is not MathType.SCALAR or _scalar_answer(value) is not None for value in previous):
+                candidate = ""
+        return grade_math_candidate(spec, candidate)
     if BOXED in text:
         return grade_math_candidate(spec, extract_boxed(text) or "")
     line = last_line(text) or ""

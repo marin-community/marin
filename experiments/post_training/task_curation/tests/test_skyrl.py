@@ -24,9 +24,10 @@ from taskcompendium.models import (
     grader_environment,
 )
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection
-from taskcompendium.pipeline.sources import SourceShard, staged_raw_file_rows
+from taskcompendium.pipeline.sources import SourceShard, source_shards, staged_raw_file_rows
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.task_grading import grade_task
+from taskcompendium.submission import chat_request
 
 from experiments.post_training.task_curation.datasets.skyrl import code, ifeval, math, mcq, preference
 from experiments.post_training.task_curation.pipeline import CurationRecipe, source_files
@@ -248,6 +249,71 @@ def test_in_process_grader_scores_the_known_answer(name):
     assert isinstance(task.grader, VerifyitGrader) and task.grader.placement is None
     assert grade_reply(task, correct).reward == 1.0
     assert grade_reply(task, wrong).reward == 0.0
+
+
+@pytest.mark.parametrize(
+    "gold, reply, reward, parse_ok",
+    [
+        (r"\sqrt{50}", "5√2", 1.0, True),
+        (r"2\sqrt{34}", "Final answer:\n\\[\n2 √34 miles\n\\]", 1.0, True),
+        (r"2\frac{2}{3}", "The answer is two and two-thirds.", 1.0, True),
+        (r"\sqrt{50}", r"\boxed{5√2}", 1.0, True),
+        ("4", "2+2=4\n\\boxed{4}", 1.0, True),
+        (r"\sqrt{50}", "5√3", 0.0, True),
+        (r"2\sqrt{34}", "2 √34 miles or about 11.66 miles", 0.0, False),
+        (r"\sqrt{50}", "5√2 or 7", 0.0, False),
+        (r"\sqrt{50}", "7\n5√2", 0.0, False),
+        (r"\sqrt{50}", "\\[\n7\n\\]\n\\[\n5√2\n\\]", 0.0, False),
+        (r"\sqrt{50}", r"\boxed{7} or \boxed{5√2}", 0.0, False),
+        (r"\sqrt{50}", r"\boxed{5√2} or 7", 0.0, False),
+        (r"\sqrt{50}", "Answer: 7.\nFinal answer: 5√2.", 0.0, False),
+        (r"2\frac{2}{3}", "two and two-thirds or three", 0.0, False),
+        ("5", r"\boxed{5√2}", 0.0, True),
+        ("4", r"\boxed{3=4}", 0.0, True),
+        ("4", r"\boxed{3 1}", 0.0, False),
+        ("4", "", 0.0, False),
+    ],
+)
+def test_deepscaler_grades_one_complete_answer_and_retains_parse_evidence(gold, reply, reward, parse_ok):
+    task = converted_task(RECIPES["deepscaler"], {**ROWS["deepscaler"], "answer": gold})
+    result = grade_reply(task, reply)
+    assert result.reward == reward
+    assert result.diagnostics["parsed_gold"]
+    assert result.diagnostics["parse_ok"] is parse_ok
+    if parse_ok:
+        assert result.diagnostics["extracted_candidate"] in reply
+
+
+def test_deepscaler_conversion_rejects_every_row_with_a_conflicting_label(tmp_path):
+    recipe = RECIPES["deepscaler"]
+    rows = [
+        {"problem": "Count the terms.", "answer": "2000"},
+        {"problem": "Find the hypotenuse.", "answer": r"2\sqrt{10}"},
+        {"problem": "  Count the terms. ", "answer": "250"},
+        {"problem": "Find the hypotenuse.", "answer": r"\boxed{\sqrt{40}}"},
+        {"problem": "Find the radius.", "answer": "3"},
+        {"problem": "Find the hypotenuse.", "answer": None},
+    ]
+    filename = "deepscaler.json"
+    (tmp_path / filename).write_text(json.dumps(rows))
+    source = source_files(recipe.source)
+    (shard,) = source_shards(str(tmp_path), source)
+    records = list(staged_raw_file_rows(str(tmp_path), shard, source, fixture_context(recipe)))
+    assert [record["locator"] for record in records] == [f"{filename}:{index}" for index in range(len(rows))]
+
+    outcomes = [convert_row(recipe, record["data"]) for record in records]
+    for index in (0, 2):
+        assert isinstance(rejection := outcomes[index], ImportRejection)
+        assert rejection.kind is ImportFailureKind.SOURCE_DEFECT
+        assert rejection.reason == "conflicting_references"
+    for index, reply, expected in ((1, "2√10", r"2\sqrt{10}"), (3, "2√10", r"2\sqrt{10}"), (4, "3", "3")):
+        assert isinstance(task := outcomes[index], TaskSpec)
+        assert isinstance(task.grader, VerifyitGrader)
+        assert task.grader.parameters["expected"] == expected
+        assert grade_reply(task, reply).reward == 1.0
+        assert r"\boxed{}" in chat_request(task)["messages"][-1]["content"]
+    assert isinstance(missing := outcomes[5], ImportRejection)
+    assert missing.reason == "invalid_reference"
 
 
 def test_hardmath_symbolic_nondimensionalization_states_domain_and_grades_regrouping():

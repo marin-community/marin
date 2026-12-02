@@ -7,6 +7,7 @@ Symbolic answers use the verifyit math comparator and need a golden control; int
 and numeric answers use the numeric comparator, which the structural checks already exercise.
 """
 
+import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator, Mapping, Sequence
@@ -15,12 +16,20 @@ from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
 from rigging.filesystem.storage_path import StoragePath
-from taskcompendium.convert.answers import math_answer_task, numeric_answer_task, source_defect, unsupported
+from taskcompendium.convert.answers import (
+    math_answer_task,
+    nonempty_text,
+    numeric_answer_task,
+    source_defect,
+    unsupported,
+)
 from taskcompendium.models import ConversationInput, TaskSpec, TextMessage
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, Converter, ImportRejection, IntendedUse, RawRow
 from verifyit.modes.extract import extract_boxed
+from verifyit.modes.grade_math import exact_math_reference_key
+from verifyit.spec import MathProfile
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, UrlSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
@@ -35,6 +44,8 @@ HARDMATH_SYMBOLIC_SOURCE = "poly1_train"
 HARDMATH_SYMBOLIC_TYPE = "nondimensionalization_symbolic"
 HARDMATH_SYMBOLIC_COEFFICIENTS = ("a_1", "a_2", "a_3")
 HARDMATH_POSITIVE_PREMISE = "Assume $a_1$, $a_2$, and $a_3$ are positive."
+DEEPSCALER_CONFLICT = "_deepscaler_conflicting_references"
+DEEPSCALER_CANONICAL_ANSWER = "_deepscaler_canonical_answer"
 
 REFERENCE_CHECK = (
     "Check that the reference answer solves the complete public problem. Difficulty alone is not a quality defect."
@@ -198,9 +209,45 @@ def convert_dapo_math(row: RawRow, _context: ConversionContext) -> TaskSpec | Im
     return _message_math_task(row, messages, str(reward["ground_truth"]), evidence)
 
 
+def deepscaler_rows(path: StoragePath, _context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """Mark all conflicting labels for an identical problem before sampling the source."""
+    with path.open("rt") as stream:
+        rows = json.load(stream)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(f"Expected a JSON record array in {path}")
+
+    references: dict[str, dict[str, None]] = {}
+    for row in rows:
+        problem = nonempty_text(row.get("problem"))
+        answer = nonempty_text(row.get("answer"))
+        if problem and answer:
+            references.setdefault(problem, {})[extract_boxed(answer) or answer] = None
+
+    annotations: dict[str, dict[str, Any]] = {}
+    for problem, labels in references.items():
+        if len(labels) < 2:
+            continue
+        keys = {exact_math_reference_key(label) for label in labels}
+        if len(keys) == 1 and None not in keys:
+            annotations[problem] = {DEEPSCALER_CANONICAL_ANSWER: next(iter(labels))}
+        else:
+            annotations[problem] = {DEEPSCALER_CONFLICT: sorted(labels)}
+
+    for row in rows:
+        annotation = annotations.get(nonempty_text(row.get("problem")) or "")
+        yield {**row, **annotation} if annotation else row
+
+
 def convert_deepscaler(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    if labels := row.data.get(DEEPSCALER_CONFLICT):
+        return source_defect("conflicting_references", f"This problem has multiple source answers: {labels}")
+    answer = nonempty_text(row.data.get("answer"))
     return math_answer_task(
-        row, prompt=row.data.get("problem"), answer=row.data.get("answer"), evidence=_fields(row, SOLUTION_FIELDS)
+        row,
+        prompt=row.data.get("problem"),
+        answer=row.data.get(DEEPSCALER_CANONICAL_ANSWER, answer) if answer is not None else None,
+        evidence=_fields(row, SOLUTION_FIELDS),
+        profile=MathProfile.SINGLE_ANSWER,
     )
 
 
@@ -298,6 +345,7 @@ class MathSource:
     intended_use: IntendedUse
     rubric: str
     controls: Controls | None = MATH_CONTROLS
+    version: str = "1"
     info: SourceInfo = field(kw_only=True)
 
 
@@ -399,10 +447,12 @@ SOURCES = (
             "b6ae8c60f5c1f2b594e2140b91c49c9ad0949e29",
             ("deepscaler.json",),
             SourceFormat.JSON,
+            read=deepscaler_rows,
         ),
         convert_deepscaler,
         IntendedUse.TRAIN,
         DEEPSCALER_RUBRIC,
+        version="2",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="deepscaler",
@@ -574,7 +624,7 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            version=source.version,
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,

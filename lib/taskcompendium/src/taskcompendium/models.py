@@ -905,6 +905,16 @@ class PlainText(BaseAnswerFormat):
         return TextSubmission(_text_answer(attempt.conversation.events[-1]))
 
 
+class FinalMathAnswer(BaseAnswerFormat):
+    """Keep the complete reply so the grader can detect competing final answers."""
+
+    kind: Literal["final_math_answer"] = "final_math_answer"
+    submission_types = (TextSubmission,)
+
+    def extract(self, attempt: GradingAttempt, answer_type: AnswerType) -> TextSubmission:
+        return TextSubmission(_text_answer(attempt.conversation.events[-1]))
+
+
 class Boxed(BaseAnswerFormat):
     r"""The content of the last ``\boxed{...}`` in the final assistant message, else the whole message."""
 
@@ -989,7 +999,7 @@ class AnswerCall(BaseAnswerFormat):
 
 
 NormalAnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
+    PlainText | FinalMathAnswer | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall, Field(discriminator="kind")
 ]
 
 
@@ -1038,7 +1048,8 @@ class FinalAction(BaseAnswerFormat):
 
 
 AnswerFormat = Annotated[
-    PlainText | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction, Field(discriminator="kind")
+    PlainText | FinalMathAnswer | Boxed | JsonAnswer | JsonValueAnswer | AnswerCall | FinalAction,
+    Field(discriminator="kind"),
 ]
 
 
