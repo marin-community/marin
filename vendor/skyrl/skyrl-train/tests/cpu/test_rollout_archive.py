@@ -172,7 +172,10 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     task = text_task().model_copy(
         update={
             "grader": ScriptGrader(
-                argv=("true",), placement=GraderMachine(environment=SHELL_ENVIRONMENT)
+                argv=("true",),
+                placement=GraderMachine(
+                    environment=SHELL_ENVIRONMENT.model_copy(update={"package_spec": PackageSpec()})
+                ),
             )
         }
     )
@@ -193,7 +196,8 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         rollout_id="rollout",
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
-    completed = CompletedRollout(rollout, task_input(lowered_task(task)), TrajectoryID("group", 0), "group", 0, 123)
+    task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
+    completed = CompletedRollout(rollout, task_row, TrajectoryID("group", 0), "group", 0, 123)
     peer = replace(
         completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
     )
