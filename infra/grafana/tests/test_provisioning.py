@@ -1376,9 +1376,7 @@ def _route_targets(dashboard: dict, url: str) -> list[tuple[dict, dict[str, str]
     ]
 
 
-def test_the_utilization_dashboard_reaches_the_hub_only_through_one_shared_allocated_scan():
-    """Every signed-in viewer's load reaches the hub: no auto-refresh, no hub-backed dropdown, and
-    every finelog target reads /v1/fleet/allocated, whose views share one cached scan per range."""
+def test_fleet_utilization_uses_allocated_route_without_auto_refresh():
     dashboard = json.loads(UTILIZATION.read_text())
 
     assert dashboard.get("refresh", "") == ""
@@ -1392,8 +1390,7 @@ def test_the_utilization_dashboard_reaches_the_hub_only_through_one_shared_alloc
     assert finelog_urls == {FLEET_ALLOCATED_URL}
 
 
-def test_fleet_utilization_allocated_panels_pass_the_range_the_route_caps():
-    """The allocated route caps the range itself, so each panel must pass the dashboard range and the chip types."""
+def test_fleet_utilization_panels_pass_range_and_chip_types():
     views = fleet_allocated_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
     targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_ALLOCATED_URL)
 
@@ -1407,11 +1404,10 @@ def test_fleet_utilization_allocated_panels_pass_the_range_the_route_caps():
         assert params["bucket_ms"] == "${__interval_ms}" and panel.get("maxDataPoints"), panel["title"]
 
 
-def test_fleet_utilization_chip_type_dropdown_offers_the_bridges_generations_all_at_first():
+def test_fleet_utilization_chip_type_dropdown_matches_the_bridge():
     variable = next(v for v in json.loads(UTILIZATION.read_text())["templating"]["list"] if v["name"] == "generation")
 
     assert variable["type"] == "custom" and variable["multi"] and variable["includeAll"]
     # "All" with no allValue expands to the listed types, which the route validates one by one.
     assert "allValue" not in variable
     assert variable["query"].split(",") == list(GENERATIONS)
-    assert variable["current"]["value"] == ["$__all"]

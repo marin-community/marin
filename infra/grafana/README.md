@@ -440,12 +440,10 @@ band, by user and by chip type, and chip-hours per user. Allocated means chips o
 attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Every panel
 reads `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
 from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
-range while it is still running. A worker that dies can leave an attempt running with no finish
-time, so an attempt without one counts only if it wrote an `iris.task` usage sample in the 10 minutes
-before the range end. One that died during the range is not counted at all. If a cluster stops
-forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is
-dropped for the whole range, not only at its end; the dropped attempts are shown per cluster, as
-running attempts with no recent usage sample. Each attempt's newest
+range if an unfinished attempt wrote an `iris.task` usage sample in the preceding 10 minutes.
+A worker that dies can leave an attempt with no finish time. Unfinished attempts without a recent
+sample are excluded from chip totals for the entire range, including during gaps in cluster sample
+forwarding. They appear by cluster in "Running attempts with no recent usage sample." Each attempt's newest
 row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
 unchanged for longer than that is missed. Tasks whose chips are not known are shown apart as tasks:
 a job without a config row, or an accelerator job whose config stores 0 chips per task. Time series

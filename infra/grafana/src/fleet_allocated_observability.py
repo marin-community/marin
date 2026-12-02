@@ -4,12 +4,11 @@
 """Accelerator chip-hours allocated across the fleet, by user, priority band and chip generation.
 
 Allocated time comes from the controllers' attempt rows: a task attempt is allocated its job's chips
-from its ``started_at`` to its ``finished_at``, or to the end of the range while it is still running.
-A worker that dies can leave its attempt running with no finish time, so an attempt without one counts
-only if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
-range end. One that died during the range is not counted at all. If a cluster stops forwarding usage
-samples to the hub for longer than that, every unfinished attempt on it is dropped for the whole
-range, not only at its end. The dropped attempts are reported apart, per cluster.
+from its ``started_at`` to its ``finished_at``. An unfinished attempt counts through the end of the
+range if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
+range end. A worker that dies can leave an attempt without a finish time. Unfinished attempts without
+a recent sample are excluded from chip totals for the entire range, including during gaps in cluster
+sample forwarding. They are reported separately by cluster.
 Each attempt's newest row within ``FLEET_ALLOCATED_LOOKBACK_MS`` of the range counts, so an attempt
 unchanged for longer than that before the range is missed. The hub returns the attempts clipped to the range, grouped by
 their attributes and interval, and the bridge spreads them over the buckets.
@@ -107,7 +106,7 @@ def _validate_scope(clusters: tuple[str, ...], generations: tuple[str, ...]) -> 
 
 
 def _newest(table: str, key: str, columns: str, where: str) -> str:
-    """Each key's newest row of a controller table among the rows ``where`` selects."""
+    """Return SQL selecting each controller key's newest row within ``where``."""
     return f"""
     SELECT {key}, {columns} FROM (
         SELECT {key}, {columns},
@@ -205,7 +204,6 @@ SELECT bucket, {_generation_sql()} AS generation,
        COALESCE(user_id, {sql_string(UNKNOWN)}) AS user_id, chip_hours
 FROM allocated WHERE NOT unknown_chips AND NOT unsampled"""
     selected = f"SELECT * FROM ({configured}) WHERE generation IN ({sql_values(generations)})"
-    # Time series show the mean chips allocated in each bucket, which does not change with the bucket width.
     chips_allocated = f"sum(chip_hours) / {bucket_ms / _MS_PER_HOUR}"
     first_whole = -(-start_ms // bucket_ms) * bucket_ms
     # The newest bucket must also end the forwarding lag before the range does: attempts near the end
