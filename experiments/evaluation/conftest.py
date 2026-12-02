@@ -104,7 +104,6 @@ def agent_source() -> RlDataSource[EvaluationCorpusRecipe]:
             origin=SourceOrigin.MARIN,
             family="test",
             tags=(),
-            count=1,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -128,7 +127,6 @@ def agent_source() -> RlDataSource[EvaluationCorpusRecipe]:
                 ),
                 primary_metric="reward",
                 summary=SummaryKind.MEAN,
-                expected_population=1,
             ),
             episode_item,
             protocol_name="terminus-2",

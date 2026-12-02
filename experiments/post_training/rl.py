@@ -126,6 +126,8 @@ class RLExperiment:
     gate: ArtifactStep[rl_gate.GateReport] | None = None
     inputs: RunInputs | None = None
     group_name: str = ""
+    # Nominal preset configuration; set only when build_experiment validates the plan.
+    nominal_config: dict | None = None
 
 
 def _provenance(*, control: bool) -> Provenance:
@@ -157,7 +159,8 @@ def _run_rl(
         if get_path(recipe.override_document(inputs.settings), "trainer.project_name") is not MISSING:
             index = index.model_copy(update={"wandb_project": launch["skyrl"]["trainer"]["project_name"]})
         launch["run"]["index"] = index.model_dump(mode="json")
-        config = replace(config, launch_config_yaml=yaml.safe_dump(launch, sort_keys=False))
+        # JSON quotes version digests that OmegaConf's YAML loader reads as numbers.
+        config = replace(config, launch_config_yaml=json.dumps(launch, indent=2))
     return run_skyrl(config, forward_env=forward_env)
 
 
@@ -320,8 +323,11 @@ def build_experiment(
         )
         run = recipe.run_step(preset, replace(spec, name=name), wandb_entity=wandb_entity, forward_env=forward_env)
         runs.append(replace(run, run=partial(_run_rl, inputs=inputs, issue=issue, forward_env=forward_env)))
-    if validate_plan:
-        rl_gate.validate_plan(preset, replace(spec, name=runs[0].name), runs[0])
+    nominal_config = (
+        rl_gate.validated_preset_config(preset, replace(spec, name=runs[0].name), runs[0], inputs)
+        if validate_plan
+        else None
+    )
     group_name = _run_name(
         preset,
         provenance,
@@ -331,7 +337,7 @@ def build_experiment(
         control=None,
         resume_step=resume.step if resume is not None else None,
     )
-    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name)
+    return RLExperiment(tuple(runs), inputs=inputs, group_name=group_name, nominal_config=nominal_config)
 
 
 def _evaluation_failed(snapshot: dict, preset: presets.Preset) -> bool:
@@ -980,9 +986,9 @@ def command(
         "--init",
         "init_name",
         metavar="NAME@VERSION",
-        help="Initial weights: a published model artifact. "
-        "Only presets that accept initial weights. The initial weights are evaluated too, so the report shows "
-        "the gain.",
+        help="Initial weights: a published model artifact. Defaults to the preset's model, which for Snowball is "
+        "snowball_rl.MODEL_URI. Only presets that accept initial weights. The initial weights are evaluated too, so "
+        "the report shows the gain.",
     )
     @click.option(
         "--replicates",
@@ -1099,8 +1105,8 @@ def command(
         )
         assert run.inputs is not None
         preset_version = None
-        if from_launcher and (do_run or plan):
-            config = rl_gate.compose_preset(preset, run.inputs)
+        config = run.nominal_config
+        if config is not None and (do_run or plan):
             preset_version = rl_gate.config_version(config)
             if do_run:
                 if issue is not None:
