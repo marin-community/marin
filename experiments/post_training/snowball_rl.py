@@ -292,7 +292,19 @@ _LEARNING_MEDIUM = _snowball(
     checkpoints="best",
     export="best",
     name="learning-medium",
-    recipe=replace(_REPORTING_P40, layout=replace(P40, cluster=_RENO_CLUSTER)),
+    recipe=replace(
+        _REPORTING_P40,
+        layout=replace(P40, cluster=_RENO_CLUSTER),
+        config=_REPORTING_P40.config.merge(
+            RecipePatch(
+                trainer=sections.Trainer(
+                    policy=sections.Policy(
+                        megatron_config=sections.PolicyMegatronConfig(output_projection_chunk_size=1024)
+                    )
+                )
+            )
+        ),
+    ),
     owned_keys=_OWNED_KEYS,
     updates=25,
     measured=range(21, 26),
@@ -520,6 +532,14 @@ _PRESETS = (
         data_settings=frozenset(),
     ),
     replace(_TRAIN_LONG, recipe=_PACKED_TRAIN_LONG_RECIPE),
+    replace(
+        _TRAIN_LONG,
+        name="train-long-rno2a",
+        recipe=replace(
+            _PACKED_TRAIN_LONG_RECIPE,
+            layout=replace(_PACKED_TRAIN_LONG_RECIPE.layout, name="p40-rno2a", cluster=_RENO_CLUSTER),
+        ),
+    ),
     _TRAIN_MEDIUM_AGENTIC,
     _TRAIN_LONG_AGENTIC,
     _TRAIN_MEDIUM_TOOLS,
