@@ -15,11 +15,10 @@ from taskcompendium.models import ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT
 from hydra import compose, initialize_config_dir
-from shellbox.machine import Backend, Command, ExecutionRequirements, Machine, MachineSpec, Result
+from shellbox.machine import Backend, Command, Machine, MachineSpec, Result
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
-from skyrl_train.rollouts.machines import OwnedMachineFactory
 from rigging.task_errors import RetrySettings, RetryDisposition
 from skyrl_train.trajectory_runners.model_clients import ModelServerError
 from daytona import DaytonaError
@@ -72,8 +71,8 @@ class ResettingFactory:
     backend: Backend = Backend.SHELLSIM
     creations: int = 0
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        ShellSimMachineFactory().check_environment(requirements, spec)
+    def check_requirements(self, spec: MachineSpec) -> None:
+        ShellSimMachineFactory().check_requirements(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         self.creations += 1
@@ -123,7 +122,7 @@ async def rollout_evidence(
         retry=retry,
         shutdown_timeout=5,
     )
-    lowered = lowered_task(task, max_turns=2, backend="shellsim", verifier_backend="verifier" if grader else None)
+    lowered = lowered_task(task, max_turns=2, machine=True, verifier=grader is not None)
     request = TaskRequestBatch(rows=(task_input(lowered),))
     try:
         (result,) = await worker.generate(request)
@@ -232,7 +231,7 @@ async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_c
 
 
 @pytest.mark.asyncio
-async def test_yaml_spec_worker_retries_machine_start():
+async def test_yaml_spec_worker_retries_machine_start(monkeypatch):
     directory = Path(__file__).resolve().parents[3] / "skyrl-train/skyrl_train/config"
     with initialize_config_dir(config_dir=str(directory), version_base=None):
         config = compose(
@@ -243,9 +242,9 @@ async def test_yaml_spec_worker_retries_machine_start():
                 "+environment.task_sessions.retry.jitter=0",
             ],
         )
-    worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
     factory = ResettingFactory(failures=2)
-    worker.factories["shellsim"] = OwnedMachineFactory(factory, "shellsim")
+    monkeypatch.setattr("skyrl_train.rollouts.task_worker.task_machine_factories", lambda _: {"shellsim": factory})
+    worker = TaskRolloutWorkerSpec.from_config(config, []).build(WorkerTokenizer(), WorkerShard(0, 1))
     worker.model_client = ScriptedClient([sampled_reply("Done")])
     waits = []
 
@@ -254,7 +253,7 @@ async def test_yaml_spec_worker_retries_machine_start():
 
     worker.retry_wait = wait
     task = text_task().model_copy(update={"environment_requirements": SHELL_ENVIRONMENT})
-    request = TaskRequestBatch(rows=(task_input(lowered_task(task, max_turns=2, backend="shellsim")),))
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, max_turns=2, machine=True)),))
     try:
         (result,) = await worker.generate(request)
     finally:
@@ -334,7 +333,7 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
         retry_wait=wait,
         shutdown_timeout=5,
     )
-    request = TaskRequestBatch(rows=(task_input(lowered_task(task, backend="shellsim")),))
+    request = TaskRequestBatch(rows=(task_input(lowered_task(task, machine=True)),))
     try:
         (result,) = await worker.generate(request)
     finally:

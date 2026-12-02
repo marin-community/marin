@@ -276,7 +276,7 @@ def test_task_timings_survive_projection_concatenation_and_row_selection():
         )
         inputs.append(
             task_input(
-                lowered_task(task, verifier_backend="local"),
+                lowered_task(task, verifier=True),
                 metric_class="taskcompendium" if index % 2 else "other",
             )
         )

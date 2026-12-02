@@ -8,7 +8,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, TerminusAgent
@@ -34,7 +33,7 @@ from taskcompendium.models import (
     TaskSpec,
     VerifyitGrader,
 )
-from taskcompendium.runtime.environment import validate_machine_spec
+from taskcompendium.runtime.environment import machine_requirements
 
 # Each package maps a path relative to the package root to that file's contents.
 
@@ -468,7 +467,7 @@ def test_compose_sidecars_become_services_with_endpoints_and_readiness(tmp_path)
     )
     # Runtimes without a multi-container task factory refuse the group instead of running main alone.
     with pytest.raises(UnsupportedMachineSpec, match="Service groups"):
-        validate_machine_spec(agent, ShellSimMachineFactory(), MachineSpec(PackageSpec()))
+        machine_requirements(agent, MachineSpec(PackageSpec()))
 
 
 def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
@@ -531,7 +530,6 @@ def test_environments_without_services_keep_their_serialized_form():
         ({"task.toml": "[environment]\ngpus = 1\n"}, "GPUs"),
         ({"task.toml": '[environment.tpu]\ntype = "v6e"\ntopology = "2x2"\n'}, "TPU"),
         ({"task.toml": '[environment]\nos = "Windows"\n'}, "only Linux"),
-        ({"task.toml": '[agent]\nuser = "agent"\n'}, "only root"),
         (
             {"task.toml": '[[verifier.collect]]\ncommand = "true"\nuser = "grader"\n'},
             "collect hooks with their own users",

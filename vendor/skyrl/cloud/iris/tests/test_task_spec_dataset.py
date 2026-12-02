@@ -10,11 +10,12 @@ from marinskyrl.agent_harnesses import PI_HARNESS
 from omegaconf import OmegaConf
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS
 from rolloutengine.validation import validate_spec
+from shellbox.context import ShellboxContext
 from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import check_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineSpec
+from shellbox.machine import Backend, Machine, MachineSpec
 from skyrl_gym.rollout_specs import is_shell_harness
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.dataset.tasks import SourceTaskDataset
@@ -41,8 +42,8 @@ from transformers import PreTrainedTokenizerFast
 class LocalAdmissionFactory:
     backend = Backend.LOCAL
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        check_local_environment(requirements, spec)
+    def check_requirements(self, spec: MachineSpec) -> None:
+        check_local_environment(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         raise AssertionError(f"Admission must not acquire a machine: {spec}")
@@ -76,7 +77,7 @@ def test_a_machine_is_requested_only_for_rows_that_need_one(tmp_path: Path):
     loaded = [item.spec for item in inputs]
     assert [spec.task_machine is not None for spec in loaded] == [True, True, False]
     for spec in (loaded[0], loaded[2]):
-        validate_spec(spec, {"shellsim": ShellSimMachineFactory()})
+        validate_spec(spec, ShellboxContext((ShellSimMachineFactory(),)))
 
 
 def test_mixed_dataset_uses_the_rollout_workers_factory_registry(tmp_path: Path):
@@ -89,10 +90,10 @@ def test_mixed_dataset_uses_the_rollout_workers_factory_registry(tmp_path: Path)
     reply = text_task("reply-task", source="mixed")
     inputs = _load(tmp_path, (simulated, linux, reply))
     loaded = [item.spec for item in inputs]
-    validate_spec(loaded[0], {"shellsim": ShellSimMachineFactory()})
-    validate_spec(loaded[1], {"daytona": FACTORIES["daytona"]})
-    validate_spec(loaded[1], {"docker": DockerMachineFactory()})
-    validate_spec(loaded[2], {})
+    validate_spec(loaded[0], ShellboxContext((ShellSimMachineFactory(),)))
+    validate_spec(loaded[1], ShellboxContext((FACTORIES["daytona"],)))
+    validate_spec(loaded[1], ShellboxContext((DockerMachineFactory(),)))
+    validate_spec(loaded[2], ShellboxContext())
 
 
 def test_dataset_harness_binding_keeps_agent_and_assistant_prefix_execution(tmp_path: Path):
@@ -151,7 +152,7 @@ def test_canonical_rows_lower_at_load_and_admit_image_and_package_graders(tmp_pa
     assert is_shell_harness(loaded[0].harness)
     assert loaded[1].harness == ASSISTANT_PREFIX_HARNESS
     for spec in loaded:
-        validate_spec(spec, FACTORIES)
+        validate_spec(spec, ShellboxContext(FACTORIES.values()))
 
 
 def test_curated_structure_closure_row_keeps_its_prefix_last(tmp_path: Path):
@@ -173,4 +174,4 @@ def test_curated_structure_closure_row_keeps_its_prefix_last(tmp_path: Path):
 
     assert task_messages(spec)[-1] == {"role": "assistant", "content": '{"a":[1'}
     assert spec.harness == ASSISTANT_PREFIX_HARNESS
-    validate_spec(spec, {})
+    validate_spec(spec, ShellboxContext())

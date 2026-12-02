@@ -15,6 +15,7 @@ import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
+from shellbox.context import ShellboxContext
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
@@ -327,7 +328,7 @@ async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
     )
     await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), container.model_dump_json().encode()))
     tool = GradeTool("/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()))
-    with pytest.raises(Hold, match="Unknown Shellbox factory"):
+    with pytest.raises(Hold):
         await tool(ctx, {"reply": "12"})
     await ctx.drain()
 
@@ -559,7 +560,7 @@ async def test_file_tool_infrastructure_failures_are_not_author_feedback(
 async def test_reading_a_shellsim_symlink_loop_is_tool_feedback() -> None:
     ctx = Context(log=EventLog())
     requirements = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR)
-    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.emit).create(
+    env = await ShellboxEnvFactory(ShellboxContext((shellsim_factory(),)), machine_runtime(), 5, ctx.emit).create(
         requirements
     )
     install_env(ctx, env)

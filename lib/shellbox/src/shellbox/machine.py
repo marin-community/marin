@@ -4,7 +4,7 @@
 """Machine contract shared by local and remote task runtimes."""
 
 from dataclasses import dataclass, field
-from enum import StrEnum
+from enum import Flag, StrEnum, auto
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Protocol, runtime_checkable
 
@@ -35,29 +35,44 @@ class CommandSemantics(StrEnum):
     SHELL_SIMULATOR = "shell_simulator"
 
 
-IMAGE_DEFAULT_USER = "image_default_user"
-COMMAND_USER = "command_user"
-_COMMON_CAPABILITIES = frozenset({"shell", "filesystem", "python"})
-SHELL_SIMULATOR_CAPABILITIES = _COMMON_CAPABILITIES | {CommandSemantics.SHELL_SIMULATOR.value}
-LINUX_PROCESS_CAPABILITIES = _COMMON_CAPABILITIES | {
-    CommandSemantics.LINUX_PROCESS.value,
-    "process",
-    "network",
-    "git_repository",
-}
+class MachineCapability(Flag):
+    """Features a backend can provide for a machine request."""
+
+    NONE = 0
+    SHELL = auto()
+    FILESYSTEM = auto()
+    PYTHON = auto()
+    LINUX_PROCESS = auto()
+    SHELL_SIMULATOR = auto()
+    PROCESS = auto()
+    NETWORK = auto()
+    GIT_REPOSITORY = auto()
+    IMAGE_DEFAULT_USER = auto()
+    CUSTOM_USER = auto()
+    RETAINED_COMMAND_CANCELLATION = auto()
+    PROCESS_SCOPE = auto()
+
+    @classmethod
+    def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
+        """Convert serialized task capabilities to a mask."""
+        required = cls.NONE
+        for name in names:
+            try:
+                required |= cls[name.upper()]
+            except KeyError as error:
+                raise UnsupportedMachineSpec(f"Unknown machine capability: {name}") from error
+        return required
 
 
-class ExecutionRequirements(Protocol):
-    """The task contract factories inspect without importing a task schema."""
-
-    @property
-    def command_semantics(self) -> CommandSemantics | None: ...
-
-    @property
-    def capabilities(self) -> tuple[str, ...]: ...
-
-    @property
-    def docker_image(self) -> str | None: ...
+_COMMON_CAPABILITIES = MachineCapability.SHELL | MachineCapability.FILESYSTEM | MachineCapability.PYTHON
+SHELL_SIMULATOR_CAPABILITIES = _COMMON_CAPABILITIES | MachineCapability.SHELL_SIMULATOR
+LINUX_PROCESS_CAPABILITIES = (
+    _COMMON_CAPABILITIES
+    | MachineCapability.LINUX_PROCESS
+    | MachineCapability.PROCESS
+    | MachineCapability.NETWORK
+    | MachineCapability.GIT_REPOSITORY
+)
 
 
 class ExitReason(StrEnum):
@@ -168,8 +183,12 @@ class MachineSpec:
     gpus: int = 0
     startup_timeout: float | None = None
     required_command_user: str | None = None
+    capabilities: MachineCapability = MachineCapability.NONE
+    required_image: str | None = None
 
     def __post_init__(self) -> None:
+        if self.required_command_user is not None:
+            object.__setattr__(self, "capabilities", self.capabilities | MachineCapability.CUSTOM_USER)
         if self.cpus is not None and self.cpus <= 0:
             raise ValueError("cpus must be positive")
         if self.storage_mb is not None and self.storage_mb <= 0:
@@ -206,10 +225,9 @@ class MachineStartupRefused(RuntimeError):
 
 
 def check_execution_requirements(
-    requirements: ExecutionRequirements,
     spec: MachineSpec,
     *,
-    capabilities: frozenset[str],
+    capabilities: MachineCapability,
     image_reference: str | None = None,
 ) -> None:
     """Check declared execution support and image origin, without acquiring resources.
@@ -217,17 +235,13 @@ def check_execution_requirements(
     Backends check their source and allocation features separately. This does not
     promise installed executables, available capacity or successful acquisition.
     """
-    if requirements.command_semantics is None:
-        raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
-    required = {*requirements.capabilities, requirements.command_semantics.value}
-    if spec.required_command_user is not None:
-        required.add(COMMAND_USER)
-    unsupported = required - capabilities
+    required = spec.capabilities
+    unsupported = required & ~capabilities
     if unsupported:
-        raise UnsupportedMachineSpec(f"Unsupported capabilities: {', '.join(sorted(unsupported))}")
-    if "network" in requirements.capabilities and spec.network == NetworkPolicy.DENY:
+        raise UnsupportedMachineSpec(f"Unsupported capabilities: {', '.join(bit.name.lower() for bit in unsupported)}")
+    if MachineCapability.NETWORK in required and spec.network == NetworkPolicy.DENY:
         raise UnsupportedMachineSpec("Network capability requires an allow network policy")
-    if requirements.docker_image is not None and requirements.docker_image != image_reference:
+    if spec.required_image is not None and spec.required_image != image_reference:
         raise UnsupportedMachineSpec("Machine must use the task's required image")
 
 
@@ -323,7 +337,7 @@ class MachineFactory(Protocol):
     @property
     def backend(self) -> Backend: ...
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         """Reject unsupported task contracts before preparation or acquisition.
 
         Checks declared features, not available capacity or installed executables.

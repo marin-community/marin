@@ -57,13 +57,6 @@ TASK_SCHEMA = pa.schema([pa.field(TASK_ROLLOUT_COLUMN, pa.string(), nullable=Fal
 PARQUET_BATCH_SIZE = 1024
 
 
-class CanonicalMachineRuntime(MachineRuntimeSpec):
-    """Allocation settings for a canonical task whose requirements dispatch it on the worker."""
-
-    backend: None = None
-    user: None = None
-
-
 def task_evaluation_identity(task: dict, selection: SelectionManifest | None) -> TaskEvaluationIdentity:
     digest = canonical_sha256(task)
     if selection is None:
@@ -108,12 +101,12 @@ class TaskDataset(PromptDataset):
 
     def label(self, index: int) -> str:
         """The task id, which unlike the default row-number uid survives prompt-length filtering."""
-        return TaskRolloutSpec.model_validate_json(self.dataframe[index][TASK_ROLLOUT_COLUMN]).task.id
+        return TaskRolloutSpec.from_artifact(self.dataframe[index][TASK_ROLLOUT_COLUMN]).task.id
 
     def collate_fn(self, rows) -> list[dict]:
         inputs = []
         for _, environment, extras, uid in rows:
-            lowered = TaskRolloutSpec.model_validate_json(extras[TASK_ROLLOUT_COLUMN])
+            lowered = TaskRolloutSpec.from_artifact(extras[TASK_ROLLOUT_COLUMN])
             if isinstance(lowered.task.grader, NoGrader) and {"extras", "config"} <= lowered.task.grader.contract.keys():
                 extras = {**session_parameters(lowered.task).extras, **extras}
             extra_info = extras.get("extra_info") or {}
@@ -164,7 +157,7 @@ def _stored_prompt(lowered: TaskRolloutSpec) -> dict:
 
 
 def _stored_task_prompt(row: dict) -> dict:
-    return _stored_prompt(TaskRolloutSpec.model_validate_json(row[TASK_ROLLOUT_COLUMN]))
+    return _stored_prompt(TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN]))
 
 
 def _restore_task_prompts(batch: dict) -> dict:
@@ -175,7 +168,7 @@ def task_prompt_token_count(
     tokenizer: PreTrainedTokenizerBase, row: dict, prompt_key: str, *, chat_template_kwargs: dict | None = None
 ) -> int:
     """Include native task tools in the initial prompt's length budget."""
-    lowered = TaskRolloutSpec.model_validate_json(row[TASK_ROLLOUT_COLUMN])
+    lowered = TaskRolloutSpec.from_artifact(row[TASK_ROLLOUT_COLUMN])
     if lowered.harness == ASSISTANT_PREFIX_HARNESS:
         prompt = assistant_prefix_prompt(lowered.task)
         options = {**prompt.options, "chat_template_kwargs": chat_template_kwargs or {}}
@@ -249,12 +242,17 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
     task_machine = (
-        CanonicalMachineRuntime.model_validate(config["task_machine"]) if task_machine_reason(task) is not None else None
+        MachineRuntimeSpec.model_validate(config["task_machine"]) if task_machine_reason(task) is not None else None
     )
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
-        verifier = CanonicalMachineRuntime.model_validate(config["verifier_machine"])
+        settings = dict(config["verifier_machine"])
+        if grader_build.docker_image is not None or grader_build.docker_build is not None:
+            for field, size in config["image_verifier_resources"].items():
+                if settings[field] is None:
+                    settings[field] = size
+        verifier = MachineRuntimeSpec.model_validate(settings)
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
 

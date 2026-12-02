@@ -18,6 +18,7 @@ from uuid import uuid4
 from rolloutengine.machines import MachineSetupError, prepare_machine
 from rolloutengine.models import MachineRuntimeSpec
 from shellbox.backends.iris.machine import IrisMachine, never_connected
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Command,
     CommandOutcomeUnknown,
@@ -27,7 +28,6 @@ from shellbox.machine import (
     GuestPathError,
     Machine,
     MachineCancelled,
-    MachineFactory,
     MachineOutputLimitExceeded,
     MachineResourceExhausted,
     MachineTerminated,
@@ -302,9 +302,9 @@ class ShellboxEnv(_RecordedEnv):
 
 @dataclass(frozen=True, slots=True)
 class ShellboxEnvFactory(EnvFactory):
-    """Use local or ShellSim factories with RolloutEngine's setup and cleanup lifecycle."""
+    """Allocate from the deployment context using RolloutEngine's setup and cleanup lifecycle."""
 
-    factory: MachineFactory
+    machines: ShellboxContext
     runtime: MachineRuntimeSpec
     cleanup_timeout: float
     notify: Notify
@@ -317,7 +317,7 @@ class ShellboxEnvFactory(EnvFactory):
         try:
             machine = await owned.enter_async_context(
                 prepare_machine(
-                    requirements, resources, self.factory, self.runtime, cleanup_timeout=self.cleanup_timeout
+                    requirements, resources, self.machines, self.runtime, cleanup_timeout=self.cleanup_timeout
                 )
             )
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:

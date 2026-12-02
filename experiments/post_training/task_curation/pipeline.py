@@ -43,9 +43,8 @@ from shellbox.machine import (
     Backend,
     MachineFactory,
     NetworkPolicy,
-    UnsupportedMachineSpec,
 )
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import DEFAULT_WORKSPACE, CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.controls import GradingMachines, controls_identity
 from taskcompendium.pipeline.fingerprints import callable_identity, recipe_code_identity
 from taskcompendium.pipeline.inputs import ConversionContext, FileParts, SourceFileOverride, SourceFiles, SourceFormat
@@ -72,8 +71,8 @@ from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, Sour
 from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from taskcompendium.runtime.environment import declared_machine, machine_pool
-from taskcompendium.runtime.local import DEFAULT_WORKSPACE, LOCK_FILE, LocalGraderMachines, local_factory
+from taskcompendium.runtime.environment import LocalGraderMachines, Sandbox, declared_machine
+from taskcompendium.runtime.local import LOCK_FILE, local_factory
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -348,19 +347,19 @@ class CurationRecipe:
 
 @dataclass(frozen=True)
 class CampaignMachines:
-    """Bind declared software and semantics to caller-selected Shellbox factories."""
+    """Configure the deployment that runs curation controls."""
 
     image_factory: MachineFactory | None = None
     image_cpus: int = IMAGE_MACHINE_CPUS
     simulator_catalog: str | None = None
 
     @cached_property
-    def _simulator_factory(self) -> MachineFactory:
+    def _simulator_factory(self) -> MachineFactory | None:
         try:
             import shellsim  # noqa: PLC0415
             from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
-        except ImportError as error:
-            raise UnsupportedMachineSpec("Simulator controls require the Shellbox shellsim extra") from error
+        except ImportError:
+            return None
         return ShellSimMachineFactory(
             context=shellsim.Context(
                 pypi_catalog=self.simulator_catalog,
@@ -389,21 +388,24 @@ class CampaignMachines:
             "network": NetworkPolicy.DENY.value,
         }
 
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[ShellboxContext]:
-        with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
-            simulator = replace(
-                spec, workdir=environment.working_directory or DEFAULT_MACHINE_WORKDIR, memory_mb=memory_mb
+    @cached_property
+    def _context(self) -> ShellboxContext:
+        return ShellboxContext(
+            tuple(
+                factory
+                for factory in (self._simulator_factory, local_factory(), self.image_factory)
+                if factory is not None
             )
-            pools = [
-                machine_pool(Backend.SHELLSIM, environment, lambda: self._simulator_factory, simulator),
-                machine_pool(Backend.LOCAL, environment, local_factory, spec),
-            ]
-            factory = self.image_factory
-            if factory is not None:
-                image = replace(spec, memory_mb=memory_mb, cpus=self.image_cpus)
-                pools.append(machine_pool(factory.backend, environment, lambda: factory, image))
-            yield ShellboxContext(tuple(pools))
+        )
+
+    @contextmanager
+    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[Sandbox]:
+        simulated = environment.command_semantics is CommandSemantics.SHELL_SIMULATOR
+        workspace = DEFAULT_MACHINE_WORKDIR if simulated else DEFAULT_WORKSPACE
+        with declared_machine(environment, package_workspace=workspace) as spec:
+            image = environment.docker_image is not None or environment.docker_build is not None
+            cpus = self.image_cpus if image else None
+            yield Sandbox(self._context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))
 
 
 def _reviewer(

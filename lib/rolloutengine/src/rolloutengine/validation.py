@@ -3,9 +3,7 @@
 
 """Reject a spec that no harness can run, before an attempt acquires resources."""
 
-from collections.abc import Mapping
-
-from shellbox.machine import MachineFactory
+from shellbox.context import ShellboxContext
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     AgentMachine,
@@ -20,7 +18,7 @@ from taskcompendium.models import (
 )
 
 from rolloutengine.grading import judge_connection
-from rolloutengine.machines import _machine_context
+from rolloutengine.machines import _machine_spec
 from rolloutengine.models import TaskRolloutSpec
 
 WORKSPACE_ANSWERS = frozenset({AnswerType.FILE, AnswerType.STATE, AnswerType.WORKSPACE_STATE})
@@ -53,8 +51,7 @@ def task_machine_reason(task: TaskSpec) -> str | None:
 
 def validate_spec(
     spec: TaskRolloutSpec,
-    machine_factories: Mapping[str, MachineFactory],
-    automatic_pool_names: tuple[str, ...] | None = None,
+    machines: ShellboxContext,
 ) -> None:
     """Check the machine selections against the task's environments, resources, and grader."""
     task = spec.task
@@ -83,8 +80,8 @@ def validate_spec(
     for selection, requirements, resources in selections:
         if selection is None:
             continue
-        with _machine_context(requirements, selection, machine_factories, automatic_pool_names) as machines:
-            machines.check(requirements)
+        with _machine_spec(requirements, selection) as request:
+            machines.check(request)
         if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
             resource.mtime_ns is not None for resource in resources
         ):

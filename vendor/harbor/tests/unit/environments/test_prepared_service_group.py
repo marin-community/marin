@@ -50,7 +50,7 @@ class ProcessTaskFactory:
         self.root, self.port = root, port
         self.closed = False
 
-    def check_environment(self, requirements, spec) -> None:
+    def check_requirements(self, spec) -> None:
         pass
 
     async def create_task(self, spec: TaskSpec) -> Task:

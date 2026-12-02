@@ -14,7 +14,6 @@ from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout
 from shellbox.machine import (
     Backend,
     Command,
-    ExecutionRequirements,
     Machine,
     MachineFactory,
     MachineSpec,
@@ -107,8 +106,8 @@ class CountedFactory(MachineFactory):
         self.failure, self.grader_delay = failure, grader_delay
 
     @override
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self.factory.check_environment(requirements, spec)
+    def check_requirements(self, spec: MachineSpec) -> None:
+        self.factory.check_requirements(spec)
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:
@@ -312,7 +311,7 @@ print(int(clean and valid and rootfile.exists() == expected and (not expected or
             "output_paths": ("/workspace/custom/output", "/workspace/rootfile"),
         }
     )
-    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime(backend="shellsim")})
+    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime()})
     factory = CountedFactory()
     pool, resource = setup(factory)
     try:
@@ -365,7 +364,7 @@ async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
     pool, _ = setup(factory)
     candidate = event()
     task = candidate.spec.task.model_copy(update={"environment_requirements": requirements(image=None)})
-    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime(backend="shellsim")})
+    spec = candidate.spec.model_copy(update={"task": task, "task_machine": machine_runtime()})
     started = 0
     ready = asyncio.Event()
 

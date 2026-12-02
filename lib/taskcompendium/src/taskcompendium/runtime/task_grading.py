@@ -6,7 +6,6 @@
 import asyncio
 from contextlib import AbstractContextManager, nullcontext
 
-from shellbox.context import ShellboxContext
 from shellbox.machine import MachineFactory, MachineSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -20,7 +19,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     grades_with_judge,
 )
-from taskcompendium.runtime.environment import sandbox_context, validate_machine_spec
+from taskcompendium.runtime.environment import Sandbox, sandbox_context
 from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 
 
@@ -48,7 +47,6 @@ def grade_task(
         return GradeResult(Outcome.INFRA_ERROR, None, "Grading in the agent's machine requires the live task machine")
     if machine_factory is None or machine_spec is None:
         return GradeResult(Outcome.INFRA_ERROR, None, "Sandbox grading requires a machine factory and specification")
-    validate_machine_spec(grader.placement.environment, machine_factory, machine_spec)
     machines = nullcontext(sandbox_context(task, machine_factory, machine_spec))
     return asyncio.run(sandbox_grade(task, attempt, machines, judge_connection=judge_connection))
 
@@ -56,7 +54,7 @@ def grade_task(
 async def sandbox_grade(
     task: TaskSpec,
     attempt: GradingAttempt | None,
-    machines: AbstractContextManager[ShellboxContext],
+    machines: AbstractContextManager[Sandbox],
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,

@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Protocol
 
-from shellbox.context import ShellboxContext
 from shellbox.machine import Command, Machine, MachineFactory, MachineSpec
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
@@ -45,7 +44,7 @@ from taskcompendium.pipeline.models import (
     WorkspaceFiles,
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
-from taskcompendium.runtime.environment import prepare_machine_spec, setup_user
+from taskcompendium.runtime.environment import Sandbox, prepare_machine_spec, setup_user
 from taskcompendium.runtime.shell import ShellEnvironment, upload_resources
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
@@ -63,9 +62,7 @@ class GradingMachines(Protocol):
         """Backends, worker image and other settings that can change a control's outcome."""
         ...
 
-    def context(
-        self, environment: EnvironmentRequirements, memory_mb: int, /
-    ) -> AbstractContextManager[ShellboxContext]:
+    def context(self, environment: EnvironmentRequirements, memory_mb: int, /) -> AbstractContextManager[Sandbox]:
         """Deployment pools for ``environment``, with network access denied."""
         ...
 
@@ -199,7 +196,7 @@ class _Sandbox:
     memory_mb: int
     grader: EnvironmentRequirements
 
-    def context(self) -> AbstractContextManager[ShellboxContext]:
+    def context(self) -> AbstractContextManager[Sandbox]:
         return self.machines.context(self.grader, self.memory_mb)
 
 
@@ -276,17 +273,17 @@ class _OracleMachine:
 async def _oracle_attempt(
     task: TaskSpec,
     command: OracleCommand,
-    context: ShellboxContext,
+    context: Sandbox,
     environment: EnvironmentRequirements,
 ) -> GradingAttempt:
     """Stage the worker and oracle files and execute the oracle in a fresh machine."""
 
     async def start(factory: MachineFactory, spec: MachineSpec) -> _OracleMachine:
         async with asyncio.timeout(spec.startup_timeout):
-            prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, dict(os.environ))
+            prepared = await asyncio.to_thread(prepare_machine_spec, environment, spec, dict(os.environ))
             return _OracleMachine(await factory.create(prepared), prepared.workdir, setup_user(factory.backend))
 
-    oracle = await context.acquire(environment, start)
+    oracle = await context.context.allocate_machine(context.spec, start)
     machine = oracle.machine
     workspace = oracle.workspace
     try:

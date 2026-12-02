@@ -39,7 +39,7 @@ class ProcessTaskFactory:
     def __init__(self, root: Path):
         self.root = root
 
-    def check_environment(self, requirements, spec) -> None:
+    def check_requirements(self, spec) -> None:
         pass
 
     async def create_task(self, spec):

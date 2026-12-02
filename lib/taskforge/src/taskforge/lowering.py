@@ -12,7 +12,8 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
 from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import Backend, MachineFactory, NetworkPolicy, PackageSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import MachineFactory, NetworkPolicy, PackageSpec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     CommandSemantics,
@@ -77,11 +78,10 @@ class MachineLimits:
 
 @dataclass(frozen=True, slots=True)
 class MachineSettings:
-    """A ``MachineRuntimeSpec`` without its backend; ``lower`` picks the backend for this host."""
+    """A Resource and lifecycle settings for a Taskforge machine."""
 
     network: NetworkPolicy
     limits: MachineLimits
-    user: str | None
     startup_timeout: float | None
     cleanup_timeout: float | None
 
@@ -118,7 +118,7 @@ IN_PROCESS_GRADER_TIMEOUT = 300.0
 """Deadline for graders without a declared command timeout; script graders own their timeout."""
 MACHINE_PREPARATION_TIMEOUT = 300.0
 GRADING_MACHINE = MachineSettings(
-    NetworkPolicy.DENY, MachineLimits(), None, SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT, None
+    NetworkPolicy.DENY, MachineLimits(), SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT, None
 )
 """Machine settings allowing scheduling plus resource installation and setup."""
 
@@ -134,7 +134,9 @@ def rollout_engine(factories: Mapping[str, MachineFactory], *, command_timeout: 
     ``command_timeout`` bounds each shell command of a turn; ``None`` leaves it to the turn deadlines.
     ``RolloutEngine.check`` requires it to be shorter than a spec's ``tool_turn_timeout`` when both are set.
     """
-    return RolloutEngine(factories, {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)})
+    return RolloutEngine(
+        ShellboxContext(factories.values()), {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)}
+    )
 
 
 def lower(
@@ -183,27 +185,15 @@ def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirem
 
     Pass requirements already resolved for the available factories with ``host_requirements``.
     """
-    backend = machine_backend(requirements)
     return MachineRuntimeSpec(
-        backend=backend.value,
         network=settings.network,
-        cpus=None if backend is Backend.SHELLSIM else settings.limits.cpus,
+        cpus=None if requirements.command_semantics is CommandSemantics.SHELL_SIMULATOR else settings.limits.cpus,
         memory_mb=settings.limits.memory_mb,
         storage_mb=settings.limits.storage_mb,
         gpus=settings.limits.gpus,
-        user=settings.user,
         startup_timeout=settings.startup_timeout,
         cleanup_timeout=settings.cleanup_timeout,
     )
-
-
-def machine_backend(requirements: EnvironmentRequirements) -> Backend:
-    """Choose Iris for images and ShellSim for simulated commands."""
-    if requirements.docker_image is not None:
-        return Backend.GVISOR
-    if requirements.command_semantics == CommandSemantics.LINUX_PROCESS:
-        raise InvalidTaskSpec("Linux process requirements need a container image on Iris")
-    return Backend.SHELLSIM
 
 
 def host_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:

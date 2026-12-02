@@ -17,8 +17,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import cache, cached_property
 from pathlib import Path, PurePosixPath
@@ -33,10 +32,7 @@ from shellbox.backends.local.python_environment import (
     PythonEnvironment,
     build_python_environment,
 )
-from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, HostImage, MachineFactory, MachineSpec, Mount, NetworkPolicy
-
-from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements
+from shellbox.machine import MachineFactory, Mount
 
 # Compiled extension modules are host-platform artifacts of optimized wheels. Staging ships the
 # pure-Python sources, so the runtime identity, image, and exports stay platform-neutral.
@@ -259,22 +255,3 @@ def local_factory() -> MachineFactory:
     from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
 
     return LocalMachineFactory(probe_on_init=False)
-
-
-@dataclass(frozen=True)
-class LocalGraderMachines:
-    """Unbuilt local grading machines with declared packages or a lock."""
-
-    @staticmethod
-    def identity() -> dict[str, str]:
-        return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
-
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[ShellboxContext]:
-        """Bind a package environment to Local without requesting a memory allocation."""
-        if environment.packages_lock is None and environment.package_spec is None:
-            raise ValueError("A local grader requires a package spec or packages lock")
-        spec = MachineSpec(
-            environment.package_spec or HostImage(), workdir=DEFAULT_WORKSPACE, network=NetworkPolicy.DENY
-        )
-        yield ShellboxContext.single(local_factory(), spec)

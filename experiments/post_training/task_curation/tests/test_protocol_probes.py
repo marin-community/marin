@@ -59,7 +59,7 @@ async def test_tool_probe_rewards_only_an_executed_command(turns, reward):
     model = ReplayModel(turns)
 
     graded = await engine(model, {Backend.SHELLSIM: ShellSimMachineFactory()}).run_task(
-        rollout_spec(TOOL_TASK, machine=machine_runtime(backend=Backend.SHELLSIM))
+        rollout_spec(TOOL_TASK, machine=machine_runtime())
     )
 
     assert graded.grade.reward == reward

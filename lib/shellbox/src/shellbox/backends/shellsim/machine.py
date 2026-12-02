@@ -27,13 +27,11 @@ from shellbox.machine import (
     SHELL_SIMULATOR_CAPABILITIES,
     Backend,
     Command,
-    ExecutionRequirements,
     ExitReason,
     MachineOutputLimitExceeded,
     MachineResourceExhausted,
     MachineSpec,
     MachineTerminated,
-    NetworkPolicy,
     PackageSpec,
     ProcessScope,
     Result,
@@ -339,14 +337,11 @@ class ShellSimMachineFactory:
             raise UnsupportedMachineSpec("ShellSim does not provide host CPU or GPU allocations")
         if not isinstance(spec.source, PackageSpec):
             raise UnsupportedMachineSpec("ShellSim requires a PackageSpec source")
-        if spec.network is not NetworkPolicy.DENY:
-            raise UnsupportedMachineSpec("ShellSim has no guest network")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         self._check_spec(spec)
         check_execution_requirements(
-            requirements,
             spec,
             capabilities=SHELL_SIMULATOR_CAPABILITIES,
             image_reference=None,

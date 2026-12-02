@@ -39,7 +39,6 @@ from marin.evaluation.task_worker import (
     SOLVER_ENDPOINT,
     WORKER_TIMEOUT,
     execution_config,
-    machine_backends,
     run_worker,
     worker_egress,
     worker_setup_script,
@@ -131,16 +130,15 @@ def runtime_config(
         image_build=(
             settings.task_machine.image_build if settings.task_machine is not None else TaskImageBuild.SNAPSHOT
         ),
+        machine_backends=(Backend.LOCAL if settings.task_machine is None else Backend(settings.task_machine.backend),),
         task_machine=(
             MachineRuntimeSpec(
-                backend=Backend(settings.task_machine.backend),
                 # Agent episodes replace the network policy and GPUs with each task's own.
                 network=NetworkPolicy.DENY,
                 cpus=settings.task_machine.cpus,
                 memory_mb=settings.task_machine.memory_mb,
                 storage_mb=settings.task_machine.storage_mb,
                 gpus=0,
-                user=None,
                 startup_timeout=settings.task_machine.startup_timeout,
                 cleanup_timeout=RUN_CLEANUP_TIMEOUT,
             )
@@ -194,7 +192,7 @@ class DatasetEvaluator:
                 f"Server context {config.model.context_window} differs from the planned agent window "
                 f"{self.model.serve.max_model_len}"
             )
-        if Backend.DAYTONA in machine_backends(config):
+        if Backend.DAYTONA in config.machine_backends:
             secrets[DAYTONA_API_KEY] = env_vars[DAYTONA_API_KEY]
         job = iris_ctx().client.submit(
             entrypoint=Entrypoint.from_callable(run_worker, self.datasets, output_dir, config, DEFAULT_MAX_ATTEMPTS),

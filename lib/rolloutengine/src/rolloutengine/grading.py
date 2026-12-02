@@ -5,14 +5,15 @@
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
+from shellbox.context import ShellboxContext
 from shellbox.machine import Machine, MachineFactory, MachineSpec
-from shellbox.users import with_user, without_user
+from shellbox.users import without_user
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -28,11 +29,12 @@ from taskcompendium.models import (
     grades_with_judge,
     judge_spec,
 )
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sandbox
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _acquire_machine, _borrow_machine, _machine_context
+from rolloutengine.machines import _acquire_machine, _borrow_machine, _machine_spec
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -107,13 +109,12 @@ async def _grade_rollout(
     model_message_indices: tuple[int, ...],
     outputs: dict[str, bytes],
     machine: Machine | None,
-    factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     cleanup: _Cleanup,
     resources: AsyncExitStack,
     *,
     stop_reason: str,
     verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
-    automatic_pool_names: tuple[str, ...] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -147,15 +148,15 @@ async def _grade_rollout(
         machine = (
             await verifier(factory, machine_spec)
             if verifier is not None
-            else with_user(await _acquire_machine(selection, machine_spec, factory, cleanup, resources), selection.user)
+            else await _acquire_machine(selection, machine_spec, factory, cleanup, resources)
         )
         return _borrow_machine(machine)
 
-    with _machine_context(placement.environment, selection, factories, automatic_pool_names) as machines:
+    with _machine_spec(placement.environment, selection) as request:
         return await grade_in_sandbox(
             task,
             attempt,
-            machines,
+            Sandbox(machines, request),
             task_machine=machine,
             timeout=spec.limits.verifier_timeout,
             judge_connection=judge,

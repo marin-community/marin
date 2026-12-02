@@ -33,7 +33,7 @@ flowchart TD
 ## Task and runtime specs
 
 `TaskSpec` contains the task definition: public context, tools, output paths, answer type, answer format, grader, environment requirements, resources, source, tags, and labels.
-Its `environment_requirements` includes capabilities, an optional digest-pinned Docker image or Docker build context, workdir, setup commands, environment variables, and named tool-provider contracts.
+Its `environment_requirements` includes command semantics, capability names, software, a working directory, an optional execution user, setup commands, variables, and tool-provider contracts.
 A `ScriptGrader`, or a `VerifyitGrader` with a placement, names the machine it grades in with `grader.placement`.
 `AgentMachine` grades in the task machine after the harness returns.
 `GraderMachine` grades in a fresh verifier machine built from its own `environment`; its `collect` commands and `artifacts` carry agent state into that machine.
@@ -42,7 +42,7 @@ A `ScriptGrader`, or a `VerifyitGrader` with a placement, names the machine it g
 
 | Spec | Fields |
 | --- | --- |
-| `MachineRuntimeSpec` | `backend`, `network`, `cpus`, `memory_mb`, `storage_mb`, `gpus`, `user`, `startup_timeout`, `cleanup_timeout` |
+| `MachineRuntimeSpec` | `network`, `cpus`, `memory_mb`, `storage_mb`, `gpus`, `startup_timeout`, `cleanup_timeout` |
 | `RolloutLimits` | `max_turns`, `max_total_tokens`, `model_turn_timeout`, `tool_turn_timeout`, `total_turn_timeout`, `attempt_timeout`, `verifier_timeout`, `cleanup_timeout` |
 | `TaskRolloutSpec` | `task: TaskSpec`, `harness`, `task_machine`, `verifier_machine`, `limits: RolloutLimits`, `trace`, `judge_connection` |
 
@@ -54,15 +54,9 @@ finite, positive value. Other deadlines accept `None` or a finite, positive valu
 accept `None` or a positive integer; with `max_turns=None` an attempt ends only on its token budget, its deadlines, or
 a `length` stop.
 
-The engine resolves two registries by key:
-
-| `RolloutEngine` argument | Keyed by | Provides |
-| --- | --- | --- |
-| `machine_factories` | `MachineRuntimeSpec.backend` | Task and verifier machines |
-| `harnesses` | `TaskRolloutSpec.harness` | The `Harness` that runs the model side of the task |
-
-No harness is registered by default. Register the shell harness under the name that your specs use, for
-example `RolloutEngine(machine_factories, {"shellbox": ShellHarness(command_timeout=30)})`.
+The engine receives a deployment's `ShellboxContext` and a mapping of harnesses keyed by
+`TaskRolloutSpec.harness`. Register the shell harness under the name that your specs use, for
+example `RolloutEngine(machines, {"shellbox": ShellHarness(command_timeout=30)})`.
 Harness options, such as the shell tool's name and command timeout, belong to the registered harness:
 register one harness for each configuration, and select it with `TaskRolloutSpec.harness`.
 A machine selection of `None` supplies no machine.
@@ -82,20 +76,25 @@ Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.
 The launch supplies resource, network, and timeout settings under `task_machine` and
-`verifier_machine`. `allocation_by_backend` sets resource and network settings for individual
-pools. The prepared cache carries the task requirements, allocation settings, and prompt
-length. The worker checks its live factory registry when the task runs.
+`verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
+`image_verifier_resources`. The prepared cache carries the task requirements,
+runtime settings, and prompt length. Each worker supplies its deployment's Shellbox
+context. Frozen lowered rows can still load their execution user from the old
+runtime field. The current worker context determines where they run.
 
 `RolloutEngine.check(spec)` rejects a spec before any machine starts, and `run_task` calls it again. It checks the
-factory identifiers, the supported requirements, and the machines that engine grading needs: task resources,
+supported requirements and the machines that engine grading needs: task resources,
 and a `file` or `workspace_state` answer that the engine grades, need a task machine. It rejects a graded
 `state` task, because the engine does not capture state. Then it calls the harness's own `check(task, limits)`.
-Shellbox advances to another pool on a typed admission or startup refusal. Once a machine
-starts, task setup and grading run there. A declared capability can express backend-specific
-behavior, such as `image_default_user` for an OCI image whose default user must be honored.
-Set an environment's `execution_user` when its commands need a named account in the guest.
-The selected factory applies network and hardware settings. Memory is advisory on Local;
-preparation omits that allocation because bubblewrap cannot enforce it.
+Preflight and allocation both walk the context and ask each backend to check the same
+`MachineSpec`. The request carries a `MachineCapability` bitmask, software, network
+policy, and resource sizes. Setting `execution_user` requires `MachineCapability.CUSTOM_USER`
+and supplies the username separately. The `image_default_user` capability requires
+honoring the OCI image's default user.
+
+Shellbox advances on a typed admission or startup refusal. Once a machine starts,
+task setup and grading run there. A task that requires network access declares the
+`network` capability and needs a launch that permits it.
 
 An environment with `docker_image` uses that prebuilt image. The reference must contain a SHA-256 digest.
 An environment with `docker_build` is built online: RolloutEngine writes the build context to a temporary
@@ -114,7 +113,8 @@ fresh sandbox. The selected factory's mounts, executable paths, bubblewrap binar
 Building the runtime is included in the startup deadline and, for graders, the verifier deadline.
 The host needs `uv`, download access for an uncached build, and a working bubblewrap setup.
 Grader staging runs as root, so local grading requires a host process running as root.
-Local machines reject CPU, storage, and GPU allocations; leave those fields unset and `gpus=0`.
+Local requires a delegated cgroup for CPU or memory allocations and rejects disk
+quotas and GPU allocations.
 
 Native environments explicitly declare `CommandSemantics.LINUX_PROCESS`.
 `environment.package_spec` selects Python requirements and tools through one shared
@@ -129,7 +129,7 @@ Machine setup commands run as trusted root before task operations.
 `MachineRuntimeSpec.user` supplies the default user for harness commands and persistent processes.
 When the execution user is set, the task machine runs an execution-user probe after root setup and before model inference.
 An explicit command user overrides that default. A grader in the agent's machine runs as
-trusted root. A separate verifier machine uses its own configured default user.
+trusted root. A separate verifier machine uses its grader environment's execution user.
 
 ## SkyRL reply text
 
@@ -138,8 +138,8 @@ terminator, even with `skip_special_tokens=False`. `response_ids` keep every sam
 token, including the terminator.
 
 SkyRL sets `environment.task_sessions.daytona.image_build` to `snapshot` or
-`declarative`. Tasks that select the `daytona-eval` backend can use a separate
-build mode through `eval_image_build`. They use the primary credential unless
+`declarative`. The evaluation deployment can use a separate Daytona
+build mode through `eval_image_build`. It uses the training credential unless
 `eval_api_key_env` is set. Declarative builds create no persistent snapshot and
 require an account that permits them.
 
@@ -928,9 +928,10 @@ from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 
 engine = RolloutEngine(
-    {"docker": DockerMachineFactory(), "shellsim": ShellSimMachineFactory()},
+    ShellboxContext((DockerMachineFactory(), ShellSimMachineFactory())),
     {"shellbox": ShellHarness(command_timeout=30)},
 )
 

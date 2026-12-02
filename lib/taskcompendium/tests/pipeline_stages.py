@@ -47,6 +47,7 @@ from taskcompendium.pipeline.stages import (
     filter_source,
     prepare_source,
 )
+from taskcompendium.runtime.environment import Sandbox, machine_requirements
 from taskcompendium.runtime.resources import inline_resource
 
 
@@ -231,6 +232,5 @@ class FixtureGradingMachines:
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int):
         assert environment.docker_image is not None
-        yield ShellboxContext.single(
-            self.factory, MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        )
+        spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
+        yield Sandbox(ShellboxContext((self.factory,)), machine_requirements(environment, spec))

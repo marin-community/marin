@@ -5,10 +5,9 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Iterator, Mapping
+from collections.abc import AsyncIterator, Iterator
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -27,7 +26,7 @@ from shellbox.machine import (
 )
 from shellbox.users import with_user
 from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
-from taskcompendium.runtime.environment import declared_machine, machine_pool, prepare_machine_spec
+from taskcompendium.runtime.environment import declared_machine, prepare_machine_spec
 from taskcompendium.runtime.resources import resource_bytes
 
 from rolloutengine.cleanup import _Cleanup, _retain_task
@@ -49,34 +48,17 @@ async def _install_resources(machine: Machine, resources: tuple[TaskResource, ..
 
 
 @contextmanager
-def _machine_context(
-    requirements: EnvironmentRequirements,
-    runtime: MachineRuntimeSpec,
-    factories: Mapping[str, MachineFactory],
-    automatic_pool_names: tuple[str, ...] | None = None,
-) -> Iterator[ShellboxContext]:
-    if runtime.backend is not None:
-        if runtime.backend not in factories:
-            raise ValueError(f"Unknown Shellbox factory: {runtime.backend!r}")
-        names = (runtime.backend,)
-    else:
-        names = tuple(factories) if automatic_pool_names is None else automatic_pool_names
+def _machine_spec(requirements: EnvironmentRequirements, runtime: MachineRuntimeSpec) -> Iterator[MachineSpec]:
     with declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR) as source:
-        pools = []
-        for name in names:
-            allocation = runtime.allocation_by_backend.get(factories[name].backend, runtime)
-            spec = replace(
-                source,
-                network=allocation.network,
-                memory_mb=allocation.memory_mb,
-                cpus=allocation.cpus,
-                storage_mb=allocation.storage_mb,
-                gpus=allocation.gpus,
-                startup_timeout=runtime.startup_timeout,
-                required_command_user=runtime.user,
-            )
-            pools.append(machine_pool(name, requirements, partial(factories.__getitem__, name), spec))
-        yield ShellboxContext(tuple(pools))
+        yield replace(
+            source,
+            network=runtime.network,
+            memory_mb=runtime.memory_mb,
+            cpus=runtime.cpus,
+            storage_mb=runtime.storage_mb,
+            gpus=runtime.gpus,
+            startup_timeout=runtime.startup_timeout,
+        )
 
 
 async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup) -> None:
@@ -143,24 +125,23 @@ async def _prepare_machine(
     requirements: EnvironmentRequirements,
     runtime: MachineRuntimeSpec | None,
     resources: tuple[TaskResource, ...],
-    factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     cleanup: _Cleanup,
     owned: AsyncExitStack,
-    automatic_pool_names: tuple[str, ...] | None = None,
 ) -> Machine | None:
     """Prepare a task machine with its resources and setup commands."""
     if runtime is None:
         return None
-    user = requirements.execution_user or runtime.user
+    user = requirements.execution_user
 
     async def start(factory: MachineFactory, spec: MachineSpec) -> Machine:
-        prepared = await asyncio.to_thread(prepare_machine_spec, requirements, factory, spec, dict(os.environ))
+        prepared = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
         return await _acquire_machine(runtime, prepared, factory, cleanup, owned)
 
     async with asyncio.timeout(runtime.startup_timeout):
         # A Docker build context exists only while the machine is created; the built machine no longer reads it.
-        with _machine_context(requirements, runtime, factories, automatic_pool_names) as machines:
-            machine = with_user(await machines.acquire(requirements, start), user)
+        with _machine_spec(requirements, runtime) as spec:
+            machine = with_user(await machines.allocate_machine(spec, start), user)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
             result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
@@ -212,7 +193,7 @@ def _borrow_machine(machine: Machine) -> Machine:
 
 @asynccontextmanager
 async def task_machine(
-    task: TaskSpec, factory: MachineFactory, runtime: MachineRuntimeSpec, *, cleanup_timeout: float
+    task: TaskSpec, machines: ShellboxContext, runtime: MachineRuntimeSpec, *, cleanup_timeout: float
 ) -> AsyncIterator[Machine]:
     """Start a machine for ``task``: install its resources and run its setup commands. Close it on exit.
 
@@ -224,7 +205,7 @@ async def task_machine(
     async with prepare_machine(
         task.environment_requirements,
         task.resources.all + task.resources.worker,
-        factory,
+        machines,
         runtime,
         cleanup_timeout=cleanup_timeout,
     ) as machine:
@@ -235,7 +216,7 @@ async def task_machine(
 async def prepare_machine(
     requirements: EnvironmentRequirements,
     resources: tuple[TaskResource, ...],
-    factory: MachineFactory,
+    machines: ShellboxContext,
     runtime: MachineRuntimeSpec,
     *,
     cleanup_timeout: float,
@@ -248,9 +229,7 @@ async def prepare_machine(
     cleanup = _Cleanup(cleanup_timeout)
     try:
         async with AsyncExitStack() as owned:
-            machine = await _prepare_machine(
-                requirements, runtime, resources, {runtime.backend or factory.backend: factory}, cleanup, owned
-            )
+            machine = await _prepare_machine(requirements, runtime, resources, machines, cleanup, owned)
             assert machine is not None
             yield machine
     except BaseException as error:

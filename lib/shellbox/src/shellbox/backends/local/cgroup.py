@@ -42,13 +42,12 @@ def check_cgroup_parent(parent: Path) -> None:
         raise UnsupportedMachineSpec("Run the local worker inside a writable delegated cgroup hierarchy")
 
 
-def cgroup_limits_applied(path: Path, *, cpus: int, memory_mb: int) -> bool:
+def cgroup_limits_applied(path: Path, *, cpus: int | None, memory_mb: int | None) -> bool:
     """Whether the kernel actually applied the demanded limits to a machine cgroup."""
     try:
-        quota, period = (path / "cpu.max").read_text().split()[:2]
-        cpu_applied = int(quota) == cpus * CPU_PERIOD and int(period) == CPU_PERIOD
-        memory_applied = int((path / "memory.max").read_text()) == memory_mb * 1024 * 1024
-        return cpu_applied and memory_applied
+        if cpus is not None and (path / "cpu.max").read_text().split() != [str(cpus * CPU_PERIOD), str(CPU_PERIOD)]:
+            return False
+        return memory_mb is None or int((path / "memory.max").read_text()) == memory_mb * 1024 * 1024
     except (OSError, ValueError) as error:
         logger.warning("Cannot read back limits in %s: %s", path, error)
         return False

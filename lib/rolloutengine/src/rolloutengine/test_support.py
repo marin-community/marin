@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 import openai
+from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -79,13 +80,11 @@ def arithmetic_task(**update) -> TaskSpec:
 def machine_runtime(**overrides) -> MachineRuntimeSpec:
     return MachineRuntimeSpec.model_validate(
         {
-            "backend": "local",
             "network": NetworkPolicy.DENY,
             "cpus": None,
             "memory_mb": None,
             "storage_mb": None,
             "gpus": 0,
-            "user": None,
             "startup_timeout": None,
             "cleanup_timeout": None,
             **overrides,
@@ -149,7 +148,7 @@ class ModelEngine:
 def engine(model, machine_factories=None, *, harnesses=None, observer=None) -> ModelEngine:
     """Run ``model.complete`` with a shell harness under ``SHELL``, unless ``harnesses`` replaces it."""
     rollout_engine = RolloutEngine(
-        {} if machine_factories is None else machine_factories,
+        ShellboxContext(() if machine_factories is None else machine_factories.values()),
         {SHELL: ShellHarness(command_timeout=None), **({} if harnesses is None else harnesses)},
         observer=observer,
     )

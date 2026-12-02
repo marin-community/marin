@@ -22,7 +22,6 @@ from marin.evaluation.task_worker import (
     WORKER_TIMEOUT,
     execute_with_retries,
     execution_config,
-    machine_backends,
     run_worker,
     worker_egress,
     worker_setup_script,
@@ -123,7 +122,7 @@ def main() -> None:
     datasets = tuple(arguments.dataset)
     api_key = require_secret(arguments.api_key_env)
     daytona = None
-    if Backend.DAYTONA in machine_backends(execution_config(config)):
+    if Backend.DAYTONA in execution_config(config).machine_backends:
         daytona = DaytonaConnection(api_key=require_secret(arguments.daytona_api_key_env))
         # Reject an incomplete account before any worker starts.
         daytona.client_factory()

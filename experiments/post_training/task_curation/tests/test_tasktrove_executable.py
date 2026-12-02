@@ -20,7 +20,6 @@ from shellbox.machine import (
     Backend,
     Command,
     DockerImage,
-    ExecutionRequirements,
     ExitReason,
     MachineSpec,
     Result,
@@ -45,7 +44,7 @@ from taskcompendium.pipeline.models import (
     RawRow,
 )
 from taskcompendium.pipeline.transforms import normalize_row
-from taskcompendium.runtime.environment import sandbox_context
+from taskcompendium.runtime.environment import Sandbox, machine_requirements, sandbox_context
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.shell import ShellFactory
@@ -183,9 +182,9 @@ class GradingMachines(DockerMachineFactory):
     machines: list[GradingMachine] = field(default_factory=list)
     verdict_status: str = "scored"
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         factory = ShellSimMachineFactory() if self.backend == Backend.SHELLSIM else DockerMachineFactory()
-        factory.check_environment(requirements, spec)
+        factory.check_requirements(spec)
 
     async def create(self, spec: MachineSpec) -> GradingMachine:
         machine = GradingMachine(verdict_status=self.verdict_status)
@@ -205,9 +204,8 @@ class ControlMachines:
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int):
         assert environment.docker_image is not None
-        yield ShellboxContext.single(
-            self.factory, MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        )
+        spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
+        yield Sandbox(ShellboxContext((self.factory,)), machine_requirements(environment, spec))
 
 
 def without_oracle(task: TaskSpec) -> TaskSpec:

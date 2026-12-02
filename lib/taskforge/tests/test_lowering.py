@@ -9,7 +9,7 @@ from typing import override
 import pytest
 from rolloutengine.test_support import arithmetic_task, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend, Machine, MachineFactory, MachineSpec
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     CommandSemantics,
@@ -51,7 +51,7 @@ class AvailableFactory(MachineFactory):
     backend: Backend
 
     @override
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         """The Iris container backend supports this fixture; lowering starts no machine."""
 
     @override
@@ -85,8 +85,7 @@ def test_grader_image_precheck_respects_available_host_factories(image: str | No
         assert image in str(raised.value) and GRADER_BASE_IMAGE in str(raised.value)
     else:
         lowered = lower_with_settings(task, settings, factories)
-        assert lowered.verifier_machine is not None
-        assert lowered.verifier_machine.backend == (Backend.SHELLSIM if image is None else Backend.GVISOR)
+        assert lowered.task.grader.placement.environment.docker_image == image
 
 
 SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
@@ -131,8 +130,8 @@ def test_source_images_admit_only_the_source_tasks_own_images(
             lower_with_settings(task, settings, factories)
         return
     lowered = lower_with_settings(task, settings, factories)
-    assert lowered.task_machine is not None and lowered.task_machine.backend == Backend.GVISOR
-    assert lowered.verifier_machine is not None and lowered.verifier_machine.backend == Backend.GVISOR
+    assert lowered.task.environment_requirements.docker_image == task_image
+    assert lowered.task.grader.placement.environment.docker_image == grader_image
 
 
 @pytest.mark.parametrize("directory", [None, "/custom"])

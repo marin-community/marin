@@ -13,7 +13,7 @@ import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.context import MachinePool, MachineRoute, ShellboxContext
+from shellbox.context import ShellboxContext
 from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
@@ -44,7 +44,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import answer_reply, control_suite, reference_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
-from taskcompendium.runtime.local import LocalGraderMachines
+from taskcompendium.runtime.environment import LocalGraderMachines, Sandbox, machine_requirements
 from taskcompendium.runtime.resources import inline_resource
 
 from .pipeline_stages import (
@@ -95,7 +95,7 @@ class RecordingImages(DockerMachineFactory):
     created: list[ImageMachine] = field(default_factory=list)
 
     async def create(self, spec: MachineSpec) -> ImageMachine:
-        assert isinstance(spec.source, DockerImage)
+        assert isinstance(spec.source, DockerImage | RegistryImage)
         machine = ImageMachine(await ShellSimImages().create(spec), spec.source.reference)
         self.created.append(machine)
         return machine
@@ -244,15 +244,8 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
         def context(self, environment, memory_mb):
             image = environment.docker_image
             assert image is not None
-            local_spec = MachineSpec(RegistryImage(image))
-            remote_spec = MachineSpec(DockerImage(image), memory_mb=memory_mb)
-            yield ShellboxContext(
-                (
-                    MachinePool("local", lambda: MachineRoute(local, local_spec)),
-                    MachinePool("remote", lambda: MachineRoute(remote, remote_spec)),
-                    MachinePool("unused", lambda: MachineRoute(unused, remote_spec)),
-                )
-            )
+            spec = machine_requirements(environment, MachineSpec(RegistryImage(image)))
+            yield Sandbox(ShellboxContext((local, remote, unused)), spec)
 
     task = script_graded(answer_task(), b"test -f answer.txt && test ! -s answer.txt\n")
     assert checks(task, Controls(), Pools()) == {"empty": DEFECT}
@@ -285,12 +278,9 @@ class OracleMachines(FixtureGradingMachines):
 
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int):
-        if environment.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            yield ShellboxContext.single(ShellSimMachineFactory(), MachineSpec(PackageSpec(), memory_mb=memory_mb))
-        else:
-            yield ShellboxContext.single(
-                self.factory, MachineSpec(DockerImage(environment.docker_image or GRADER_IMAGE), memory_mb=memory_mb)
-            )
+        source = PackageSpec() if environment.docker_image is None else DockerImage(environment.docker_image)
+        spec = machine_requirements(environment, MachineSpec(source, memory_mb=memory_mb))
+        yield Sandbox(ShellboxContext((ShellSimMachineFactory(), self.factory)), spec)
 
 
 def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeypatch):

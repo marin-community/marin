@@ -18,6 +18,7 @@ from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solve
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
+from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskResource
@@ -178,7 +179,7 @@ def needs_revision(workpiece: Workpiece, band: BandRules, budget: Budget) -> Dec
 async def test_modify_budget_ends_abandoned(proposal: TaskProposal) -> None:
     class RoundPool(RoundVerifier):
         def __init__(self) -> None:
-            super().__init__(RolloutEngine({}, {}), 5)
+            super().__init__(RolloutEngine(ShellboxContext(), {}), 5)
             self.closes = 0
 
         @override

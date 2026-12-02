@@ -15,6 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
@@ -34,7 +35,7 @@ from taskcompendium.models import (
     TaskSpec,
     validate_output_paths,
 )
-from taskcompendium.runtime.environment import prepare_machine_spec, setup_user, validate_machine_spec
+from taskcompendium.runtime.environment import machine_requirements, prepare_machine_spec, setup_user
 from taskcompendium.runtime.models import RuntimeEvidence
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.staging import resource_files, write_archive
@@ -235,22 +236,20 @@ class ShellFactory:
 
     async def create(self, task: TaskSpec) -> ShellEnvironment:
         tool = resolve_shell_tool(task, self.shell_tool)
-        validate_machine_spec(task.environment_requirements, self.machine_factory, self.machine_spec)
         validate_output_paths(task.output_paths)
         requirements = task.environment_requirements
         if requirements.tool_providers or any(
             tool is None or definition.name != tool.definition.name for definition in task.interaction_tools
         ):
             raise ValueError("Shell factory cannot satisfy these environment requirements")
-        async with asyncio.timeout(self.machine_spec.startup_timeout):
-            prepared = await asyncio.to_thread(
-                prepare_machine_spec,
-                requirements,
-                self.machine_factory,
-                self.machine_spec,
-                dict(os.environ),
-            )
-            machine = await self.machine_factory.create(prepared)
+
+        async def start(factory: MachineFactory, spec: MachineSpec) -> tuple[Machine, MachineSpec]:
+            prepared = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
+            return await factory.create(prepared), prepared
+
+        request = machine_requirements(requirements, self.machine_spec)
+        async with asyncio.timeout(request.startup_timeout):
+            machine, prepared = await ShellboxContext((self.machine_factory,)).allocate_machine(request, start)
         try:
             initialized = await machine.run(
                 Command(("mkdir", "-p", prepared.workdir, "/output"), timeout=self.command_timeout)

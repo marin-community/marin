@@ -189,7 +189,8 @@ schema for the complete training and heldout pool: task digest, strata, active
 membership, grader metadata and measured difficulty. `summary.json` stores the
 versioned `SelectionDefinition` with its pool and active files. Upstream pass
 rates remain measured difficulty values; they are not inferred tags. SkyRL chooses
-rollout limits, harnesses and verifier backends when it loads these canonical tasks.
+rollout limits and harnesses when it loads these canonical tasks. Shellbox
+allocates both agent and verifier machines from the worker's deployment context.
 
 ### EvalLite
 
@@ -884,13 +885,15 @@ self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
 placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
 Shellbox tries ShellSim, Local, then the configured image backend in order.
-Set `--image-backend gvisor` or `--image-backend daytona` to supply a remote image pool.
+Set `--image-backend gvisor` or `--image-backend daytona` to add a remote image factory.
 The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.
-Neither remote backend requires a Docker daemon in the Zephyr worker. Local can run
-compatible digest-pinned images and package locks. Programmatic callers pass grading
-machines through `RecipeSettings.machines`. Control machines run with network denied.
+Neither remote backend requires a Docker daemon in the Zephyr worker. Image
+controls request CPU and memory allocations. A Local factory needs a delegated
+cgroup to match that request. Package locks run in the local host environment.
+Programmatic callers pass grading machines through `RecipeSettings.machines`.
+Control machines run with network denied.
 Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
 the review endpoint is resolved from the Iris GLM relay job (`--relay-job`) unless
 `--base-url` overrides it. `--mode sample` is a test run that

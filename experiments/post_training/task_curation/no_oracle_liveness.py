@@ -29,19 +29,18 @@ import asyncio
 import json
 import logging
 import random
-import tempfile
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from rolloutengine.models import MachineRuntimeSpec
 from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.machine import HostImage, MachineFactory, MachineSpec, NetworkPolicy
+from shellbox.context import ShellboxContext
+from shellbox.machine import Backend, Machine, MachineFactory, MachineSpec, NetworkPolicy
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, grader_environment
-from taskcompendium.runtime.environment import sandbox_context
+from taskcompendium.models import grader_environment
+from taskcompendium.runtime.environment import Sandbox, declared_machine
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
@@ -113,109 +112,65 @@ def sample_by_base(specs: dict[str, LoweredSpec], bases: dict[str, str], per_bas
     return chosen
 
 
-async def run_one(spec: LoweredSpec, base: str, cgroup_parent: Path | None = None) -> LivenessResult:
+async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> LivenessResult:
     """Grade an empty submission in the declared grader environment."""
-    with tempfile.TemporaryDirectory(prefix="liveness-build-") as context:
-        task = spec.task
-        runtime = _verifier_runtime(spec)
-        grader = task.grader
-        requirements = grader_environment(grader)
-        if requirements is None:
-            return LivenessResult(
-                task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "Grader declares no sandbox environment"
-            )
-        if runtime.gpus:
-            return LivenessResult(
-                task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "CPU qualification cannot provision GPUs"
-            )
-        placement = _grader_placement(requirements, runtime, Path(context), cgroup_parent)
-        spec_machine = replace(placement.machine, startup_timeout=runtime.startup_timeout)
-        try:
-            result = await grade_empty_in_sandbox(
-                task, sandbox_context(task, placement.factory, spec_machine), timeout=VERIFIER_TIMEOUT
-            )
-        except TimeoutError as error:
-            return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, placement.snapshot, str(error))
-        except Exception as error:
-            # One task's failure must not end the cohort run; the traceback separates
-            # programming errors from sandbox failures in the run log.
-            logger.exception("liveness grading failed for %s", task.id)
-            return LivenessResult(
-                task.id,
-                base,
-                LivenessOutcome.INFRA_ERROR,
-                None,
-                None,
-                placement.snapshot,
-                f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
-            )
-        return classify_result(task.id, base, placement.snapshot, result)
-
-
-def _verifier_runtime(spec: LoweredSpec) -> MachineRuntimeSpec:
-    return MachineRuntimeSpec.model_validate(
-        {
-            "backend": "daytona",
-            "network": NetworkPolicy.ALLOW,
-            "gpus": 0,
-            "user": None,
-            "startup_timeout": 900.0,
-            "cleanup_timeout": 120.0,
-            **asdict(spec.verifier_machine),
-        }
-    )
-
-
-@dataclass(frozen=True)
-class _GraderPlacement:
-    """Where and how the grader runs: its machine factory, machine spec and snapshot."""
-
-    factory: MachineFactory
-    machine: MachineSpec
-    snapshot: str
-
-
-def _grader_placement(
-    requirements: EnvironmentRequirements, runtime: MachineRuntimeSpec, context: Path, cgroup_parent: Path | None
-) -> _GraderPlacement:
-    """Resolve the machine factory, machine spec, and snapshot name for the grader."""
-    if requirements.packages_lock is not None:
-        # A packaged grader runs in the local bubblewrap runtime. This branch builds its
-        # MachineSpec directly instead of through daytona_identity.declared_machine
-        # because that module imports the Daytona backend at module level, which this
-        # lock-based path never uses; its workdir default is the local runtime's
-        # /workspace, not the sandbox's declared-environment default.
-        machine = MachineSpec(
-            source=HostImage(),
-            workdir=requirements.working_directory or "/workspace",
-            network=runtime.network,
-            cpus=runtime.cpus,
-            memory_mb=runtime.memory_mb,
-            storage_mb=runtime.storage_mb,
+    task = spec.task
+    requirements = grader_environment(task.grader)
+    if requirements is None:
+        return LivenessResult(
+            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "Grader declares no sandbox environment"
         )
-        # A worker whose own cgroup is threaded cannot host the grading cgroups
-        # (cgroup.procs is unwritable there), so an explicit parent overrides discovery.
-        factory = LocalMachineFactory(cgroup_parent=cgroup_parent) if cgroup_parent else LocalMachineFactory()
-        return _GraderPlacement(factory, machine, "")
-    from shellbox.backends.daytona.machine import (  # noqa: PLC0415
-        DaytonaMachineFactory,
-        snapshot_identity,
-        snapshot_resources,
-    )
+    shape = spec.verifier_machine
+    if shape.gpus:
+        return LivenessResult(
+            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "CPU qualification cannot provision GPUs"
+        )
+    snapshot = ""
 
-    from experiments.post_training.task_curation.daytona_identity import declared_machine  # noqa: PLC0415
+    async def create(factory: MachineFactory, request: MachineSpec) -> Machine:
+        nonlocal snapshot
+        if factory.backend is Backend.DAYTONA:
+            from shellbox.backends.daytona.snapshot import snapshot_request_for_spec  # noqa: PLC0415
 
-    machine = declared_machine(
-        requirements,
-        context,
-        network=runtime.network,
-        cpus=runtime.cpus,
-        memory_mb=runtime.memory_mb,
-        storage_mb=runtime.storage_mb,
-    )
-    return _GraderPlacement(
-        DaytonaMachineFactory(), machine, snapshot_identity(machine.source, snapshot_resources(machine))
-    )
+            snapshot = snapshot_request_for_spec(request).name
+        return await factory.create(request)
+
+    try:
+        with declared_machine(requirements, package_workspace="/workspace") as declared:
+            request = replace(
+                declared,
+                network=NetworkPolicy.ALLOW,
+                cpus=shape.cpus,
+                memory_mb=shape.memory_mb,
+                storage_mb=shape.storage_mb,
+                startup_timeout=VERIFIER_TIMEOUT,
+            )
+            result = await grade_empty_in_sandbox(
+                task, Sandbox(machines, request), timeout=VERIFIER_TIMEOUT, create=create
+            )
+    except TimeoutError as error:
+        return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, snapshot, str(error))
+    except Exception as error:
+        logger.exception("liveness grading failed for %s", task.id)
+        return LivenessResult(
+            task.id,
+            base,
+            LivenessOutcome.INFRA_ERROR,
+            None,
+            None,
+            snapshot,
+            f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
+        )
+    return classify_result(task.id, base, snapshot, result)
+
+
+def _liveness_context(cgroup_parent: Path | None) -> ShellboxContext:
+    local = LocalMachineFactory(cgroup_parent=cgroup_parent, probe_on_init=False)
+    try:
+        from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
+    except ImportError:
+        return ShellboxContext((local,))
+    return ShellboxContext((local, DaytonaMachineFactory()))
 
 
 def classify_result(task_id: str, base: str, snapshot: str, result: GradeResult) -> LivenessResult:
@@ -243,9 +198,10 @@ async def run(
     output: Path,
     cgroup_parent: Path | None = None,
 ) -> None:
+    machines = _liveness_context(cgroup_parent)
     with output.open("a") as handle:
         for index, task_id in enumerate(task_ids, start=1):
-            result = await run_one(specs[task_id], bases.get(task_id, UNKNOWN_BASE), cgroup_parent=cgroup_parent)
+            result = await run_one(specs[task_id], bases.get(task_id, UNKNOWN_BASE), machines)
             handle.write(json.dumps(asdict(result)) + "\n")
             handle.flush()
             print(f"[{index}/{len(task_ids)}] {task_id}: {result.outcome}", flush=True)

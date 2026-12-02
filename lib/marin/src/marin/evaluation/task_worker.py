@@ -125,48 +125,34 @@ def episode_harnesses(config: EvaluationRunConfig, client: AsyncOpenAI) -> Mappi
     return MappingProxyType(factories)
 
 
-def machine_backends(config: EvaluationRunConfig) -> frozenset[str]:
-    backends = set()
-    for selection in (config.task_machine, config.verifier_machine):
-        if selection is None:
-            continue
-        if selection.backend is None:
-            raise ValueError("This evaluation entrypoint requires named backends; supply pools to run_evaluation")
-        backends.add(selection.backend)
-    return frozenset(backends)
-
-
 def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:
     """Default to network-denied Shellbox graders, preserving explicit machine settings.
 
-    A grader runs the agent's changes, so it runs on the task machines' backend; runs without task machines
-    grade on the local backend.
+    Agent and verifier requests use the same deployment context.
     """
     verifier = config.verifier_machine or MachineRuntimeSpec(
-        backend=config.task_machine.backend if config.task_machine is not None else Backend.LOCAL,
         network=NetworkPolicy.DENY,
         cpus=None,
         memory_mb=None,
         storage_mb=None,
         gpus=0,
-        user=None,
         startup_timeout=600,
         cleanup_timeout=config.limits.cleanup_timeout,
     )
     config = config.model_copy(update={"verifier_machine": verifier})
-    if unsupported := machine_backends(config) - MACHINE_BACKENDS:
+    if unsupported := set(config.machine_backends) - MACHINE_BACKENDS:
         raise ValueError(f"This entrypoint has no factories for {sorted(unsupported)}; supply them to run_evaluation")
     return config
 
 
 def worker_setup_script(config: EvaluationRunConfig) -> str:
     """Install the worker environment, with the Daytona SDK when the run selects Daytona machines."""
-    extras = ("daytona",) if Backend.DAYTONA in machine_backends(config) else ()
+    extras = ("daytona",) if Backend.DAYTONA in config.machine_backends else ()
     return default_setup_script(packages=("marin-core",), extras=extras, python_version=WORKER_PYTHON)
 
 
 def worker_egress(config: EvaluationRunConfig) -> tuple[str, ...]:
-    return DAYTONA_EGRESS if Backend.DAYTONA in machine_backends(config) else ()
+    return DAYTONA_EGRESS if Backend.DAYTONA in config.machine_backends else ()
 
 
 class LazyMachineFactories(Mapping[str, MachineFactory]):
@@ -193,10 +179,10 @@ class LazyMachineFactories(Mapping[str, MachineFactory]):
 def machine_factories(config: EvaluationRunConfig, daytona: DaytonaConnection | None) -> LazyMachineFactories:
     """The factory of each backend the run selects, each constructed when a task first needs it."""
     builders: dict[str, Callable[[], MachineFactory]] = {}
-    for backend in machine_backends(config):
+    for backend in config.machine_backends:
         match backend:
             case Backend.LOCAL:
-                builders[backend] = LocalMachineFactory
+                builders[backend] = functools.partial(LocalMachineFactory, probe_on_init=False)
             case Backend.DOCKER:
                 builders[backend] = DockerMachineFactory
             case Backend.DAYTONA:
@@ -318,7 +304,7 @@ def run_worker(
     judge = JudgeConnection(judge_endpoint, require_secret(JUDGE_API_KEY)) if judge_endpoint else None
     daytona = (
         DaytonaConnection(api_key=require_secret(DAYTONA_API_KEY))
-        if Backend.DAYTONA in machine_backends(config)
+        if Backend.DAYTONA in config.machine_backends
         else None
     )
     execute_with_retries(

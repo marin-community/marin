@@ -18,6 +18,7 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     ExecSetupFailed,
     ExitReason,
@@ -103,7 +104,7 @@ async def test_rollout_interruptions_select_retry_or_restart(operation: RolloutO
 
 async def test_grading_runs_real_engine_without_inference() -> None:
     spec = rollout_spec(arithmetic_task(), trace=TraceMode.MESSAGES)
-    engine = RolloutEngine({}, {"shell": ShellHarness(command_timeout=None)})
+    engine = RolloutEngine(ShellboxContext(), {"shell": ShellHarness(command_timeout=None)})
     grader = GradingResource(engine, "test-config")
     correct = await grader.grade(GradeCandidate(spec, Candidate("12")))
     incorrect = await grader.grade(GradeCandidate(spec, Candidate("9")))
@@ -243,7 +244,7 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
     )
     resource = GradingResource(rollout_engine({"shellsim": shellsim_factory()}, command_timeout=None), "test")
     ctx = Context(log=EventLog())
-    env = await ShellboxEnvFactory(shellsim_factory(), machine_runtime(backend="shellsim"), 5, ctx.emit).create(
+    env = await ShellboxEnvFactory(ShellboxContext((shellsim_factory(),)), machine_runtime(), 5, ctx.emit).create(
         requirements(image=None)
     )
     try:

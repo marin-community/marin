@@ -5,18 +5,21 @@
 
 import hashlib
 import re
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
-from shellbox.context import MachinePool, MachineRoute, ShellboxContext
+from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION
+from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
     Backend,
     CommandSemantics,
     HostImage,
+    MachineCapability,
     MachineFactory,
     MachineSpec,
     PackageSpec,
@@ -24,8 +27,8 @@ from shellbox.machine import (
 )
 
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment
-from taskcompendium.runtime.local import local_runtime
+from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements, TaskSpec, grader_environment
+from taskcompendium.runtime.local import local_factory, local_runtime
 from taskcompendium.runtime.resources import write_build_context
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
@@ -71,13 +74,44 @@ def resolve_env_vars(environment: Mapping[str, str], host_environment: Mapping[s
     return resolved
 
 
-def bound_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> MachineSpec:
-    """Bind package requirements and omit advisory local memory before feature checks."""
+class Sandbox(NamedTuple):
+    """The deployment context and machine request for one task environment."""
+
+    context: ShellboxContext
+    spec: MachineSpec
+
+
+@dataclass(frozen=True)
+class LocalGraderMachines:
+    """A local-only deployment for grading package and lock environments."""
+
+    @staticmethod
+    def identity() -> dict[str, str]:
+        return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
+
+    @contextmanager
+    def context(self, environment: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[Sandbox]:
+        if environment.packages_lock is None and environment.package_spec is None:
+            raise ValueError("A local grader requires a package spec or packages lock")
+        with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
+            yield Sandbox(ShellboxContext((local_factory(),)), spec)
+
+
+def machine_requirements(requirements: EnvironmentRequirements, spec: MachineSpec) -> MachineSpec:
+    """Translate a task environment into a Shellbox request."""
+    if requirements.services or requirements.readiness is not None:
+        raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
+    if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
+        raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
+    if requirements.command_semantics is None:
+        raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
     return replace(
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
-        memory_mb=None if factory.backend == Backend.LOCAL else spec.memory_mb,
-        required_command_user=requirements.execution_user or spec.required_command_user,
+        required_command_user=requirements.execution_user,
+        capabilities=spec.capabilities
+        | MachineCapability.from_names((*requirements.capabilities, requirements.command_semantics.value)),
+        required_image=requirements.docker_image,
     )
 
 
@@ -101,46 +135,19 @@ def declared_machine(requirements: EnvironmentRequirements, *, package_workspace
         workdir = requirements.working_directory
         if workdir is None:
             workdir = "" if isinstance(source, RegistryImage | DockerfileSource) else package_workspace
-        yield MachineSpec(source=source, workdir=workdir)
+        yield machine_requirements(requirements, MachineSpec(source=source, workdir=workdir))
 
 
-def _check_task_environment(requirements: EnvironmentRequirements, spec: MachineSpec) -> None:
-    if requirements.services or requirements.readiness is not None:
-        raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
-    if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
-        raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
-
-
-def machine_pool(
-    name: str, requirements: EnvironmentRequirements, factory_provider: Callable[[], MachineFactory], spec: MachineSpec
-) -> MachinePool:
-    """Bind a task's environment to one deployment allocation for Shellbox admission."""
-    _check_task_environment(requirements, spec)
-
-    def route() -> MachineRoute:
-        factory = factory_provider()
-        return MachineRoute(factory, bound_machine_spec(requirements, factory, spec))
-
-    return MachinePool(name, route)
-
-
-def sandbox_context(task: TaskSpec, factory: MachineFactory, spec: MachineSpec) -> ShellboxContext:
-    """Build the context for an explicitly supplied grading machine."""
+def sandbox_context(task: TaskSpec, factory: MachineFactory, spec: MachineSpec) -> Sandbox:
+    """Describe a grading request in a deployment with one factory."""
     requirements = grader_environment(task.grader)
     if requirements is None:
         raise TypeError("This grader requires a fresh machine placement")
-    return ShellboxContext((machine_pool(factory.backend, requirements, lambda: factory, spec),))
-
-
-def validate_machine_spec(requirements: EnvironmentRequirements, factory: MachineFactory, spec: MachineSpec) -> None:
-    """Ask the selected factory to reject unsupported requirements before preparation."""
-    _check_task_environment(requirements, spec)
-    factory.check_environment(requirements, bound_machine_spec(requirements, factory, spec))
+    return Sandbox(ShellboxContext((factory,)), machine_requirements(requirements, spec))
 
 
 def prepare_machine_spec(
     requirements: EnvironmentRequirements,
-    factory: MachineFactory,
     spec: MachineSpec,
     host_environment: Mapping[str, str],
 ) -> MachineSpec:
@@ -149,8 +156,6 @@ def prepare_machine_spec(
     Lock preparation performs I/O. Async callers run it off-thread under their startup deadline.
     Resource installation, setup commands, machine creation and cleanup remain with the caller.
     """
-    spec = bound_machine_spec(requirements, factory, spec)
-    validate_machine_spec(requirements, factory, spec)
     required_variables = resolve_env_vars(requirements.environment_variables, host_environment)
     variables: Mapping[str, str] = {}
     if requirements.packages_lock is not None:

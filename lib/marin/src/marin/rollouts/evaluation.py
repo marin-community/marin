@@ -63,7 +63,15 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from shellbox.context import ShellboxContext
+from shellbox.machine import (
+    Backend,
+    CommandOutputLost,
+    MachineDiskFull,
+    MachineFactory,
+    MachineTerminated,
+    NetworkPolicy,
+)
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -110,7 +118,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.12.01"
+EVALUATION_EXECUTION_REVISION = "2026.12.02"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
@@ -190,8 +198,10 @@ class EvaluationRunConfig(RunModel):
     limits: RolloutLimits
     source_limit: int | None = Field(default=None, gt=0)
     seed: int | None = None
+    machine_backends: tuple[Backend, ...] = (Backend.LOCAL,)
+    """The evaluation worker's factories in deployment order."""
     task_machine: MachineRuntimeSpec | None = None
-    """The backend and default resources of task machines; agent episodes require one."""
+    """Default resources for agent episodes."""
     image_build: TaskImageBuild = Field(
         default=TaskImageBuild.SNAPSHOT, exclude_if=lambda value: value is TaskImageBuild.SNAPSHOT
     )
@@ -767,7 +777,7 @@ async def _score_rollout(
     attempt: Attempt,
     max_tokens: int,
     *,
-    machine_factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory],
     judge_connection: JudgeConnection | None,
     retry_turn: ModelTurn | None,
@@ -782,7 +792,7 @@ async def _score_rollout(
         window = config.model.context_window
         budget = EpisodeBudget(min(operation.max_input_tokens or window, window), max_tokens, window)
         harness = operation.harness.kind
-        engine = RolloutEngine(machine_factories, {harness: harnesses[harness](operation.harness, budget)})
+        engine = RolloutEngine(machines, {harness: harnesses[harness](operation.harness, budget)})
         task_machine = episode_machine(config.task_machine, case.item.episode)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
@@ -795,7 +805,7 @@ async def _score_rollout(
         )
     else:
         assert isinstance(operation, ChatGeneration | TextGeneration)
-        engine = RolloutEngine(machine_factories, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
+        engine = RolloutEngine(machines, {EXACT_CHAT_HARNESS: ExactChatHarness(options)})
         harness = EXACT_CHAT_HARNESS
         # A mixed run's task machine serves only the generation tasks that need one.
         task_machine = config.task_machine if task_machine_reason(task) is not None else None
@@ -953,10 +963,11 @@ async def run_evaluation(
     same run identity and seed. Summaries belong to the consumer of these raw results.
 
     ``harnesses`` builds agent harnesses, keyed by the kind of ``AgentEpisode.harness``; their task machines use
-    ``config.task_machine`` and the factory registered for its backend.
+    ``config.task_machine`` and the deployment's Shellbox context.
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
+    machines = ShellboxContext(machine_factories.values())
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
@@ -1154,7 +1165,7 @@ async def run_evaluation(
                     writer,
                     attempt,
                     selection.max_tokens,
-                    machine_factories=machine_factories,
+                    machines=machines,
                     harnesses=harnesses,
                     judge_connection=judge_connection,
                     retry_turn=retry_turn,

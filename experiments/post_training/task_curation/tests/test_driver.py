@@ -148,10 +148,10 @@ def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_thei
     requirements = environment_requirements(environment, artifact)
 
     async def prepare(factory, spec):
-        return prepare_machine_spec(requirements, factory, spec, {})
+        return prepare_machine_spec(requirements, spec, {})
 
-    with machines.context(requirements, 2048) as context:
-        spec = asyncio.run(context.acquire(requirements, prepare))
+    with machines.context(requirements, 2048) as sandbox:
+        spec = asyncio.run(sandbox.context.allocate_machine(sandbox.spec, prepare))
     runtime = local_runtime(artifact.lock_url)
     request.addfinalizer(lambda: shutil.rmtree(runtime.root, ignore_errors=True))
     assert runtime.root.is_dir()
@@ -376,8 +376,8 @@ def test_shell_only_campaign_does_not_load_ports_catalog(tmp_path):
         return await factory.create(spec)
 
     async def check():
-        with machines.context(requirements, 2048) as context:
-            machine = await context.acquire(requirements, start)
+        with machines.context(requirements, 2048) as sandbox:
+            machine = await sandbox.context.allocate_machine(sandbox.spec, start)
         try:
             result = await machine.run(Command(("sh", "-c", "echo hello > answer; cat answer")))
             assert (result.exit_code, result.stdout) == (0, b"hello\n")

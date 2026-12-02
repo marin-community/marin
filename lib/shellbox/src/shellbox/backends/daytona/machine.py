@@ -52,13 +52,12 @@ from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
-    COMMAND_USER,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     CommandOutputLost,
-    ExecutionRequirements,
     ExitReason,
+    MachineCapability,
     MachineDiskFull,
     MachineSpec,
     MachineTerminated,
@@ -285,6 +284,7 @@ class DaytonaMachine:
         self._sessions: set[DaytonaProcessSession] = set()
         self._acquisitions: set[asyncio.Task[None]] = set()
         self._closing: asyncio.Task[None] | None = None
+        self._user_switch_checked = False
 
     def _require_open(self) -> None:
         """Raise ``MachineTerminated`` once the machine closed itself after a failure; using it after its owner
@@ -303,6 +303,14 @@ class DaytonaMachine:
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
         return await retry_transient(lambda: self.sandbox.process.exec(_control_command(script), cwd=CONTROL_CWD))
 
+    async def _require_user_switch(self) -> None:
+        if self._user_switch_checked:
+            return
+        capabilities = await self._control("su --help")
+        if capabilities.exit_code or "--session-command" not in capabilities.result:
+            raise UnsupportedMachineSpec("Non-root Daytona commands require util-linux su --session-command")
+        self._user_switch_checked = True
+
     async def _user_argv(self, argv: tuple[str, ...], user: str | None) -> tuple[str, ...]:
         if user in (None, "root", "0"):
             return argv
@@ -312,9 +320,7 @@ class DaytonaMachine:
             if account.exit_code or not account.result.strip():
                 raise ValueError(f"Execution user {user} has no guest account")
             user = account.result.split(":", 1)[0]
-        capabilities = await self._control("su --help")
-        if capabilities.exit_code or "--session-command" not in capabilities.result:
-            raise UnsupportedMachineSpec("Non-root Daytona commands require util-linux su --session-command")
+        await self._require_user_switch()
         return ("su", "-s", "/bin/sh", "-m", user, "--session-command", shlex.join(argv))
 
     async def open_process(self, command: Command) -> DaytonaProcessSession:
@@ -787,7 +793,7 @@ class DaytonaMachineFactory:
             self.network_policy.parameters()
         return source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         source = self._check_spec(spec)
         reference = source.reference if isinstance(source, RegistryImage) else None
         if self.network_policy is not None:
@@ -798,9 +804,8 @@ class DaytonaMachineFactory:
                 raise UnsupportedMachineSpec("The Daytona pool permits networking but the machine spec denies it")
             spec = replace(spec, network=network)
         check_execution_requirements(
-            requirements,
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES | {COMMAND_USER},
+            capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER,
             image_reference=reference,
         )
 
@@ -877,5 +882,7 @@ class DaytonaMachineFactory:
             machine = DaytonaMachine(
                 sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
             )
+            if spec.required_command_user not in (None, "root", "0"):
+                await machine._require_user_switch()
             machine.resources = lifetime.pop_all()
             return machine

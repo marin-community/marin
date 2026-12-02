@@ -176,7 +176,7 @@ class HarborConversion:
                 # The episode has the agent's size as the job sets it, which the package's own config does not.
                 # A graded answer file runs no verifier machine, whatever size the package declares.
                 if grader_environment(lowered.task.grader) is not None:
-                    config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
+                    config = read_task_config(directory, setup_timeout=job.setup_timeout)
                     require_agent_sized_verifier(config, lowered.episode)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)

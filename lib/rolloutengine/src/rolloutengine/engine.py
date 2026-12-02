@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
+from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
@@ -79,31 +80,27 @@ class _Attempt:
 
 
 class RolloutEngine:
-    """Run task attempts with registered machine factories and harnesses.
+    """Run task attempts with a deployment context and registered harnesses.
 
-    ``machine_factories`` is keyed by ``MachineRuntimeSpec.backend`` and ``harnesses`` by
-    ``TaskRolloutSpec.harness``. Automatic allocation follows ``automatic_pool_names`` if supplied and otherwise
-    tries ``machine_factories`` in order. Each run supplies the model under rollout. The harness runs the turns, and
+    Each run supplies the model under rollout. The harness runs the turns, and
     the engine grades the rollout with the task's grader. An optional observer receives progress events
     while each attempt runs.
     """
 
     def __init__(
         self,
-        machine_factories: Mapping[str, MachineFactory],
+        machines: ShellboxContext,
         harnesses: Mapping[str, Harness],
         *,
         observer: RolloutObserver | None = None,
-        automatic_pool_names: tuple[str, ...] | None = None,
     ):
-        self.machine_factories = machine_factories
-        self.automatic_pool_names = automatic_pool_names
+        self.machines = machines
         self.harnesses = harnesses
         self.observer = observer
 
     def check(self, spec: TaskRolloutSpec) -> None:
         """Reject a spec before any machine starts: unknown factories or harness, or unsupported requirements."""
-        validate_spec(spec, self.machine_factories, self.automatic_pool_names)
+        validate_spec(spec, self.machines)
         if spec.harness not in self.harnesses:
             raise ValueError(f"Unknown harness: {spec.harness!r}")
         self.harnesses[spec.harness].check(spec.task, spec.limits)
@@ -205,10 +202,9 @@ class RolloutEngine:
                 task.environment_requirements,
                 spec.task_machine,
                 task.resources.all + task.resources.worker,
-                self.machine_factories,
+                self.machines,
                 attempt.cleanup,
                 resources,
-                self.automatic_pool_names,
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error
@@ -264,12 +260,11 @@ class RolloutEngine:
                     model_message_indices,
                     attempt.outputs,
                     machine,
-                    self.machine_factories,
+                    self.machines,
                     attempt.cleanup,
                     resources,
                     stop_reason=recorder.stop_reason,
                     verifier=attempt.verifier,
-                    automatic_pool_names=self.automatic_pool_names,
                 )
         except TimeoutError as error:
             attempt.grade = GradeResult(

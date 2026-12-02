@@ -12,15 +12,14 @@ from pathlib import Path, PurePosixPath
 
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
-    COMMAND_USER,
-    IMAGE_DEFAULT_USER,
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
     DockerImage,
-    ExecutionRequirements,
     ExitReason,
+    MachineCapability,
     MachineSpec,
+    MachineStartupRefused,
     NetworkPolicy,
     ProcessScope,
     Result,
@@ -324,13 +323,14 @@ class DockerMachineFactory:
             raise UnsupportedMachineSpec("Docker requires a DockerImage, RegistryImage or DockerfileSource")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         source = self._check_spec(spec)
         reference = source.reference if isinstance(source, (DockerImage, RegistryImage)) else None
         check_execution_requirements(
-            requirements,
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES | {COMMAND_USER, IMAGE_DEFAULT_USER},
+            capabilities=LINUX_PROCESS_CAPABILITIES
+            | MachineCapability.CUSTOM_USER
+            | MachineCapability.IMAGE_DEFAULT_USER,
             image_reference=reference,
         )
 
@@ -385,7 +385,12 @@ class DockerMachineFactory:
         try:
             result = await docker(*args)
             if result.exit_code:
-                raise RuntimeError(result.stderr.decode(errors="replace"))
+                detail = result.stderr.decode(errors="replace")
+                if spec.storage_mb is not None and (
+                    "--storage-opt is supported only" in detail or "storage-opt is not supported" in detail
+                ):
+                    raise MachineStartupRefused(detail)
+                raise RuntimeError(detail)
             prepared = await docker("exec", name, "/bin/sh", "-c", "command -v setsid")
             if prepared.exit_code:
                 raise UnsupportedMachineSpec("Docker task images require setsid for command cancellation")

@@ -27,10 +27,9 @@ from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
     Command,
-    ExecutionRequirements,
     ExitReason,
+    MachineCapability,
     MachineSpec,
-    NetworkPolicy,
     ProcessScope,
     QemuBundle,
     Result,
@@ -505,8 +504,6 @@ class QemuMachineFactory:
     def _check_spec(self, spec: MachineSpec) -> QemuBundle | PreparedImage | RegistryImage | DockerfileSource:
         if spec.storage_mb is not None or spec.gpus:
             raise UnsupportedMachineSpec("QEMU does not provide storage resizing or GPU allocation")
-        if spec.network is not NetworkPolicy.DENY:
-            raise UnsupportedMachineSpec("QEMU guest networking is unsupported")
         if spec.memory_mb is not None and spec.memory_mb <= 0:
             raise ValueError("memory_mb must be positive")
         if not isinstance(spec.source, (QemuBundle, PreparedImage, RegistryImage, DockerfileSource)):
@@ -518,7 +515,7 @@ class QemuMachineFactory:
                 raise UnsupportedMachineSpec("OCI images require QEMU assets and a bundle cache")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         source = self._check_spec(spec)
         source = source.source if isinstance(source, PreparedImage) else source
         reference = (
@@ -527,9 +524,8 @@ class QemuMachineFactory:
             else (source.image_reference if isinstance(source, QemuBundle) else None)
         )
         check_execution_requirements(
-            requirements,
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES & ~MachineCapability.NETWORK,
             image_reference=reference,
         )
 

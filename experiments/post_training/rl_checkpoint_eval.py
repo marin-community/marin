@@ -16,7 +16,7 @@ from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
 from shellbox.machine import NetworkPolicy
-from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND, EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
 from taskcompendium.importers.harbor.config import EnvironmentConfig, read_task_config
 from taskcompendium.importers.harbor.package import JobSettings, lower_package
@@ -100,13 +100,11 @@ def checkpoint_cohorts() -> tuple[CheckpointCohort, ...]:
 
 def _machine(environment: EnvironmentConfig, network: NetworkPolicy) -> MachineRuntimeSpec:
     return MachineRuntimeSpec(
-        backend=DAYTONA_EVAL_BACKEND,
         network=network,
         cpus=environment.cpus,
         memory_mb=environment.memory_mb,
         storage_mb=environment.storage_mb,
         gpus=0,
-        user=None,
         startup_timeout=environment.build_timeout_sec,
         cleanup_timeout=CLEANUP_TIMEOUT,
     )

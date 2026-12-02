@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
-from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend, Machine, MachineFactory, MachineSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
@@ -49,8 +49,8 @@ class DelegatingLocalFactory:
     def backend(self) -> Backend:
         return Backend.LOCAL
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self.base.check_environment(requirements, spec)
+    def check_requirements(self, spec: MachineSpec) -> None:
+        self.base.check_requirements(spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
         return await self.base.create(replace(spec, env={**spec.env, "WRAPPER_MARKER": "wrapped"}))

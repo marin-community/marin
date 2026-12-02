@@ -31,7 +31,7 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
-from taskforge.lowering import lowering_settings, machine_backend, requirements
+from taskforge.lowering import lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
 from taskforge.model.proposal import (
@@ -381,10 +381,8 @@ async def test_author_reference_describes_valid_wire_values_and_supported_enviro
         control_schema.validate(control)
     resolved = tuple(EnvironmentRequirements.model_validate(value) for value in environments)
     assert resolved[0].docker_image == GRADER_BASE_IMAGE and resolved[1].docker_image is None
-    assert tuple(machine_backend(value).value for value in resolved) == ("gvisor", "shellsim")
     task_resolved = tuple(EnvironmentRequirements.model_validate(value) for value in task_environments)
     assert all(value.capabilities == ("shell",) for value in task_resolved)
-    assert tuple(machine_backend(value).value for value in task_resolved) == ("gvisor", "shellsim")
 
 
 async def test_validate_restart_joins_adversary_before_replay(

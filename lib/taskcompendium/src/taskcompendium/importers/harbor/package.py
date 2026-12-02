@@ -28,6 +28,7 @@ from taskcompendium.importers.harbor.compose import (
     sidecar_source,
 )
 from taskcompendium.importers.harbor.config import (
+    ROOT_USERS,
     ArtifactConfig,
     EnvironmentConfig,
     HarborTaskConfig,
@@ -147,15 +148,13 @@ class JobSettings:
     holds Dockerfile instructions, built after the package's own, that install an agent the package's
     image lacks, which Harbor would install at setup.
 
-    A deployment that supplies ``agent_user`` or ``setup_timeout`` must match the corresponding
-    package declarations. The runtime enforces the user and bounds startup, including setup.
+    A supplied ``setup_timeout`` must match the package declaration.
     """
 
     agent_timeout: float | None = None
     verifier_timeout: float | None = None
     storage_mb: int | None = None
     agent_install: str | None = None
-    agent_user: str | None = None
     setup_timeout: float | None = None
 
 
@@ -279,6 +278,7 @@ def _agent_environment(
         docker_build=main.docker_build,
         working_directory=environment.workdir or compose_workdir or main.workdir,
         setup_commands=(LOG_DIRECTORIES,) + ((environment.setup.command,) if environment.setup else ()),
+        execution_user=None if config.agent.user in ROOT_USERS else str(config.agent.user),
         environment_variables={**environment.env, **compose_environment, **config.agent.env},
         tool_providers=mcp_providers(environment.mcp_servers, services),
         services=services,
@@ -394,7 +394,7 @@ def lower_package(
     Raises ``UnsupportedHarborFeature`` for packages the TaskSpec cannot represent faithfully, and
     ``ValueError`` when an image reference has no resolved digest.
     """
-    config = _job_config(read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout), job)
+    config = _job_config(read_task_config(directory, setup_timeout=job.setup_timeout), job)
     pin = pinner(image_digests)
     sources = _primary_sources(config, directory)
     main = lower_source(sources.main, pin)

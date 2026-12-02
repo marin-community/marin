@@ -16,7 +16,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http import HTTPStatus
 from pathlib import Path
@@ -76,7 +76,6 @@ from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
     Command,
     CommandOutputLost,
-    CommandSemantics,
     DockerImage,
     ExitReason,
     MachineDiskFull,
@@ -1611,7 +1610,8 @@ def test_nonroot_tampering_cannot_authorize_root_commands(backend, tampering):
 
 
 @pytest.mark.requires_host_setsid
-def test_daytona_rejects_nonroot_execution_without_session_preserving_su(tmp_path):
+@pytest.mark.parametrize("declared", [False, True], ids=["command_user", "machine_requirements"])
+def test_daytona_rejects_nonroot_execution_without_session_preserving_su(tmp_path, declared):
     class MissingSessionOption(LocalProcess):
         async def exec(self, command, **kwargs):
             if "su --help" in command:
@@ -1621,9 +1621,16 @@ def test_daytona_rejects_nonroot_execution_without_session_preserving_su(tmp_pat
     async def scenario():
         client = LocalDaytona()
         client.sandbox.process = MissingSessionOption()
-        machine = await DaytonaMachineFactory(lambda: client).create(
-            MachineSpec(RegistryImage("ubuntu:24.04"), workdir=str(tmp_path))
+        factory = DaytonaMachineFactory(lambda: client)
+        spec = MachineSpec(
+            RegistryImage("ubuntu:24.04"), workdir=str(tmp_path), required_command_user="nobody" if declared else None
         )
+        if declared:
+            with pytest.raises(UnsupportedMachineSpec, match="--session-command"):
+                await factory.create(spec)
+            assert client.closed and client.deleted
+            return
+        machine = await factory.create(spec)
         try:
             with pytest.raises(UnsupportedMachineSpec, match="--session-command"):
                 await machine.run(Command(("sh", "-c", "touch candidate-ran"), user="nobody"))
@@ -1740,13 +1747,6 @@ def test_daytona_reuses_snapshot_until_build_inputs_or_resources_change(tmp_path
     assert all(client.deleted and client.closed for client in clients)
 
 
-@dataclass(frozen=True)
-class LinuxRequirements:
-    command_semantics: CommandSemantics = CommandSemantics.LINUX_PROCESS
-    capabilities: tuple[str, ...] = ()
-    docker_image: str | None = None
-
-
 @pytest.mark.parametrize("image_build", list(DaytonaImageBuild))
 @pytest.mark.parametrize("instruction", ["ADD payload.tar /opt/", 'add ["payload.tar", "/opt/"]'])
 def test_daytona_rejects_add_inputs_before_building(tmp_path, instruction, image_build):
@@ -1757,7 +1757,7 @@ def test_daytona_rejects_add_inputs_before_building(tmp_path, instruction, image
     factory = DaytonaMachineFactory(lambda: client, image_build=image_build)
     spec = MachineSpec(DockerfileSource(tmp_path, dockerfile))
     with pytest.raises(UnsupportedMachineSpec, match="ADD"):
-        factory.check_environment(LinuxRequirements(), spec)
+        factory.check_requirements(spec)
     with pytest.raises(UnsupportedMachineSpec, match="ADD"):
         asyncio.run(factory.create(spec))
     assert not client.snapshot.snapshots

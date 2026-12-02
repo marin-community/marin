@@ -28,7 +28,6 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     DockerImage,
-    ExecutionRequirements,
     HostImage,
     MachineSpec,
 )
@@ -43,6 +42,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import FILE_SUBMISSION_MESSAGE
 from taskcompendium.pipeline.models import Reply, WorkspaceFiles
+from taskcompendium.runtime.environment import Sandbox, machine_requirements
 from taskcompendium.runtime.task_grading import sandbox_grade
 
 LOCAL_GRADER_IMAGE = "local/task-curation-grader:test"
@@ -58,11 +58,11 @@ class LocalGraderFactory:
     backend: Backend
     image: str = LOCAL_GRADER_IMAGE
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         if self.backend == Backend.LOCAL:
-            check_local_environment(requirements, spec)
+            check_local_environment(spec)
             return
-        DockerMachineFactory().check_environment(requirements, spec)
+        DockerMachineFactory().check_requirements(spec)
 
     async def create(self, spec: MachineSpec) -> DockerMachine:
         return await DockerMachineFactory().create(replace(spec, source=DockerImage(self.image)))
@@ -92,7 +92,7 @@ class LocalGraderMachines:
         factory, spec = self.machine(environment, memory_mb)
         if environment.package_spec is not None:
             spec = replace(spec, source=environment.package_spec)
-        yield ShellboxContext.single(factory, spec)
+        yield Sandbox(ShellboxContext((factory,)), machine_requirements(environment, spec))
 
 
 def local_grader_machines(image: str = LOCAL_GRADER_IMAGE) -> LocalGraderMachines:

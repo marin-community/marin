@@ -329,7 +329,7 @@ async def test_driver_resume_rejects_different_scoring_settings(
     await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
     updates = {
         "selection": {"source_limit": 1},
-        "backend": {"task_machine": machine_runtime(backend="shellsim")},
+        "backend": {"task_machine": machine_runtime()},
         "turn_budget": {"limits": run_config.limits.model_copy(update={"max_turns": 2})},
         "token_budget": {"limits": run_config.limits.model_copy(update={"max_total_tokens": 128})},
     }
@@ -664,7 +664,7 @@ async def test_driver_zero_shot_fallback_reduces_output_cap_and_records_oversize
             "model": run_config.model.model_copy(update={"context_window": 1000}),
             "max_tokens": 800,
             "source_limit": None,
-            "verifier_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(),
         }
     )
     output = str(tmp_path / "results")
@@ -713,9 +713,7 @@ async def test_driver_multimetric_submission_failure_saves_raw_response_without_
         return ModelTurn(raw_message, (), (), None, "tool_calls", usage=TokenUsage(10, 1))
 
     output = str(tmp_path / "results")
-    config = run_config.model_copy(
-        update={"verifier_machine": machine_runtime(backend="shellsim"), "task_evidence": task_evidence}
-    )
+    config = run_config.model_copy(update={"verifier_machine": machine_runtime(), "task_evidence": task_evidence})
     machines = {"shellsim": ShellSimMachineFactory()}
     await run_evaluation((corpus,), output, config, model, machine_factories=machines)
     reader = ReadView(output)
@@ -964,7 +962,7 @@ def test_grader_machines_have_the_network_their_environment_requires(capabilitie
         docker_image=f"grader@sha256:{'a' * 64}",
         capabilities=capabilities,
     )
-    run_default = machine_runtime(backend="daytona", network=NetworkPolicy.DENY)
+    run_default = machine_runtime(network=NetworkPolicy.DENY)
     assert grader_machine(run_default, environment, None) == run_default.model_copy(update={"network": network})
 
 
@@ -972,10 +970,8 @@ def test_grader_machines_have_their_task_machines_resources():
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=f"grader@sha256:{'a' * 64}"
     )
-    run_default = machine_runtime(backend="daytona", network=NetworkPolicy.DENY)
-    task_machine = machine_runtime(
-        backend="daytona", network=NetworkPolicy.DENY, cpus=4, memory_mb=8192, storage_mb=10240
-    )
+    run_default = machine_runtime(network=NetworkPolicy.DENY)
+    task_machine = machine_runtime(network=NetworkPolicy.DENY, cpus=4, memory_mb=8192, storage_mb=10240)
     grader = grader_machine(run_default, environment, task_machine)
     assert grader == run_default.model_copy(update={"cpus": 4, "memory_mb": 8192, "storage_mb": 10240})
 
@@ -1075,7 +1071,7 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         update={
             "source_limit": None,
             "concurrency": 3,
-            "verifier_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(),
             "generation_extra_body": {"skip_special_tokens": False},
         }
     )
@@ -1488,7 +1484,7 @@ async def test_reused_model_tool_call_id_scores_zero_without_cancelling_other_at
             message = {"role": "assistant", "content": "red"}
         return ModelTurn(message, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime(backend="shellsim")})
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
     output = str(tmp_path / "results")
     await run_evaluation(
         (corpus,),
@@ -1551,7 +1547,7 @@ async def test_agent_episodes_grade_turn_deadlines_and_retry_machine_start_failu
         update={
             "concurrency": 1,
             "source_limit": None,
-            "task_machine": machine_runtime(backend="shellsim"),
+            "task_machine": machine_runtime(),
             "agent_extra_body": {"chat_template_kwargs": {"enable_thinking": True}},
         }
     )
@@ -1600,7 +1596,7 @@ async def test_task_machines_read_only_host_variables_the_run_supplies(tmp_path,
     async def model(_request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 1))
 
-    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime(backend="shellsim")})
+    config = run_config.model_copy(update={"source_limit": None, "task_machine": machine_runtime()})
     arguments = {
         "machine_factories": {"shellsim": factory},
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
@@ -1629,9 +1625,7 @@ async def test_agents_that_send_their_own_request_options_reach_the_model_withou
         requests.append(request)
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(
-        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
-    )
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     await run_evaluation(
         (corpus,),
         str(tmp_path / "results"),
@@ -1669,9 +1663,7 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
     async def model(request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(
-        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
-    )
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
         "machine_factories": {"shellsim": ShellSimMachineFactory()},
         "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
@@ -1722,8 +1714,8 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
     config = run_config.model_copy(
         update={
             "source_limit": None,
-            "task_machine": machine_runtime(backend="shellsim"),
-            "verifier_machine": machine_runtime(backend="shellsim"),
+            "task_machine": machine_runtime(),
+            "verifier_machine": machine_runtime(),
         }
     )
     output = str(tmp_path / "results")
@@ -1782,9 +1774,7 @@ async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_r
     async def model(request):
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
 
-    config = run_config.model_copy(
-        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
-    )
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
     arguments = {
         "machine_factories": {"shellsim": FullDiskFactory() if agent_failure is None else ShellSimMachineFactory()},
         "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
@@ -2089,7 +2079,7 @@ async def test_mixed_reuse_regrades_generations_and_rescores_likelihoods(tmp_pat
     endpoint = MixedEndpoint()
     tokenizer = CharacterTokenizer()
     config = run_config.model_copy(
-        update={"source_limit": None, "concurrency": 3, "verifier_machine": machine_runtime(backend="shellsim")}
+        update={"source_limit": None, "concurrency": 3, "verifier_machine": machine_runtime()}
     )
     source, output = str(tmp_path / "stored"), str(tmp_path / "regraded")
     async with openai.AsyncOpenAI(

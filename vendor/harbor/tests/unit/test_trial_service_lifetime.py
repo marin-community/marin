@@ -119,7 +119,7 @@ def allow_trial_agents(monkeypatch):
 
 
 class ProcessTaskFactory:
-    def check_environment(self, requirements, spec) -> None:
+    def check_requirements(self, spec) -> None:
         pass
 
     async def create_task(self, spec):

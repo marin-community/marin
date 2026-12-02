@@ -37,13 +37,11 @@ from experiments.post_training.task_curation.selection import (
 SWESMITH_DATASET = "long-loop-smartie-swesmith"
 SWESMITH_PI_VERSION = "0.87.0"
 SWESMITH_MACHINE = MachineRuntimeSpec(
-    backend=None,
     network=NetworkPolicy.ALLOW,
     cpus=None,
     memory_mb=None,
     storage_mb=None,
     gpus=0,
-    user="longloop-agent",
     startup_timeout=1800,
     cleanup_timeout=120,
 )
@@ -73,9 +71,7 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
             source=task.source,
             rule=PackageTests(),
             image_digests=image_digests,
-            job=JobSettings(
-                verifier_timeout=VERIFIER_TIMEOUT, agent_user=machine.user, setup_timeout=machine.startup_timeout
-            ),
+            job=JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout),
         )
     native, episode = lowered.task, lowered.episode
     if native.environment_requirements.setup_commands[1:] != task.environment_requirements.setup_commands:
@@ -97,9 +93,6 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
             "tags": task.tags,
             "labels": task.labels,
             "grader": grader,
-            "environment_requirements": native.environment_requirements.model_copy(
-                update={"execution_user": machine.user}
-            ),
         }
     )
 

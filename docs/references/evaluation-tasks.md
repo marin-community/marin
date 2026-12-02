@@ -209,13 +209,13 @@ options. For Grug or Snowball served without a reasoning parser, use
 reasoning. The option is recorded in the run descriptor; changing it requires a
 new result root.
 
-Agent episodes require a `task_machine` in the run configuration. Its `backend`
-selects the Shellbox factory, and its resources are defaults for items that set none.
+Agent episodes require a `task_machine` in the run configuration. Its resources
+are defaults for items that set none. The worker's `machine_backends` configure
+the Shellbox deployment used by both agents and verifiers.
 The episode's limits replace the run's turn, token, model, agent, verifier, and attempt
 limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
-root. The worker builds factories for the `local`, `docker`, and `daytona` backends that
-the task and verifier machines select, and rejects others. Daytona uses the eval
+root. The worker supports `local`, `docker`, and `daytona` deployments. Daytona uses the eval
 account: the CLI reads its key from `DAYTONA_EVAL_API_KEY` (or `--daytona-api-key-env`),
 then passes the key to the Iris worker as `DAYTONA_API_KEY`
 and installs `marin-core`'s `daytona` extra. Harness names resolve through

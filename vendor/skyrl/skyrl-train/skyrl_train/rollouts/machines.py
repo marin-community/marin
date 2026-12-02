@@ -9,7 +9,6 @@ from loguru import logger
 from shellbox.machine import (
     Backend,
     Command,
-    ExecutionRequirements,
     Machine,
     MachineFactory,
     MachineSpec,
@@ -120,8 +119,8 @@ class OwnedMachineFactory:
     def backend(self) -> Backend:
         return self.factory.backend
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
-        self.factory.check_environment(requirements, spec)
+    def check_requirements(self, spec: MachineSpec) -> None:
+        self.factory.check_requirements(spec)
 
     def stop_creating(self) -> None:
         self.closing = True

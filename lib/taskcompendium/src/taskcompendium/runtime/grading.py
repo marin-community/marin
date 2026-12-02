@@ -26,7 +26,6 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
-from shellbox.context import ShellboxContext
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from shellbox.users import with_user
@@ -64,7 +63,7 @@ from taskcompendium.models import (
     verifyit_answer_file,
     verifyit_spec,
 )
-from taskcompendium.runtime.environment import prepare_machine_spec, resolve_env_vars, setup_user
+from taskcompendium.runtime.environment import Sandbox, prepare_machine_spec, resolve_env_vars, setup_user
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
@@ -508,7 +507,7 @@ def _grading_files(
 async def grade_in_sandbox(
     task: TaskSpec,
     attempt: GradingAttempt,
-    machines: ShellboxContext,
+    machines: Sandbox,
     *,
     task_machine: Machine | None = None,
     timeout: float | None = None,
@@ -523,8 +522,8 @@ async def grade_in_sandbox(
     Input unpacking and environment setup use the machine's startup timeout. The grader's
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
-    grading, placement = _grader_machine_grading(task, task_machine, timeout)
-    machines.check(placement.environment)
+    grading, _ = _grader_machine_grading(task, task_machine, timeout)
+    machines.context.check(machines.spec)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
     if isinstance(answers, GradeResult):
@@ -649,10 +648,11 @@ async def grade_in_agent_machine(
 
 async def grade_empty_in_sandbox(
     task: TaskSpec,
-    machines: ShellboxContext,
+    machines: Sandbox,
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
+    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
 ) -> GradeResult:
     """Grade an agent that submitted nothing, staged in a fresh machine as ``grade_in_sandbox`` stages a rollout.
 
@@ -671,7 +671,7 @@ async def grade_empty_in_sandbox(
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
-        task, attempt, grading, submissions, machines, None, dict(os.environ), judge_connection, None
+        task, attempt, grading, submissions, machines, None, dict(os.environ), judge_connection, create
     )
 
 
@@ -687,7 +687,7 @@ class _StartedVerifier:
 async def _verifier_machine(
     attempt: GradingAttempt,
     grading: _SandboxGrading,
-    machines: ShellboxContext,
+    machines: Sandbox,
     host_environment: Mapping[str, str],
     judge_connection: JudgeConnection | None,
     create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None,
@@ -705,14 +705,14 @@ async def _verifier_machine(
             else judge_connection
         )
         async with asyncio.timeout(spec.startup_timeout):
-            prepared = await asyncio.to_thread(prepare_machine_spec, environment, factory, spec, host_environment)
+            prepared = await asyncio.to_thread(prepare_machine_spec, environment, spec, host_environment)
             if environment.working_directory is None and grading.workspace is not None:
                 prepared = replace(prepared, workdir=grading.workspace)
             prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
             machine = await factory.create(prepared) if create is None else await create(factory, prepared)
         return _StartedVerifier(machine, spec.startup_timeout, setup_user(factory.backend), relay_connection)
 
-    verifier = await machines.acquire(environment, start)
+    verifier = await machines.context.allocate_machine(machines.spec, start)
     try:
         async with (
             _relay_script_judge(verifier.machine, verifier.relay, judge.request_timeout)
@@ -729,7 +729,7 @@ async def _grade_staged(
     attempt: GradingAttempt,
     grading: _SandboxGrading,
     submissions: list[StagedFile],
-    machines: ShellboxContext,
+    machines: Sandbox,
     task_machine: Machine | None,
     host_environment: Mapping[str, str],
     judge_connection: JudgeConnection | None,

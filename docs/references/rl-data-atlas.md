@@ -13,8 +13,8 @@ flowchart LR
   P --> A[Atlas UI]
   C --> T[Admitted TaskSpec Parquet]
   T --> W[RL and evaluation workers]
-  C -->|Requirements and curation pools| B[Shellbox checks and starts a machine]
-  W -->|Requirements and worker pools| B
+  C -->|Requirements and curation context| B[Shellbox matches and allocates a machine]
+  W -->|Requirements and worker context| B
 ```
 
 TaskSpecs carry agent and verifier requirements. Control results stay in the

@@ -35,6 +35,7 @@ from rigging.task_errors import (
     retry_delay,
 )
 from shellbox.backends.daytona.errors import daytona_error_identity, daytona_error_diagnostics
+from shellbox.context import ShellboxContext
 from shellbox.machine import Backend, MachineFactory
 from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 from taskcompendium.grading_result import GradingFailure, Outcome
@@ -413,6 +414,14 @@ class TaskRolloutWorker:
         self.model_client = model_client
         self.judge_connection = judge_connection
         self.factories = {name: OwnedMachineFactory(factory, name) for name, factory in factories.items()}
+        self.training_machines = ShellboxContext(
+            tuple(factory for name, factory in self.factories.items() if name != DAYTONA_EVAL_BACKEND)
+        )
+        self.evaluation_machines = (
+            ShellboxContext(tuple(factory for name, factory in self.factories.items() if name != Backend.DAYTONA))
+            if DAYTONA_EVAL_BACKEND in self.factories
+            else self.training_machines
+        )
         self.active_requests: set[asyncio.Task] = set()
         self.closing = False
         self.shutdown_timeout = shutdown_timeout
@@ -490,14 +499,8 @@ class TaskRolloutWorker:
         max_input_length = int(self.trajectory_runner_cfg.max_input_length)
         max_context_length = generation_context_limit(self.trajectory_runner_cfg)
         agents = {} if self.agents is None else self.agents.bind(max_context_length, int(sampling["max_tokens"]))
-        daytona = DAYTONA_EVAL_BACKEND if phase != "train" and DAYTONA_EVAL_BACKEND in self.factories else Backend.DAYTONA
-        automatic_pool_names = tuple(
-            name for name in self.factories if name == daytona or name not in (Backend.DAYTONA, DAYTONA_EVAL_BACKEND)
-        )
-        engines = [
-            RolloutEngine(self.factories, self._harnesses(spec, agents), automatic_pool_names=automatic_pool_names)
-            for spec in lowered_tasks
-        ]
+        machines = self.training_machines if phase == "train" else self.evaluation_machines
+        engines = [RolloutEngine(machines, self._harnesses(spec, agents)) for spec in lowered_tasks]
         for engine, lowered in zip(engines, lowered_tasks, strict=True):
             engine.check(lowered)
         tasks = [item.task for item in lowered_tasks]

@@ -38,7 +38,6 @@ task_spec:
     command_timeout: 30
     shell_tool: {}
   task_machine:
-    allocation_by_backend: {}
     cpus: null
     memory_mb: null
     storage_mb: null
@@ -54,13 +53,10 @@ task_spec:
     network: allow
     startup_timeout: 600
     cleanup_timeout: 60
-    allocation_by_backend:
-      daytona:
-        cpus: 2
-        memory_mb: 4096
-        storage_mb: 10240
-        gpus: 0
-        network: allow
+  image_verifier_resources:
+    cpus: 2
+    memory_mb: 4096
+    storage_mb: 10240
 
 lcb:
   machine: &python_machine
@@ -69,13 +65,11 @@ lcb:
       docker_image: us-east1-docker.pkg.dev/hai-gcp-models/marin/nemo-skills-sandbox@sha256:280e0871b02f5dc935c1b3fdfbf75c394cceb087a0a284b13918aeb22e10b104
       working_directory: /workspace
     runtime: &python_runtime
-      backend: docker
       network: deny
       memory_mb: 8192
       cpus: 1
       storage_mb: null
       gpus: 0
-      user: null
       startup_timeout: 600
       cleanup_timeout: null
 

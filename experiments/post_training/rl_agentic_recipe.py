@@ -7,7 +7,6 @@ from dataclasses import replace
 from fractions import Fraction
 
 from rolloutengine.agents.pi.agent import PI_HARNESS
-from shellbox.machine import Backend
 from skyrlrecipe import RecipePatch, sections
 
 from experiments.post_training.rl_presets import CHECKPOINT_EVALUATION, BatchMix, Preset, Recipe
@@ -66,7 +65,7 @@ def agentic_limits(
                     "task_machine": {
                         "startup_timeout": SWESMITH_MACHINE.startup_timeout,
                         "cleanup_timeout": SWESMITH_MACHINE.cleanup_timeout,
-                        "allocation_by_backend": {Backend.DAYTONA.value: allocation, Backend.DOCKER.value: allocation},
+                        **allocation,
                     },
                 },
             }
@@ -109,9 +108,9 @@ _SHELL_TOOL_RECIPE = RecipePatch(
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},
                 "task_machine": {
-                    "allocation_by_backend": {
-                        "daytona": {"cpus": 1, "memory_mb": 2048, "storage_mb": 10240, "gpus": 0, "network": "allow"}
-                    }
+                    "memory_mb": 2048,
+                    "storage_mb": 10240,
+                    "network": "allow",
                 },
             },
         }

@@ -42,7 +42,6 @@ from shellbox.machine import (
     Command,
     CommandOutcomeUnknown,
     ExecSetupFailed,
-    ExecutionRequirements,
     ExitReason,
     GuestHelperFailed,
     GuestPathError,
@@ -613,10 +612,9 @@ class IrisMachineFactory:
             raise UnsupportedMachineSpec("Iris requires a registry image reference")
         return spec.source
 
-    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+    def check_requirements(self, spec: MachineSpec) -> None:
         source = self._check_spec(spec)
         check_execution_requirements(
-            requirements,
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES,
             image_reference=source.reference,
