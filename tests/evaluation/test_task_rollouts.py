@@ -35,6 +35,7 @@ from finestore.layout import RESERVED_COLUMNS
 from finestore.reader import ReadView
 from finestore.store import DataStore
 from fray.local_backend import LocalClient
+from marin.evaluation import task_worker
 from marin.rollouts import evaluation
 from marin.rollouts.evaluation import (
     RESPONSE_SOURCES,
@@ -42,6 +43,7 @@ from marin.rollouts.evaluation import (
     EvaluationInfrastructureError,
     EvaluationRunConfig,
     ModelIdentity,
+    RepeatedAttemptError,
     episode_turn,
     generation_turn,
     grader_machine,
@@ -54,6 +56,7 @@ from rolloutengine.agents.pi.agent import AgentKilledBySignalError
 from rolloutengine.agents.terminus.tmux_session import TmuxCommandError
 from rolloutengine.chat import ChatModel
 from rolloutengine.completion import CompletionModel
+from rolloutengine.harness.core import UnsupportedTask
 from rolloutengine.harness.external import AgentHarness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
@@ -349,7 +352,7 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
         return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
 
     output = str(tmp_path / "results")
-    with pytest.raises(ExceptionGroup):
+    with pytest.raises(EvaluationInfrastructureError):
         await run_evaluation(
             published_corpora, output, run_config.model_copy(update={"concurrency": 1}), model, machine_factories={}
         )
@@ -376,7 +379,7 @@ async def test_driver_resumes_partial_archive_after_operational_settings_change(
     samples = list(ReadView(output).iter_rows(ARCHIVE_SAMPLES_TABLE))
     assert sum(row["grading"]["score"] == 1 for row in samples) == 8
     assert sum((row["doc_id"], row["trial_id"]) == (completed["doc_id"], completed["trial_id"]) for row in samples) == 1
-    assert calls == 9
+    assert calls == 15
 
 
 def convert_mixed_row(row: RawRow, _context: ConversionContext):
@@ -1677,10 +1680,31 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
     assert outcomes == ["infra_error", "graded"]
 
 
+def pi_run(run_pi):
+    """A model that answers "red", and the run arguments that run each episode's agent with ``run_pi``."""
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    return model, {
+        "machine_factories": {"shellsim": ShellSimMachineFactory()},
+        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+    }
+
+
+def finished_outcomes(output):
+    return sorted(row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished")
+
+
 @pytest.mark.asyncio
-async def test_one_episodes_unexpected_harness_error_leaves_the_other_episodes_running(tmp_path, run_config):
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("Failed to start tmux session"), json.JSONDecodeError("Expecting value", "", 0)],
+    ids=["runtime-error", "json-decode-error"],
+)
+async def test_one_episodes_unexpected_error_leaves_the_others_running_and_is_retried(tmp_path, run_config, failure):
     corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
-    failures = [RuntimeError("Failed to start tmux session")]
+    failures = [failure]
 
     async def run_pi(context, complete):
         if failures:
@@ -1688,50 +1712,93 @@ async def test_one_episodes_unexpected_harness_error_leaves_the_other_episodes_r
         await asyncio.sleep(0.05)
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
-    async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
-
+    model, arguments = pi_run(run_pi)
     config = run_config.model_copy(
         update={"concurrency": 3, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
     )
-    arguments = {
-        "machine_factories": {"shellsim": ShellSimMachineFactory()},
-        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
-    }
     output = str(tmp_path / "results")
-    with pytest.raises(EvaluationInfrastructureError):
+    with pytest.raises(EvaluationInfrastructureError) as first:
         await run_evaluation((corpus,), output, config, model, **arguments)
-    first = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    first_outcomes = finished_outcomes(output)
     await run_evaluation((corpus,), output, config, model, **arguments)
-    final = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
 
-    assert sorted(row["outcome"] for row in first) == ["graded", "graded", "infra_error"]
-    assert sorted(row["outcome"] for row in final) == ["graded", "graded", "graded", "infra_error"]
+    assert first_outcomes == ["graded", "graded", "infra_error"]
+    assert finished_outcomes(output) == ["graded", "graded", "graded", "infra_error"]
+    assert task_worker.pass_wait(first.value) == task_worker.RETRY_WAIT
+
+
+class CheckedHarness(AgentHarness):
+    """An agent harness whose check rejects every task."""
+
+    def check(self, task, limits):
+        raise UnsupportedTask("The task has more than one user instruction")
 
 
 @pytest.mark.asyncio
-async def test_a_task_the_harness_cannot_run_stops_the_run(tmp_path, run_config):
-    corpus = publish_episodes(tmp_path, ("episode/a",), PiAgent())
+@pytest.mark.parametrize("where", ["check", "run"])
+async def test_a_task_the_harness_cannot_run_is_invalid_without_stopping_the_run(tmp_path, run_config, where):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b"), PiAgent())
+    failures = [UnsupportedTask("The task has more than one user instruction")]
 
     async def run_pi(context, complete):
-        raise ValueError("The task has more than one user instruction")
+        if failures:
+            raise failures.pop()
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
-    async def model(request):
-        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
-
+    model, arguments = pi_run(run_pi)
+    if where == "check":
+        arguments["harnesses"] = {"pi": lambda _agent, _budget: CheckedHarness(run_pi)}
     config = run_config.model_copy(
         update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
     )
-    with pytest.raises(ExceptionGroup) as failure:
-        await run_evaluation(
-            (corpus,),
-            str(tmp_path / "results"),
-            config,
-            model,
-            machine_factories={"shellsim": ShellSimMachineFactory()},
-            harnesses={"pi": lambda _agent, _budget: AgentHarness(run_pi)},
-        )
-    assert failure.value.subgroup(ValueError) is not None
+    output = str(tmp_path / "results")
+    await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    expected = ["invalid_task", "invalid_task"] if where == "check" else ["graded", "invalid_task"]
+    assert finished_outcomes(output) == expected
+
+
+@pytest.mark.asyncio
+async def test_an_error_in_every_attempt_stops_the_run_after_the_first_repeated_attempts(tmp_path, run_config):
+    count = evaluation.REPEATED_ERROR_ATTEMPTS + 4
+    corpus = publish_episodes(tmp_path, tuple(f"episode/{index}" for index in range(count)), PiAgent())
+
+    async def run_pi(context, complete):
+        raise TypeError("run_pi() got an unexpected keyword argument")
+
+    model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(
+        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
+    )
+    output = str(tmp_path / "results")
+    with pytest.raises(ExceptionGroup) as stopped:
+        await run_evaluation((corpus,), output, config, model, **arguments)
+
+    [error] = stopped.value.subgroup(RepeatedAttemptError).exceptions
+    assert isinstance(error.__cause__, TypeError)
+    assert finished_outcomes(output) == ["infra_error"] * evaluation.REPEATED_ERROR_ATTEMPTS
+
+
+@pytest.mark.asyncio
+async def test_a_pass_that_mostly_failed_transiently_waits_for_the_outage(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/a", "episode/b", "episode/c"), PiAgent())
+
+    async def run_pi(context, complete):
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    async def unreachable(request):
+        raise openai.APIConnectionError(request=httpx.Request("POST", "http://solver.test/v1/chat/completions"))
+
+    _model, arguments = pi_run(run_pi)
+    config = run_config.model_copy(
+        update={"concurrency": 3, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
+    )
+    with pytest.raises(EvaluationInfrastructureError) as failed:
+        await run_evaluation((corpus,), str(tmp_path / "results"), config, unreachable, **arguments)
+
+    assert (failed.value.attempts, failed.value.transient_failures) == (3, 3)
+    assert task_worker.pass_wait(failed.value) == task_worker.OUTAGE_WAIT
 
 
 class FullDiskFactory(ShellSimMachineFactory):

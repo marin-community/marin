@@ -29,7 +29,7 @@ from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, PromptTokenizer, serve_model_relay, tokenize_url
-from rolloutengine.harness.core import HarnessContext, ModelSession
+from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.harness.external import AgentCompletion, AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import ContextRecovery, RolloutLimits
 
@@ -418,7 +418,7 @@ def pi_harness(options: PiOptions, tokenize: PromptTokenizer) -> PiHarness:
 def task_instruction(task: TaskSpec) -> str:
     events = task.context.events
     if len(events) != 1 or not isinstance(events[0], TextMessage) or events[0].role != "user":
-        raise ValueError("Pi requires one user instruction as the task context")
+        raise UnsupportedTask("Pi requires one user instruction as the task context")
     return events[0].content
 
 
@@ -426,7 +426,7 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
     """Pi's MCP extension configuration of each ``mcp:v1`` provider, by name.
 
     Raises:
-        ValueError: A provider's initial state is not an HTTP transport and URL.
+        UnsupportedTask: A provider's initial state is not an HTTP transport and URL.
     """
     servers: dict[str, dict[str, Any]] = {}
     for name, provider in providers.items():
@@ -439,7 +439,7 @@ def mcp_servers(providers: Mapping[str, ProviderRequirement]) -> dict[str, dict[
             or state["transport"] not in MCP_TRANSPORTS
             or not isinstance(state["url"], str)
         ):
-            raise ValueError(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
+            raise UnsupportedTask(f"MCP server {name!r} must name an SSE or streamable HTTP transport and its URL")
         servers[name] = {"transport": state["transport"], "lifecycle": "eager", "url": state["url"]}
     return servers
 
@@ -455,7 +455,8 @@ async def run_pi(
     exit after the relay could not reach the policy model's tokenizer, with the tokenizer's error.
 
     Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
+        UnsupportedTask: The task is not one user instruction.
+        ValueError: The attempt has no task machine.
         TimeoutError: The setup outlived ``options.setup_timeout``.
     """
     instruction = task_instruction(context.task)
