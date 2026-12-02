@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 import rigging.timing as timing
 from finestore.fileset import FileSetFetchLimits, FineStoreDirectory, fetch_file_set
+from finestore.reader import BlobCorruptionError
 from rigging.provenance import LAUNCH_PROVENANCE_ENV, Provenance
 
 pytest.importorskip("jax")
@@ -631,7 +632,8 @@ def test_autotune_cache_stays_node_local_without_a_launch_provenance(tmp_path) -
 
 
 @pytest.mark.parametrize("xla_flags", ["", _DISABLED_AUTOTUNE_FLAG])
-def test_autotune_file_set_fetch_failure_does_not_block_startup(tmp_path, caplog, xla_flags) -> None:
+@pytest.mark.parametrize("cache_error", [OSError("unavailable"), BlobCorruptionError("corrupt")])
+def test_autotune_file_set_fetch_failure_does_not_block_startup(tmp_path, caplog, xla_flags, cache_error) -> None:
     root = str(tmp_path / "remote")
     seed = tmp_path / "seed"
     writer = FineStoreDirectory(root, str(seed))
@@ -647,7 +649,7 @@ def test_autotune_file_set_fetch_failure_does_not_block_startup(tmp_path, caplog
         os.environ["XLA_FLAGS"] = xla_flags
         with (
             patch.object(jax_cache_module, "_file_set_cache_root", return_value=root),
-            patch.object(fileset_module, "ReadView", side_effect=OSError("unavailable")),
+            patch.object(fileset_module, "ReadView", side_effect=cache_error),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
             caplog.at_level("WARNING", logger="iris.jax.compile_cache"),
         ):

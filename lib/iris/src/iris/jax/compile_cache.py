@@ -208,6 +208,7 @@ def _enable_xla_autotune_cache(xla_flags: str) -> None:
             elif role is not _AutotuneCacheRole.NONE:
                 fetch_file_set_cache(root, autotune_dir)
         except Exception:
+            # Optional cache backends can fail with I/O or corrupt-snapshot errors.
             logger.warning("XLA autotune cache unavailable; continuing with local entries", exc_info=True)
     os.environ[_XLA_FLAGS_ENV] = f"{xla_flags} {_XLA_AUTOTUNE_CACHE_DIR_FLAG}={autotune_dir}".strip()
 
