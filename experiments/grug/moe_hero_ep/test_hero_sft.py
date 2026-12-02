@@ -101,8 +101,8 @@ def test_tagged_eval_loss_is_invariant_to_uniform_weight_scaling():
             half_weight = dataclasses.replace(example, loss_weight=example.loss_weight * 0.5)
             data = LmDataConfig(
                 components={
-                    "unit": DirectDatasetComponent({"validation": ListAsyncDataset([example])}),
-                    "half": DirectDatasetComponent({"validation": ListAsyncDataset([half_weight])}),
+                    tag: DirectDatasetComponent({"validation": ListAsyncDataset([tagged_example])})
+                    for tag, tagged_example in (("unit", example), ("half", half_weight))
                 }
             )
             transformer = model.Transformer.init(config, key=jax.random.key(1))
