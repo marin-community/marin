@@ -21,6 +21,7 @@ guards against drift.
 
 import dataclasses
 from dataclasses import dataclass
+from collections.abc import Sequence
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
 import equinox as eqx
@@ -64,6 +65,7 @@ from levanter.layers.attention import AttentionMask as LmHeadAttentionMask
 from levanter.layers.kv_cache import KvPageCache, ListCache
 from levanter.metrics import Metric, ReductionType
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel
+from levanter.sharding import partition_spec_of
 from levanter.utils.activation import ActivationFunctionEnum
 from levanter.utils.logging import silence_transformer_nag
 
@@ -970,6 +972,11 @@ class SnowballTransformer(eqx.Module):
 # --- LmHeadModel adapter -----------------------------------------------------------------------
 
 
+def _check_vocab_ids(ids: Sequence[int], vocab_size: int) -> None:
+    if any(i < 0 or i >= vocab_size for i in ids):
+        raise ValueError(f"token ids {tuple(ids)} must lie in the {vocab_size}-token vocabulary")
+
+
 class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[SnowballConfig]):
     """Levanter ``LmHeadModel`` boundary over the array-first Snowball transformer.
 
@@ -1101,6 +1108,24 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
 
     def get_lm_head(self) -> NamedArray:
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
+
+    def with_lm_head_columns_from(self, token_ids: Sequence[int], anchor_ids: Sequence[int]) -> "SnowballLMHeadModel":
+        """Copy each anchor's LM-head column into the matching token's column."""
+        head = self.transformer.output_proj
+        _check_vocab_ids((*token_ids, *anchor_ids), head.shape[1])
+        spec = partition_spec_of(head)
+        anchors = head.at[:, jnp.asarray(anchor_ids)].get(out_sharding=P(spec[0] if spec else None, None))
+        head = head.at[:, jnp.asarray(token_ids)].set(anchors, out_sharding=spec)
+        return eqx.tree_at(lambda m: m.transformer.output_proj, self, head)
+
+    def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> "SnowballLMHeadModel":
+        """Scale the listed tokens' embedding rows and LM-head columns of this update pytree."""
+        embed, head = self.transformer.token_embed, self.transformer.output_proj
+        _check_vocab_ids(token_ids, embed.shape[0])
+        scales = jnp.ones((embed.shape[0],), dtype=jnp.float32).at[jnp.asarray(token_ids)].set(multiplier)
+        embed = embed * scales[:, None].astype(embed.dtype)
+        head = head * scales[None, :].astype(head.dtype)
+        return eqx.tree_at(lambda m: (m.transformer.token_embed, m.transformer.output_proj), self, (embed, head))
 
     def resize_vocab(self, new_size: int, key: Optional[PRNGKeyArray] = None) -> "SnowballLMHeadModel":
         old = self._config.vocab_size

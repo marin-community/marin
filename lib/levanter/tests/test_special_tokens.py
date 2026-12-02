@@ -8,7 +8,7 @@ import numpy as np
 
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import SnowballConfig
-from levanter.models.snowball_sft import SnowballSftConfig, reseed_snowball_head, snowball_update_transform
+from levanter.models.special_tokens import SpecialTokenInit, reseed_special_tokens, special_token_update_scaling
 
 VOCAB = hax.Axis("vocab", 32)
 MODEL_CONFIG = SnowballConfig(
@@ -29,10 +29,10 @@ MODEL_CONFIG = SnowballConfig(
 
 
 def test_reseed_copies_anchor_head_columns_and_keeps_embeddings():
-    controls = SnowballSftConfig((30, 31), (2, 3))
+    init = SpecialTokenInit((30, 31), (2, 3), 4.0)
     with jax.set_mesh(compact_grug_mesh()):
         model = MODEL_CONFIG.build(VOCAB, key=jax.random.key(0))
-        reseeded = reseed_snowball_head(model, controls)
+        reseeded = reseed_special_tokens(model, init)
         head_before = np.asarray(model.transformer.output_proj)
         head_after = np.asarray(reseeded.transformer.output_proj)
         np.testing.assert_array_equal(head_after[:, [30, 31]], head_before[:, [2, 3]])
@@ -41,11 +41,11 @@ def test_reseed_copies_anchor_head_columns_and_keeps_embeddings():
 
 
 def test_update_transform_scales_only_special_token_rows_and_columns():
-    controls = SnowballSftConfig((30, 31), (2, 3), 4.0)
+    init = SpecialTokenInit((30, 31), (2, 3), 4.0)
     with jax.set_mesh(compact_grug_mesh()):
         model = MODEL_CONFIG.build(VOCAB, key=jax.random.key(0))
         updates = jax.tree.map(jnp.ones_like, model)
-        transform = snowball_update_transform(controls)
+        transform = special_token_update_scaling(init)
         scaled, _ = transform.update(updates, transform.init(model))
         expected = np.ones((32, 16))
         expected[30:] = 4
