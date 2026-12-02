@@ -107,17 +107,15 @@ def test_personal_queue_prioritizes_pending_reviews(journey: Journey) -> None:
     expect(open_prs.locator(STATUS_PILL)).to_have_text(pills)
 
 
-def test_snoozes_expire_and_can_be_undone_per_reviewer(journey: Journey) -> None:
+def test_snooze_keyboard_selection_preserves_focus_and_can_be_undone(journey: Journey) -> None:
     page = journey.page
-    page.clock.install(time=datetime(2026, 12, 1, 12, tzinfo=UTC))
-    open_queue(journey, [pull(1, 19, ("Alice", "Bob")), pull(2, 20, ("Alice",))])
+    open_queue(journey, [pull(1, 19, ("Alice",)), pull(2, 20, ("Alice",))])
     personal = page.get_by_role("region", name="Personal queue")
     active = personal.get_by_role("list", name="Needs review")
     snoozed = personal.get_by_role("list", name="Snoozed")
     first = active.get_by_label("Snooze PR #1", exact=True)
     second = active.get_by_label("Snooze PR #2", exact=True)
     day = personal.get_by_role("button", name="Snooze for 1 day")
-    week = personal.get_by_role("button", name="Snooze for 1 week")
 
     first.focus()
     first.press("Enter")
@@ -136,6 +134,19 @@ def test_snoozes_expire_and_can_be_undone_per_reviewer(journey: Journey) -> None
     personal.get_by_role("button", name="Undo").click()
     expect(active.get_by_role("link")).to_have_text(["#1 PR 1", "#2 PR 2"])
     expect(first).to_be_focused()
+
+
+def test_snoozes_survive_reload_and_expire_per_reviewer(journey: Journey) -> None:
+    page = journey.page
+    page.clock.install(time=datetime(2026, 12, 1, 12, tzinfo=UTC))
+    open_queue(journey, [pull(1, 19, ("Alice", "Bob")), pull(2, 20, ("Alice",))])
+    personal = page.get_by_role("region", name="Personal queue")
+    active = personal.get_by_role("list", name="Needs review")
+    snoozed = personal.get_by_role("list", name="Snoozed")
+    first = active.get_by_label("Snooze PR #1", exact=True)
+    second = active.get_by_label("Snooze PR #2", exact=True)
+    day = personal.get_by_role("button", name="Snooze for 1 day")
+    week = personal.get_by_role("button", name="Snooze for 1 week")
 
     first.click()
     day.click()
@@ -163,7 +174,7 @@ def test_snoozes_expire_and_can_be_undone_per_reviewer(journey: Journey) -> None
     expect(snoozed.get_by_role("link")).to_have_text(["#2 PR 2"])
     snoozed.get_by_role("button", name="Unsnooze PR #2").click()
     expect(active.get_by_role("link")).to_have_text(["#1 PR 1", "#2 PR 2"])
-    expect(personal.get_by_text("Snoozed (1)", exact=True)).to_have_count(0)
+    expect(personal.get_by_text(re.compile(r"^Snoozed \("))).to_have_count(0)
 
 
 def test_personal_queue_remembers_selected_reviewer(journey: Journey) -> None:

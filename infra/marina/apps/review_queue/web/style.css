@@ -132,10 +132,10 @@ h2 { margin: 0; font-size: 25px; letter-spacing: -.04em; font-weight: 600; }
 footer { padding: 23px 0 32px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 
 @media (max-width: 740px) {
-  .shell { width: min(100% - 32px, 520px); }
+  .shell { --touch-target: 44px; width: min(100% - 32px, 520px); }
   .masthead { height: 48px; }
   .brand-light { display: none; }
-  .repo-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .repo-link { display: inline-flex; align-items: center; min-height: var(--touch-target); }
   .intro { align-items: start; flex-direction: column; gap: 6px; padding: 12px 0; }
   .intro h1 { margin-bottom: 0; }
   .lede { display: none; }
@@ -145,7 +145,7 @@ footer { padding: 23px 0 32px; color: var(--muted); font-size: 11px; line-height
   .pending-queue .section-heading { gap: 8px; margin-bottom: 12px; }
   .section-heading { align-items: stretch; flex-direction: column; gap: 12px; }
   .filters > .filter-label:first-child { flex: 1; min-width: 0; }
-  .primary-button, .pending-queue .primary-button, .filter-label input, .filter-label select, #sort-direction { min-height: 44px; }
+  .primary-button, .pending-queue .primary-button, .filter-label input, .filter-label select, #sort-direction { min-height: var(--touch-target); }
   .filter-label input { width: 100%; }
   .filter-label select { width: 128px; }
   .mobile-sort { display: flex; }
@@ -165,7 +165,7 @@ footer { padding: 23px 0 32px; color: var(--muted); font-size: 11px; line-height
   .pending-list .pr-row:has(.snooze-picker, .queue-action) { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 8px 0; }
   .pending-list .pr-row > .pr-meta { grid-column: 1 / -1; overflow-wrap: anywhere; }
   .pending-list .pr-row > :is(.snooze-picker, .queue-action) { grid-area: 1 / 2; }
-  .pending-queue .queue-action, .queue-disclosure > summary { min-height: 44px; }
+  .pending-queue .queue-action, .queue-disclosure > summary { min-height: var(--touch-target); }
   .snooze-feedback { right: 16px; bottom: 16px; left: 16px; }
   .other-list { padding: 0 8px 15px; }
 }

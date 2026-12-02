@@ -5,9 +5,15 @@ const REVIEWER_PARAM = "reviewer";
 const QueueState = Object.freeze({ LOADING: "loading", READY: "ready", UNAVAILABLE: "unavailable" });
 const QUEUE_UNAVAILABLE_MESSAGE = "Queue unavailable.";
 const PR_URL = "https://github.com/marin-community/marin/pull/";
-const PENDING = "pending";
-const REVIEWED = "reviewed";
-const APPROVED = "approved";
+const ReviewStatus = Object.freeze({
+  NEEDS_REVIEW: { kind: "review-request", label: "Needs review", pending: true },
+  UPDATED: { kind: "review-changed", label: "Updated", pending: true },
+  RE_REQUESTED: { kind: "review-request", label: "Re-requested", pending: true },
+  APPROVED: { kind: "approved", label: "Approved", pending: false },
+  REVIEWED: { kind: "reviewed", label: "Reviewed", pending: false },
+});
+const SNOOZED_SECTION = "snoozed";
+const REVIEWED_SECTION = "reviewed";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SNOOZE_DURATIONS = [["1 day", DAY_MS], ["1 week", 7 * DAY_MS]];
 const UNDO_DISPLAY_MS = 10000;
@@ -44,17 +50,11 @@ function prTime(label, timestamp) {
   return time;
 }
 
-function queueStatus(pr) {
-  if (pr.reviewStatus === REVIEWED) return pr.approved ? [APPROVED, "Approved"] : [REVIEWED, "Reviewed"];
-  if (pr.changesSinceReview === true && !pr.approved) return ["review-changed", "Updated"];
-  return ["review-request", pr.reviewedAt ? "Re-requested" : "Needs review"];
-}
-
 function compareOpenPulls(a, b) {
-  if (a.reviewStatus !== b.reviewStatus) return a.reviewStatus === PENDING ? -1 : 1;
+  if (a.reviewStatus.pending !== b.reviewStatus.pending) return a.reviewStatus.pending ? -1 : 1;
   const aDate = Date.parse(a.reviewedAt ?? a.created_at);
   const bDate = Date.parse(b.reviewedAt ?? b.created_at);
-  return (a.reviewStatus === PENDING ? aDate - bDate : bDate - aDate) || a.number - b.number;
+  return (a.reviewStatus.pending ? aDate - bDate : bDate - aDate) || a.number - b.number;
 }
 
 function statusPill(kind, label) {
@@ -77,7 +77,7 @@ function prRow(pr, status = null, tag = "div", metadata = prMetadata(pr)) {
   const subject = document.createElement("span");
   subject.className = "pr-subject";
   subject.append(link(pr.html_url, `#${pr.number} ${pr.title}`, "pr-title"));
-  if (status) subject.append(statusPill(...status));
+  if (status) subject.append(statusPill(status.kind, status.label));
   row.append(subject);
   const meta = document.createElement("span");
   meta.className = "pr-meta";
@@ -131,12 +131,12 @@ function updateReviewerBookmark(reviewer) {
 }
 
 function personalRow(pr, metadata) {
-  const row = prRow(pr, queueStatus(pr), "li", metadata);
+  const row = prRow(pr, pr.reviewStatus, "li", metadata);
   row.querySelector("a").dataset.queueFocus = `pr-${pr.number}`;
   return row;
 }
 
-function pendingList(label, rows) {
+function personalPullList(label, rows) {
   const list = document.createElement("ul");
   list.className = "pending-list";
   list.setAttribute("aria-label", label);
@@ -144,15 +144,15 @@ function pendingList(label, rows) {
   return list;
 }
 
-function queueDisclosure(label, rows, open) {
+function queueDisclosure(section, label, rows, open) {
   const details = document.createElement("details");
   details.className = "queue-disclosure";
-  details.dataset.queueSection = label;
+  details.dataset.queueSection = section;
   details.open = open;
   const summary = document.createElement("summary");
-  summary.dataset.queueFocus = label;
+  summary.dataset.queueFocus = section;
   summary.textContent = `${label} (${rows.length})`;
-  details.append(summary, pendingList(label, rows));
+  details.append(summary, personalPullList(label, rows));
   return details;
 }
 
@@ -167,6 +167,10 @@ function queueAction(label, ariaLabel, focusKey, act) {
   return button;
 }
 
+function snoozeFocusKey(number) {
+  return `snooze-${number}`;
+}
+
 function snoozePicker(pr, open, onSnooze) {
   const picker = document.createElement("details");
   picker.className = "snooze-picker";
@@ -175,13 +179,13 @@ function snoozePicker(pr, open, onSnooze) {
   picker.open = open;
   const summary = document.createElement("summary");
   summary.className = "queue-action";
-  summary.dataset.queueFocus = `snooze-${pr.number}`;
+  summary.dataset.queueFocus = snoozeFocusKey(pr.number);
   summary.setAttribute("aria-label", `Snooze PR #${pr.number}`);
   summary.textContent = "Snooze";
   const options = document.createElement("div");
   options.className = "snooze-options";
   for (const [label, duration] of SNOOZE_DURATIONS) {
-    options.append(queueAction(label, `Snooze for ${label}`, `snooze-${pr.number}-${duration}`, () => {
+    options.append(queueAction(label, `Snooze for ${label}`, `${snoozeFocusKey(pr.number)}-${duration}`, () => {
       onSnooze(pr.number, label, duration);
     }));
   }
@@ -204,6 +208,15 @@ function snoozedRow(pr, expires, onUnsnooze) {
     onUnsnooze(pr.number);
   }));
   return row;
+}
+
+function personalFocusKeys(panel) {
+  const focused = document.activeElement;
+  if (!panel.contains(focused)) return [];
+  const row = focused.closest(".pr-row");
+  const adjacent = row?.nextElementSibling ?? row?.previousElementSibling;
+  const adjacentControl = adjacent?.querySelector("summary, button") ?? adjacent?.querySelector("a");
+  return [focused.dataset.queueFocus, adjacentControl?.dataset.queueFocus, SNOOZED_SECTION];
 }
 
 function watchReviewerSelection(onChange) {
@@ -261,7 +274,7 @@ function configurePersonalQueue() {
     clearTimeout(undoTimer);
     undoNumber = undefined;
     if (document.activeElement === $("undo-snooze")) {
-      (focusTarget("Snoozed") ?? $("reviewer-handle")).focus({ preventScroll: true });
+      (focusTarget(SNOOZED_SECTION) ?? $("reviewer-handle")).focus({ preventScroll: true });
     }
     feedback.hidden = true;
   }
@@ -282,6 +295,23 @@ function configurePersonalQueue() {
     render();
   }
 
+  function partitionPending(pulls, now) {
+    const active = [];
+    const snoozed = [];
+    for (const pr of pulls) {
+      const key = snoozeKey(pr.number);
+      const saved = localStorage.getItem(key);
+      const expires = Number(saved);
+      if (Number.isFinite(expires) && expires > now) snoozed.push({ pr, expires });
+      else {
+        if (saved !== null) localStorage.removeItem(key);
+        active.push(pr);
+      }
+    }
+    snoozed.sort((left, right) => left.expires - right.expires);
+    return { active, snoozed };
+  }
+
   function render() {
     clearTimeout(expiryTimer);
     if (!reviewer || queueState !== QueueState.READY) {
@@ -293,33 +323,16 @@ function configurePersonalQueue() {
 
     const group = groups.find(({ name }) => name.toLowerCase() === reviewer);
     const now = Date.now();
-    const active = [];
-    const snoozed = [];
-    for (const pr of group?.pending ?? []) {
-      const key = snoozeKey(pr.number);
-      const saved = localStorage.getItem(key);
-      const expires = Number(saved);
-      if (Number.isFinite(expires) && expires > now) snoozed.push({ pr, expires });
-      else {
-        if (saved !== null) localStorage.removeItem(key);
-        active.push(pr);
-      }
-    }
-    snoozed.sort((left, right) => left.expires - right.expires);
+    const { active, snoozed } = partitionPending(group?.pending ?? [], now);
     if (snoozed.length) expiryTimer = setTimeout(render, snoozed[0].expires - now);
 
-    const focused = document.activeElement;
-    const hadFocus = panel.contains(focused);
-    const focusKey = focused.dataset.queueFocus;
-    const focusedRow = hadFocus ? focused.closest(".pr-row") : null;
-    const adjacentRow = focusedRow?.nextElementSibling ?? focusedRow?.previousElementSibling;
-    const adjacentFocus = (adjacentRow?.querySelector("summary, button") ?? adjacentRow?.querySelector("a"))?.dataset.queueFocus;
+    const focusKeys = personalFocusKeys(panel);
     const expanded = new Set([...panel.querySelectorAll(".queue-disclosure[open]")].map((details) => details.dataset.queueSection));
     const openPicker = panel.querySelector(".snooze-picker[open]")?.dataset.prNumber;
     const heading = document.createElement("h3");
     heading.className = "pending-heading";
     heading.textContent = `@${reviewer} · ${active.length} pending`;
-    const rows = active.map((pr) => {
+    const activeRows = active.map((pr) => {
       const metadata = [prTime("opened", pr.created_at)];
       if (pr.author) metadata.unshift(`@${pr.author}`, PR_META_SEPARATOR);
       if (pr.lines != null) metadata.push(PR_META_SEPARATOR, `${numberFormat.format(pr.lines)} lines`);
@@ -329,24 +342,27 @@ function configurePersonalQueue() {
     });
     panel.replaceChildren(heading);
     if (snoozed.length) {
-      panel.append(queueDisclosure("Snoozed", snoozed.map(({ pr, expires }) => snoozedRow(pr, expires, unsnooze)), expanded.has("Snoozed")));
+      const rows = snoozed.map(({ pr, expires }) => snoozedRow(pr, expires, unsnooze));
+      panel.append(queueDisclosure(SNOOZED_SECTION, "Snoozed", rows, expanded.has(SNOOZED_SECTION)));
     }
-    if (rows.length) panel.append(pendingList("Needs review", rows));
+    if (activeRows.length) panel.append(personalPullList(ReviewStatus.NEEDS_REVIEW.label, activeRows));
     else emptyMessage(panel, "No PRs need review right now.");
-    const reviewed = group?.openPulls.filter((pr) => pr.reviewStatus === REVIEWED) ?? [];
-    if (reviewed.length) panel.append(queueDisclosure("Reviewed", reviewed.map((pr) => personalRow(pr)), expanded.has("Reviewed")));
+    const reviewed = group?.openPulls.filter((pr) => !pr.reviewStatus.pending) ?? [];
+    if (reviewed.length) {
+      const rows = reviewed.map((pr) => personalRow(pr));
+      panel.append(queueDisclosure(REVIEWED_SECTION, ReviewStatus.REVIEWED.label, rows, expanded.has(REVIEWED_SECTION)));
+    }
 
-    if (hadFocus) {
-      const next = [focusTarget(focusKey), focusTarget(adjacentFocus), focusTarget("Snoozed"), $("reviewer-handle")]
-        .find((element) => element?.getClientRects().length);
-      next.focus({ preventScroll: true });
+    if (focusKeys.length) {
+      const next = focusKeys.map(focusTarget).find((element) => element?.getClientRects().length);
+      (next ?? $("reviewer-handle")).focus({ preventScroll: true });
     }
   }
 
   $("undo-snooze").addEventListener("click", () => {
     const number = undoNumber;
     unsnooze(number);
-    focusTarget(`snooze-${number}`)?.focus({ preventScroll: true });
+    focusTarget(snoozeFocusKey(number))?.focus({ preventScroll: true });
   });
   document.addEventListener("click", (event) => {
     const picker = panel.querySelector(".snooze-picker[open]");
@@ -451,7 +467,7 @@ function prDisclosure(line, handle, openPulls, history, expanded) {
     requestsList.append(heading);
   }
   for (const pr of openPulls) {
-    requestsList.append(prRow(pr, queueStatus(pr)));
+    requestsList.append(prRow(pr, pr.reviewStatus));
   }
   if (history.length) {
     const heading = document.createElement("h3");
@@ -499,27 +515,25 @@ function reviewerGroups(prs, stats, favorites) {
     const reviewers = new Map();
     for (const { login, changes_since_review, submitted_at } of pr.reviewed_reviewers ?? []) {
       const handle = login.toLowerCase();
-      const approved = pr.activity?.[handle] === APPROVED;
-      reviewers.set(handle, {
-        login,
-        status: changes_since_review === true && !approved ? PENDING : REVIEWED,
-        changesSinceReview: changes_since_review,
-        reviewedAt: submitted_at,
-        approved,
-      });
+      let reviewStatus = changes_since_review === true ? ReviewStatus.UPDATED : ReviewStatus.REVIEWED;
+      if (pr.activity?.[handle] === "approved") reviewStatus = ReviewStatus.APPROVED;
+      reviewers.set(handle, { login, reviewStatus, reviewedAt: submitted_at });
     }
     for (const { login } of pr.requested_reviewers) {
       const handle = login.toLowerCase();
-      reviewers.set(handle, { ...reviewers.get(handle), login, status: PENDING });
+      const lastReview = reviewers.get(handle);
+      let reviewStatus = lastReview ? ReviewStatus.RE_REQUESTED : ReviewStatus.NEEDS_REVIEW;
+      if (lastReview?.reviewStatus === ReviewStatus.UPDATED) reviewStatus = ReviewStatus.UPDATED;
+      reviewers.set(handle, { ...lastReview, login, reviewStatus });
     }
-    for (const [handle, { login, status, changesSinceReview, reviewedAt, approved }] of reviewers) {
+    for (const [handle, { login, reviewStatus, reviewedAt }] of reviewers) {
       if (!groups.has(handle)) groups.set(handle, { name: login, openPulls: [] });
-      groups.get(handle).openPulls.push({ ...pr, reviewStatus: status, changesSinceReview, reviewedAt, approved });
+      groups.get(handle).openPulls.push({ ...pr, reviewStatus, reviewedAt });
     }
   }
   return [...groups].map(([handle, group]) => {
     const openPulls = group.openPulls.toSorted(compareOpenPulls);
-    const pending = openPulls.filter((pr) => pr.reviewStatus === PENDING);
+    const pending = openPulls.filter((pr) => pr.reviewStatus.pending);
     return {
       ...group,
       openPulls,
