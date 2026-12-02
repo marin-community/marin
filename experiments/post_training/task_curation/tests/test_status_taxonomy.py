@@ -862,6 +862,72 @@ def test_identity_following_base_stays_excluded_until_its_repaired_variant_is_de
 
 
 @pytest.mark.data_integration
+def test_hardmath_rhs_grader_defect_closure_is_excluded_with_issue_linked_evidence():
+    """Ruling 384ad89c (2026-12-02, superseding 8dbdc941): stop the v2 publication.
+
+    The .715 retained-records audit found 679 of 683 scored tasks at reward 0
+    and the shipped verifyit re-grade matched 50/50, so the population's reward
+    is untrustworthy (a grader defect, not a licence problem): @rhs ships
+    Excluded, unmeasured, carrying the issue-linked grader-defect claim whose
+    evidence points at the repair issue with the findings and the postmortem.
+    Re-admission goes through the repair in that issue.
+    """
+    source = all_sources()["pafitis:hardmath@rhs"]
+    assert source.status is SourceStatus.EXCLUDED
+    claims = [claim for claim in source.exclusion_claims if claim.reason is ExclusionReason.GRADER_DEFECT]
+    assert claims, "@rhs must carry its grader-defect closure claim"
+    for claim in claims:
+        assert claim.binding is None
+        assert claim.evidence.kind is ExclusionEvidenceKind.ISSUE_LINK
+        assert claim.evidence.uri == "https://github.com/marin-community/marin/issues/12692"
+        message = claim.evidence.message
+        assert "384ad89c" in message
+        assert "https://github.com/marin-community/marin/issues/12692#issuecomment-7349227504" in message
+        assert "https://github.com/marin-community/marin-logbooks/issues/91#issuecomment-7349196888" in message
+        assert "679" in message and "683" in message
+    declaration = source.declaration
+    assert declaration.status is SourceStatus.EXCLUDED
+    assert declaration.task_count is None, "a claim-only projection serves no measured population"
+    served = {json.dumps(claim.model_dump(mode="json"), sort_keys=True) for claim in declaration.exclusion_claims}
+    registry = {
+        json.dumps(claim.model_dump(mode="json"), sort_keys=True) for claim in manual_exclusion_claims(source.info.id)
+    }
+    assert served == registry
+    reasons = {claim.reason for claim in source.exclusion_claims}
+    assert ExclusionReason.LICENSE_BAN not in reasons, "the licence was never the exclusion"
+
+
+@pytest.mark.data_integration
+def test_hardmath_base_stays_excluded_waiting_for_the_rhs_repair():
+    """Ruling 384ad89c: the base's re-admission goes through the same repair.
+
+    The base pafitis:hardmath population keeps its own recorded claims and
+    must not flip status while its variant is closed; only the repair in the
+    claim's issue re-admits either row.
+    """
+    source = all_sources()["pafitis:hardmath"]
+    assert source.status is SourceStatus.EXCLUDED
+    assert source.exclusion_claims
+
+
+@pytest.mark.data_integration
+def test_hardmath_grader_defect_claim_scopes_to_the_rhs_variant():
+    """The closure claim must not leak beyond its ruled variant.
+
+    A source outside the ruling's scope — an unmeasured row sharing nothing
+    but the family prefix — carries no manual claims and fails closed through
+    the registry lookup rather than inheriting @rhs's exclusion.
+    """
+    unrelated = "pafitis:hardmath@unrelated-variant"
+    assert manual_exclusion_claims(unrelated) == ()
+    for source in all_sources().values():
+        if source.info.id.startswith("pafitis:hardmath") and source.info.id != "pafitis:hardmath@rhs":
+            assert not any(
+                claim.reason is ExclusionReason.GRADER_DEFECT for claim in source.exclusion_claims
+            ), source.info.id
+
+
+@pytest.mark.data_integration
 def test_harbor_calibforge_population_is_superseded_by_its_rebuilt_taskspec_variant():
     """Ruling 2026-11-24: the shared-v2 Harbor cohort is superseded, not re-converted.
 

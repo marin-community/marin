@@ -946,28 +946,6 @@
       },
       "consumer_decision": null
     },
-    "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1": {
-      "consumer_requirements": [
-        "execution"
-      ],
-      "consumer_receipt": {
-        "source_id": "TaskTrove:tasktrove-pymethods2test-large-rebuilt-v1",
-        "dataset_id": "open-athena/pymethods-large-rebuilt-e427daf9-oracle-filter-20261114-v1",
-        "dataset_revision": "fa9bb22a398fe874c0f202f4144f747dd9f63377",
-        "task_specs_sha256": "67a740edafb047966d9a4146bf54b9ecff462d9718262cc0ed351b5c845684b4",
-        "runtime_commit": "b937327803bd3656305b070f2b56c5176c7a6c9d",
-        "checked_tasks": 4951,
-        "failed_tasks": 4951,
-        "failures": {
-          "CONSUMER_EXECUTION_UNSUPPORTED": 4951
-        },
-        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/scoped-v2-launch-binding/audit.json",
-        "requirements": {
-          "execution": 4951
-        }
-      },
-      "consumer_decision": null
-    },
     "TaskTrove:tasktrove-unitsyn-python-large-rebuilt-v1": {
       "consumer_requirements": [
         "execution"

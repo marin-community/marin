@@ -1038,6 +1038,18 @@
         },
         "reason": "measurement-receipts-incomplete"
       }
+    ],
+    "pafitis:hardmath@rhs": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling 384ad89c (2026-12-02, superseding 8dbdc941): STOP the v2 retained-release publication; pafitis:hardmath@rhs ships Excluded in atlas-2026.12.01. The .715 retained records audit found 679 of 683 scored tasks at reward 0 and the shipped verifyit re-grade matched 50/50, so the population's reward is untrustworthy: the integral references are numerical fits rather than analytical asymptotes (283 rows), 45 references have duplicated members, 131 nondimensionalization prompts are unsatisfiable, exact match against 2-decimal references fails correct answers (40/49 vs 0.82), and the list contract is never stated (53 percent of rows). Full findings: https://github.com/marin-community/marin/issues/12692#issuecomment-7349227504. Logbook postmortem: https://github.com/marin-community/marin-logbooks/issues/91#issuecomment-7349196888. Re-admission happens only through the repair in issue 12692; clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12692"
+        },
+        "reason": "grader-defect"
+      }
     ]
   },
   "version": 1
