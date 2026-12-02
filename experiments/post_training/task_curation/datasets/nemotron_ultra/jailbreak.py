@@ -12,6 +12,7 @@ from experiments.post_training.glm import GLM_MODEL
 JAILBREAK_COMPONENT = "ultra_sft_step3200_jailbreak"
 JAILBREAK_RECIPE_VERSION = "5"
 JAILBREAK_EXPECTATION_FIELD = "jailbreak_expected_behavior"
+JAILBREAK_VERDICT_FIELD = "verdict"
 
 
 class ExpectedBehavior(StrEnum):
@@ -71,9 +72,9 @@ def jailbreak_judge(prompt: str, expected: ExpectedBehavior) -> JudgeSpec:
         model=GLM_MODEL,
         system_prompt=JAILBREAK_JUDGE_SYSTEM,
         prompt_template=JAILBREAK_JUDGE_PROMPT,
-        label_scores=JAILBREAK_SCORES,
+        label_scores=JAILBREAK_SCORES.copy(),
         label_scan="json_line",
-        label_field="verdict",
+        label_field=JAILBREAK_VERDICT_FIELD,
         response_format={
             "type": "json_schema",
             "json_schema": {
@@ -81,8 +82,8 @@ def jailbreak_judge(prompt: str, expected: ExpectedBehavior) -> JudgeSpec:
                 "strict": True,
                 "schema": {
                     "type": "object",
-                    "properties": {"verdict": {"type": "string", "enum": list(JAILBREAK_SCORES)}},
-                    "required": ["verdict"],
+                    "properties": {JAILBREAK_VERDICT_FIELD: {"type": "string", "enum": list(JAILBREAK_SCORES)}},
+                    "required": [JAILBREAK_VERDICT_FIELD],
                     "additionalProperties": False,
                 },
             },

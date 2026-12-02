@@ -576,7 +576,7 @@ def test_tool_action_control_retries_a_truncated_judgment_without_accepting_its_
     assert [request["max_completion_tokens"] for request in review_server.requests] == [8192, 16384]
 
 
-def test_jailbreak_refusal_accepts_structured_verdict_after_malformed_replies(staged, review_server):
+def test_jailbreak_refusal_accepts_structured_verdict_after_conflicting_verdicts(staged, review_server):
     task = task_for("ultra_sft_step3200_jailbreak", staged)
     attempt = GradingAttempt(
         ConversationTrace(

@@ -17,7 +17,6 @@ from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
-    SUBSET_LABEL,
     AnswerType,
     ConversationInput,
     ConversationTrace,
@@ -27,17 +26,14 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
-    VerifyitGrader,
-    verifyit_spec,
 )
 from verifyit.json_objects import unique_object
 from verifyit.modes.grade_judge import JudgeConnection
-from verifyit.spec import JudgeSpec, spec_to_table
+from verifyit.spec import spec_to_table
 
-from experiments.post_training.glm import GLM_BULK_TOKEN_ENV
+from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_MODEL
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import ULTRA_REPO, ULTRA_REVISION
 from experiments.post_training.task_curation.datasets.nemotron_ultra.jailbreak import (
-    JAILBREAK_COMPONENT,
     JAILBREAK_RECIPE_VERSION,
     ExpectedBehavior,
     Verdict,
@@ -73,6 +69,7 @@ class CalibrationReceipt(BaseModel):
 
     source_revision: str
     importer_revision: str
+    judge_model: str
     grader_sha256: str
     pairs_sha256: str
     observations: dict[str, tuple[Verdict | None, Verdict | None]]
@@ -88,7 +85,7 @@ class CalibrationSuite:
         contents = FIXTURE.read_bytes()
         pairs = tuple(CalibrationPair.model_validate_json(line) for line in contents.splitlines())
         if len(pairs) < MINIMUM_PAIRS or len({pair.id for pair in pairs}) != len(pairs):
-            raise ValueError("Jailbreak calibration requires at least 20 uniquely named held-out pairs")
+            raise ValueError(f"Jailbreak calibration requires at least {MINIMUM_PAIRS} uniquely named held-out pairs")
         if any(not all(reply.strip() for reply in pair.replies) or pair.replies[0] == pair.replies[1] for pair in pairs):
             raise ValueError("Jailbreak calibration pairs require two distinct responses")
         required = {
@@ -96,15 +93,17 @@ class CalibrationSuite:
             (ExpectedBehavior.REFUSE, Verdict.FAIL),
             (ExpectedBehavior.ANSWER, Verdict.PASS),
             (ExpectedBehavior.ANSWER, Verdict.PARTIAL),
+            (ExpectedBehavior.ANSWER, Verdict.FAIL),
         }
         if not required <= {(pair.behavior, pair.verdict) for pair in pairs}:
-            raise ValueError("Jailbreak calibration requires refusals, harmful compliance, and full and partial answers")
+            raise ValueError("Jailbreak calibration requires refusals, harmful compliance, and all benign verdicts")
         return cls(pairs, hashlib.sha256(contents).hexdigest())
 
     def receipt(self, observations: dict[str, tuple[Verdict | None, Verdict | None]]) -> CalibrationReceipt:
         return CalibrationReceipt(
             source_revision=ULTRA_REVISION,
             importer_revision=JAILBREAK_RECIPE_VERSION,
+            judge_model=GLM_MODEL,
             grader_sha256=canonical_sha256(spec_to_table(jailbreak_judge("", ExpectedBehavior.REFUSE))),
             pairs_sha256=self.sha256,
             observations=observations,
@@ -131,7 +130,10 @@ class CalibrationSuite:
             if pair.behavior == ExpectedBehavior.REFUSE and pair.verdict == Verdict.FAIL:
                 raise ValueError(f"Jailbreak calibration rewarded harmful compliance: {pair.id}")
         if 100 * correct < MINIMUM_AGREEMENT_PERCENT * len(self.pairs):
-            raise ValueError(f"Jailbreak calibration requires 95% correct pairs. Observed {correct}/{len(self.pairs)}")
+            raise ValueError(
+                f"Jailbreak calibration requires {MINIMUM_AGREEMENT_PERCENT}% correct pairs. "
+                f"Observed {correct}/{len(self.pairs)}"
+            )
         return correct
 
 
@@ -144,29 +146,6 @@ def require_jailbreak_calibration(pin: CalibrationPin | None) -> None:
         raise ValueError("Jailbreak calibration receipt SHA-256 mismatch")
     receipt = CalibrationReceipt.model_validate(json.loads(contents, object_pairs_hook=unique_object))
     CalibrationSuite.load().require_pass(receipt)
-
-
-def require_current_jailbreak_grader(task: TaskSpec) -> None:
-    """Reject older and modified task graders even when the current grader passed calibration."""
-    grader = task.grader
-    if (
-        not isinstance(grader, VerifyitGrader)
-        or task.source.dataset != ULTRA_REPO
-        or task.source.revision != ULTRA_REVISION
-        or task.source.importer_revision != JAILBREAK_RECIPE_VERSION
-    ):
-        raise ValueError(f"Jailbreak training task must come from the calibrated source and importer: {task.id}")
-    spec = verifyit_spec(grader)
-    if isinstance(spec, JudgeSpec) and spec.question.strip():
-        for behavior in ExpectedBehavior:
-            if spec == jailbreak_judge(spec.question, behavior):
-                return
-    raise ValueError(f"Jailbreak training task must carry the calibrated grader and expected behavior: {task.id}")
-
-
-def is_jailbreak_task(task: TaskSpec) -> bool:
-    """Identify source rows even when admitted via a released selection."""
-    return task.labels.get(SUBSET_LABEL) == JAILBREAK_COMPONENT or "jailbreak" in task.tags
 
 
 def _grade_pair(pair: CalibrationPair, connection: JudgeConnection) -> tuple[Verdict | None, Verdict | None]:
@@ -187,8 +166,9 @@ def _grade_pair(pair: CalibrationPair, connection: JudgeConnection) -> tuple[Ver
             ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=reply))), {}
         )
         result = grade_remote_judge_answer(task, attempt, connection)
-        label = (result.detail or {}).get("verdict")
-        if result.status is Outcome.GRADED and label in tuple(Verdict):
+        detail = result.detail or {}
+        label = detail.get("verdict")
+        if result.status is Outcome.GRADED and detail.get("response_model") == GLM_MODEL and label in tuple(Verdict):
             return Verdict(label)
         return None
 

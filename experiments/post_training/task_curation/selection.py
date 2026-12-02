@@ -44,6 +44,7 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
 from taskcompendium.models import (
+    SUBSET_LABEL,
     UPGRADABLE_SCHEMA_VERSION,
     ConversationInput,
     EnvironmentRequirements,
@@ -53,23 +54,30 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    VerifyitGrader,
     grader_environment,
     grades_in_process,
     grades_with_judge,
+    verifyit_spec,
 )
 from taskcompendium.pipeline.fingerprints import deduplication_key
 from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, RawRow
 from taskcompendium.pipeline.sampling import seeded_order, seeded_sample
 from verifyit.json_objects import unique_object
+from verifyit.spec import JudgeSpec
 from zephyr.writers import write_parquet_file
 
 from experiments.post_training.task_curation import CANONICAL_ARTIFACT_ROOT
 from experiments.post_training.task_curation.curation_catalog import MANIFEST_FILENAME
-from experiments.post_training.task_curation.datasets.nemotron_ultra.jailbreak import JAILBREAK_COMPONENT
+from experiments.post_training.task_curation.datasets.nemotron_ultra.components import ULTRA_REPO, ULTRA_REVISION
+from experiments.post_training.task_curation.datasets.nemotron_ultra.jailbreak import (
+    JAILBREAK_COMPONENT,
+    JAILBREAK_RECIPE_VERSION,
+    ExpectedBehavior,
+    jailbreak_judge,
+)
 from experiments.post_training.task_curation.scripts.calibrate_jailbreak import (
     CalibrationPin,
-    is_jailbreak_task,
-    require_current_jailbreak_grader,
     require_jailbreak_calibration,
 )
 
@@ -604,6 +612,23 @@ def _grader_counts(path: Path) -> dict[str, int]:
     return {kind.value: counts[kind] for kind in GraderKind}
 
 
+def _require_current_jailbreak_grader(task: TaskSpec) -> None:
+    grader = task.grader
+    if (
+        not isinstance(grader, VerifyitGrader)
+        or task.source.dataset != ULTRA_REPO
+        or task.source.revision != ULTRA_REVISION
+        or task.source.importer_revision != JAILBREAK_RECIPE_VERSION
+    ):
+        raise ValueError(f"Jailbreak training task must come from the calibrated source and importer: {task.id}")
+    spec = verifyit_spec(grader)
+    if isinstance(spec, JudgeSpec) and spec.question.strip():
+        for behavior in ExpectedBehavior:
+            if spec == jailbreak_judge(spec.question, behavior):
+                return
+    raise ValueError(f"Jailbreak training task must carry the calibrated grader and expected behavior: {task.id}")
+
+
 def write_training(
     config: SelectionConfig,
     heldout: tuple[TaskSpec, ...],
@@ -638,10 +663,14 @@ def write_training(
                 else _admitted_records(source)
             )
             for task, task_json in rows:
-                if source.source_id in jailbreak_sources or is_jailbreak_task(task):
+                if (
+                    source.source_id in jailbreak_sources
+                    or task.labels.get(SUBSET_LABEL) == JAILBREAK_COMPONENT
+                    or "jailbreak" in task.tags
+                ):
                     if calibration is None:
-                        raise ValueError("Jailbreak training requires a pinned calibration receipt")
-                    require_current_jailbreak_grader(task)
+                        require_jailbreak_calibration(None)
+                    _require_current_jailbreak_grader(task)
                 source_counts = counts[source.source_id]
                 source_counts.input += 1
                 grader = _grader_kind(task)

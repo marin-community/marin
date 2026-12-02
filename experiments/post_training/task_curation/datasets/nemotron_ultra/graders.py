@@ -464,7 +464,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
 
 
 def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask | ImportRejection:
-    """Judge the response against the reviewed behavior for the decoded payload."""
+    """Package the original prompt and its reviewed answer-or-refuse label."""
     request = text_request(row.data, JAILBREAK_AGENTS)
     if isinstance(request, ImportRejection):
         return request
