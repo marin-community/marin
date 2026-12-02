@@ -44,12 +44,18 @@ def _swe_rebench_sealed_release() -> RlDataSource[PrebuiltCohort]:
                 url="https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261126-v1/tree/adaba5629b54ca31f8e6055ae2ae680d5555fd49",
             ),
             family="swe-repo",
-            tags=("agentic", "single-turn", "license:cc-by-4.0", "repair-release", "converted",),
+            tags=(
+                "agentic",
+                "single-turn",
+                "license:cc-by-4.0",
+                "repair-release",
+                "converted",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=7207,
             notes="Qualification retained 7207/7484. Typed exclusions: {'negative_control_pending': 210, 'oracle_failed': 42, 'resource_calibration:infrastructure': 9, 'resource_calibration:oom': 14, 'resource_calibration:verifier_timeout': 2}. Original source and prior retention evidence remain archived in the release receipt. Sealed sub-population of SWE-rebench:ibragim-bad/SWE-rebench-V2.1@repaired-20261119: the 7,484 rows the wave campaign validated (nop 0.0 + oracle 1.0), cut at the canonical filtration's 7,207 admitted (decision c, 2026-11-26). The tracked repaired source itself is unchanged; the cohort's own oracle/control evidence lives in the merged receipt. Receipt-binding admission (coordinator ruling 2026-11-29): the declaration binds the six sealed s3 receipts by uri + sha256 through the reviewed carry-forward config (ingest_stages/configs/swe-rebench-sealed-receipt-binding.json, mirroring the pymethods selection-manifest field structure); the structured receipt fields are pinned from the verified bytes. Actor census pending: input or converter mismatch: expected ('SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124', 'open-athena/swe-rebench-v2-1-repaired-release-20261124-v1', '937f71c7e245d8f80223c23f40b16a47423a656c', '2026.11.20.2'), measured ('SWE-rebench:ibragim-bad/SWE-rebench-V2.1@sealed-20261124', 'open-athena/swe-rebench-v2-1-repaired-release-20261126-v1', 'adaba5629b54ca31f8e6055ae2ae680d5555fd49', '2026.11.20.2').",
         ),
     )
+
 
 def _crosscodeeval_release() -> RlDataSource[PrebuiltCohort]:
     """The laion/exp_rpt_crosscodeeval-python-v2 release over its qualified private pin."""
@@ -77,12 +83,16 @@ def _crosscodeeval_release() -> RlDataSource[PrebuiltCohort]:
                 url="https://huggingface.co/datasets/open-athena/crosscode-python-b3fb68e4-oracle-filter-20261114-v1/tree/5c1270d7d2ec851e65d360e8efe752c556fe14ea",
             ),
             family="code-completion",
-            tags=("agentic", "single-turn", "eval",),
+            tags=(
+                "agentic",
+                "single-turn",
+                "eval",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=500,
             notes="Qualification retained 500/500. Typed exclusions: {}. Original source and prior retention evidence remain archived in the release receipt. 0.25 for any non-empty output; instruction discloses the tiers. Evaluation only for CrossCodeEval-derived sources: Python's native tests contain the Terminal-Bench canary. An inspected Python tests/test_state.py marker is preserved at private pin a953f93bc830704525ff2cce0b296dd262009662, file SHA-256 335184f930fd957094b86f8f5402465766c40674de9044e2feb6faf21d904789. Within-source dedup applies; lexical contamination is measured only. Native Harbor package bytes are preserved in a private TaskCompendium QUICK release. QUICK supplies no oracle or admission claim. Native Dockerfile base tags and build downloads may remain mutable. Source defects remain recorded.",
         ),
     )
+
 
 def _mcp_atlas_easy_release() -> RlDataSource[PrebuiltCohort]:
     """The MCP-Atlas Easy release over its qualified private pin."""
@@ -110,12 +120,17 @@ def _mcp_atlas_easy_release() -> RlDataSource[PrebuiltCohort]:
                 url="https://huggingface.co/datasets/open-athena/mcp-atlas-easy-eval-20261123-b-v1/tree/2ddca029a76af5b509105f9910066f822c711b98",
             ),
             family="tool-call",
-            tags=("eval", "tool-use", "single-turn", "answer-graded",),
+            tags=(
+                "eval",
+                "tool-use",
+                "single-turn",
+                "answer-graded",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=220,
             notes="EVAL-only completion population: all 220 tasks retained, including measured overlap. Feed the source prompt without a chat template; bind tokenizer/model EOS and host-recorded ReplyStatus, and grade one JSON tool call without live tools. The upstream card records inferred schemas for 103 tasks. SAMPLE reviewed 100/100: GOOD, with six strict single-witness matching issues preserved. Nine packaged-grader/status fixtures on DATA establish checker execution, not original-oracle or candidate-model accuracy. Source resource budgets remain undeclared; grader qualification uses canonical deployment defaults. The 500-row live-service MCP-Atlas parent is a separate population.",
         ),
     )
+
 
 def _pdbthink_release() -> RlDataSource[PrebuiltCohort]:
     """The PDBThink v1.3.0 coordinate tasks release over its qualified private pin."""
@@ -143,12 +158,16 @@ def _pdbthink_release() -> RlDataSource[PrebuiltCohort]:
                 url="https://huggingface.co/datasets/open-athena/pdbthink-coordinate-tasks-oracle-qualified-20261122-b-v1/tree/25265b8ecb2155015eae283fa383452d1a439ffa",
             ),
             family="protein-coordinate",
-            tags=("single-turn", "tool-free", "license:apache-2.0",),
+            tags=(
+                "single-turn",
+                "tool-free",
+                "license:apache-2.0",
+            ),
             task_format=TaskFormat.TASKCOMPENDIUM,
-            count=46805,
             notes="Qualification retained 46805/80460. Typed exclusions: {'resource_calibration:infrastructure': 33651, 'resource_calibration:verifier_timeout': 4}. Original source and prior retention evidence remain archived in the release receipt. remediated: dedup/decon. Retained TaskSpec and runtime bytes match the original pin; original oversight and quality evidence apply through this subset lineage: s3://marin-us-east-02a/marin/rl-data/atlas/ingest-b/pdbthink/2026.11.16.1/daytona-retention-publication-v1/publication/5066941295e4fe5409cc/result.json. Original train split only; exact native budgets and provider status required; original verifiers and oracles preserved. User ruling 2026-11-17 versions grader allocation to 1 CPU/1024 MiB/1024 MiB with network deny; task allocation, prompt, grader logic and payload unchanged. Ruling: /Users/benfeuer/Documents/experiments/active/atlas-rulings/pdbthink-daytona-limits-20261117.md. Infrastructure-held rows remain uncounted (33651 total, including 32794 legacy-held); 4 source verifier timeouts excluded. NoP is not applicable to answer-graded tasks.",
         ),
     )
+
 
 def sources() -> list[RlDataSource[PrebuiltCohort]]:
     return [
