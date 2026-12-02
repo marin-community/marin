@@ -639,10 +639,10 @@ class MoeForwardStats(eqx.Module):
 
 
 class SnowballRouteReplay(eqx.Module):
-    """Layer-ordered expert IDs and token validity from a packed rollout."""
+    """Layer-ordered expert IDs and the packed positions with recorded routes."""
 
     expert_ids: Array  # [layers, *token_axes, top_k]
-    token_valid: NamedArray
+    replayed: NamedArray
 
 
 class MoeForwardOutput(NamedTuple):
@@ -1088,17 +1088,15 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         keys = reshard(keys, P(_BATCH_AXES, None))
         return AttentionMask.causal().with_segment_ids(query, keys)
 
-    def prepare_route_replay(self, expert_ids: Array, token_valid: NamedArray) -> SnowballRouteReplay:
-        """Validate a packed rollout's route IDs on the host before a learner JIT."""
-        expected = (self.config.num_layers, *token_valid.array.shape, self.config.num_experts_per_token)
+    def prepare_route_replay(self, expert_ids: Array, replayed: NamedArray) -> SnowballRouteReplay:
+        """Validate recorded expert IDs on the host before a learner JIT."""
+        expected = (self.config.num_layers, *replayed.array.shape, self.config.num_experts_per_token)
         ids = np.asarray(expert_ids)
-        if ids.shape != expected or ids.dtype.kind not in "iu" or token_valid.dtype != jnp.bool_:
-            raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean token mask")
-        active = np.broadcast_to(np.asarray(token_valid.array), ids.shape[:-1])
-        validate_captured_experts(ids[active], self.config.num_experts)
-        # The router-logit gather needs in-range IDs even for padding.
-        ids = np.where(active[..., None], ids, np.arange(expected[-1], dtype=np.int32))
-        return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), token_valid)
+        if ids.shape != expected or ids.dtype.kind not in "iu" or replayed.dtype != jnp.bool_:
+            raise ValueError(f"Expected integer expert IDs of shape {expected} and a boolean replay mask")
+        recorded = np.broadcast_to(np.asarray(replayed.array), ids.shape[:-1])
+        validate_captured_experts(ids[recorded], self.config.num_experts)
+        return SnowballRouteReplay(jnp.asarray(ids, dtype=jnp.int32), replayed)
 
     def _activations(
         self,
