@@ -15,9 +15,21 @@ from pathlib import Path
 import httpx
 import openai
 import pytest
-from evalrecords.records import JudgeIdentity, TaskEvidence
+from evalrecords.records import (
+    CuratedRef,
+    CuratedSettings,
+    EvalRef,
+    EvalRunRecord,
+    EvalTaskRef,
+    HardwareRef,
+    JudgeIdentity,
+    ModelRef,
+    Provenance,
+    RunStatus,
+    TaskEvidence,
+)
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT
-from evalrecords.rollout_results import terminal_attempts
+from evalrecords.rollout_results import score_curated_record, terminal_attempts
 from finestore.eval import ARCHIVE_SAMPLES_TABLE, sample_from_archive_row
 from finestore.reader import ReadView
 from finestore.store import DataStore
@@ -31,6 +43,7 @@ from marin.rollouts.evaluation import (
     ModelIdentity,
     episode_turn,
     generation_turn,
+    grader_machine,
     grading_limits,
     run_evaluation,
     run_identity,
@@ -46,7 +59,7 @@ from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
+from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -181,7 +194,6 @@ def published_corpora(tmp_path):
                     metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
                     primary_metric="accuracy",
                     summary=SummaryKind.MEAN,
-                    expected_population=3,
                 )
                 output = tmp_path / (benchmark + "-published")
                 publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
@@ -550,7 +562,6 @@ def mixed_corpora(tmp_path):
                     ),
                     primary_metric=names[0],
                     summary=SummaryKind.MEAN,
-                    expected_population=len(documents),
                     likelihood_metrics=likelihoods,
                 )
                 output = tmp_path / (benchmark + "-mixed-corpus")
@@ -611,7 +622,6 @@ def publish_policy_corpus(tmp_path, rows, converter=convert_mixed_row):
         metrics=tuple(Metric(name=name, kind=MetricKind.BINARY, higher_is_better=True) for name in names),
         primary_metric=names[0],
         summary=SummaryKind.MEAN,
-        expected_population=len(rows),
     )
     output = str(tmp_path / "corpus")
     client = LocalClient()
@@ -937,6 +947,29 @@ def test_grading_deadline_covers_the_judge_budget(run_config, judge_budget, dead
     assert (extended.verifier_timeout, extended.attempt_timeout) == deadlines
 
 
+@pytest.mark.parametrize("capabilities,network", [(("network",), NetworkPolicy.ALLOW), ((), NetworkPolicy.DENY)])
+def test_grader_machines_have_the_network_their_environment_requires(capabilities, network):
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        docker_image=f"grader@sha256:{'a' * 64}",
+        capabilities=capabilities,
+    )
+    run_default = machine_runtime(backend="daytona", network=NetworkPolicy.DENY)
+    assert grader_machine(run_default, environment, None) == run_default.model_copy(update={"network": network})
+
+
+def test_grader_machines_have_their_task_machines_resources():
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=f"grader@sha256:{'a' * 64}"
+    )
+    run_default = machine_runtime(backend="daytona", network=NetworkPolicy.DENY)
+    task_machine = machine_runtime(
+        backend="daytona", network=NetworkPolicy.DENY, cpus=4, memory_mb=8192, storage_mb=10240
+    )
+    grader = grader_machine(run_default, environment, task_machine)
+    assert grader == run_default.model_copy(update={"cpus": 4, "memory_mb": 8192, "storage_mb": 10240})
+
+
 @dataclass
 class MixedEndpoint:
     requests: list[tuple[str, dict]] = field(default_factory=list)
@@ -1047,7 +1080,7 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
             machine_factories={"shellsim": ShellSimMachineFactory()},
             tokenizer=tokenizer,
             completion_model=CompletionModel(client, "fixture"),
-            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0),
+            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0, None),
         )
         model = ChatModel(client, "fixture", 16, extra_body={"skip_special_tokens": True})
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):
@@ -1223,6 +1256,47 @@ async def test_generation_failure_archives_provider_body_and_resumes_only_failed
 
 
 @pytest.mark.asyncio
+async def test_scoring_upgrades_a_schema_3_run_descriptor(tmp_path, published_corpora, run_config):
+    async def model(_request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    output = str(tmp_path / "schema-3")
+    await run_evaluation(published_corpora, output, run_config, model, machine_factories={})
+
+    # Rewind the run descriptor to its pre-measured shape: schema 3 with a hand-written population.
+    descriptor = json.loads(ReadView(output).read_blob(RUN_OBJECT))
+    for entry in descriptor["datasets"]:
+        entry["protocol"] = {**entry["protocol"], "schema_version": 3, "expected_population": 3}
+    with DataStore.open(output) as store:
+        store.write_object(RUN_OBJECT, json.dumps(descriptor, allow_nan=False).encode())
+
+    record = EvalRunRecord(
+        run_id="20261125-schema3-rollout",
+        group_id="20261125-schema3-rollout",
+        created_at="2026-11-25T18:00:00+00:00",
+        user="fixture",
+        model=ModelRef(name="fixture", location="memory://fixture-model", backend="fixture"),
+        evaluation=EvalRef(
+            name="colors",
+            mechanism="curated",
+            tasks=(EvalTaskRef(name="colors", num_fewshot=0),),
+            curated=CuratedRef(datasets=("colors", "paints"), settings=CuratedSettings()),
+        ),
+        hardware=HardwareRef(platform="cpu", accelerator="cpu", region_or_cluster="local"),
+        status=RunStatus.SUCCEEDED,
+        error=None,
+        results_path=output,
+        metrics={},
+        jobs={},
+        log_tails={},
+        provenance=Provenance(git_sha="abc123", launch_host="dev-box"),
+    )
+    scored = score_curated_record(record)
+    assert set(scored.metrics) == {"colors", "paints"}
+    assert scored.evaluation.curated.datasets == ("colors", "paints")
+
+
+@pytest.mark.asyncio
 async def test_model_rendering_overrides_preserve_published_corpus_identity(tmp_path, mixed_corpora, run_config):
     corpus = next(root for root in mixed_corpora if evaluation_protocol(root)[0].operation == "chat_generation")
     published, _ = evaluation_protocol(corpus)
@@ -1315,7 +1389,6 @@ def publish_episodes(tmp_path, questions, agent, convert=convert_episode_row):
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=len(questions),
     )
     output = tmp_path / "episodes-published"
     client = LocalClient()
@@ -1559,18 +1632,22 @@ class FullDiskFactory(ShellSimMachineFactory):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("filled_by_agent", "outcomes"),
-    [(False, ["infra_error", "graded"]), (True, ["submission_failure"])],
-    ids=["before-the-agent", "by-the-agent"],
+    ("agent_failure", "outcomes"),
+    [
+        (None, ["infra_error", "graded"]),
+        (MachineDiskFull("The sandbox is full"), ["submission_failure"]),
+        (CommandOutputLost("Failed to measure command output: cannot open /tmp/out"), ["submission_failure"]),
+    ],
+    ids=["disk-full-before-the-agent", "disk-filled-by-the-agent", "output-lost-during-the-episode"],
 )
-async def test_a_full_disk_is_retried_only_when_the_agent_did_not_fill_it(
-    tmp_path, run_config, filled_by_agent, outcomes
+async def test_a_broken_machine_is_retried_only_when_it_broke_before_the_agent_ran(
+    tmp_path, run_config, agent_failure, outcomes
 ):
     corpus = publish_episodes(tmp_path, ("episode/solve",), PiAgent())
 
     async def run_pi(context, complete):
-        if filled_by_agent:
-            raise MachineDiskFull("The sandbox is full")
+        if agent_failure is not None:
+            raise agent_failure
         await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
 
     async def model(request):
@@ -1580,11 +1657,11 @@ async def test_a_full_disk_is_retried_only_when_the_agent_did_not_fill_it(
         update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
     )
     arguments = {
-        "machine_factories": {"shellsim": ShellSimMachineFactory() if filled_by_agent else FullDiskFactory()},
+        "machine_factories": {"shellsim": FullDiskFactory() if agent_failure is None else ShellSimMachineFactory()},
         "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
     }
     output = str(tmp_path / "results")
-    if not filled_by_agent:
+    if agent_failure is None:
         with pytest.raises(EvaluationInfrastructureError):
             await run_evaluation((corpus,), output, config, model, **arguments)
     await run_evaluation((corpus,), output, config, model, **arguments)
@@ -1639,7 +1716,6 @@ def publish_colors_corpus(tmp_path, name, *, converter=convert, questions=COLORS
         metrics=(Metric(name="accuracy", kind=MetricKind.BINARY, higher_is_better=True),),
         primary_metric="accuracy",
         summary=SummaryKind.MEAN,
-        expected_population=len(questions),
     )
     output = tmp_path / (name + "-corpus")
     client = LocalClient()
@@ -1887,7 +1963,7 @@ async def test_mixed_reuse_regrades_generations_and_rescores_likelihoods(tmp_pat
             machine_factories={"shellsim": ShellSimMachineFactory()},
             tokenizer=tokenizer,
             completion_model=CompletionModel(client, "fixture"),
-            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0),
+            likelihood=VllmLikelihood(client, "fixture", tokenizer, 64, 0, None),
         )
         model = ChatModel(client, "fixture", 16)
         with pytest.raises(EvaluationInfrastructureError, match="raw evidence is saved"):

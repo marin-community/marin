@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from connectrpc.code import Code
 from connectrpc.errors import ConnectError
@@ -32,8 +32,10 @@ from .queries import Execution, Window
 from .query_contract import (
     BACKGROUND_READ_PAUSE_MS,
     BUCKET_MS,
+    COUNTER_MARGIN_MS,
     DETAIL_NAMES,
     DETAIL_SERIES_COUNTS,
+    DISPATCH_DETAIL_CARD,
     FLEET_CARD,
     INFERENCE_TAB_GROUPS,
     MAX_OVERVIEW_MS,
@@ -41,6 +43,7 @@ from .query_contract import (
     MIN_SUMMARY_BUCKET_MS,
     MIN_WINDOW_MS,
     RAW_METRIC_WINDOW_MS,
+    ROLLOUT_CARD,
     SAMPLE_BATCH_SIZE,
     SAMPLE_SLICE_MS,
     SPAN_LOOKAHEAD_MS,
@@ -78,6 +81,12 @@ class SummaryRow(TypedDict):
 
 class ReadPace(TypedDict):
     next_start: float
+
+
+@dataclass(frozen=True)
+class TelemetryRead:
+    rows: list[dict[str, Any]]
+    next_phase: str | None = None
 
 
 @dataclass(frozen=True)
@@ -175,6 +184,15 @@ def _search_window(date_hint: str | None) -> Window:
 
 def _resolve_execution(read: ReadRows, run: str, search: Window, date_hint: str | None) -> RunMatch:
     limit = queries.CHOICE_LIMIT + 1
+    if date_hint and queries.is_execution_id(run) and search.end - search.start > DAY_MS:
+        # A run that ended on its start date needs only one day of records.
+        day = Window(search.start, search.start + DAY_MS)
+        rows = read(queries.lifecycle_sql(run, day), limit)
+        if len(rows) == 1:
+            match = RunMatch(**rows[0])
+            if match.start_ms is not None and match.end_ms is not None:
+                return match
+
     matches: list[RunMatch] = []
     if queries.is_execution_id(run):
         matches = [RunMatch(**row) for row in read(queries.lifecycle_sql(run, search), limit)]
@@ -208,8 +226,18 @@ def _read_timeout() -> RunError:
     return RunError(504, "Finelog took too long. Try again or load a shorter window.")
 
 
-def _read_telemetry(read: ReadRows, execution: Execution, visible: Window, card: str | None) -> list[dict[str, Any]]:
-    after: tuple[int, int] | None = None
+def _phase_cursor(value: str, visible: Window) -> tuple[int, int]:
+    match = re.fullmatch(r"([0-9]{13}):([0-9]{1,19})", value)
+    if match:
+        timestamp, seq = map(int, match.groups())
+        if visible.start - COUNTER_MARGIN_MS <= timestamp < visible.end + SPAN_LOOKAHEAD_MS:
+            return timestamp, seq
+    raise RunError(400, "Use Hublot's next phase cursor to continue reading the timeline.")
+
+
+def _read_telemetry(
+    read: ReadRows, execution: Execution, visible: Window, card: str | None, after: tuple[int, int] | None = None
+) -> TelemetryRead:
     page_size = queries.PAGE_ROWS
     rows: list[dict[str, Any]] = []
     for _ in range(MAX_PAGE_QUERIES):
@@ -234,11 +262,13 @@ def _read_telemetry(read: ReadRows, execution: Execution, visible: Window, card:
             raise _window_too_large()
         if len(samples) < limit:
             rows.extend(samples)
-            return rows
+            return TelemetryRead(rows)
         samples.pop()
         rows.extend(samples)
         last = samples[-1]
         after = (last["timestamp_ms"], last["seq"])
+        if card == queries.PHASES_VIEW:
+            return TelemetryRead(rows, f"{after[0]}:{after[1]}")
     raise _window_too_large()
 
 
@@ -307,9 +337,13 @@ def _read_metrics(
 ) -> JSONResponse:
     duration = visible.end - visible.start
     summary_only = card == FLEET_CARD or card in INFERENCE_TAB_GROUPS
-    if not summary_only and duration <= RAW_METRIC_WINDOW_MS and after is None:
-        rows = _read_telemetry(read, execution, visible, card)
-        return _window_response({"rows": telemetry_rows(rows)})
+    if card == DISPATCH_DETAIL_CARD or (not summary_only and duration <= RAW_METRIC_WINDOW_MS and after is None):
+        try:
+            result = _read_telemetry(read, execution, visible, card)
+            return _window_response({"rows": telemetry_rows(result.rows)})
+        except RunError as error:
+            if card != ROLLOUT_CARD or error.status != 422:
+                raise
 
     bucket_ms = max(MIN_SUMMARY_BUCKET_MS, math.ceil(duration / (METRIC_POINTS * BUCKET_MS)) * BUCKET_MS)
     start = visible.start if after is None else after
@@ -317,17 +351,22 @@ def _read_metrics(
         raise RunError(400, "Use Hublot's next time range to continue loading metrics.")
     # Finish on a bucket boundary so adjacent requests can share counter samples.
     scan_limit = BACKGROUND_SUMMARY_SCAN_MS if background else SUMMARY_SCAN_MS
-    if card in INFERENCE_TAB_GROUPS:
+    if card == ROLLOUT_CARD:
+        scan_limit = BACKGROUND_SUMMARY_SCAN_MS
+    elif card in INFERENCE_TAB_GROUPS:
         # A short first page lets charts draw while the remaining pages load.
         first_long_page = after is None and duration > INFERENCE_TAB_SCAN_MS
         scan_limit = INFERENCE_TAB_FIRST_PAGE_MS if first_long_page else INFERENCE_TAB_SCAN_MS
     scan_ms = max(1, scan_limit // bucket_ms) * bucket_ms
     end = min(start + scan_ms, visible.end)
-    rows = _summary_rows(
-        read,
-        queries.detail_summary_sql(execution, Window(start, end), card, bucket_ms),
-        METRIC_POINTS * DETAIL_SERIES_COUNTS[card],
-    )
+    page = Window(start, end)
+    if card == ROLLOUT_CARD:
+        sql = queries.rollout_summary_sql(execution, page, visible, bucket_ms)
+        rows = [row for row in read(sql, MAX_WINDOW_ROWS) if math.isfinite(row["value"])]
+        return _window_response({"buckets": rows, "bucketMs": bucket_ms, "next": end if end < visible.end else None})
+    else:
+        sql = queries.detail_summary_sql(execution, page, card, bucket_ms)
+        rows = _summary_rows(read, sql, METRIC_POINTS * DETAIL_SERIES_COUNTS[card])
     return _window_response({"buckets": rows, "bucketMs": bucket_ms, "next": end if end < visible.end else None})
 
 
@@ -400,14 +439,23 @@ def create_api(_services: Services) -> FastAPI:
         run_start: int | None = None,
         run_end: int | None = None,
         background: bool = False,
+        view: Literal["overview", "phases"] = "overview",
+        phase_cursor: str | None = None,
     ) -> JSONResponse:
         execution, visible = _metrics_scope(run, start, end, card)
         with finelog_reader(background=background) as read:
             if card is not None:
                 return _read_metrics(read, execution, visible, card, after, background=background)
-            rows = _read_telemetry(read, execution, visible, None)
-            driver = _read_driver(read, execution, visible, run_start, run_end)
-            return _window_response({"rows": telemetry_rows(rows), "driverRows": driver, **run_facts(rows)})
+            phases = view == queries.PHASES_VIEW
+            cursor = _phase_cursor(phase_cursor, visible) if phases and phase_cursor is not None else None
+            result = _read_telemetry(read, execution, visible, view if phases else None, cursor)
+            payload: dict[str, Any] = {"rows": telemetry_rows(result.rows)}
+            if phases:
+                payload["nextPhase"] = result.next_phase
+            if cursor is None:
+                payload.update(run_facts(read(queries.settings_sql(execution, visible), queries.SETTINGS_LIMIT)))
+                payload["driverRows"] = _read_driver(read, execution, visible, run_start, run_end)
+            return _window_response(payload)
 
     @api.get("/samples")
     def get_samples(
@@ -418,6 +466,8 @@ def create_api(_services: Services) -> FastAPI:
         until: str = "",
     ) -> JSONResponse:
         execution, visible = _metrics_scope(run, start, end, card)
+        if card in (ROLLOUT_CARD, DISPATCH_DETAIL_CARD):
+            raise RunError(400, "Load rollout metrics through the window endpoint.")
         times = until.split(",")
         if len(times) > SAMPLE_BATCH_SIZE or any(re.fullmatch(r"[0-9]{13}", time) is None for time in times):
             raise RunError(400, "Choose sample times within the selected range.")

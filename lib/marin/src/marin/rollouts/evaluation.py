@@ -63,7 +63,7 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.machine import MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
+from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -92,7 +92,7 @@ from taskcompendium.evaluation.spec import (
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import (
-    ScriptGrader,
+    EnvironmentRequirements,
     TaskSpec,
     VerifyitGrader,
     grader_environment,
@@ -110,7 +110,7 @@ REUSED_FROM_RUN = "reused_response_from_run"
 # Run descriptor key listing, for each run whose responses this root reused, its root and run identity.
 RESPONSE_SOURCES = "response_sources"
 # Bump when execution semantics change so resume cannot mix terminal grades from different implementations.
-EVALUATION_EXECUTION_REVISION = "2026.11.27.1"
+EVALUATION_EXECUTION_REVISION = "2026.12.01"
 
 
 # Time for a judge-graded attempt's grading beyond the judge's own transport budget.
@@ -206,6 +206,8 @@ class EvaluationRunConfig(RunModel):
         default=MiniSweModelFormat.OPENAI, exclude_if=lambda value: value is MiniSweModelFormat.OPENAI
     )
     """How mini-swe-agent formats the served model's history."""
+    terminus_interleaved_thinking: bool = Field(default=False, exclude_if=lambda value: not value)
+    """Whether Terminus keeps each reply's reasoning in the history it resends."""
     task_secrets: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     """Worker variables that task machines may read through ``${NAME}`` templates; the run supplies their values."""
     task_evidence: TaskEvidenceSetting = TaskEvidence.EMBEDDED
@@ -518,6 +520,21 @@ def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> Machi
     )
 
 
+def grader_machine(
+    runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
+) -> MachineRuntimeSpec | None:
+    """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
+
+    A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
+    """
+    if runtime is None:
+        return None
+    update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
+    if task_machine is not None:
+        update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
+    return runtime.model_copy(update=update)
+
+
 def episode_limits(run: RolloutLimits, operation: AgentEpisode, inputs: EpisodeInputs) -> RolloutLimits:
     """Task limits over the protocol's; the run supplies only tool-turn and cleanup deadlines."""
     return run.model_copy(update=operation.limits_for(inputs).model_dump())
@@ -794,15 +811,7 @@ async def _score_rollout(
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = config.verifier_machine if grader_build is not None else None
-    if (
-        verifier is not None
-        and grader_build is not None
-        and isinstance(task.grader, ScriptGrader)
-        and task.grader.judge is not None
-        and "network" in grader_build.capabilities
-    ):
-        verifier = verifier.model_copy(update={"network": NetworkPolicy.ALLOW})
+    verifier = None if grader_build is None else grader_machine(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,
@@ -815,7 +824,7 @@ async def _score_rollout(
 
     failure_evidence = None
     permanent_error = None
-    agent_filled_disk = False
+    agent_broke_machine = False
     try:
         result = await engine.run_task(spec, policy_model)
         rollout, grade = result.rollout, result.grade
@@ -826,10 +835,13 @@ async def _score_rollout(
             failure_evidence = {"response": cause.response, "response_json": cause.response_json}
         elif isinstance(cause, APIError):
             failure_evidence = {"provider_error": cause.body}
-        agent_filled_disk = isinstance(cause, MachineDiskFull) and error.operation is not RolloutOperation.START
-        if agent_filled_disk:
-            # As Harbor scores a trial whose agent filled its machine's disk, the attempt is a failed submission.
-            grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine's disk is full: {cause}")
+        agent_broke_machine = (
+            isinstance(cause, MachineDiskFull | CommandOutputLost) and error.operation is not RolloutOperation.START
+        )
+        if agent_broke_machine:
+            # As Harbor scores a trial whose agent filled its machine's disk or removed what its commands need,
+            # the attempt is a failed submission.
+            grade = GradeResult(Outcome.SUBMISSION_FAILURE, 0.0, f"The task machine failed during the episode: {cause}")
         # Machine creation, setup and backend failures before the harness starts are retryable infrastructure.
         elif (
             cause is not None
@@ -837,7 +849,7 @@ async def _score_rollout(
             and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
         ):
             permanent_error = cause
-    if agent_filled_disk:
+    if agent_broke_machine:
         outcome = Outcome.SUBMISSION_FAILURE
     elif rollout.failure is not None or grade.status in (Outcome.INFRA_ERROR, Outcome.UNAVAILABLE):
         outcome = Outcome.INFRA_ERROR
