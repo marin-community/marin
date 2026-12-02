@@ -43,8 +43,6 @@ from iris.resources.state import (
 )
 from iris.rpc import controller_pb2, job_pb2
 
-IRIS_AUTOTUNE_CACHE_DAY_ENV = "IRIS_AUTOTUNE_CACHE_DAY"
-
 
 class AcceleratorType(StrEnum):
     """Device/accelerator type for scale groups."""
@@ -807,10 +805,6 @@ class EnvironmentSpec:
             )
 
         merged_env_vars = {k: v for k, v in {**default_env_vars, **(self.env_vars or {})}.items() if v is not None}
-        # Stamp each submission independently: inherited provenance can be older
-        # than the job and would pin a resubmitted task to a stale cache day.
-        merged_env_vars[IRIS_AUTOTUNE_CACHE_DAY_ENV] = Timestamp.now().as_formatted_date()[:10]
-
         if self.setup_scripts is None:
             py_version = f"{sys.version_info.major}.{sys.version_info.minor}"
             extras = list(self.extras or [])

@@ -26,7 +26,8 @@ import jax
 from iris.actor.resolver import ResolvedEndpoint, ResolveResult
 from iris.cluster.client.job_info import JobInfo
 from iris.cluster.node_agent.cache_reclaim import reclaim_cache
-from iris.cluster.types import IRIS_AUTOTUNE_CACHE_DAY_ENV, JobName
+from iris.cluster.runtime.env import IRIS_AUTOTUNE_CACHE_DAY_ENV
+from iris.cluster.types import JobName
 from iris.env_resources import _read_iris_resource_proto
 from iris.jax.compile_cache import configure_jax_compilation_cache
 from iris.jax.init import initialize_jax, resolve_coordinator_port
@@ -481,6 +482,16 @@ def test_remote_cache_keeps_an_explicit_xla_autotune_dir(tmp_path, xla_flags) ->
         )
 
 
+def test_quoted_xla_flag_text_is_not_rewritten(tmp_path) -> None:
+    with _isolated_jax_cache_config(), _gpu_task(tmp_path):
+        os.environ["XLA_FLAGS"] = '--xla_dump_hlo_module_re="a --xla_gpu_autotune_level 1" --xla_gpu_autotune_level 0'
+        with patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"):
+            configure_jax_compilation_cache()
+
+        assert '--xla_dump_hlo_module_re="a --xla_gpu_autotune_level 1"' in os.environ["XLA_FLAGS"]
+        assert "--xla_gpu_autotune_level=0" in os.environ["XLA_FLAGS"]
+
+
 def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path) -> None:
     """Task 0 hands its node-local autotune directory to the remote uploader."""
     calls: list[tuple[str, str]] = []
@@ -488,7 +499,9 @@ def test_launch_provenance_mirrors_the_autotune_cache_to_object_storage(tmp_path
     with _isolated_jax_cache_config(), _gpu_task(tmp_path) as scratch_cache_dir:
         os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
         with (
-            patch.object(jax_cache_module, "sync_file_set_cache", lambda prefix, local: calls.append((prefix, local))),
+            patch.object(
+                jax_cache_module, "sync_file_set_cache", lambda prefix, local, day: calls.append((prefix, local))
+            ),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=0, num_tasks=8)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
@@ -533,9 +546,11 @@ def test_non_primary_task_fetches_without_uploading_autotune_cache(tmp_path) -> 
         os.environ[LAUNCH_PROVENANCE_ENV] = "{}"
         with (
             patch.object(
-                jax_cache_module, "fetch_file_set_cache", lambda prefix, local: fetches.append((prefix, local))
+                jax_cache_module, "fetch_file_set_cache", lambda prefix, local, day: fetches.append((prefix, local))
             ),
-            patch.object(jax_cache_module, "sync_file_set_cache", lambda prefix, local: uploads.append((prefix, local))),
+            patch.object(
+                jax_cache_module, "sync_file_set_cache", lambda prefix, local, day: uploads.append((prefix, local))
+            ),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=3, num_tasks=8)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
@@ -561,9 +576,11 @@ def test_multigpu_task_fetches_autotune_cache_once_per_node(tmp_path, process_in
         os.environ[jax_cache_module.IRIS_MULTIGPU_PROCESS_INDEX_ENV] = str(process_index)
         with (
             patch.object(
-                jax_cache_module, "fetch_file_set_cache", lambda prefix, local: fetches.append((prefix, local))
+                jax_cache_module, "fetch_file_set_cache", lambda prefix, local, day: fetches.append((prefix, local))
             ),
-            patch.object(jax_cache_module, "sync_file_set_cache", lambda prefix, local: uploads.append((prefix, local))),
+            patch.object(
+                jax_cache_module, "sync_file_set_cache", lambda prefix, local, day: uploads.append((prefix, local))
+            ),
             patch.object(jax_cache_module, "get_job_info", return_value=_make_job_info(task_index=1, num_tasks=2)),
             patch("iris.jax.compile_cache.marin_prefix", return_value="s3://marin-eu/marin/"),
         ):
@@ -637,7 +654,7 @@ def test_oversized_autotune_snapshot_does_not_block_startup(tmp_path, caplog, xl
     assert fetch_file_set(root, str(tmp_path / "reloaded")) == {"a.textproto", "b.textproto"}
 
 
-def test_autotune_cache_shared_by_builds_on_the_same_day(tmp_path) -> None:
+def test_autotune_local_directory_is_shared_by_builds_and_old_days_reclaimed(tmp_path) -> None:
     with _isolated_jax_cache_config(), _gpu_task(tmp_path) as scratch_cache_dir:
         os.environ[IRIS_AUTOTUNE_CACHE_DAY_ENV] = "2026-12-02"
         with (
@@ -676,17 +693,20 @@ def test_autotune_cache_shared_by_builds_on_the_same_day(tmp_path) -> None:
 
 def test_autotune_cache_fetches_only_the_submission_day(tmp_path, monkeypatch) -> None:
     remote_parent = tmp_path / "remote"
-    for day, name in (("2026-12-01", "old.textproto"), ("2026-12-02", "recent.textproto")):
+    cache_day = "2026-12-02"
+    for day, name in (("2026-12-01", "old.textproto"), (cache_day, "recent.textproto")):
         seed = tmp_path / f"seed-{day}"
         writer = FineStoreDirectory(str(remote_parent / day), str(seed))
         (seed / name).write_bytes(day.encode())
         writer.close()
 
-    monkeypatch.setenv(IRIS_AUTOTUNE_CACHE_DAY_ENV, "2026-12-02")
+    monkeypatch.setenv(IRIS_AUTOTUNE_CACHE_DAY_ENV, "2026-12-01")
     with patch.object(jax_cache_module, "marin_temp_bucket", return_value=str(remote_parent)):
-        jax_cache_module.fetch_file_set_cache(jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, str(tmp_path / "local"))
+        jax_cache_module.fetch_file_set_cache(
+            jax_cache_module._XLA_AUTOTUNE_REMOTE_PREFIX, str(tmp_path / "local"), cache_day
+        )
 
-    assert (tmp_path / "local" / "recent.textproto").read_bytes() == b"2026-12-02"
+    assert (tmp_path / "local" / "recent.textproto").read_bytes() == cache_day.encode()
     assert not (tmp_path / "local" / "old.textproto").exists()
 
 

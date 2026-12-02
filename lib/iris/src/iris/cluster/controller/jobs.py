@@ -49,6 +49,7 @@ from iris.cluster.federation.manager import FederationManager
 from iris.cluster.federation.router import RoutingRequest, SubmitDisposition, SubmitPlan
 from iris.cluster.federation.store import HandoffState
 from iris.cluster.redaction import redact_request_env_vars
+from iris.cluster.runtime.env import IRIS_AUTOTUNE_CACHE_DAY_ENV
 from iris.cluster.runtime.sandbox import resolve_egress_policy
 from iris.cluster.types import (
     LOCAL_ADMIN_SUBMITTER,
@@ -956,6 +957,7 @@ def _insert_local_job(
     request: controller_pb2.Controller.LaunchJobRequest,
     launch: LaunchIdentity,
     priority_band: int,
+    submitted_at: Timestamp,
 ) -> controller_pb2.Controller.LaunchJobResponse:
     """Insert the admitted local job, fencing a concurrent submission."""
     with dependencies.db.transaction() as cur:
@@ -978,7 +980,7 @@ def _insert_local_job(
             cur,
             job_id=launch.job_id,
             request=request,
-            ts=Timestamp.now(),
+            ts=submitted_at,
             priority_band=priority_band,
             submitting_user=launch.submitting_user,
         )
@@ -1020,6 +1022,13 @@ def launch_job(
     if existing is not None:
         return existing
 
+    submitted_at = Timestamp.now()
+    if request.container_profile != job_pb2.CONTAINER_PROFILE_SANDBOX:
+        admitted = controller_pb2.Controller.LaunchJobRequest()
+        admitted.CopyFrom(request)
+        admitted.environment.env_vars[IRIS_AUTOTUNE_CACHE_DAY_ENV] = submitted_at.as_formatted_date()[:10]
+        request = admitted
+
     try:
         request = _store_launch_payload(dependencies, request)
     except BundleUploadError as exc:
@@ -1032,7 +1041,7 @@ def launch_job(
             plan.pinned_peer_id,
             launch.submitting_user,
         )
-    return _insert_local_job(dependencies, request, launch, band)
+    return _insert_local_job(dependencies, request, launch, band, submitted_at)
 
 
 def get_job_status(

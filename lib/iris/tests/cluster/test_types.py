@@ -18,7 +18,6 @@ from iris.cluster.constraints import (
     region_constraint,
 )
 from iris.cluster.types import (
-    IRIS_AUTOTUNE_CACHE_DAY_ENV,
     LOCAL_CLUSTER,
     Entrypoint,
     EnvironmentSpec,
@@ -57,17 +56,6 @@ def test_environment_to_proto_stamps_launch_provenance(monkeypatch, fresh_launch
 
     explicit = EnvironmentSpec(env_vars={LAUNCH_PROVENANCE_ENV: "caller-value"}).to_proto()
     assert explicit.env_vars[LAUNCH_PROVENANCE_ENV] == "caller-value"
-
-
-def test_environment_to_proto_stamps_fresh_autotune_cache_day(monkeypatch, fresh_launch_provenance):
-    submitted = Provenance(tree_hash="feed", base_commit="beef", dirty=False, branch=None, built_by=None)
-    monkeypatch.setenv(LAUNCH_PROVENANCE_ENV, submitted.to_json())
-    monkeypatch.setenv(IRIS_AUTOTUNE_CACHE_DAY_ENV, "2020-01-01")
-
-    stamped = EnvironmentSpec(env_vars={IRIS_AUTOTUNE_CACHE_DAY_ENV: "2020-01-01"}).to_proto()
-
-    assert stamped.env_vars[IRIS_AUTOTUNE_CACHE_DAY_ENV] != "2020-01-01"
-    assert stamped.env_vars[LAUNCH_PROVENANCE_ENV] == submitted.to_json()
 
 
 def test_environment_to_proto_captures_local_checkout(monkeypatch, fresh_launch_provenance):

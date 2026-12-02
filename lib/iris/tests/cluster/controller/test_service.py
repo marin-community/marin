@@ -36,6 +36,7 @@ from iris.cluster.controller.schema import jobs_table, task_attempts_table, task
 from iris.cluster.controller.service import ControllerServiceImpl
 from iris.cluster.platforms.k8s.types import K8sResource
 from iris.cluster.redaction import REDACTED_VALUE, redact_request_env_vars
+from iris.cluster.runtime.env import IRIS_AUTOTUNE_CACHE_DAY_ENV
 from iris.cluster.types import JobName, UserBudgetDefaults, WorkerId, tpu_device
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
 from iris.testing.controller import (
@@ -143,6 +144,18 @@ def test_launch_job_returns_job_id(service):
     )
     assert status_response.job.job_id == JobName.root("test-user", "test-job").to_wire()
     assert status_response.job.state == job_pb2.JOB_STATE_PENDING
+
+
+def test_launch_job_stamps_autotune_cache_day_at_admission(service):
+    request = make_job_request("autotune-day", replicas=2)
+    request.environment.env_vars[IRIS_AUTOTUNE_CACHE_DAY_ENV] = "2020-01-01"
+
+    service.launch_job(request, None)
+
+    status = service.get_job_status(controller_pb2.Controller.GetJobStatusRequest(job_id=request.name), None)
+    submitted_day = Timestamp.from_ms(status.job.submitted_at.epoch_ms).as_formatted_date()[:10]
+    assert status.request.environment.env_vars[IRIS_AUTOTUNE_CACHE_DAY_ENV] == submitted_day
+    assert request.environment.env_vars[IRIS_AUTOTUNE_CACHE_DAY_ENV] == "2020-01-01"
 
 
 def test_get_job_status_reports_parent_job_id(service):

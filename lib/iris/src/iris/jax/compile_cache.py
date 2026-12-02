@@ -6,7 +6,7 @@
 import enum
 import logging
 import os
-import re
+from itertools import pairwise
 
 from finestore.fileset import (
     FileSetFetchDeadlineError,
@@ -20,8 +20,7 @@ from rigging.filesystem.storage_path import prefix_join
 from rigging.provenance import LAUNCH_PROVENANCE_ENV
 
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.runtime.env import SCRATCH_CACHE_PATH
-from iris.cluster.types import IRIS_AUTOTUNE_CACHE_DAY_ENV
+from iris.cluster.runtime.env import IRIS_AUTOTUNE_CACHE_DAY_ENV, SCRATCH_CACHE_PATH
 from iris.env_resources import TaskResources
 from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_COUNT_ENV, IRIS_MULTIGPU_PROCESS_INDEX_ENV
 
@@ -47,9 +46,10 @@ class _AutotuneCacheRole(enum.StrEnum):
 
 def _xla_flag_value(flags: str, name: str) -> str | None:
     """Return the last value, or ``None`` if absent; a bare flag has an empty value."""
-    tokens = _normalize_xla_flags(flags).split()
+    normalized = _normalize_xla_flags(flags)
     value = None
-    for token in tokens:
+    for start, end in _xla_flag_words(normalized):
+        token = normalized[start:end]
         if token.startswith(f"{name}="):
             value = token.partition("=")[2]
         elif token == name:
@@ -57,12 +57,59 @@ def _xla_flag_value(flags: str, name: str) -> str | None:
     return value
 
 
+def _xla_flag_words(flags: str) -> list[tuple[int, int]]:
+    """Locate whitespace-delimited XLA flags without splitting quoted values."""
+    words = []
+    start = None
+    quote = None
+    index = 0
+    while index < len(flags):
+        char = flags[index]
+        if start is None:
+            if char.isspace():
+                index += 1
+                continue
+            start = index
+        if char == "\\" and quote is not None and index + 1 < len(flags):
+            index += 2
+            continue
+        if char in "\"'":
+            if quote == char:
+                quote = None
+            elif quote is None:
+                quote = char
+        elif char.isspace() and quote is None:
+            words.append((start, index))
+            start = None
+        index += 1
+    if start is not None:
+        words.append((start, len(flags)))
+    return words
+
+
 def _normalize_xla_flags(flags: str) -> str:
     """Normalize only Iris's autotune flags, leaving other XLA flag text intact."""
-    for name in (_XLA_AUTOTUNE_CACHE_DIR_FLAG, _XLA_AUTOTUNE_LEVEL_FLAG):
-        pattern = rf"(?<!\S){re.escape(name)}[ \t]+(?!--)([^\s\"']+)"
-        flags = re.sub(pattern, lambda match, name=name: f"{name}={match.group(1)}", flags)
-    return flags
+    words = _xla_flag_words(flags)
+    replacements = []
+    for (start, end), (next_start, next_end) in pairwise(words):
+        token = flags[start:end]
+        next_token = flags[next_start:next_end]
+        if (
+            token in (_XLA_AUTOTUNE_CACHE_DIR_FLAG, _XLA_AUTOTUNE_LEVEL_FLAG)
+            and not next_token.startswith("--")
+            and '"' not in next_token
+            and "'" not in next_token
+        ):
+            replacements.append((end, next_start))
+    if not replacements:
+        return flags
+    result = []
+    position = 0
+    for end, next_start in replacements:
+        result.extend((flags[position:end], "="))
+        position = next_start
+    result.append(flags[position:])
+    return "".join(result)
 
 
 def configure_jax_compilation_cache() -> None:
@@ -128,7 +175,9 @@ def _enable_xla_autotune_cache() -> None:
     # race and leave another process with NOT_FOUND for its temporary file. Isolate the writers;
     # repeating autotuning per process is cheaper than losing the distributed job.
     autotune_dir = f"{SCRATCH_CACHE_PATH}/{_XLA_AUTOTUNE_CACHE_SUBDIR}"
-    if os.environ.get(LAUNCH_PROVENANCE_ENV) and (cache_day := os.environ.get(IRIS_AUTOTUNE_CACHE_DAY_ENV)):
+    launched = bool(os.environ.get(LAUNCH_PROVENANCE_ENV))
+    cache_day = os.environ.get(IRIS_AUTOTUNE_CACHE_DAY_ENV) if launched else None
+    if cache_day:
         # Each day is one top-level node cache entry, reclaimable after it
         # becomes inactive; unlike a build hash, it does not duplicate entries
         # for each build sharing the same XLA cache keys.
@@ -148,37 +197,36 @@ def _enable_xla_autotune_cache() -> None:
     # One process per task populates its node-local mount before distributed init's
     # barrier; only global process 0 uploads additions shared by all equivalent ranks.
     # Off a real launch the published provenance is absent and the cache stays local.
-    if os.environ.get(LAUNCH_PROVENANCE_ENV):
+    if launched:
         role = _autotune_cache_role()
         autotune_level = _xla_flag_value(xla_flags, _XLA_AUTOTUNE_LEVEL_FLAG)
         # XLA looks up cached configs before choosing a fallback when tuning is disabled.
         try:
             if role is _AutotuneCacheRole.UPLOADER and autotune_level != "0":
-                sync_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)
+                sync_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir, cache_day)
             elif role is not _AutotuneCacheRole.NONE:
-                fetch_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir)
+                fetch_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir, cache_day)
         except (FileSetFetchLimitError, FileSetFetchDeadlineError) as exc:
             logger.warning("XLA autotune snapshot skipped after reaching its fetch budget: %s", exc)
 
 
-def _file_set_cache_root(prefix: str) -> str | None:
-    cache_day = os.environ.get(IRIS_AUTOTUNE_CACHE_DAY_ENV)
+def _file_set_cache_root(prefix: str, cache_day: str | None) -> str | None:
     if not cache_day:
         return None
     return prefix_join(marin_temp_bucket(_XLA_AUTOTUNE_CACHE_TTL_DAYS, prefix), cache_day)
 
 
-def sync_file_set_cache(prefix: str, local: str) -> FineStoreDirectory | None:
+def sync_file_set_cache(prefix: str, local: str, cache_day: str | None) -> FineStoreDirectory | None:
     """Start a file-set synchronizer when a submission day is available."""
-    root = _file_set_cache_root(prefix)
+    root = _file_set_cache_root(prefix, cache_day)
     if root is None:
         return None
     return FineStoreDirectory(root, local, fetch_limits=_XLA_AUTOTUNE_FETCH_LIMITS)
 
 
-def fetch_file_set_cache(prefix: str, local: str) -> None:
+def fetch_file_set_cache(prefix: str, local: str, cache_day: str | None) -> None:
     """Fetch the submission day's committed file set without starting an uploader."""
-    root = _file_set_cache_root(prefix)
+    root = _file_set_cache_root(prefix, cache_day)
     if root is not None:
         fetch_file_set(root, local, limits=_XLA_AUTOTUNE_FETCH_LIMITS)
 
