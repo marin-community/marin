@@ -1284,5 +1284,12 @@ mod tests {
                 "needle {needle:?}"
             );
         }
+
+        // Assumes span 0's blooms give no false positive for the trigrams of "heartbeat".
+        let both = SubstringPredicate::Contains(vec![
+            Needle::new("TPU".into()).unwrap(),
+            Needle::new("heartbeat".into()).unwrap(),
+        ]);
+        assert_eq!(both.keep_mask(&index, index.len()), [false, false]);
     }
 }
