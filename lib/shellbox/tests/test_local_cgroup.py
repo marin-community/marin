@@ -453,7 +453,7 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
     capacity = 4
     page_size = os.sysconf("SC_PAGE_SIZE")
     maximum_dying = 2 * capacity
-    factory = LocalMachineFactory(cgroup_parent=scope, read_only=(cache,), cgroup_pool_size=capacity)
+    factory = LocalMachineFactory(cgroup_parent=scope, read_only=(cache,))
     try:
         for index in range(32):
             path = cache / f"input-{index}"
@@ -509,9 +509,8 @@ async def test_repeated_local_machines_bound_dying_cgroups_with_live_file_cache(
             record_property("dying_memory_groups_after_32_machines", stats.get(DYING_MEMORY_KEY))
         if DYING_MEMORY_KEY in stats:
             assert stats[DYING_MEMORY_KEY] <= capacity
-        boundaries = list(scope.glob("shellbox-*"))
-        assert 1 <= len(boundaries) <= capacity
-        assert all(not MachineCgroup(path).populated for path in boundaries)
+        [boundary] = scope.glob("shellbox-*")
+        assert not MachineCgroup(boundary).populated
     finally:
         for path in scope.glob("shellbox-*"):
             await MachineCgroup(path).close()
