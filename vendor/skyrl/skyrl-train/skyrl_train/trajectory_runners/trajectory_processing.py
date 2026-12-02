@@ -515,6 +515,7 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
         for name, value in output.items():
             if name.startswith(
                 (
+                    "generate/loop_judge/",
                     RETENTION_METRIC_PREFIX,
                     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
                     TASK_ROLLOUT_METRIC_PREFIX,
