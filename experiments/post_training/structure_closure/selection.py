@@ -8,6 +8,7 @@ import hashlib
 import json
 
 from finestore.rl.strata import TaskStrata
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.models import TaskRolloutSpec
 from skyrl_gym.closure_task import ClosurePrompt
@@ -76,6 +77,7 @@ def publish_native_selection(version: str) -> None:
 
 
 if __name__ == "__main__":
+    configure_coreweave_s3()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
     publish_native_selection(parser.parse_args().version)
