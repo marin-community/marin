@@ -622,8 +622,10 @@ def test_curated_generation_sample_links_its_attempt_conversation(tmp_path) -> N
     results = str(tmp_path / "native-fixture-gsm8k-0shot" / "results")
 
     row = fetch_samples(results, "gsm8k-0shot", offset=0, limit=1, correct="all").rows[0]
+    capped = fetch_artifact(results, row.trajectory_uri, max_bytes=16)
     artifact = fetch_artifact(results, row.trajectory_uri)
 
+    assert not capped.available
     assert artifact.available
     user, agent = json.loads(artifact.text)["steps"]
     assert (user["source"], agent["source"]) == ("user", "agent")

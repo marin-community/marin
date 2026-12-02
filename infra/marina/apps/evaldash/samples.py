@@ -589,14 +589,23 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
     )
 
 
-def _resolve_attempt_trajectory(results_path: str, uri: str) -> ArtifactResponse:
-    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory."""
+def _resolve_attempt_trajectory(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
+    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory.
+
+    The cap applies to the trajectory: evidence repeats the conversation on every step, so the blob
+    is far larger than what is served.
+    """
     raw = _archive_view(results_path).read_blob(uri.removeprefix(_ATTEMPT_URI_PREFIX))
     if raw is None:
         return _unavailable_artifact(uri, "attempt evidence is not present in the archive")
     text = json.dumps(attempt_trajectory(json.loads(raw)))
+    size = len(text.encode())
+    if size > max_bytes:
+        return _unavailable_artifact(
+            uri, f"transcript is {size} bytes; exceeds the {max_bytes}-byte cap", size=size, truncated=True
+        )
     return ArtifactResponse(
-        available=True, reason=None, uri=uri, media_type="application/json", size=len(text), truncated=False, text=text
+        available=True, reason=None, uri=uri, media_type="application/json", size=size, truncated=False, text=text
     )
 
 
@@ -690,7 +699,7 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
         return response
 
     if uri.startswith(_ATTEMPT_URI_PREFIX):
-        response = _resolve_attempt_trajectory(results_path, uri)
+        response = _resolve_attempt_trajectory(results_path, uri, max_bytes)
         if response.available:
             _artifact_cache.put(cache_key, response)
         return response
