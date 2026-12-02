@@ -291,7 +291,6 @@ def build_record(
         data_identity="; ".join(source.identity for source in launch.train_data) or None,
         initializer_identity=launch.model_identity,
         artifact_uri=run_output,
-        rollout_export_root=launch.export_root,
         evidence=evidence,
         status="failed" if failed else "succeeded" if terminal else "running",
         failed_facts=failed,

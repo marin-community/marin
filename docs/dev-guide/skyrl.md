@@ -143,8 +143,7 @@ results and bounded process streams, and any optimizer rows derived from that
 rollout. The same export holds masked and rejected rollouts. The sampled
 trajectory sink serves the legacy preference-pair runner. Use
 `finestore.rl.rollouts.iter_rollouts` to inspect a native attempt or filter
-by rollout group. The RL progress app exposes these records on the attempt
-page, which EvalDash links to for evaluations of a SkyRL model.
+by rollout group. Native evaluation answer rows use the same rollout IDs.
 
 Generate-only launches through Marin allocate the inference engines' nodes and
 reserve no trainer or reference nodes.

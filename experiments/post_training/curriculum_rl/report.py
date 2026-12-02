@@ -39,6 +39,7 @@ import re
 import zipfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 import click
@@ -70,6 +71,7 @@ POOL_ROOT = f"{STORAGE_ROOT}/documents/{EXPERIMENT_NAME}-pool"
 # Trajectory aggregation (the ``trajectories`` subcommand).
 MAX_ARCHIVES = 80
 STEP_BUCKET = 20
+TRUNCATION_STOP = "length"
 # Graded answer lines and \boxed{} both live at the very end of a response.
 TAIL_CHARS = 400
 THINK_TOKENS = ("<|start_think|>", "<|end_think|>", "<think>", "</think>")
@@ -609,14 +611,18 @@ def pool_stats(version: str) -> None:
             print(json.dumps({"grade": grade, "bin": source, "rows": n}))
 
 
+class TrajectoryStream(StrEnum):
+    COMPLETED = "completed rollouts"
+    FAILED = "failure/truncation rollouts"
+    SAMPLED = "success stream (hash-sampled)"
+    MANDATORY = "failure/trunc stream (mandatory)"
+
+
 @dataclass(frozen=True)
 class TrajectoryRecord:
     step: int
     bin: str
-    # Failures and truncations are retained mandatorily, so the non-mandatory
-    # remainder is a hash sample of successful terminating rollouts only.
-    # None when the record id is missing from the ledger.
-    sampled: bool | None
+    stream: TrajectoryStream | None
     truncated: bool
     think: bool
     answer_line: bool
@@ -626,30 +632,41 @@ class TrajectoryRecord:
 
 def trajectory_record(record: dict, reasons: tuple[str, ...]) -> TrajectoryRecord:
     response = record.get("response", {})
+    stream = None
+    if reasons:
+        stream = TrajectoryStream.MANDATORY if "mandatory" in reasons else TrajectoryStream.SAMPLED
     return trajectory_stats(
         record.get("global_step") or 0,
         json.dumps(record.get("trajectory", {}).get("environment_extras")),
         response.get("text") or "",
-        response.get("stop_reason") == "length",
-        None if not reasons else "mandatory" not in reasons,
+        response.get("stop_reason") == TRUNCATION_STOP,
+        stream,
     )
 
 
 def rollout_stats(record: RolloutRecord) -> TrajectoryRecord:
+    truncated = record.stop_reason == TRUNCATION_STOP
+    stream = (
+        TrajectoryStream.FAILED
+        if record.failure is not None or truncated or record.stop_reason == "error"
+        else TrajectoryStream.COMPLETED
+    )
     return trajectory_stats(
         record.policy_step or 0,
         record.data_source or "",
         "\n".join(turn.text for conversation in record.conversations for turn in conversation.turns if turn.text),
-        record.stop_reason == "length",
-        record.failure is None and record.stop_reason not in ("error", "length"),
+        truncated,
+        stream,
     )
 
 
-def trajectory_stats(step: int, source: str, text: str, truncated: bool, sampled: bool | None) -> TrajectoryRecord:
+def trajectory_stats(
+    step: int, source: str, text: str, truncated: bool, stream: TrajectoryStream | None
+) -> TrajectoryRecord:
     return TrajectoryRecord(
         step=step,
         bin=next((t for t in BIN_TOKENS if t in source), "other"),
-        sampled=sampled,
+        stream=stream,
         truncated=truncated,
         think=any(t in text for t in THINK_TOKENS),
         answer_line=bool(ANSWER_LINE.search(text[-TAIL_CHARS:])),
@@ -685,7 +702,7 @@ def read_trajectory_records(traj_root: str) -> list[TrajectoryRecord]:
             record_id = name.rsplit("/", 1)[-1].removesuffix(".json.gz")
             reasons = reasons_by_id.get(record_id, ())
             rows.append(trajectory_record(json.loads(gzip.decompress(zf.read(name))), reasons))
-    matched = sum(1 for r in rows if r.sampled is not None)
+    matched = sum(1 for r in rows if r.stream is not None)
     print(f"records: {len(rows)} (ledger reason matched for {matched})")
     return rows
 
@@ -702,11 +719,9 @@ def trajectories(arm: str, version: str) -> None:
     """
     out = prefix_join(STORAGE_ROOT, f"users/{username_segment()}/checkpoints/{EXPERIMENT_NAME}/{arm}/{version}")
     rows = [rollout_stats(record) for record in iter_rollouts(prefix_join(out, EXPORTS_SUBDIRECTORY), phase="train")]
-    labels = ("completed rollouts", "failure/truncation rollouts")
     if not rows:
         root = skyrl_temporary_run_path(out, ttl_days=SKYRL_TEMPORARY_STORAGE_TTL_DAYS)
         rows = read_trajectory_records(prefix_join(prefix_join(root, "attempts"), "trajectories"))
-        labels = ("success stream (hash-sampled)", "failure/trunc stream (mandatory)")
 
     def bucket(rows_subset: list[TrajectoryRecord], label: str) -> None:
         n = len(rows_subset)
@@ -722,11 +737,11 @@ def trajectories(arm: str, version: str) -> None:
             f"answer_line={ans:.3f} boxed={boxed:.3f} avg_chars={chars:,.0f}"
         )
 
-    for label, subset in (
-        (labels[0], [r for r in rows if r.sampled is True]),
-        (labels[1], [r for r in rows if r.sampled is False]),
-    ):
-        print(f"\n==== {label} ====")
+    for stream in TrajectoryStream:
+        subset = [row for row in rows if row.stream is stream]
+        if not subset:
+            continue
+        print(f"\n==== {stream} ====")
         by_step = defaultdict(list)
         for r in subset:
             by_step[r.step // STEP_BUCKET * STEP_BUCKET].append(r)

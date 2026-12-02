@@ -183,7 +183,6 @@ class AttemptSummary(BaseModel):
     data_identity: Identity | None
     initializer_identity: Identity
     artifact_uri: str | None
-    rollout_export_root: str | None = Field(default=None, exclude_if=lambda value: value is None)
     evidence: list[str]
 
     @field_validator("run_date", "started_at", "completed_at")

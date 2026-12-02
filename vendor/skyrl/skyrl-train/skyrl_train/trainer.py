@@ -31,7 +31,7 @@ from skyrl_train.utils.tracking import Tracking
 from skyrl_train.training_batch import TrainingInputBatch, TrainingOutputBatch
 from skyrl_train.rollouts.buffer import RolloutGroup
 from skyrl_train.rollouts.context import TrainingContext, TrainingContextState
-from skyrl_train.rollouts.workers import legacy_trajectory_sink
+from skyrl_train.trajectory_runners.preference_pairs import legacy_trajectory_sink
 from skyrl_train.trajectory_selection import trajectory_selector_from_config
 from skyrl_train.trajectory_runners.base import (
     TrajectoryBatch,
@@ -293,8 +293,6 @@ class RayPPOTrainer:
         self.eval_trajectory_runner = eval_trajectory_runner or trajectory_runner
         self.trajectory_selector = trajectory_selector_from_config(cfg)
         self.trajectory_sink = legacy_trajectory_sink(self.trajectory_runner, cfg.generator, tokenizer)
-        if self.trajectory_sink is not None:
-            self.trajectory_runner.set_trajectory_sink(self.trajectory_sink)
         self.eval_trajectory_sink = self.trajectory_sink
         if self.eval_trajectory_runner is not self.trajectory_runner:
             evaluation_config = OmegaConf.create(OmegaConf.to_container(cfg.generator, resolve=True))
@@ -303,8 +301,6 @@ class RayPPOTrainer:
                     evaluation_config.trajectory_retention.output_path, "validation"
                 )
             self.eval_trajectory_sink = legacy_trajectory_sink(self.eval_trajectory_runner, evaluation_config, tokenizer)
-            if self.eval_trajectory_sink is not None:
-                self.eval_trajectory_runner.set_trajectory_sink(self.eval_trajectory_sink)
         self.total_training_steps = None
         self._configure_training_schedule()
 
@@ -562,9 +558,8 @@ class RayPPOTrainer:
             await self._guarded_async(
                 self.eval_trajectory_runner.shutdown(), timeout=60, label="Evaluation trajectory runner shutdown"
             )
-        if self.trajectory_sink is not None:
-            self._guarded_sync(self.trajectory_sink.close, label="Trajectory retention shutdown")
-        if self.eval_trajectory_sink is not None and self.eval_trajectory_sink is not self.trajectory_sink:
+        self._guarded_sync(self.trajectory_sink.close, label="Trajectory retention shutdown")
+        if self.eval_trajectory_sink is not self.trajectory_sink:
             self._guarded_sync(self.eval_trajectory_sink.close, label="Evaluation retention shutdown")
         self._draft_trainer_update_ref = None
         if self._speculator_refresh_task is not None:

@@ -51,8 +51,7 @@ measurements unknown; a missing window leaves elapsed time unknown with a timing
 `finestore.rl.rl_progress.AttemptSummary`, upserts its index and attempt key and returns the stored
 record. `GET /api/runs` returns stored summaries with `has_grader_report` and lists malformed historical rows
 in `skipped_records`. The detail view reads the redacted configuration from
-`GET /api/configuration` and the FineStore archive from `GET /api/rollouts`,
-using the run and attempt IDs. See the
+`GET /api/configuration` with the run and attempt IDs. See the
 [Snowball publication rules](../../../../docs/recipes/rl-experiments.md#dashboard-publication)
 for record semantics and publication retries.
 

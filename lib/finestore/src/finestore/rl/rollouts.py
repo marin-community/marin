@@ -212,7 +212,7 @@ def iter_rollouts(
     evaluation: str | None = None,
     policy_step: int | None = None,
 ) -> Iterator[RolloutRecord]:
-    """Read the rollout log for a run attempt from a pinned FineStore view."""
+    """Scan complete rollout records with optional filters from a pinned FineStore view."""
     where: list[tuple[str, str, object]] = []
     for column, value in (
         ("attempt_id", attempt_id),
@@ -229,6 +229,6 @@ def iter_rollouts(
 
 
 def read_rollout(export_root: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
-    """Read an attempt by its stable key."""
+    """Read one physical rollout within a run attempt by its stable key."""
     row = ReadView(run_records_root(export_root)).point(ROLLOUTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
     return None if row is None else RolloutRecord.model_validate(row)

@@ -30,7 +30,7 @@ from skyrl_train.metric_names import (
 from skyrl_train.utils.utils import initialize_ray
 from skyrl_train.config.placement_geometry import num_rollout_gpus
 from skyrl_train.evaluate import evaluate
-from skyrl_train.rollouts.workers import legacy_trajectory_sink
+from skyrl_train.trajectory_runners.preference_pairs import legacy_trajectory_sink
 from skyrl_train.utils.trainer_utils import build_eval_dataloader
 
 
@@ -88,8 +88,6 @@ class EvalOnlyEntrypoint(BasePPOExp):
         )
 
         trajectory_sink = legacy_trajectory_sink(trajectory_runner, self.cfg.generator, self.tokenizer)
-        if trajectory_sink is not None:
-            trajectory_runner.set_trajectory_sink(trajectory_sink)
         local_engines = self.cfg.generator.run_engines_locally
 
         async def publish_engine_stats():
@@ -149,8 +147,7 @@ class EvalOnlyEntrypoint(BasePPOExp):
             try:
                 await trajectory_runner.shutdown()
             finally:
-                if trajectory_sink is not None:
-                    trajectory_sink.close()
+                trajectory_sink.close()
 
         return results
 

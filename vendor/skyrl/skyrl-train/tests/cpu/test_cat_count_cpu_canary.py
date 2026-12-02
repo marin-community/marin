@@ -431,14 +431,14 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             assert len(final.training_rows) > 1
         [answer] = task_rows[0].answers
         assert (answer.rollout_id, answer.native_uid) == (final.rollout_id, final.native_uid)
-        boundary_traces = list(
+        boundary_rollouts = list(
             iter_rollouts(str(root / "exports"), attempt_id=generated_attempt_id, policy_step=2, evaluation="eval/")
         )
         if not resume:
-            original_traces = boundary_traces
-            assert original_traces
+            original_rollouts = boundary_rollouts
+            assert original_rollouts
         else:
-            assert boundary_traces == original_traces
+            assert boundary_rollouts == original_rollouts
             at_boundary = [
                 read_evaluations(str(root / "exports"), attempt_id=identity, step=2, evaluation="eval/")
                 for identity in (generated_attempt_id, current_attempt)

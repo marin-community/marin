@@ -46,7 +46,7 @@ from skyrl_train.utils.trainer_utils import calculate_per_dataset_metrics, evalu
 from skyrl_train.trajectory_runners.trajectory_processing import validate_trajectory_batch
 from skyrl_train.inference_engines.utils import get_sampling_params_for_backend
 from skyrl_train.utils.logging_utils import log_example
-from skyrl_train.rollouts.workers import legacy_trajectory_sink
+from skyrl_train.trajectory_runners.preference_pairs import PreferencePairTrajectoryRunner, legacy_trajectory_sink
 from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 
 from omegaconf import DictConfig
@@ -194,7 +194,7 @@ async def _collect_evaluation_rollouts(
 @asynccontextmanager
 async def evaluation_session(trajectory_runner, cfg, global_step, sink):
     """Reserve the whole rollout pool once for all validation sources."""
-    if sink is not None:
+    if isinstance(trajectory_runner, PreferencePairTrajectoryRunner) and sink is not None:
         trajectory_runner.set_trajectory_sink(sink)
     await trajectory_runner.start_eval_session(
         run_name=getattr(cfg.trainer, "run_name", None) or "eval",
@@ -491,7 +491,7 @@ async def evaluate(
 
         return eval_metrics
     finally:
-        if owns_sink and active_sink is not None:
+        if owns_sink:
             active_sink.close()
 
 
@@ -502,7 +502,7 @@ async def evaluate_step_wise(
     cfg: DictConfig,
     global_step: int | None,
     tokenizer: AutoTokenizer,
-    trajectory_sink: RetentionSink | None,
+    trajectory_sink: RetentionSink,
     val_set_name: str | None = None,
     evaluation_pool: EvaluationPool | None = None,
 ) -> Dict[str, float]:
@@ -519,7 +519,7 @@ async def evaluate_step_wise(
         tokenizer (AutoTokenizer): tokenizer to use
         val_set_name (str | None): optional name of the validation set being evaluated,
             used for unique orchestrator naming
-        trajectory_sink (RetentionSink | None): trainer-owned retention sink for legacy runners
+        trajectory_sink (RetentionSink): trainer-owned retention sink
 
     Returns:
         Dict[str, float]: evaluation metrics

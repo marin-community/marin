@@ -10,11 +10,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from loguru import logger
+from omegaconf import DictConfig
+from transformers import PreTrainedTokenizerBase
 
 from skyrl_train.dataset.preference_pairs import PreferencePairFormat, completion_text, tokenized_pair
 from skyrl_train.rollouts.buffer import RolloutTask, RolloutWriter, write_trajectory_batch
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
+from skyrl_train.trajectory_runners.base import TrajectoryRunner
+from skyrl_train.trajectory_runners.trajectory_retention import DisabledTrajectorySink, RetentionSink, make_trajectory_sink
+from skyrl_train.trajectory_runners.trajectory_retention_config import TrajectoryRetentionConfig
 from skyrl_train.trajectory_runners.types import (
     TrajectoryBatch,
     PreferenceRequestBatch,
@@ -33,6 +37,17 @@ def _token_ids(tokenizer, prompt) -> list[int]:
     if not isinstance(encoded, list):
         raise TypeError(f"tokenizer chat template returned unsupported token IDs: {type(encoded).__name__}")
     return [int(token) for token in encoded]
+
+
+def legacy_trajectory_sink(
+    runner: TrajectoryRunner, config: DictConfig, tokenizer: PreTrainedTokenizerBase
+) -> RetentionSink:
+    """Attach the sampled export to the runner that replays static preference pairs."""
+    if not isinstance(runner, PreferencePairTrajectoryRunner):
+        return DisabledTrajectorySink(TrajectoryRetentionConfig(enabled=False))
+    sink = make_trajectory_sink(config, tokenizer)
+    runner.set_trajectory_sink(sink)
+    return sink
 
 
 class PreferencePairTrajectoryRunner:

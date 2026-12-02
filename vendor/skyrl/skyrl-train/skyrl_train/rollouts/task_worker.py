@@ -16,7 +16,7 @@ from jinja2 import TemplateError
 from daytona import DaytonaError
 from finestore.rl.task_health import AttemptReceipt
 from loguru import logger
-from omegaconf import DictConfig, OmegaConf, open_dict
+from omegaconf import DictConfig, OmegaConf
 from rigging.redaction import redact_string
 from rigging.task_errors import (
     AGENT_SETUP_TIMEOUT_ERROR,
@@ -78,7 +78,6 @@ from skyrl_train.rollouts.workers import WorkerShard, detached_config
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
 from skyrl_train.rollout_observability import rollout_phase, rollout_wait
-from skyrl_train.trajectory_runners.trajectory_retention import RetentionSink
 from skyrl_train.trajectory_runners.model_clients import (
     ContextLengthExceededError,
     REASONING_VIOLATION_TOKENS_KEY,
@@ -219,10 +218,10 @@ async def _model_turn(
     )
 
 
-def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, Any]]:
+def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
     """Capture the exception type, bounded redacted message, and immediate cause."""
     exception_type = type(error).__name__
-    diagnostics: dict[str, Any] = {
+    diagnostics: dict[str, object] = {
         TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
         FAILURE_ERROR_KEY: redact_string(str(error))[:FAILURE_ERROR_LIMIT],
     }
@@ -488,7 +487,6 @@ class TaskRolloutWorker:
         self.sessions = episode_factories(executor=self.verifier_executor)
         if sessions is not None:
             self.sessions.update(sessions)
-        self.trajectory_sink: RetentionSink | None = None
 
     @contextmanager
     def _active_request(self):
@@ -699,12 +697,7 @@ class TaskRolloutWorker:
         with rollout_phase("assemble"):
             batch = self.projection.project(outputs, request)
             propagate_data_sources(request, batch)
-        sink = self.trajectory_sink if self.archive is None else None
-        return await finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg, sink)
-
-    def set_trajectory_sink(self, sink: RetentionSink) -> None:
-        sink.bind_runner(type(self).__name__)
-        self.trajectory_sink = sink
+        return await finalize_trajectory_batch(request, batch, self.trajectory_runner_cfg, None)
 
     async def startup(self) -> None:
         pass
@@ -766,12 +759,10 @@ class TaskRolloutWorkerSpec:
         *,
         sessions: Mapping[str, EpisodeFactory] | None = None,
     ):
-        config = detached_config(config)
         if not (config.get("runtime") or {}).get("attempt_id"):
-            with open_dict(config):
-                config.runtime = {**(config.get("runtime") or {}), "attempt_id": uuid4().hex}
+            raise ValueError("The driver must set runtime.attempt_id before starting rollout workers")
         return cls(
-            config,
+            detached_config(config),
             list(engines),
             {} if sessions is None else dict(sessions),
         )

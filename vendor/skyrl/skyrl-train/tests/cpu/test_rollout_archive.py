@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -40,17 +41,19 @@ class Model:
 @pytest.mark.parametrize("phase", ["train", "eval"])
 @pytest.mark.asyncio
 async def test_worker_publishes_grader_and_training_evidence_before_buffer_admission(tmp_path, phase):
+    command = ("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1")
     task = text_task().model_copy(
         update={
             "grader": ScriptGrader(
                 placement=GraderMachine(
                     environment=SHELL_ENVIRONMENT.model_copy(update={"package_spec": PackageSpec()})
                 ),
-                argv=("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1"),
+                argv=command,
             ),
         }
     )
     task_row = task_input(lowered_task(task, verifier_backend="shellsim"), metric_class="archive_fixture")
+    task_row = replace(task_row, metadata=replace(task_row.metadata, metric_tags=("archive/test_group",)))
     request = TaskRequestBatch(
         rows=(task_row,),
         trajectory_ids=(TrajectoryID("sample", 0),),
@@ -122,7 +125,7 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
     [conversation] = record.conversations
     [training] = record.training_rows
     assert json.loads(record.metrics_json)["rollout_retries"] == 0.0
-    assert record.group_metrics_json is not None
+    assert json.loads(record.group_metrics_json)["archive/test_group"] == 1
     assert json.loads(training.fields_json)["env_metrics"]["rollout_retries"] == 0.0
     [grade] = record.grades
     assert (grade.outcome, grade.failure, grade.exit_code) == ("infra_error", "grader_exit", 1)
@@ -139,4 +142,4 @@ async def test_worker_publishes_grader_and_training_evidence_before_buffer_admis
     assert policy_steps.index == turn_steps.index
     policy_buffer = record.arrays[policy_steps.index]
     assert np.frombuffer(policy_buffer.data, dtype=policy_buffer.dtype).tolist() == [11]
-    assert json.loads(record.task_config_json)["task"]["grader"]["argv"][0] == "sh"
+    assert json.loads(record.task_config_json)["task"]["grader"]["argv"] == list(command)
