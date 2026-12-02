@@ -15,7 +15,7 @@ from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
 PAGE_SIZE = 30
-Brief = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
+JobText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=12000)]
 
 
 class JobStatus(StrEnum):
@@ -26,7 +26,7 @@ class JobStatus(StrEnum):
 
 class NewJob(BaseModel):
     title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
-    brief: Brief
+    brief: JobText
 
 
 class Job(NewJob):
@@ -50,7 +50,7 @@ class JobRevision(BaseModel):
 
 
 class Completion(JobRevision):
-    result: Brief
+    result: JobText
 
 
 def migrate(connection: Connection) -> None:
@@ -94,14 +94,14 @@ def browser_write(x_agent_jobs: Annotated[Literal["1"], Header()]) -> None:
 
 
 def create_api(services: AppletServices) -> FastAPI:
-    """Serve the queue and restrict state changes to the appropriate claimant."""
+    """Serve the board with atomic claims, releases and completions."""
     api = FastAPI()
     engine = services.engine()
 
     @api.get("/jobs")
     def list_jobs(
         user: Annotated[str, Depends(viewer)],
-        status: Literal["open", "claimed", "mine", "done"] = "open",
+        status: JobStatus | Literal["mine"] = JobStatus.OPEN,
         before: Annotated[int | None, Query(ge=1)] = None,
     ) -> Board:
         with engine.connect() as connection:
@@ -110,11 +110,17 @@ def create_api(services: AppletServices) -> FastAPI:
                     """
                     SELECT * FROM agent_jobs
                     WHERE id < COALESCE(:before, 9223372036854775807)
-                      AND (status = :status OR (:status = 'mine' AND claimant = :user AND status = 'claimed'))
+                      AND (status = :status OR (:status = 'mine' AND claimant = :user AND status = :claimed))
                     ORDER BY id DESC LIMIT :limit
                 """
                 ),
-                {"before": before, "status": status, "user": user, "limit": PAGE_SIZE + 1},
+                {
+                    "before": before,
+                    "status": status,
+                    "user": user,
+                    "claimed": JobStatus.CLAIMED,
+                    "limit": PAGE_SIZE + 1,
+                },
             ).mappings()
             jobs = [Job.model_validate(row) for row in rows]
         cursor = jobs[PAGE_SIZE - 1].id if len(jobs) > PAGE_SIZE else None
@@ -150,7 +156,7 @@ def create_api(services: AppletServices) -> FastAPI:
                     UPDATE agent_jobs
                     SET status = :target, claimant = :claimant, result = :result, revision = revision + 1
                     WHERE id = :id AND status = :current AND revision = :revision
-                      AND (status = 'open' OR claimant = :user)
+                      AND (status = :open OR claimant = :user)
                     RETURNING *
                 """
                     ),
@@ -159,6 +165,7 @@ def create_api(services: AppletServices) -> FastAPI:
                         "revision": revision,
                         "user": user,
                         "current": current,
+                        "open": JobStatus.OPEN,
                         "target": target,
                         "claimant": None if target == JobStatus.OPEN else user,
                         "result": result,
