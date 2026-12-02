@@ -33,6 +33,7 @@ from iris.cluster.controller.schema import (
 from iris.cluster.egress import format_egress_rule
 from iris.cluster.types import LOCAL_ADMIN_SUBMITTER, LOCAL_CLUSTER, TERMINAL_JOB_STATES, JobName
 from iris.rpc import controller_pb2, job_pb2
+from iris.rpc.proto_display import priority_band_rank
 from iris.time_proto import duration_from_proto
 
 
@@ -86,17 +87,21 @@ def _materialize_tasks(
     writes.bulk_insert_tasks(cur, rows)
 
 
-def resolve_priority_band(requested_band: int, inherited_band: int | None) -> job_pb2.PriorityBand:
+def resolve_priority_band(requested_band: int, inherited_band: int | None, max_band: int) -> job_pb2.PriorityBand:
     """Resolve ``PRIORITY_BAND_INHERIT`` to a real band. Call at ingestion only.
 
     Args:
         requested_band: The band on the launch request; INHERIT means the client asked for none.
         inherited_band: The parent job's stored band, or ``None`` for a root job.
+        max_band: The job owner's highest submittable band. A root job that asks for no band
+            gets INTERACTIVE, or ``max_band`` when it ranks below INTERACTIVE.
     """
     if requested_band != job_pb2.PRIORITY_BAND_INHERIT:
         return job_pb2.PriorityBand.ValueType(requested_band)
     if inherited_band:
         return job_pb2.PriorityBand.ValueType(inherited_band)
+    if priority_band_rank(max_band) > priority_band_rank(job_pb2.PRIORITY_BAND_INTERACTIVE):
+        return job_pb2.PriorityBand.ValueType(max_band)
     return job_pb2.PRIORITY_BAND_INTERACTIVE
 
 

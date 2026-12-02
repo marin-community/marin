@@ -40,7 +40,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 origin=SourceOrigin.EVALCHEMY,
                 family="judged-answer",
                 tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
-                count=50,
             ),
             config=EvaluationCorpusRecipe(
                 CurationRecipe(
@@ -73,7 +72,6 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                     metrics=Metrics.CLASSIFICATION,
                     primary_metric="accuracy",
                     summary=SummaryKind.MEAN,
-                    expected_population=50,
                 ),
                 partial(chat_item, response_selection="final_only"),
             ),

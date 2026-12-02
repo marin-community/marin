@@ -33,12 +33,10 @@ from experiments.post_training.task_curation.source import RlDataSource, SourceI
 SIMPLEQA_REVISION = "e319282ab125c3dbd0c7fd00be2e4dd54e7e8f94"
 # Includes the publisher's 2026-03-09 correction of the Lilongwe question ("latitude" to "longitude").
 SIMPLEQA_VERIFIED_REVISION = "0dc97e0d28d8233463e005cdc4475cc2a13ba2dc"
-SIMPLEQA_VERIFIED_ROWS = 1000
 
 
 def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCorpusRecipe]:
     name = "simpleqa-mini" if mini else "simpleqa"
-    rows = 500 if mini else 4326
     return RlDataSource(
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
@@ -49,7 +47,6 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
             origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
-            count=rows,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -82,7 +79,6 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
                 metrics=Metrics.CLASSIFICATION,
                 primary_metric="accuracy",
                 summary=SummaryKind.CLASSIFICATION,
-                expected_population=rows,
             ),
             simpleqa_item,
         ),
@@ -108,7 +104,6 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
             origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
             tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
-            count=SIMPLEQA_VERIFIED_ROWS,
         ),
         config=EvaluationCorpusRecipe(
             CurationRecipe(
@@ -128,7 +123,7 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
             EvaluationProtocol(
                 benchmark=benchmark,
                 requires_judge=True,
-                version="2026.11.13",
+                version="2026.11.28",
                 operation=OperationKind.CHAT_GENERATION,
                 # Like the reference notebook, keep each model's own sampling defaults; greedy decoding
                 # sends reasoning models such as gpt-oss into repetition loops that exhaust the cap.
@@ -136,7 +131,8 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                     temperature=None,
                     top_p=None,
                     top_k=None,
-                    max_tokens=16384 if thinking else 2048,
+                    # Thinking-off still leaves room for models that reason at their lowest effort.
+                    max_tokens=16384,
                     stop=(),
                     chat_template_kwargs={"enable_thinking": thinking},
                 ),
@@ -145,7 +141,6 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                 metrics=Metrics.CLASSIFICATION,
                 primary_metric="accuracy",
                 summary=SummaryKind.CLASSIFICATION,
-                expected_population=SIMPLEQA_VERIFIED_ROWS,
             ),
             simpleqa_verified_item,
         ),
