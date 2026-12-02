@@ -995,6 +995,12 @@ class SnowballTransformer(eqx.Module):
 # --- LmHeadModel adapter -----------------------------------------------------------------------
 
 
+def _reshape_token_valid(input_ids: NamedArray, token_valid: NamedArray) -> Array:
+    if token_valid.axes != input_ids.axes or token_valid.dtype != jnp.bool_:
+        raise ValueError("token_valid must be boolean with the token axes")
+    return token_valid.array.reshape(-1, input_ids.array.shape[-1])
+
+
 class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[SnowballConfig]):
     """Levanter ``LmHeadModel`` boundary over the array-first Snowball transformer.
 
@@ -1046,16 +1052,13 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         """Return hidden states, routes and raw per-call valid-assignment counts.
 
         Callers must sum the count arrays across microbatches for update totals.
-        ``token_valid`` excludes padding from capacity here; the training forward
-        passes no mask, so zero drops here prove it dropped nothing only at dropless
-        capacity or with no padding (see ``MoeForwardStats``).
+        ``token_valid`` excludes padding from capacity. Training uses every
+        position when no validity mask is supplied (see ``MoeForwardStats``).
         """
-        if token_valid.axes != input_ids.axes or token_valid.dtype != jnp.bool_:
-            raise ValueError("token_valid must be boolean with the token axes")
         sequence = input_ids.array.shape[-1]
         hidden, stats = self.transformer.with_stats(
             input_ids.array.reshape(-1, sequence),
-            token_valid.array.reshape(-1, sequence),
+            _reshape_token_valid(input_ids, token_valid),
             mask=self._attention_mask(input_ids, attn_mask),
         )
         hidden = hidden.reshape(*input_ids.array.shape, self.Embed.size)
@@ -1117,11 +1120,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         tokens = reshard(raw.reshape(b, s), P(_BATCH_AXES, _context_axis()))
         # [B, S, D], and [L, B, S, K] with return_routes
         mask = self._attention_mask(input_ids, attn_mask)
-        valid = None
-        if token_valid is not None:
-            if token_valid.axes != input_ids.axes or token_valid.dtype != jnp.bool_:
-                raise ValueError("token_valid must be boolean with the learner's token axes")
-            valid = token_valid.array.reshape(b, s)
+        valid = None if token_valid is None else _reshape_token_valid(input_ids, token_valid)
         replay = None
         if route_replay is not None:
             if route_replay.replayed.axes != input_ids.axes:
@@ -1158,8 +1157,8 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
     ):
         """Return loss and the fraction of valid expert assignments dropped.
 
-        Pass the learner's padding mask as token_valid for padded batches.
-        All positions are valid by default.
+        True in ``token_valid`` includes the token in expert dispatch and the
+        fraction's denominator. Every position is included by default.
         """
         activations, _, counts = self._activations(
             example.tokens,

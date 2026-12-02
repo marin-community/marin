@@ -75,6 +75,9 @@ from levanter.utils.jax_utils import local_cpu_mesh
 from levanter.utils.mesh import MeshConfig
 
 
+_DROPPED_ASSIGNMENT_FRACTION = "moe/dropped_assignment_fraction"
+
+
 def _tiny_config(**overrides) -> SnowballConfig:
     base = dict(
         vocab_size=48,
@@ -360,7 +363,7 @@ def test_snowball_training_reports_capacity_drops():
             plain = hax.named_jit(lambda m, e: m.compute_next_token_loss(e, **loss_kwargs))(model, example)
             np.testing.assert_allclose(loss.array, plain.array, rtol=1e-6)
             # All assignments target the same shard. It has half of the configured capacity.
-            metric = metrics["moe/dropped_assignment_fraction"]
+            metric = metrics[_DROPPED_ASSIGNMENT_FRACTION]
             assert metric.reduction is ReductionType.MEAN
             assert float(metric) == 0.5
 
@@ -380,7 +383,7 @@ def test_snowball_drop_fraction_supports_large_batches():
             _loss_from_activations=lambda *args, **kwargs: jnp.float32(0),
         )
         _, metrics = SnowballLMHeadModel.next_token_loss_and_metrics(model, example)
-        return metrics["moe/dropped_assignment_fraction"]
+        return metrics[_DROPPED_ASSIGNMENT_FRACTION]
 
     assert float(fraction(jnp.array([1_744_830_464, 1_744_830_464], dtype=jnp.int32))) == 0.5
 
@@ -1042,7 +1045,7 @@ def test_hf_config_reload_keeps_fp32_router_settings(tmp_path):
         )
         metrics = json.loads((tmp_path / "eval_results.json").read_text())
         assert math.isfinite(metrics["train/loss"])
-        assert 0.0 <= metrics["train/moe/dropped_assignment_fraction"] <= 1.0
+        assert 0.0 <= metrics[f"train/{_DROPPED_ASSIGNMENT_FRACTION}"] <= 1.0
         assert math.isfinite(metrics["eval/loss"])
 
 
@@ -1283,8 +1286,10 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
         example = LmExample(tokens, replayed.astype(jnp.float32))
         _, stats = model.activations_with_stats(tokens, token_valid)
         recorded = replayed.array[None, ..., None]
-        capture = model.prepare_route_replay(jnp.where(recorded, stats.routes, -1), replayed)
-        switched = model.prepare_route_replay(jnp.where(recorded, (stats.routes + 1) % cfg.num_experts, -1), replayed)
+        expert_ids = jnp.where(recorded, stats.routes, -1)
+        capture = model.prepare_route_replay(expert_ids, replayed)
+        switched_ids = jnp.where(recorded, (expert_ids + 1) % cfg.num_experts, expert_ids)
+        switched = model.prepare_route_replay(switched_ids, replayed)
 
         def score(replay):
             loss, _ = model.next_token_loss_and_metrics(
@@ -1294,11 +1299,11 @@ def test_snowball_learner_replays_response_routes_with_unrecorded_prompt():
 
         compiled = jax.jit(score)
         expected = compiled(None)
-        replayed = compiled(capture)
+        replayed_loss = compiled(capture)
         other = compiled(switched)
 
-    np.testing.assert_allclose(replayed, expected, atol=1e-6, rtol=0)
-    assert np.max(np.abs(np.asarray(other - replayed))) > 1e-3
+    np.testing.assert_allclose(replayed_loss, expected, atol=1e-6, rtol=0)
+    assert np.max(np.abs(np.asarray(other - replayed_loss))) > 1e-3
 
 
 def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
@@ -1317,7 +1322,7 @@ def test_snowball_replay_drop_fraction_folds_by_valid_assignments():
         @eqx.filter_jit
         def measure(token_valid):
             _, metrics = model.next_token_loss_and_metrics(example, route_replay=replay, token_valid=token_valid)
-            return metrics["moe/dropped_assignment_fraction"]
+            return metrics[_DROPPED_ASSIGNMENT_FRACTION]
 
         short = measure((hax.arange(axes[1]) < 2).broadcast_to(axes))
         full = measure(hax.ones(axes, dtype=jnp.bool_))
