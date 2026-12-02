@@ -90,9 +90,10 @@ systemctl daemon-reload
 systemctl start "$SESSION_SLICE"
 
 # An active slice can retain device limits after systemd reloads its unit.
+slice_iops="$(systemctl show --property=IOReadIOPSMax --property=IOWriteIOPSMax --value "$SESSION_SLICE")"
 slice_cgroup="$(systemctl show --property=ControlGroup --value "$SESSION_SLICE")"
 slice_io_max="/sys/fs/cgroup${slice_cgroup}/io.max"
-if [[ -n "$slice_cgroup" && -f "$slice_io_max" ]]; then
+if [[ -z "$slice_iops" && -n "$slice_cgroup" && -f "$slice_io_max" ]]; then
   while read -r device limits; do
     if [[ "$limits" =~ (riops|wiops)=[0-9]+ ]]; then
       printf '%s riops=max wiops=max\n' "$device" >"$slice_io_max"
