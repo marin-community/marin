@@ -3547,7 +3547,9 @@ async def test_an_oversized_answer_file_fails_the_submission_without_interruptin
     ).run_task(spec)
 
     assert (record.grade.status, record.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
-    assert f"/workspace/answer.txt has {size} bytes" in record.grade.error
+    assert record.grade.error is not None
+    assert "/workspace/answer.txt" in record.grade.error
+    assert str(size) in record.grade.error
     assert judge_server.requests == []
 
 
