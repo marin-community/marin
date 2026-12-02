@@ -27,7 +27,7 @@ def closure_evaluations(*, training: bool) -> tuple[Evaluation, ...]:
         Evaluation(
             name=f"closure_seed{seed}",
             file="full_validation",
-            source="tasks",
+            source="held_out",
             every=1 if training and index == 0 else None,
             at_start=training and index == 0,
             profile=EvaluationProfile(
@@ -53,7 +53,7 @@ CLOSURE_BASELINE = replace(
     name="closure-baseline",
     revision=VERSION,
     tasks=NATIVE_TASKS,
-    held_out_tasks=None,
+    held_out_tasks=NATIVE_TASKS,
     accepts_init=False,
     seed=42,
     sample_namespace="datasets/mochi-structure-closure",
@@ -76,7 +76,7 @@ CLOSURE_FTPO = replace(
     name="closure-ftpo",
     revision=VERSION,
     tasks=TARGET_TASKS,
-    held_out_tasks=None,
+    held_out_tasks=NATIVE_TASKS,
     accepts_init=False,
     seed=42,
     sample_namespace="datasets/mochi-structure-closure",

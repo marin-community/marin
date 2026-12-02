@@ -5,9 +5,11 @@
 
 import json
 
+from marin.execution.lazy import ArtifactStep
 from skyrl_train.evaluation_profiles import evaluation_profile_due
 from skyrlrecipe.declared import EvaluationProfile
 
+from experiments.post_training.rl_compose import evaluation_answer_count
 from experiments.post_training.structure_closure.launch import CLOSURE_FTPO
 
 
@@ -29,3 +31,9 @@ def test_repeat_profiles_cover_initial_and_intermediate_policies():
     assert set(profiles) == {"closure_seed43", "closure_seed44"}
     for step in (0, 1, 2):
         assert all(evaluation_profile_due(profile, step=step, last_step=step == 2) for profile in profiles.values())
+
+
+def test_full_panel_counts_use_the_held_out_population(tmp_path):
+    (tmp_path / "summary.json").write_text(json.dumps({"training_rows": 2, "full_validation_rows": 3}))
+    selection = ArtifactStep.adopt("closure-counts", "2026.12.02.1", str(tmp_path))
+    assert evaluation_answer_count(CLOSURE_FTPO.evaluations[0], selection) == 3
