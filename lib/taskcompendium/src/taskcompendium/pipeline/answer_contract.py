@@ -29,25 +29,46 @@ _BOXED_DEMAND = re.compile(r"\\boxed|\\box\{")
 _JSON_DEMAND = re.compile(
     r"answer (?:as|in|with) (?:a |an |one )?(?:json|json object|json value)"
     r"|respond with (?:a |an |one )?json|reply with (?:a |an |one )?json"
-    r"|output (?:a |an |one )?json|valid json|a json object (?:with|containing)",
+    r"|output (?:a |an |one )?json|valid json|a json object (?:with|containing)"
+    r"|json schema specification|response format:|\"json_schema\""
+    r"|according to (?:the |this )?(?:following |provided )(?:template|data structure|schema)"
+    r"|(?:based on|fit .* to|format .* based on) the (?:given|provided|following) (?:format|schema)",
     re.IGNORECASE,
 )
 _LETTER_MARKER_DEMAND = re.compile(
     r"answer\s*:\s*(?:\\boxed\{)?\s*[A-Z](?:\s*/\s*[A-Z])*\s*\}?"
+    r"|answer\s*:\s*[`*_\\<{(\[]?\s*[A-Z]\s*[`*_\\>})\]]?"
     r"|answer is \[?\s*[A-Z]\s*\]?"
     r"|answer choice\s*:?\s*\{?\s*[A-Z]\s*\}?"
-    r"|(?:correct|chosen|selected)\s+option\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z]\s*[>\]})]?"
+    r"|(?:correct|chosen|selected)\s+(?:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z]\s*[>\]})]?"
     r"|option selected\s*:\s*[A-Z]"
     r"|<Answer:\s*[A-Z]\s*>"
     r"|<<\s*[A-Z]\s*>>"
-    r"|\[\[\s*[A-Z](?:\s*,\s*[A-Z])*\s*\]\]",
+    r"|\[\[\s*[A-Z](?:\s*,\s*[A-Z])*\s*\]\]"
+    r"|(?:option|answer) identifier"
+    r"|single angle brackets:?\s*<X>"
+    r"|put your final answer.*inside .*angle brackets"
+    r"|enclosed in single angle brackets",
+    re.IGNORECASE,
 )
 _FENCED_CODE_DEMAND = re.compile(
-    r"```[a-z]*\s|wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)",
+    r"wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)"
+    r"|(?:return|submit|provide|place|put).{0,24}(?:final answer|answer|solution|code|program).{0,40}"
+    r"(?:in|inside|within|as) (?:a |an |one )?(?:fenced )?code block"
+    r"|in a fenced code block|inside a code fence"
+    r"|respond with (?:a |an |one )?(?:fenced )?(?:code block|fence)",
     re.IGNORECASE,
 )
 _LIST_DEMAND = re.compile(
-    r"answer (?:as|in) (?:a |an )?(?:ordered |unordered |numbered |bulleted )?(?:list|comma-separated list)",
+    r"answer (?:as|in) (?:a |an )?(?:ordered |unordered |numbered |bulleted )?(?:list|comma-separated list)"
+    r"|as (?:a |an )?comma-separated list"
+    r"|respond with (?:a |an )?(?:ordered |unordered |numbered |bulleted )?list",
+    re.IGNORECASE,
+)
+_TAG_DEMAND = re.compile(
+    r"</?(?:final_answer|answer|solution)>"
+    r"|inside (?:xml-style )?tags? like `(?:<[^`]*>)`"
+    r"|put your (?:final answer|answer) inside (?:xml-style )?tags",
     re.IGNORECASE,
 )
 
@@ -57,6 +78,7 @@ _DEMAND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("letter_marker", _LETTER_MARKER_DEMAND),
     ("fenced_code", _FENCED_CODE_DEMAND),
     ("list", _LIST_DEMAND),
+    ("tag", _TAG_DEMAND),
 )
 """Format families a prompt can name, with high-precision patterns that detect the demand.
 

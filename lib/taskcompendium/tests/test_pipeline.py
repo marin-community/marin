@@ -368,6 +368,7 @@ def test_pipeline_accounts_for_rejects_duplicates_and_conflicting_keys(tmp_path,
     assert "Equation" not in service.batches["batch-0"][0]["body"]["messages"][1]["content"]
     controls = audit[0]["checks"]
     assert [(check["check"], check["status"]) for check in controls] == [
+        ("answer_contract", "pass"),
         ("empty", "pass"),
         ("reference", "pass"),
         ("perturbed", "pass"),
@@ -633,6 +634,7 @@ def test_exact_controls_accept_the_complete_reference_without_changing_list_scor
         assert result.reward == expected_reward
     original = task.model_dump(mode="json")
     assert [(check.check, check.status) for check in verify_task(task)] == [
+        ("answer_contract", CheckStatus.PASS),
         ("empty", CheckStatus.PASS),
         ("reference", CheckStatus.PASS),
         ("perturbed", CheckStatus.PASS),

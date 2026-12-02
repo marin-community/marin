@@ -15,9 +15,11 @@ from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,
+    Boxed,
     ConversationTrace,
     FinalAction,
     GradingAttempt,
+    StatedFormat,
     TaskSpec,
     TextMessage,
     VerifyitGrader,
@@ -465,6 +467,26 @@ def test_math_grader_compares_the_answer_symbolically_with_the_expected_answer(s
     equivalent = r"So $x = \boxed{\frac{\sqrt[5]{2}+1}{\sqrt[5]{2}-1}}$."
     assert text_grade(task, equivalent) == (Outcome.GRADED, 1.0)
     assert text_grade(task, r"\boxed{\frac{\sqrt[5]{2}-1}{\sqrt[5]{2}+1}}") == (Outcome.GRADED, 0.0)
+
+
+@pytest.mark.parametrize("path", ["ultra_sft_step3200_math_cot", "ultra_sft_step3200_math_tir"])
+def test_math_declares_the_boxed_format_the_comparator_grades(staged, path):
+    """The appended instruction must ask for \boxed{}, which the math comparator reads (marin#12717)."""
+    task = task_for(path, staged)
+    assert task.answer_format == Boxed()
+    assert task.answer_type == AnswerType.TEXT
+
+
+def test_abstention_declares_the_boxed_format_the_source_prompt_demands(staged):
+    """The source system prompt demands \boxed{...}; Boxed agrees and unwraps boxed replies (marin#12712)."""
+    task = task_for("ultra_sft_step3200_abstention", staged)
+    assert task.answer_format == Boxed()
+
+
+def test_stem_mcqa_declares_the_stated_format_each_row_names(staged):
+    """Every row states its own answer format, so no instruction is appended beside it (marin#12721)."""
+    task = task_for("ultra_sft_step3200_stem_mcqa", staged)
+    assert task.answer_format == StatedFormat()
 
 
 def test_tool_math_rows_keep_the_python_tool_with_its_agent(staged):

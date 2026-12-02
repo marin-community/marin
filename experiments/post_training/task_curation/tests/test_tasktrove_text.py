@@ -471,6 +471,32 @@ def test_openqa_rejects_unusable_references(answers, reason):
     assert rejection_of("knowledge-openqa", openqa_row(answers)).reason == reason
 
 
+def test_openqa_drops_the_boxed_demand_so_the_judge_sees_plain_prose():
+    """The source's boxed-answer lines are removed; plain text is the only format rule (marin#12713)."""
+    question = "Which planet is known as the red planet?"
+    instruction = (
+        "You are answering an open-ended question. Return your concise final answer in the assistant response."
+        " An LLM judge will compare your response to the reference answer(s).\n\n"
+        "---\n\n"
+        "Solve the following problem step by step. Put your answer inside \\boxed{}.\n\n"
+        f"{question}\n"
+        "Remember to put your answer inside \\boxed{}."
+    )
+    data = {"expected_answers": ["Mars"], "instruction": question}
+    row = tasktrove_row(
+        {
+            "instruction.md": instruction.encode(),
+            "tests/test.sh": b"#!/bin/bash\n",
+            "tests/verifier_data.json": json.dumps(data).encode(),
+        }
+    )
+    task = task_of("knowledge-openqa", row)
+    prompt = prompt_of(task)
+    assert "\\boxed" not in prompt
+    assert "Solve the following problem step by step." in prompt
+    assert question in prompt
+
+
 @pytest.mark.parametrize(
     "wrapper,output_regex",
     [("{}", qa.MCQA_REGEX), ("\\boxed{{{}}}", qa.MCQA_BOXED_REGEX.replace("\\", "\\\\"))],

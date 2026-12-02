@@ -212,7 +212,10 @@ def convert_ultra_arc(row: RawRow, context: ConversionContext) -> NormalizedTask
     # The source system prompt already demands fenced ```python code; StatedFormat appends no
     # competing instruction (marin#12711/#12715, contract side).
     return blend_task(
-        row, request, arc_package(mode, request.contract, context, answer_path=DEFAULT_OUTPUT), answer_format=StatedFormat()
+        row,
+        request,
+        arc_package(mode, request.contract, context, answer_path=DEFAULT_OUTPUT),
+        answer_format=StatedFormat(),
     )
 
 

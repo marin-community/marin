@@ -305,6 +305,7 @@ class MathSource:
     rubric: str
     controls: Controls | None = MATH_CONTROLS
     info: SourceInfo = field(kw_only=True)
+    version: str = "1"
 
 
 SOURCES = (
@@ -475,6 +476,8 @@ SOURCES = (
         convert_hendrycks_math,
         IntendedUse.TRAIN,
         HENDRYCKS_MATH_RUBRIC,
+        # Version 2 declares the boxed answer format the math comparator grades (marin#12716).
+        version="2",
         info=SourceInfo(
             data_restriction=DataRestriction.OPEN,
             upstream_dataset="hendrycks_math",
@@ -580,7 +583,7 @@ def math_source(source: MathSource) -> RlDataSource[CurationRecipe]:
             name=source.name,
             source=source.source,
             convert=source.convert,
-            version="1",
+            version=source.version,
             intended_use=source.intended_use,
             rubric=source.rubric,
             controls=source.controls,

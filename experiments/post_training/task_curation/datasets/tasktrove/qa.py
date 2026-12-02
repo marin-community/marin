@@ -287,7 +287,9 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     name=name,
                     source=tasktrove_source(config),
                     convert=TaskTroveConverter(config, convert_openqa),
-                    version="4",
+                    # Version 5 drops the source's boxed-answer demand so the judge sees plain
+                    # prose (marin#12713).
+                    version="5",
                     intended_use=IntendedUse.TRAIN,
                     rubric=OPENQA_RUBRIC,
                     grader=GRADER_PACKAGES,

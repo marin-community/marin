@@ -298,9 +298,7 @@ def _scored(
         answer_path=DEFAULT_OUTPUT,
         env=env,
     )
-    return blend_task(
-        row, request, package, answer_type, reasoning_markup=reasoning_markup, answer_format=answer_format
-    )
+    return blend_task(row, request, package, answer_type, reasoning_markup=reasoning_markup, answer_format=answer_format)
 
 
 def _text_scored(
