@@ -53,7 +53,7 @@ def _autotune_cache_day(now: Timestamp) -> str:
 def _xla_flag_value(flags: str, name: str) -> str | None:
     """Return the last value in normalized flags; a bare flag has an empty value."""
     value = None
-    for start, end in _xla_flag_spans(flags):
+    for start, end in _xla_word_spans(flags):
         token = flags[start:end]
         if token.startswith(f"{name}="):
             value = token.partition("=")[2]
@@ -62,8 +62,8 @@ def _xla_flag_value(flags: str, name: str) -> str | None:
     return value
 
 
-def _xla_flag_spans(flags: str) -> list[tuple[int, int]]:
-    """Locate whitespace-delimited XLA flags without splitting quoted values."""
+def _xla_word_spans(flags: str) -> list[tuple[int, int]]:
+    """Locate whitespace-delimited words without splitting quoted values."""
     spans = []
     start = None
     quote = None
@@ -94,7 +94,7 @@ def _xla_flag_spans(flags: str) -> list[tuple[int, int]]:
 
 def _normalize_xla_flags(flags: str) -> str:
     """Normalize only Iris's autotune flags, leaving other XLA flag text intact."""
-    words = _xla_flag_spans(flags)
+    words = _xla_word_spans(flags)
     replacements = []
     for (start, end), (next_start, next_end) in pairwise(words):
         token = flags[start:end]
@@ -146,10 +146,10 @@ def configure_jax_compilation_cache() -> None:
 
     if "JAX_PERSISTENT_CACHE_ENABLE_XLA_CACHES" not in os.environ:
         jax.config.update("jax_persistent_cache_enable_xla_caches", "none")
-    _enable_xla_autotune_cache()
+    _enable_xla_autotune_cache(os.environ.get(_XLA_FLAGS_ENV, ""))
 
 
-def _enable_xla_autotune_cache() -> None:
+def _enable_xla_autotune_cache(xla_flags: str) -> None:
     """Point XLA's per-fusion autotune cache at the node-local mount and mirror it remotely.
 
     Goes through ``XLA_FLAGS`` because JAX derives this path from the compilation
@@ -171,7 +171,6 @@ def _enable_xla_autotune_cache() -> None:
         logger.info("XLA autotune cache disabled: %s is not mounted", SCRATCH_CACHE_PATH)
         return
 
-    xla_flags = os.environ.get(_XLA_FLAGS_ENV, "")
     if _xla_flag_value(xla_flags, _XLA_AUTOTUNE_CACHE_DIR_FLAG) is not None:
         return
 
@@ -196,23 +195,23 @@ def _enable_xla_autotune_cache() -> None:
         logger.info("XLA autotune cache disabled: cannot create %s: %s", autotune_dir, exc)
         return
 
-    os.environ[_XLA_FLAGS_ENV] = f"{xla_flags} {_XLA_AUTOTUNE_CACHE_DIR_FLAG}={autotune_dir}".strip()
     logger.info("XLA per-fusion autotune cache: %s", autotune_dir)
-
     # One process per task populates its node-local mount before distributed init's
     # barrier; only global process 0 uploads additions shared by all equivalent ranks.
     # Off a real launch the published provenance is absent and the cache stays local.
-    if launched:
+    root = _file_set_cache_root(_XLA_AUTOTUNE_REMOTE_PREFIX, cache_day)
+    if root is not None:
         role = _autotune_cache_role()
         autotune_level = _xla_flag_value(xla_flags, _XLA_AUTOTUNE_LEVEL_FLAG)
         # XLA looks up cached configs before choosing a fallback when tuning is disabled.
         try:
             if role is _AutotuneCacheRole.UPLOADER and autotune_level != "0":
-                sync_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir, cache_day)
+                sync_file_set_cache(root, autotune_dir)
             elif role is not _AutotuneCacheRole.NONE:
-                fetch_file_set_cache(_XLA_AUTOTUNE_REMOTE_PREFIX, autotune_dir, cache_day)
+                fetch_file_set_cache(root, autotune_dir)
         except (FileSetFetchLimitError, FileSetFetchDeadlineError) as exc:
             logger.warning("XLA autotune snapshot skipped after reaching its fetch budget: %s", exc)
+    os.environ[_XLA_FLAGS_ENV] = f"{xla_flags} {_XLA_AUTOTUNE_CACHE_DIR_FLAG}={autotune_dir}".strip()
 
 
 def _file_set_cache_root(prefix: str, cache_day: str | None) -> str | None:
@@ -221,19 +220,14 @@ def _file_set_cache_root(prefix: str, cache_day: str | None) -> str | None:
     return prefix_join(marin_temp_bucket(_XLA_AUTOTUNE_CACHE_TTL_DAYS, prefix), cache_day)
 
 
-def sync_file_set_cache(prefix: str, local: str, cache_day: str | None) -> FineStoreDirectory | None:
-    """Start a file-set synchronizer when a worker cache day is available."""
-    root = _file_set_cache_root(prefix, cache_day)
-    if root is None:
-        return None
+def sync_file_set_cache(root: str, local: str) -> FineStoreDirectory:
+    """Start a file-set synchronizer for the selected worker-day root."""
     return FineStoreDirectory(root, local, fetch_limits=_XLA_AUTOTUNE_FETCH_LIMITS)
 
 
-def fetch_file_set_cache(prefix: str, local: str, cache_day: str | None) -> None:
-    """Fetch the worker day's committed file set without starting an uploader."""
-    root = _file_set_cache_root(prefix, cache_day)
-    if root is not None:
-        fetch_file_set(root, local, limits=_XLA_AUTOTUNE_FETCH_LIMITS)
+def fetch_file_set_cache(root: str, local: str) -> None:
+    """Fetch the selected worker-day root without starting an uploader."""
+    fetch_file_set(root, local, limits=_XLA_AUTOTUNE_FETCH_LIMITS)
 
 
 def _autotune_cache_role() -> _AutotuneCacheRole:
