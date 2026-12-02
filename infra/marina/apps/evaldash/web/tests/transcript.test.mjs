@@ -54,6 +54,14 @@ test('a tool call without a recorded observation has no result', () => {
   assert.equal(transcript.steps[0].calls[0].result, null)
 })
 
+test('text recorded as both message and reasoning is shown once', () => {
+  const [step] = transcriptFromTrajectory({
+    steps: [{ step_id: 1, source: 'agent', message: 'Run the tests.', reasoning_content: 'Run the tests.' }],
+  }).steps
+  assert.equal(step.message, 'Run the tests.')
+  assert.equal(step.reasoning, '')
+})
+
 test('search covers messages, reasoning, tool arguments and output', () => {
   const [user, agent] = transcriptFromTrajectory(trajectory).steps
   for (const query of ['looking at', 'REPOSITORY', '--oneline', 'readme body', 'terminal screen']) {

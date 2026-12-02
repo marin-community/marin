@@ -87,13 +87,15 @@ export function transcriptFromTrajectory(trajectory: Trajectory): Transcript {
       const calls = step.tool_calls ?? []
       const callIds = new Set(calls.map((call) => call.tool_call_id).filter(Boolean))
       const at = seconds(step.timestamp)
+      const message = contentText(step.message)
       return {
         id: step.step_id,
         source: step.source,
         model: step.model_name ?? null,
         elapsed: at !== null && start !== null ? at - start : null,
-        reasoning: step.reasoning_content ?? '',
-        message: contentText(step.message),
+        // Some agents record a tool-calling turn's text as both its message and its reasoning.
+        reasoning: step.reasoning_content && step.reasoning_content !== message ? step.reasoning_content : '',
+        message,
         calls: calls.map((call: TrajectoryToolCall) => {
           const matched = results.filter((result) => call.tool_call_id && result.source_call_id === call.tool_call_id)
           return {
