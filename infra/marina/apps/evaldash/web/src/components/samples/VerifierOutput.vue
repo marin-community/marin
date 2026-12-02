@@ -63,7 +63,7 @@ function outcomeClass(outcome: string): string {
       <div v-for="stream in streams" :key="stream.name">
         <div class="mb-0.5 text-[10px] uppercase tracking-wider text-text-muted">{{ stream.name }}</div>
         <ExpandableText v-if="stream.text" :text="stream.text" />
-        <p v-else class="text-xs text-text-muted">{{ stream.text === '' ? 'Empty.' : `Unavailable — ${stream.reason}` }}</p>
+        <p v-else class="text-xs text-text-muted">{{ stream.text === '' ? 'Empty.' : `No ${stream.name}: ${stream.reason}.` }}</p>
       </div>
     </div>
   </SampleSection>

@@ -411,6 +411,27 @@ def _write_samples(fs, results_path: str, task: str, samples: list[EvalSample]) 
     write_sample_parquet(fs, dest, samples)
 
 
+def _write_harbor_trials(fs, results_path: str, samples: list[EvalSample]) -> None:
+    """Archive agentic samples as Harbor trials, each with the verifier output of its selected attempt."""
+    with EvaluationStore.open(results_path, writer_id="harbor") as store:
+        for sample in samples:
+            trial_id = f"{sample.task}-{sample.doc_id}__fixture"
+            store.add_sample(sample, trial_id=trial_id)
+            trial_dir = f"{results_path}/harbor_jobs/harbor_{sample.task}_fixture/{trial_id}"
+            verifier_dir = f"{trial_dir}/attempts/000/verifier"
+            fs.makedirs(verifier_dir, exist_ok=True)
+            with fs.open(f"{trial_dir}/result.json", "w") as handle:
+                handle.write(json.dumps({"trial_relpath": f"{trial_id}/attempts/000"}))
+            outcome = "PASSED" if sample.correct else "FAILED"
+            with fs.open(f"{verifier_dir}/test-stdout.txt", "w") as handle:
+                handle.write(
+                    "tests/test_outputs.py::test_answer_file_exists PASSED\n"
+                    f"tests/test_outputs.py::test_answer_matches {outcome}\n"
+                    f"reward: {sample.metrics['reward']}\n"
+                )
+        store.seal()
+
+
 def _write_broken_record(fs, dest: str) -> str:
     """Write one record.json missing ``launch_host`` and return its path."""
     run_id = "20260722-000000-legacy-mmlu-broken"
@@ -658,10 +679,9 @@ def build_fixtures(dest: str) -> list[str]:
             ),
         )
     )
-    _write_samples(
+    _write_harbor_trials(
         fs,
         results_of(r),
-        "aime",
         [
             _agentic_sample(fs, results_of(r), "aime", "1", reward=1.0),
             _agentic_sample(fs, results_of(r), "aime", "2", reward=0.0),

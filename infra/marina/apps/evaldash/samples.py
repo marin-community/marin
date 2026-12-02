@@ -597,7 +597,10 @@ def _fetch_trial_artifact(
         return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
     if attempt_dir is None:
         return _unavailable_artifact(uri, "Harbor trial has no selected attempt")
-    return fetch_artifact(results_path, str(attempt_dir / relpath), max_bytes=max_bytes).model_copy(update={"uri": uri})
+    path = attempt_dir / relpath
+    if not path.exists():
+        return _unavailable_artifact(uri, "not written by this trial")
+    return fetch_artifact(results_path, str(path), max_bytes=max_bytes).model_copy(update={"uri": uri})
 
 
 def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> ArtifactResponse:

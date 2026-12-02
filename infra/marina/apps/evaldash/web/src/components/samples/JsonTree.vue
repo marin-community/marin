@@ -1,9 +1,10 @@
 <script setup lang="ts">
 /**
- * A JSON value as nested key/value rows: scalars inline, multi-line strings as wrapped text, and
- * objects and arrays as collapsible groups.
+ * A JSON value as nested key/value rows: scalars inline, long or multi-line strings as expandable
+ * text under their key, and objects and arrays as collapsible groups.
  */
 import { computed } from 'vue'
+import ExpandableText from '@/components/samples/ExpandableText.vue'
 
 const props = defineProps<{ value: unknown }>()
 
@@ -22,6 +23,12 @@ function summary(value: unknown): string {
   return Array.isArray(value) ? `${value.length} items` : `${Object.keys(value as object).length} fields`
 }
 
+const INLINE_STRING_CHARS = 120
+
+function longText(value: unknown): value is string {
+  return typeof value === 'string' && (value.includes('\n') || value.length > INLINE_STRING_CHARS)
+}
+
 function scalar(value: unknown): string {
   if (typeof value === 'string') return value
   return JSON.stringify(value)
@@ -37,6 +44,10 @@ function scalar(value: unknown): string {
         </summary>
         <div class="ml-3 mt-1 border-l border-surface-border pl-3"><JsonTree :value="item" /></div>
       </details>
+      <div v-else-if="longText(item)">
+        <div class="mb-0.5 text-xs font-mono text-text-secondary">{{ key }}</div>
+        <ExpandableText :text="item" />
+      </div>
       <div v-else class="grid grid-cols-[minmax(6rem,14rem)_minmax(0,1fr)] gap-3 text-xs">
         <span class="font-mono text-text-secondary [overflow-wrap:anywhere]">{{ key }}</span>
         <span class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{{ scalar(item) }}</span>

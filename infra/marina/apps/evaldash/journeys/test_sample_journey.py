@@ -55,6 +55,10 @@ def test_agent_transcript_links_a_step_and_shows_scoring_and_metadata(journey: J
     page.get_by_role("tab", name="Scoring", exact=True).click()
     expect(page).to_have_url(re.compile(r"[?&]tab=scoring(?:&|$)"))
     journey.sees("Grader output").sees("primary")
+    verifier = page.locator("section").filter(has_text="Verifier output")
+    expect(verifier.get_by_role("listitem").filter(has_text="test_answer_matches")).to_contain_text("PASSED")
+    expect(verifier).to_contain_text("reward: 1.0")
+    expect(verifier).to_contain_text("No stderr: not written by this trial.")
     journey.shoot("agent-scoring")
 
     page.get_by_role("tab", name="Metadata", exact=True).click()
