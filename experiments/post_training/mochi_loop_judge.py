@@ -28,6 +28,9 @@ from experiments.post_training.rl_presets import (
     Training,
 )
 
+# vLLM splitting ops for piecewise CUDA graphs, shared with main's Mochi preset.
+_SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
+
 # The design's initializer: exp3-v5 SFT export step-2100, not #104's 400407.
 _INITIALIZER = ArtifactHfModel(
     ArtifactStep.adopt(
@@ -235,6 +238,11 @@ _SHARED_PROTOCOL = RecipePatch(
                     "expert_normalization": "all_experts",
                 },
             ),
+            # .131 and main's own Mochi preset share this Megatron checkpoint shape.
+            megatron_config=sections.PolicyMegatronConfig(
+                optimizer_checkpoint_sharding_type="dp_reshardable",
+                moe_router_replay=True,
+            ),
         ),
         rollout_buffer=sections.RolloutBuffer(
             max_staleness_steps=3,
@@ -262,6 +270,10 @@ _SHARED_PROTOCOL = RecipePatch(
             "moe_backend": "triton",
             "enable_auto_tools": True,
             "tool_parser": "hermes",
+            # .131's model load and compile settings, shared with main's own
+            # Mochi preset: streamed checkpoint load and piecewise CUDA graphs.
+            "model_loader_extra_config": {"distributed": False, "concurrency": 4, "memory_limit": 8 * 1024**3},
+            "compilation_config": {"mode": 3, "cudagraph_mode": "PIECEWISE", "splitting_ops": _SPLITTING_OPS},
         },
         gpu_memory_utilization=0.775,
         max_num_seqs=64,
@@ -291,7 +303,33 @@ _SHARED_PROTOCOL = RecipePatch(
             overlong=sections.Overlong(penalty_scale=0.0),
             reasoning_span=sections.ReasoningSpan(penalty=0.1, target="marker"),
         ),
+        # .131's sampled trajectory export: 10% of train and eval trajectories,
+        # byte-capped at 64 MiB/step and 512 MiB/run. This is the measurement
+        # substrate for the post-run loop/judge flag-rate analysis.
+        trajectory_retention=sections.TrajectoryRetention(
+            enabled=True,
+            phases=("train", "eval"),
+            sample_count_per_step=0,
+            sample_fraction=0.1,
+            always_retain_failures=False,
+            always_retain_non_terminating=False,
+            always_retain_loops=False,
+            max_bytes_per_step=64 * 1024**2,
+            max_bytes_per_run=512 * 1024**2,
+            required=True,
+        ),
     ),
+    # .131's launch environment: InfiniBand transport for cross-node NCCL and
+    # the expandable-segments allocator. DAYTONA_TARGET is a compile-time
+    # constant on main and VERIFYIT_JUDGE_MODEL comes from each task's judge
+    # config at runtime, so neither belongs here.
+    extra_env={
+        "NCCL_NET": "IB",
+        "NCCL_IB_DISABLE": "0",
+        "NCCL_IB_HCA": "ibp",
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+        "OT_AGENT_RAY_OBJECT_STORE_CAP_GIB": "32",
+    },
 )
 
 # LoopJudge is mounted on the Generator section: enabled with penalty 1.0,
