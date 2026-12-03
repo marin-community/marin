@@ -45,7 +45,7 @@ from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.inference_placement import validate_expert_block_transport
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.utils.tracking import Tracking
-from skyrl_train.config.rollout_validation import EntrypointOperation, validate_rollout_launch
+from skyrl_train.config.rollout_validation import EntrypointOperation, TASK_SPEC_COLUMN, validate_rollout_launch
 from skyrl_train.inference_engines import placement as inference_placement
 from skyrl_train.inference_engines.ray_wrapped_inference_engine import (
     _build_inference_engine_runtime_env,
@@ -1100,6 +1100,63 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     OmegaConf.save(resolved, path)
     data_path.unlink()
     assert load_launch_config(path) == resolved
+
+
+def _provider_row(interface: str) -> str:
+    task = {
+        "id": "fixture/math-tir",
+        "environment_requirements": {
+            "tool_providers": {"nemotron_agent": {"action_interface": interface, "initial_state": {}}}
+        },
+    }
+    return json.dumps(task)
+
+
+@pytest.mark.parametrize(
+    ("interface", "error"),
+    [
+        ("nemotron-agent:ns_tools_simple_agent", None),
+        ("nemotron-agent:unknown_agent", "with no registered provider: nemotron-agent:unknown_agent"),
+        ("fetch-v1", None),
+    ],
+    ids=["stateful-python", "unregistered", "fetch"],
+)
+def test_launch_preflights_registered_task_providers(tmp_path, interface, error):
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "family": ["math"] * 9 + ["code"] * 9,
+                TASK_SPEC_COLUMN: [_provider_row(interface)] * 18,
+            }
+        ),
+        data_path,
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [
+        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
+         "relative_path": "tasks.parquet"}
+    ]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {
+        "groups_per_family": {"math": 4, "code": 4},
+        "max_staleness_steps": 1,
+    }
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=rf"training rows declare tool-provider action interfaces {error}"):
+            load_launch_config(path)
+        return
+    resolved = load_launch_config(path)
+    assert resolved.skyrl.trainer.rollout_buffer.groups_per_family == {"math": 4, "code": 4}
 
 
 def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):

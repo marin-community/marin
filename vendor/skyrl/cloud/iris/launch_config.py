@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import posixpath
 from collections import Counter
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ from skyrl_train.config.objective_spec import validate_objective
 from skyrl_train.config.rollout_validation import (
     FAMILY_COLUMN,
     GROUPS_PER_FAMILY_KEY,
+    TASK_SPEC_COLUMN,
     EntrypointOperation,
     validate_family_pools,
     validate_groups_per_family,
@@ -320,6 +322,11 @@ def load_launch_config(path: Path) -> DictConfig:
         if groups_per_family := buffer.get("groups_per_family"):
             inputs = OmegaConf.to_container(config.inputs, resolve=True)
             _validate_launch_family_pools(inputs, dict(groups_per_family), buffer.max_staleness_steps)
+        # Canonical task selections lower TaskSpec rows whose declared tool-provider
+        # interfaces must be served by a registered rollout provider. Check them when
+        # the selection is first read, not after engine startup on the training image.
+        if config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.TASKCOMPENDIUM]:
+            _validate_launch_task_providers(OmegaConf.to_container(config.inputs, resolve=True))
     profiles = resolve_evaluation_profiles(config.skyrl)
     record_evaluation_profiles(config.skyrl, profiles)
     if config.run.mode == RunMode.TRAIN:
@@ -412,6 +419,43 @@ def _validate_launch_family_pools(
             for batch in rows.iter_batches(columns=[FAMILY_COLUMN]):
                 counts.update(batch.column(0).to_pylist())
     validate_family_pools(groups_per_family, counts, max_staleness_steps)
+
+
+def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
+    """Require a registered provider for every action interface the training rows declare.
+
+    A task's declared tool-provider interface with no registered rollout provider fails only
+    when a rollout worker first serves it — after engine startup on the training image. The
+    same selection read that backs the family-pool check also catches it here, before launch.
+    """
+    from skyrl_gym.rollout_specs import TOOL_PROVIDERS  # noqa: PLC0415
+
+    sources = [data_source(entry) for entry in inputs["train_data"]]
+    if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
+        return
+    interfaces: Counter[str] = Counter()
+    for source in sources:
+        uri = join_resource_path(source.uri, source.relative_path)
+        filesystem, path = filesystem_and_path(uri)
+        with filesystem.open(path, "rb") as stream:
+            rows = parquet.ParquetFile(stream)
+            if TASK_SPEC_COLUMN not in rows.schema_arrow.names:
+                continue
+            for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
+                for document in batch.column(0).to_pylist():
+                    providers = (json.loads(document).get("environment_requirements") or {}).get("tool_providers") or {}
+                    interfaces.update(
+                        requirement["action_interface"]
+                        for requirement in providers.values()
+                        if isinstance(requirement, dict) and "action_interface" in requirement
+                    )
+    missing = sorted(set(interfaces) - set(TOOL_PROVIDERS))
+    if missing:
+        raise ValueError(
+            "training rows declare tool-provider action interfaces with no registered provider: "
+            f"{', '.join(missing)}. Register a provider for each interface in "
+            "skyrl_gym.rollout_specs.TOOL_PROVIDERS or curate the interface out of the selection."
+        )
 
 
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:

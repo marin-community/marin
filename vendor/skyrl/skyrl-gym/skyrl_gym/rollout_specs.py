@@ -11,7 +11,10 @@ from rolloutengine.harness.shell import ShellHarness, ToolProvider
 from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec, TraceMode
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
 from taskcompendium.models import TaskSpec
+from taskcompendium.nemotron_python import NEMOTRON_PYTHON_ACTION_INTERFACE
 from taskcompendium.runtime.shell import ShellToolConfig
+
+from skyrl_gym.nemotron_python_tools import NemotronPythonProvider
 
 SHELLBOX_HARNESS = "shellbox"
 _SHELLBOX_PREFIX = SHELLBOX_HARNESS + ":"
@@ -53,7 +56,12 @@ def rollout_spec(
     )
 
 
-TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType({FETCH_ACTION_INTERFACE: FetchProvider()})
+TOOL_PROVIDERS: Mapping[str, ToolProvider] = MappingProxyType(
+    {
+        FETCH_ACTION_INTERFACE: FetchProvider(),
+        NEMOTRON_PYTHON_ACTION_INTERFACE: NemotronPythonProvider(),
+    }
+)
 """Host tools every Shellbox harness serves, by action interface."""
 
 
