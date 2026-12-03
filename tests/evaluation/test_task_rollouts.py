@@ -61,7 +61,14 @@ from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
+from shellbox.machine import (
+    CommandOutputLost,
+    MachineDiskFull,
+    MachineSpec,
+    MachineTerminated,
+    NetworkPolicy,
+    PackageSpec,
+)
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -1778,6 +1785,47 @@ async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config)
         (512, NetworkPolicy.DENY),
         (512, config.verifier_machine.network),
     ]
+
+
+class LostGraderFactory(RecordingFactory):
+    """ShellSim machines whose first grader machine fails to start on the provider's side."""
+
+    def __init__(self):
+        super().__init__()
+        self.failures = 1
+
+    async def create(self, spec):
+        if self.created and self.failures:
+            self.failures -= 1
+            raise MachineTerminated("Daytona sandbox entered build_failed while starting: context canceled")
+        return await super().create(spec)
+
+
+@pytest.mark.asyncio
+async def test_a_grader_machine_lost_while_starting_is_retried_on_resume(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_separately_graded_episode_row)
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "task_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(backend="shellsim"),
+        }
+    )
+    arguments = {
+        "machine_factories": {"shellsim": LostGraderFactory()},
+        "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == ["infra_error", "graded"]
 
 
 class FullDiskFactory(ShellSimMachineFactory):
