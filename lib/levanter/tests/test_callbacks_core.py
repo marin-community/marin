@@ -44,7 +44,7 @@ def test_trainer_protects_existing_checkpoints_during_recovery(tmp_path):
 
     with make_trainer(config) as trainer:
         state = trainer.initial_state(key, model=jnp.array(0.0))
-        original = trainer.train(state, [hax.ones(batch)] * 5).state
+        original = trainer.train(state, [hax.ones(batch)] * config.num_train_steps).state
 
     source = str(checkpoint_root / "step-2")
     with (
@@ -71,7 +71,7 @@ def test_trainer_protects_existing_checkpoints_during_recovery(tmp_path):
     with make_trainer(recovery) as trainer:
         state = trainer.initial_state(key, model=jnp.array(0.0))
         assert int(state.step) == 3
-        retrained = trainer.train(state, [hax.zeros(batch)] * 5).state
+        retrained = trainer.train(state, [hax.zeros(batch)] * recovery.num_train_steps).state
 
     with make_trainer(recovery) as trainer:
         restored = trainer.initial_state(key, model=jnp.array(0.0))
