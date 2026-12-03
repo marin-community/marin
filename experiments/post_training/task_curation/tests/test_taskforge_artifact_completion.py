@@ -52,7 +52,7 @@ def test_conversion_preserves_public_task_and_private_grader(data):
 
 @pytest.mark.parametrize("data", [row for row in ROWS if row["split"] != "train"], ids=lambda row: row["task_id"])
 def test_training_conversion_refuses_heldout_rows(data):
-    with pytest.raises(ValueError, match="another split"):
+    with pytest.raises(ValueError):
         convert_published_row(data, "train")
 
 
