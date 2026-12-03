@@ -814,8 +814,9 @@ outcomes with their details. A scripted judge declares `ScriptGrader.judge`.
 The runtime stages `/tests/judge.toml` and gives the grading command a temporary loopback URL,
 a placeholder API key, and the configured judge model. The worker holds the upstream key and
 uses it to forward bounded POST requests to `/v1/chat/completions` and `/v1/responses`.
-This works in fresh and shared machines that support persistent process sessions, including
-Local, Docker, gVisor, and Daytona. Other backends fail when a script requests a relay.
+Script judges require persistent process sessions in both fresh and shared machines.
+Local, Docker, local gVisor, and Daytona support these sessions. Iris SANDBOX machines
+reject script judges because they lack persistent process sessions.
 Shared grading stages files as root. Local machines built from `HostImage` require a root
 worker for that placement.
 The URL authorizes requests only while that command runs. In a shared machine, processes
