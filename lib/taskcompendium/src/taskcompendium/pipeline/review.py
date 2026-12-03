@@ -47,6 +47,22 @@ from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 TOOL_NAME = "review_task"
 CHAT_ENDPOINT = "/v1/chat/completions"
+DEFAULT_REVIEW_MAX_TOKENS = 4096
+DEFAULT_REVIEW_MAX_ATTEMPTS = 3
+# Exponential backoff between retry attempts; rate-limited endpoints need the gap.
+DEFAULT_RETRY_BACKOFF_SECONDS = 8.0
+MAX_RETRY_BACKOFF_SECONDS = 120.0
+
+
+def sleep_retry_backoff(retry_backoff_seconds: float, attempt: int) -> None:
+    """Sleep before retry ``attempt`` (1-based); the backoff doubles and is capped."""
+    if retry_backoff_seconds > 0:
+        # Exponential backoff before retrying; rate-limited endpoints reject immediate re-bursts.
+        time.sleep(min(retry_backoff_seconds * 2 ** (attempt - 1), MAX_RETRY_BACKOFF_SECONDS))
+
+
+DEFAULT_REVIEW_RETRY_MAX_TOKENS = 8192
+DEFAULT_PROMPT_CHARACTERS = 512000
 RESOURCE_PREVIEW_CHARACTERS = 8192
 RESOURCE_PREFIX_CHARACTERS = 100
 PRIVATE_REASONING_PREVIEW_CHARACTERS = 512
@@ -689,6 +705,8 @@ def _review_with_retries(
     for attempt in range(reviewer.spec.max_attempts):
         if not remaining:
             break
+        if attempt > 0:
+            sleep_retry_backoff(reviewer.retry_backoff_seconds, attempt)
         groups: dict[tuple[int, int], list[TaskSpec]] = {}
         for task in remaining:
             groups.setdefault(budgets[task.id], []).append(task)

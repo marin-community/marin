@@ -107,9 +107,17 @@ def test_several_values_grades_a_json_list():
 @pytest.mark.parametrize(
     "row,kind,reason",
     [
-        ({"problem": "Prove the identity.", "answer": r"a^2 = b^2 + c^2 \square"}, "unsupported", "unsupported_proof_contract"),
-        ({"problem": "Find the gcd.", "answer": r"3 \text{ if } 3\mid n, \text{ else } 1"}, "unsupported", "unsupported_piecewise_reference"),
-        ({"problem": "Simplify.", "answer": r"^2+b^2+^2<2(1-abc)"}, "source_defect", "unparseable_reference"),
+        (
+            {"problem": "Prove the identity.", "answer": r"a^2 = b^2 + c^2 \square"},
+            "unsupported",
+            "unsupported_proof_contract",
+        ),
+        (
+            {"problem": "Find the gcd.", "answer": r"3 \text{ if } 3\mid n, \text{ else } 1"},
+            "unsupported",
+            "unsupported_piecewise_reference",
+        ),
+        ({"problem": "Simplify.", "answer": r"^2+b^2+^2<2(1-abc)"}, "source_defect", "invalid_reference"),
         ({"problem": "Solve.", "answer": ""}, "source_defect", "missing_prompt_or_reference"),
         ({"problem": "Choose.", "answer": r"\textbf{(D)}~182"}, "unsupported", "unsupported_choice_reference"),
     ],
