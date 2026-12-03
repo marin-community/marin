@@ -24,6 +24,8 @@ def build(rung, store, name):
     table = arm.air_table("air", steps, alpha_div=4.0, cumulative_mult=1.05)
     options, _ = arm.elt_table_extras(options, table, steps)
     options, _ = arm.embed_lr_mult_extras((*options, "radial_muonh_cap=2"), 4.0)
+    # Node pinb (2026-12-02): RADIAL_PIN / RADIAL_PIN_RHO put a (bounded) pin on the learned radii; unset: as before.
+    options, _ = arm.radial_pin_extras(options)
     config, _ = arm.build_config(
         variant,
         1 if rung == "d1280" else 0,
@@ -43,7 +45,8 @@ def main():
     store = os.environ["LOOP_GCS_DIR"].rstrip("/")
     os.environ.setdefault("MARIN_PREFIX", arm.DATA_PREFIX)
     os.environ.setdefault("MARIN_TEMP_PREFIX", store + "/tmp")
-    name = os.environ["LOOP_RUN_ID"] + "-d1536-historical-center-s0"
+    _, pin_label = arm.radial_pin_extras(())
+    name = os.environ["LOOP_RUN_ID"] + "-d1536-historical-center" + pin_label + "-s0"
     cfg = build("d1536", store, name)
     t = cfg.trainer.trainer
     tracker = dataclasses.replace(
@@ -56,7 +59,7 @@ def main():
         resume="never",
         mode="online",
         background=False,
-        tags=["d1536", "historical-center", "r13788-recipe", "seed0", "issue-11785"],
+        tags=["d1536", "historical-center", "r13788-recipe", "seed0", "issue-11785"] + (["radial" + pin_label] if pin_label else []),
     )
     ck = dataclasses.replace(
         t.checkpointer,
@@ -92,6 +95,10 @@ def main():
         cfg.model.max_seq_len,
         t.num_train_steps,
     ) == (1536, 20, 1024, 4096, 35568)
+    opt = cfg.optimizer
+    want_pin = os.environ.get("RADIAL_PIN") or ""
+    want_rho = float(os.environ.get("RADIAL_PIN_RHO") or 0.0)
+    assert (opt.radial_muonh, opt.radial_muonh_cap, opt.radial_pin, opt.radial_pin_rho) == ("softcap", 2.0, want_pin, want_rho), opt
     assert (
         cfg.trainer.save_checkpoints
         and cfg.trainer.grad_accum_microbatches == 4
