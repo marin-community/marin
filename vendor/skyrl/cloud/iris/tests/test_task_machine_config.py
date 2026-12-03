@@ -1,5 +1,6 @@
 """Task backend admission must use the composed launch configuration."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,54 @@ def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypat
     # empty mapping previously silently omitted this backend instead.
     monkeypatch.setattr("shellbox.backends.local.machine.sys.platform", "darwin")
     with pytest.raises(SandboxUnavailable):
+        task_machine_factories(config.environment.task_sessions)
+
+
+def test_local_settings_without_a_pull_token_stay_anonymous(monkeypatch):
+    config = composed_config({"local": {}})
+
+    built = {}
+
+    def factory(**kwargs):
+        built.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
+    task_machine_factories(config.environment.task_sessions)
+    assert built["authfile"] is None
+
+
+def test_local_settings_write_a_private_registry_authfile(monkeypatch):
+    """A pinned private-image task needs its pull credential as a skopeo authfile."""
+    import base64
+    import json
+    import subprocess
+
+    config = composed_config({"local": {"registry_pull_token_env": "GH_TEST_PULL"}})
+    monkeypatch.setenv("GH_TEST_PULL", "ghp_testtoken")
+    built = {}
+
+    def factory(**kwargs):
+        built.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("marinskyrl.task_machine_factories.LocalMachineFactory", factory)
+    task_machine_factories(config.environment.task_sessions)
+    authfile = built["authfile"]
+    credentials = json.loads(authfile.read_text())
+    pair = base64.b64decode(credentials["auths"]["ghcr.io"]["auth"]).decode()
+    assert pair == "pull:ghp_testtoken"
+    assert credentials["credsStore"] == ""
+    assert authfile.stat().st_mode & 0o777 == 0o600
+    # The open file descriptor must not leak past the call.
+    handles = subprocess.run(["lsof", "-p", str(os.getpid())], capture_output=True, text=True).stdout
+    assert authfile.name not in handles
+
+
+def test_a_missing_pull_token_fails_admission_with_the_variable_named(monkeypatch):
+    config = composed_config({"local": {"registry_pull_token_env": "GH_MISSING_PULL"}})
+    monkeypatch.delenv("GH_MISSING_PULL", raising=False)
+    with pytest.raises(ValueError, match="GH_MISSING_PULL"):
         task_machine_factories(config.environment.task_sessions)
 
 

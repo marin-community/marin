@@ -68,7 +68,8 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
             "skyrl": {
                 "environment": {
                     "task_sessions": {
-                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "eval_api_key_env": "EVAL_ORG_KEY"}
+                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "eval_api_key_env": "EVAL_ORG_KEY"},
+                        "local": {"registry_pull_token_env": "GH_GHCR_PULL"},
                     }
                 },
             },
@@ -78,9 +79,11 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
     monkeypatch.setenv("DAYTONA_RL_API_KEY", "rl-credential")
     monkeypatch.setenv("EVAL_ORG_KEY", "eval-credential")
     monkeypatch.setenv("DAYTONA_API_KEY", "generic-credential")
+    monkeypatch.setenv("GH_GHCR_PULL", "ghcrtok")
     assert launcher.config_task_environment(config) == {
         "DAYTONA_RL_API_KEY": "rl-credential",
         "EVAL_ORG_KEY": "eval-credential",
+        "GH_GHCR_PULL": "ghcrtok",
     }
     assert OmegaConf.to_yaml(config) == serialized
     monkeypatch.delenv("EVAL_ORG_KEY")

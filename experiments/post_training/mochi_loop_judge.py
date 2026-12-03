@@ -114,7 +114,9 @@ _TASK_SESSIONS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
             "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
-            "local": {},
+            # math_tir's rows pin a private ghcr.io image; the local backend's
+            # skopeo pull needs the read-only GHCR credential as an authfile.
+            "local": {"registry_pull_token_env": "GH_GHCR_PULL"},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
             "max_verifier_workers": 256,

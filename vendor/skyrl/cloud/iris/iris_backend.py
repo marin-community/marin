@@ -582,7 +582,12 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
             v = int(v)
         out[str(k)] = str(v)
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
-        for field in ("remote_judge.api_key_env", "daytona.api_key_env", "daytona.eval_api_key_env"):
+        for field in (
+            "remote_judge.api_key_env",
+            "daytona.api_key_env",
+            "daytona.eval_api_key_env",
+            "local.registry_pull_token_env",
+        ):
             key_env = OmegaConf.select(config, f"skyrl.environment.task_sessions.{field}")
             if key_env is not None:
                 value = os.environ.get(key_env)
