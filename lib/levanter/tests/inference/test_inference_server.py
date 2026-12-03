@@ -239,7 +239,8 @@ def test_chat_max_completion_tokens_takes_precedence(test_client):
 
     streamed = client.post("/v1/chat/completions", json={**payload, "max_tokens": 2, "stream": True})
     assert streamed.status_code == 200, streamed.text
-    events = [line.removeprefix("data: ") for line in streamed.text.splitlines() if line.startswith("data: ")]
+    data_prefix = "data: "
+    events = [line.removeprefix(data_prefix) for line in streamed.text.splitlines() if line.startswith(data_prefix)]
     assert events[-1] == "[DONE]"
     chunks = [json.loads(event) for event in events[:-1]]
     stream_scores = {
