@@ -4,7 +4,9 @@
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import RolloutTranscript from "./RolloutTranscript.vue";
+import RolloutStatus from "./RolloutStatus.vue";
 import { archiveCache, locationLink, openRecord, presets, readLocation, type Archive, type Location } from "./archives";
+import { useVisibleSummaries } from "./visibleSummaries";
 
 const PAGE_SIZE = 50;
 const cachedArchives = archiveCache();
@@ -37,6 +39,7 @@ const filtered = computed(() => {
   );
 });
 const shown = computed(() => filtered.value.slice(page.value * PAGE_SIZE, (page.value + 1) * PAGE_SIZE));
+const summaries = useVisibleSummaries(archiveList, shown);
 const start = computed(() => page.value * PAGE_SIZE);
 const end = computed(() => Math.min(start.value + PAGE_SIZE, filtered.value.length));
 const position = computed(() => filtered.value.findIndex((archive) => archive.url === state.value.archive));
@@ -243,11 +246,15 @@ function revealTranscript(event: MouseEvent, url: string) {
             :href="locationLink({ path: state.path, archive: archive.url })"
             :aria-current="archive.url === state.archive ? 'true' : undefined"
             :title="archive.name"
+            :data-rollout-url="archive.url"
             @click="revealTranscript($event, archive.url)"
           >
-            <span v-if="archive.step !== null" class="step-label">Step {{ archive.step }}</span>
-            <span class="rollout-label">Rollout {{ archive.number }}</span>
-            <span class="archive-id">{{ shortId(archive.name) }}</span>
+            <span class="rollout-row-title">
+              <span v-if="archive.step !== null" class="step-label">Step {{ archive.step }}</span>
+              <span class="rollout-label">Rollout {{ archive.number }}</span>
+              <span class="archive-id">{{ shortId(archive.name) }}</span>
+            </span>
+            <RolloutStatus :summary="summaries.get(archive.url)" />
           </a>
         </nav>
         <div v-if="filtered.length > PAGE_SIZE" class="paging">

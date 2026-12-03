@@ -46,6 +46,13 @@ export interface Archive {
   number: number;
 }
 
+export interface RolloutSummary {
+  outcome: "pass" | "partial" | "fail" | "no_response" | "verifier_error" | "unscored";
+  stop_reason: string | null;
+  reward: number | null;
+  conversations: number;
+}
+
 const MAX_CACHED_LISTINGS = 4;
 
 export function readLocation(): Location {
@@ -82,6 +89,10 @@ export function openRecord(url: string, member: string | undefined, signal: Abor
   const params = new URLSearchParams({ url });
   if (member) params.set("member", member);
   return request<OpenResult>("open", params, signal);
+}
+
+export function summarizeRollout(url: string, signal: AbortSignal) {
+  return request<RolloutSummary>("summary", new URLSearchParams({ url }), signal);
 }
 
 async function fetchArchives(path: string): Promise<Archive[]> {

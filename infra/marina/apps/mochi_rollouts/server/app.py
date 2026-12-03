@@ -4,8 +4,9 @@
 """Read rollout archives from Marina's configured object storage."""
 
 import gzip
-import io
 import json
+import math
+import os
 import zipfile
 from dataclasses import dataclass
 from typing import BinaryIO, Literal
@@ -50,6 +51,14 @@ class RecordPreview:
     kind: Literal["record"] = "record"
 
 
+@dataclass(frozen=True)
+class RolloutSummary:
+    outcome: str
+    stop_reason: str | None
+    reward: float | None
+    conversations: int
+
+
 def checked_url(url: str) -> str:
     try:
         parsed = urlsplit(url)
@@ -88,7 +97,9 @@ def document(name: str, source: BinaryIO) -> str:
 
 
 def zip_preview(source: BinaryIO, member: str | None) -> ArchiveIndex:
-    with zipfile.ZipFile(io.BytesIO(bounded_read(source, MAX_OBJECT_BYTES))) as archive:
+    if source.seek(0, os.SEEK_END) > MAX_OBJECT_BYTES:
+        raise HTTPException(413, f"Preview exceeds the {MAX_OBJECT_BYTES // (1024 * 1024)} MiB limit.")
+    with zipfile.ZipFile(source) as archive:
         members = [
             item.filename
             for item in archive.infolist()
@@ -103,6 +114,59 @@ def zip_preview(source: BinaryIO, member: str | None) -> ArchiveIndex:
         with archive.open(member) as record:
             text = document(member, record)
         return ArchiveIndex(members=members, preview=text)
+
+
+def as_object(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def rollout_summary(archive: ArchiveIndex) -> RolloutSummary:
+    if archive.preview is None:
+        return RolloutSummary("unscored", None, None, len(archive.members))
+    record = as_object(json.loads(archive.preview))
+    response = as_object(record.get("response"))
+    verification = as_object(record.get("verification_result") or record.get("verification"))
+    raw_reward = record.get("reward")
+    value = raw_reward.get("outcome") if isinstance(raw_reward, dict) else raw_reward
+    reward = (
+        float(value) if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value) else None
+    )
+    stop = response.get("stop_reason") or record.get("stop_reason")
+
+    has_response = bool(response.get("text") or response.get("token_ids") or record.get("output_response"))
+    messages = response.get("messages") or record.get("messages")
+    if not has_response and isinstance(messages, list):
+        has_response = any(
+            message.get("role") == "assistant" and (message.get("content") or message.get("tool_calls"))
+            for message in map(as_object, messages)
+        )
+    if record and ("response" in record or "output_response" in record) and not has_response:
+        outcome = "no_response"
+    elif verification.get("status") == "error":
+        outcome = "verifier_error"
+    elif reward is None or verification.get("status") in ("unavailable", "skipped"):
+        outcome = "unscored"
+    elif reward >= 1:
+        outcome = "pass"
+    elif reward > 0:
+        outcome = "partial"
+    else:
+        outcome = "fail"
+    return RolloutSummary(outcome, stop if isinstance(stop, str) else None, reward, len(archive.members))
+
+
+def read_rollout(url: str, member: str | None = None) -> ArchiveIndex | RecordPreview:
+    url = checked_url(url)
+    if not url.endswith(ROLLOUT_SUFFIXES):
+        raise HTTPException(415, "Open a rollout record or select a rollout from a directory.")
+    try:
+        fs, path = filesystem_for(url)
+        with fs.open(path, "rb", block_size=256 * 1024, cache_type="readahead") as source:
+            if path.endswith(ZIP_SUFFIX):
+                return zip_preview(source, member)
+            return RecordPreview(text=document(path, source))
+    except (zipfile.BadZipFile, gzip.BadGzipFile, UnicodeError, json.JSONDecodeError, EOFError) as error:
+        raise HTTPException(422, "The rollout could not be decoded.") from error
 
 
 def create_api(_services: AppletServices) -> FastAPI:
@@ -137,16 +201,17 @@ def create_api(_services: AppletServices) -> FastAPI:
 
     @api.get("/open")
     def open_rollout(url: str, member: str | None = None) -> ArchiveIndex | RecordPreview:
-        url = checked_url(url)
-        if not url.endswith(ROLLOUT_SUFFIXES):
-            raise HTTPException(415, "Open a rollout record or select a rollout from a directory.")
+        return read_rollout(url, member)
+
+    @api.get("/summary")
+    def summarize_rollout(url: str) -> RolloutSummary:
+        if not url.endswith(ZIP_SUFFIX):
+            raise HTTPException(415, "Choose a rollout from the training list.")
+        archive = read_rollout(url)
+        assert isinstance(archive, ArchiveIndex)
         try:
-            fs, path = filesystem_for(url)
-            with fs.open(path, "rb", block_size=256 * 1024, cache_type="readahead") as source:
-                if path.endswith(ZIP_SUFFIX):
-                    return zip_preview(source, member)
-                return RecordPreview(text=document(path, source))
-        except (zipfile.BadZipFile, gzip.BadGzipFile, UnicodeError, json.JSONDecodeError, EOFError) as error:
-            raise HTTPException(422, "The rollout could not be decoded.") from error
+            return rollout_summary(archive)
+        except json.JSONDecodeError as error:
+            raise HTTPException(422, "A summary is unavailable for this record format.") from error
 
     return api

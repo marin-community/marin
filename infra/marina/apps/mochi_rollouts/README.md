@@ -6,6 +6,8 @@ The app lists the training ZIPs across steps and caches the listing in your
 browser tab. Filter by step or archive ID, then select a rollout to open its
 conversation beside the list. If a ZIP contains several records, use the
 record selector above the transcript. The address bar links to that selection.
+Visible rows show the first conversation’s outcome, stop reason, and reward.
+The browser loads and caches those summaries as you scroll.
 The app also opens JSON, JSONL, and their gzip variants.
 The app links to the original sampled charts while revision 3 is retained.
 Links to the two private sample datasets stay available after Marina prunes

@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import fsspec
+import pytest
 from fastapi.testclient import TestClient
 from marina.applets import AppletServices
 from marina.db import UrlDatabase
@@ -21,7 +22,9 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
     archive = io.BytesIO()
     record = {
         "trajectory": {"instance_id": "task-17"},
-        "response": {"messages": [{"role": "assistant", "content": "Hi"}]},
+        "response": {"messages": [{"role": "assistant", "content": "Hi"}], "stop_reason": "length"},
+        "reward": {"outcome": 0.5},
+        "verification_result": {"status": "verified"},
     }
     with zipfile.ZipFile(archive, "w") as output:
         output.writestr("records/task-17.json.gz", gzip.compress(json.dumps(record).encode()))
@@ -60,3 +63,30 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
         selected = client.get("/open", params={"url": archive_url}).json()
         assert selected["members"] == ["records/task-17.json.gz"]
         assert json.loads(selected["preview"]) == record
+
+        summary = client.get("/summary", params={"url": archive_url})
+        assert summary.json() == {"outcome": "partial", "stop_reason": "length", "reward": 0.5, "conversations": 1}
+
+
+@pytest.mark.parametrize(
+    ("reward", "text", "verification", "outcome"),
+    [
+        (1, "answer", "verified", "pass"),
+        (0, "answer", "verified", "fail"),
+        (0, "", "unavailable", "no_response"),
+        (0, "answer", "error", "verifier_error"),
+        (0, "answer", "unavailable", "unscored"),
+    ],
+)
+def test_rollout_summary_distinguishes_verification_and_generation(reward, text, verification, outcome):
+    preview = {
+        "response": {"text": text},
+        "reward": {"outcome": reward},
+        "verification_result": {"status": verification},
+    }
+    archive = app.ArchiveIndex(members=["one.json", "two.json"], preview=json.dumps(preview))
+
+    summary = app.rollout_summary(archive)
+
+    assert summary.outcome == outcome
+    assert summary.conversations == 2
