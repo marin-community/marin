@@ -829,7 +829,9 @@ def _publish_training_holdout(
         )
         for filename in (VALIDATION_FILENAME, FULL_VALIDATION_FILENAME):
             write_parquet_file(iter(validation), str(directory / filename), schema=TASK_SCHEMA)
-        training_families = Counter(row["family"] for row in _parquet_rows(StoragePath(str(directory / TRAIN_FILENAME)), "family"))
+        training_families = Counter(
+            row["family"] for row in _parquet_rows(StoragePath(str(directory / TRAIN_FILENAME)), "family")
+        )
 
         def manifest_rows():
             for filename in (TRAIN_FILENAME, VALIDATION_FILENAME):
