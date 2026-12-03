@@ -129,7 +129,7 @@ def test_reasoning_gym_grade_script_scores_or_reports_task_errors(
     ("task", "reply", "reward"),
     [
         ("game_of_life", "```json\n{answer}\n```", 1.0),
-        ("game_of_life", "Final answer:\n```json\n{answer}\n```", 1.0),
+        ("game_of_life", "Final answer:\n```\n{answer}\n```", 1.0),
         ("game_of_life", "## Answer\n<answer>\n```json\n{answer}\n```\n</answer>", 1.0),
         ("simple_equations", r"Final answer: \boxed{{{answer}}}", 1.0),
         ("simple_equations", "**Final Answer:** <answer>{answer}</answer>", 1.0),
