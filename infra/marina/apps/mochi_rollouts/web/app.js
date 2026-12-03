@@ -1,7 +1,7 @@
 // Copyright The Marin Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Verified retained archives from marin-logbooks #91.
+// Retained archives verified against https://github.com/marin-community/marin-logbooks/issues/91.
 const campaign = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign";
 const runs = [
   ["v2-mix-009", "2026.11.27.712"],
@@ -23,9 +23,8 @@ const run = document.querySelector("#run");
 const path = document.querySelector("#path");
 const results = document.querySelector("#results");
 const status = document.querySelector("#status");
-let pending;
 const options = new Map(runs.map(([label, version]) => [
-  `${campaign}/${label}/${version}/trajectories-retained/schema_v7/archives/`,
+  [campaign, label, version, "trajectories-retained", "schema_v7", "archives", ""].join("/"),
   `${label} · ${version}`,
 ]));
 for (const [url, label] of options) {
@@ -50,7 +49,7 @@ function link(label, url, member) {
   return anchor;
 }
 
-function directoryList(data, url, list) {
+function directoryList(data, url, list, signal) {
   for (const entry of data.entries) {
     const suffix = entry.directory ? "/" : "";
     const target = entry.directory ? entry.url.replace(/\/?$/, "/") : entry.url;
@@ -62,7 +61,10 @@ function directoryList(data, url, list) {
     const more = node("button", "Show more");
     more.addEventListener("click", () => {
       more.disabled = true;
-      load(url, null, data.next_token, list, more);
+      load(url, { token: data.next_token }, signal, (nextPage) => {
+        more.remove();
+        directoryList(nextPage, url, list, signal);
+      }).finally(() => { more.disabled = false; });
     });
     results.append(more);
   }
@@ -75,39 +77,50 @@ function showRecord(text) {
   } catch {
     // JSONL can contain more than one object.
   }
-  const messages = record?.response?.messages ?? record?.messages ?? [];
+  const step = record?.global_step ?? record?.step ?? record?.ordinal;
+  const reward = record?.reward?.outcome ?? record?.reward;
   const summary = [
     record?.trajectory?.instance_id ?? record?.uid,
-    record?.step == null ? null : `Step ${record.step}`,
-    record?.reward == null ? null : `Reward ${record.reward}`,
+    step == null ? null : `Step ${step}`,
+    typeof reward === "number" ? `Reward ${reward}` : null,
   ].filter(Boolean);
   if (summary.length) results.append(node("p", summary.join(" · ")));
 
-  if (Array.isArray(messages)) {
-    for (const message of messages) {
-      if (!message || typeof message !== "object") continue;
-      const turn = node("details");
-      turn.open = message.role !== "system";
-      turn.append(node("summary", message.role ?? "Message"));
-      const content = typeof message.content === "string"
-        ? message.content
-        : JSON.stringify(message.content, null, 2);
-      if (content) turn.append(node("pre", content));
-      if (message.tool_calls?.length) turn.append(node("pre", JSON.stringify(message.tool_calls, null, 2)));
-      results.append(turn);
-    }
+  const prompt = record?.prompt?.messages;
+  const storedResponse = record?.response?.messages ?? record?.messages;
+  const promptMessages = Array.isArray(prompt) ? prompt : [];
+  const response = Array.isArray(storedResponse) ? storedResponse : [];
+  const containsPrompt = promptMessages.every((message, index) => (
+    JSON.stringify(message) === JSON.stringify(response[index])
+  ));
+  const messages = containsPrompt ? [...response] : [...promptMessages, ...response];
+  const responseText = record?.response?.text ?? record?.output_response;
+  if (responseText && !messages.some((message) => message?.role === "assistant")) {
+    messages.push({ role: "assistant", content: responseText });
+  }
+  for (const message of messages) {
+    if (!message || typeof message !== "object") continue;
+    const turn = node("details");
+    turn.open = message.role !== "system";
+    turn.append(node("summary", message.role ?? "Message"));
+    const content = typeof message.content === "string"
+      ? message.content
+      : JSON.stringify(message.content, null, 2);
+    if (content) turn.append(node("pre", content));
+    if (message.tool_calls?.length) turn.append(node("pre", JSON.stringify(message.tool_calls, null, 2)));
+    results.append(turn);
   }
   const raw = node("details");
-  raw.open = !Array.isArray(messages) || !messages.length;
+  raw.open = !messages.length;
   raw.append(node("summary", "Raw record"), node("pre", record === undefined ? text : JSON.stringify(record, null, 2)));
   results.append(raw);
 }
 
-function render(data, url, member) {
+function render(data, url, member, signal) {
   if (data.kind === "folder") {
     const list = node("ul");
     results.append(list);
-    directoryList(data, url, list);
+    directoryList(data, url, list, signal);
     if (!data.entries.length && !data.next_token) status.textContent = "No rollout files or folders found.";
     return;
   }
@@ -131,62 +144,63 @@ function render(data, url, member) {
   showRecord(data.text);
 }
 
-async function load(url, member, token, list, more) {
-  pending?.abort();
-  const controller = new AbortController();
-  pending = controller;
+async function load(url, parameters, signal, renderPage) {
   status.textContent = "Loading…";
   try {
-    const params = new URLSearchParams({ url });
-    if (member) params.set("member", member);
-    if (token) params.set("token", token);
-    const response = await fetch(`./api/open?${params}`, { signal: controller.signal });
+    const params = new URLSearchParams({ url, ...parameters });
+    const response = await fetch(`./api/open?${params}`, { signal });
     const data = await response.json();
-    if (controller.signal.aborted) return;
+    if (signal.aborted) return;
     if (!response.ok) throw new Error(data.detail ?? "Could not load the rollout path.");
     status.textContent = "";
-    if (list) {
-      more.remove();
-      directoryList(data, url, list);
-    } else {
-      render(data, url, member);
-    }
+    renderPage(data);
   } catch (error) {
-    if (controller.signal.aborted) return;
-    status.textContent = error.message;
-    if (more) more.disabled = false;
+    if (!signal.aborted) status.textContent = error.message;
   }
 }
 
-function openState() {
-  pending?.abort();
-  results.replaceChildren();
-  status.textContent = "";
-  const state = new URLSearchParams(location.hash.slice(1));
-  const url = state.get("path") ?? "";
-  path.value = url;
-  run.value = options.has(url) ? url : "";
-  if (!url) return;
-  const member = state.get("record");
-  const parent = url.replace(/\/$/, "").replace(/\/[^/]*$/, "/");
-  if (/^(s3|gs):\/\/[^/]+\/.+/.test(parent)) {
-    results.append(link("Parent folder", parent));
+function parentFolder(url) {
+  if (!/^(s3|gs):\/\/[^/]+\//.test(url)) return null;
+  const segments = url.split("/");
+  while (segments.at(-1) === "") segments.pop();
+  if (segments.length <= 4) return null;
+  return [...segments.slice(0, -1), ""].join("/");
+}
+
+function bindNavigation() {
+  let pending;
+  function openState() {
+    pending?.abort();
+    pending = new AbortController();
+    const { signal } = pending;
+    results.replaceChildren();
+    status.textContent = "";
+    const state = new URLSearchParams(location.hash.slice(1));
+    const url = state.get("path") ?? "";
+    path.value = url;
+    run.value = options.has(url) ? url : "";
+    if (!url) return;
+    const member = state.get("record");
+    const parent = parentFolder(url);
+    if (parent) results.append(link("Parent folder", parent));
+    load(url, member ? { member } : {}, signal, (data) => render(data, url, member, signal));
   }
-  load(url, member);
+
+  function openPath(url) {
+    const target = appLink(url);
+    if (location.hash === target) openState();
+    else location.hash = target;
+  }
+
+  run.addEventListener("change", () => {
+    if (run.value) openPath(run.value);
+  });
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    openPath(path.value.trim());
+  });
+  window.addEventListener("hashchange", openState);
+  openState();
 }
 
-function openPath(url) {
-  const target = appLink(url);
-  if (location.hash === target) openState();
-  else location.hash = target;
-}
-
-run.addEventListener("change", () => {
-  if (run.value) openPath(run.value);
-});
-form.addEventListener("submit", (event) => {
-  event.preventDefault();
-  openPath(path.value.trim());
-});
-window.addEventListener("hashchange", openState);
-openState();
+bindNavigation();
