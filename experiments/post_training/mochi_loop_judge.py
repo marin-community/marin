@@ -17,7 +17,11 @@ from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPoli
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 
 from experiments.post_training import rl
-from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
+from experiments.post_training.mochi_assets import (
+    MOCHI_STEP_400407_EXPORT,
+    MOCHI_TOKENIZER_REVISION,
+    MOCHI_TOKENIZER_URI,
+)
 from experiments.post_training.rl_presets import (
     STOP_TOKEN_IDS,
     BatchMix,
@@ -31,12 +35,19 @@ from experiments.post_training.rl_presets import (
 # vLLM splitting ops for piecewise CUDA graphs, shared with main's Mochi preset.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 
-# The design's initializer: exp3-v5 SFT export step-2100, not #104's 400407.
+# Initializer cutover (user, 2026-12-03): every launch after the 14:51Z pair
+# uses main's standard Mochi SFT export step-400407 — the same initializer
+# main's own Mochi preset consumes — not the campaign's step-2100 export, whose
+# CPU exporter wrote a tokenizer-less directory that violates main's export
+# contract (both 14:21Z arms died on validate_checkpoint_vocabulary; the three
+# sha256-pinned tokenizer files were restored per coordinator ruling, but the
+# export stays retired for launches). Recorded in the logbook as a protocol
+# difference from the .131 baseline, which initialized from step-2100.
 _INITIALIZER = ArtifactHfModel(
     ArtifactStep.adopt(
-        "models/mochi-long-loop/long-loop-mochi-sft-exp3-v5-bankadam-128/sft/2026.11.24.128/exports/step-2100",
+        "models/mochi-sft/hero-sft-fullab-step393k-v2/step-400407",
         "2026.11.24",
-        "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/long-loop-mochi-sft-exp3-v5-bankadam-128/sft/2026.11.24.128/exports/step-2100",
+        MOCHI_STEP_400407_EXPORT,
     ),
     tokenizer_uri=MOCHI_TOKENIZER_URI,
     tokenizer_revision=MOCHI_TOKENIZER_REVISION,
