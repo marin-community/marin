@@ -729,8 +729,9 @@ class ScriptGrader(BaseModel):
     written to ``conversation_path`` as JSON chat messages.
 
     ``judge`` declares a required service contract, staged as ``/tests/judge.toml``. The runtime
-    supplies endpoint credentials only to the grading command's machine. ``empty_output`` permits scripts
-    to grade blank plain-text submissions when the source requires per-item metrics for them.
+    gives the grading command a temporary URL for the worker's authenticated judge relay.
+    ``empty_output`` permits scripts to grade blank plain-text submissions when the source
+    requires per-item metrics for them.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)

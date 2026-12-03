@@ -226,7 +226,7 @@ def test_daytona_process_survives_withheld_tails_and_leaked_stream_markers(sessi
 
 
 @pytest.mark.requires_linux_process_api
-def test_daytona_http_capability_uses_one_persistent_provider_session(session_machine, unused_tcp_port):
+def test_daytona_http_capability_uses_one_persistent_provider_session(session_machine):
     async def scenario():
         machine, api = session_machine
         blocked, release = asyncio.Event(), asyncio.Event()
@@ -243,7 +243,7 @@ def test_daytona_http_capability_uses_one_persistent_provider_session(session_ma
         try:
             async with (
                 asyncio.TaskGroup() as service_tasks,
-                serve_http(machine, handler, task_group=service_tasks, port=unused_tcp_port) as endpoint,
+                serve_http(machine, handler, task_group=service_tasks) as endpoint,
             ):
                 async with httpx.AsyncClient(trust_env=False) as client:
                     slow = asyncio.create_task(client.post(endpoint + "/blocked", content=b"slow"))
