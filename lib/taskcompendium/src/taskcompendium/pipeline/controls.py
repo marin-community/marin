@@ -21,7 +21,7 @@ from shellbox.machine import (
     NetworkPolicy,
     UnsupportedMachineSpec,
 )
-from shellbox.requirements import machine_spec
+from shellbox.requirements import machine_spec, resource_capabilities
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
@@ -305,6 +305,8 @@ async def _oracle_attempt(
 ) -> GradingAttempt:
     """Stage the worker and oracle files and execute the oracle in a fresh machine."""
 
+    resources = task.resources.all + task.resources.worker + task.resources.oracle
+    request = replace(request, capabilities=request.capabilities | resource_capabilities(resources))
     machines.check(request)
     async with AsyncExitStack() as lifetime:
         async with asyncio.timeout(request.startup_timeout):
@@ -312,7 +314,7 @@ async def _oracle_attempt(
             machine = await lifetime.enter_async_context(machines.allocate_machine(request))
         workspace = request.workdir
         async with asyncio.timeout(ORACLE_TIMEOUT):
-            for resource in (*task.resources.all, *task.resources.worker, *task.resources.oracle):
+            for resource in resources:
                 await machine.upload_resource(resource)
         commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
         commands.extend(setup_commands(environment, request, timeout=ORACLE_TIMEOUT))

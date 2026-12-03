@@ -4,8 +4,8 @@
 """Reject a spec that no harness can run, before an attempt acquires resources."""
 
 from shellbox.context import ShellboxContext
-from shellbox.machine import CommandSemantics, MachineCapability
-from shellbox.requirements import machine_spec
+from shellbox.machine import MachineCapability
+from shellbox.requirements import machine_spec, resource_capabilities
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     AgentMachine,
@@ -51,6 +51,14 @@ def task_machine_reason(task: TaskSpec) -> str | None:
     return None
 
 
+def agent_verifier_capabilities(task: TaskSpec) -> MachineCapability:
+    """Return the capabilities to install verifier resources in the agent machine."""
+    grader = task.grader
+    if isinstance(grader, ScriptGrader | VerifyitGrader) and isinstance(grader.placement, AgentMachine):
+        return resource_capabilities(task.resources.verifier)
+    return MachineCapability.NONE
+
+
 def validate_spec(
     spec: TaskRolloutSpec,
     machines: ShellboxContext,
@@ -76,27 +84,24 @@ def validate_spec(
         raise ValueError("A grader with an environment requires a verifier machine")
     if grader_environment is None and spec.verifier_machine is not None:
         raise ValueError("The task's grader does not use a verifier machine")
-    task_resources = task.resources.all + task.resources.worker
-    staged = task.resources.verifier if isinstance(placement, AgentMachine) else ()
     if required_capabilities and spec.task_machine is None:
         raise ValueError("The harness requires a task machine")
-    selections = [(spec.task_machine, task.environment_requirements, task_resources + staged, required_capabilities)]
-    if grader_environment is not None and isinstance(grader, ScriptGrader | VerifyitGrader):
-        selections.append(
-            (
-                spec.verifier_machine,
-                grader_environment,
-                task_resources + task.resources.verifier,
-                required_verifier_capabilities(grader),
+    if spec.task_machine is not None:
+        machines.check(
+            machine_spec(
+                task.environment_requirements,
+                spec.task_machine,
+                required_capabilities=required_capabilities | agent_verifier_capabilities(task),
+                resources=task.resources.all + task.resources.worker,
             )
         )
-    for selection, requirements, resources, capabilities in selections:
-        if selection is None:
-            continue
-        machines.check(machine_spec(requirements, selection, required_capabilities=capabilities))
-        if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
-            resource.mtime_ns is not None for resource in resources
-        ):
-            raise NotImplementedError("The built-in filesystem cannot preserve resource timestamps")
+    if grader_environment is not None:
+        machines.check(
+            machine_spec(
+                grader_environment,
+                spec.verifier_machine,
+                required_capabilities=required_verifier_capabilities(task),
+            )
+        )
     if spec.task_machine is None and (reason := task_machine_reason(task)) is not None:
         raise ValueError(reason)

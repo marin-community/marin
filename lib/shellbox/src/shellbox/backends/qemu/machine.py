@@ -543,7 +543,7 @@ class QemuMachineFactory(MachineFactory):
         return matches_execution_requirements(
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES
-            & ~(MachineCapability.NETWORK | MachineCapability.PERSISTENT_PROCESS),
+            & ~(MachineCapability.NETWORK | MachineCapability.PERSISTENT_PROCESS | MachineCapability.FILE_MTIME),
             image_reference=reference,
         )
 

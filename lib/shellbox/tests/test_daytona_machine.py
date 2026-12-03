@@ -72,17 +72,20 @@ from shellbox.backends.daytona.snapshot import (
 )
 from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
+from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
     Command,
     CommandOutputLost,
     DockerImage,
     ExitReason,
+    MachineCapability,
     MachineDiskFull,
     MachineOperationFailed,
     MachineSpec,
     MachineTerminated,
     MachineUnavailable,
+    NetworkPolicy,
     UnsupportedMachineSpec,
 )
 from yarl import URL
@@ -502,13 +505,48 @@ def test_daytona_failed_creation_deletes_an_accepted_sandbox(error_type):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("policy", [None, DaytonaNetworkPolicy(DaytonaNetworkMode.DOMAIN_ALLOW_LIST, "example.org")])
+@pytest.mark.asyncio
+@pytest.mark.parametrize("network", [NetworkPolicy.DENY, NetworkPolicy.ALLOW])
 @pytest.mark.requires_host_setsid
-def test_daytona_binary_command_and_files(tmp_path: Path, policy) -> None:
+async def test_daytona_allowlist_respects_guest_network_policy(tmp_path: Path, network: NetworkPolicy) -> None:
+    client = LocalDaytona()
+    policy = DaytonaNetworkPolicy(DaytonaNetworkMode.DOMAIN_ALLOW_LIST, "example.org")
+    factory = DaytonaMachineFactory(lambda: client, network_policy=policy)
+    spec = MachineSpec(
+        source=RegistryImage("ubuntu:24.04"),
+        workdir=str(tmp_path),
+        network=network,
+        capabilities=MachineCapability.NETWORK if network is NetworkPolicy.ALLOW else MachineCapability.NONE,
+    )
+    async with ShellboxContext((factory,)) as context, context.allocate_machine(spec):
+        if network is NetworkPolicy.DENY:
+            assert client.params.network_block_all is True
+            assert client.params.domain_allow_list is None
+        else:
+            assert client.params.network_block_all is None
+            assert client.params.domain_allow_list == "example.org"
+
+
+@pytest.mark.asyncio
+async def test_daytona_block_all_refuses_required_network() -> None:
+    policy = DaytonaNetworkPolicy(DaytonaNetworkMode.BLOCK_ALL)
+    factory = DaytonaMachineFactory(lambda: pytest.fail("No sandbox may be created"), network_policy=policy)
+    spec = MachineSpec(
+        source=RegistryImage("ubuntu:24.04"), network=NetworkPolicy.ALLOW, capabilities=MachineCapability.NETWORK
+    )
+    async with ShellboxContext((factory,)) as context:
+        with pytest.raises(UnsupportedMachineSpec):
+            context.check(spec)
+    with pytest.raises(UnsupportedMachineSpec):
+        await factory.create(spec)
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_binary_command_and_files(tmp_path: Path) -> None:
     async def scenario() -> None:
         client = LocalDaytona()
         workdir = tmp_path / "work"
-        machine = await DaytonaMachineFactory(lambda: client, network_policy=policy).create(
+        machine = await DaytonaMachineFactory(lambda: client).create(
             MachineSpec(
                 source=RegistryImage("ubuntu:24.04"),
                 workdir=str(workdir),
@@ -519,12 +557,6 @@ def test_daytona_binary_command_and_files(tmp_path: Path, policy) -> None:
                 startup_timeout=900,
             )
         )
-        if policy is None:
-            assert client.params.network_block_all is True
-            assert client.params.domain_allow_list is None
-        else:
-            assert client.params.network_block_all is None
-            assert client.params.domain_allow_list == "example.org"
         assert client.params.ttl_minutes == 360
         resources = (await client.snapshot.get(client.params.snapshot)).params.resources
         assert (resources.cpu, resources.memory, resources.disk) == (2, 2, 2)

@@ -1057,6 +1057,18 @@ async def test_backend_without_builds_rejects_build_context_before_machine_or_mo
     assert model.requests == []
 
 
+def test_shellsim_rejects_timestamped_resources_before_startup():
+    resource = inline_resource("workspace/input", b"fixture").model_copy(update={"mtime_ns": 0})
+    task = arithmetic_task(
+        environment_requirements=EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR),
+        resources=ResourceGroups(worker=(resource,)),
+    )
+    runner = RolloutEngine(ShellboxContext((ShellSimMachineFactory(),)), shell_harnesses())
+
+    with pytest.raises(UnsupportedMachineSpec):
+        runner.check(rollout_spec(task, machine=machine_runtime()))
+
+
 def agent_machine_task(script: bytes) -> TaskSpec:
     return arithmetic_task(
         environment_requirements=EnvironmentRequirements(

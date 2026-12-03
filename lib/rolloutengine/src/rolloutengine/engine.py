@@ -40,7 +40,7 @@ from rolloutengine.models import (
     TaskRolloutSpec,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
-from rolloutengine.validation import validate_spec
+from rolloutengine.validation import agent_verifier_capabilities, validate_spec
 
 
 class _Interrupted(Exception):
@@ -206,7 +206,7 @@ class RolloutEngine:
                 self.machines,
                 attempt.cleanup,
                 resources,
-                required_capabilities=attempt.harness.required_machine_capabilities,
+                required_capabilities=attempt.harness.required_machine_capabilities | agent_verifier_capabilities(task),
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error

@@ -67,6 +67,7 @@ class MachineCapability(Flag):
     CUSTOM_USER = auto()
     RETAINED_COMMAND_CANCELLATION = auto()
     PERSISTENT_PROCESS = auto()
+    FILE_MTIME = auto()
 
     @classmethod
     def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
@@ -89,6 +90,7 @@ LINUX_PROCESS_CAPABILITIES = (
     | MachineCapability.PERSISTENT_PROCESS
     | MachineCapability.NETWORK
     | MachineCapability.GIT_REPOSITORY
+    | MachineCapability.FILE_MTIME
 )
 
 _TASK_CAPABILITIES = MappingProxyType(

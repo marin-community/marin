@@ -94,7 +94,7 @@ async def _prepare_machine(
     user = requirements.execution_user
 
     async with asyncio.timeout(runtime.startup_timeout):
-        spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities)
+        spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities, resources=resources)
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, dict(os.environ))
 
         machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))

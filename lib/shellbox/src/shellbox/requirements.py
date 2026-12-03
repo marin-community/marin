@@ -3,12 +3,13 @@
 
 """Portable declarations of the machine a task requires."""
 
+from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import PurePosixPath
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from shellbox.image import DockerBuildContext, DockerfileSource, RegistryImage
+from shellbox.image import DockerBuildContext, DockerfileSource, RegistryImage, TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     CommandSemantics,
@@ -181,12 +182,20 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
     )
 
 
+def resource_capabilities(resources: Iterable[TaskResource]) -> MachineCapability:
+    """Return the filesystem capabilities required to install the resources."""
+    if any(resource.mtime_ns is not None for resource in resources):
+        return MachineCapability.FILE_MTIME
+    return MachineCapability.NONE
+
+
 def machine_spec(
     requirements: MachineRequirements,
     runtime: MachineRuntimeSpec | None = None,
     *,
     package_workspace: str = DEFAULT_MACHINE_WORKDIR,
     required_capabilities: MachineCapability = MachineCapability.NONE,
+    resources: Iterable[TaskResource] = (),
 ) -> MachineSpec:
     """Bind the task requirements and deployment settings into one request."""
     if requirements.docker_image is not None:
@@ -217,4 +226,5 @@ def machine_spec(
             gpus=runtime.gpus,
             startup_timeout=runtime.startup_timeout,
         )
-    return apply_machine_requirements(requirements, replace(spec, capabilities=required_capabilities))
+    capabilities = required_capabilities | resource_capabilities(resources)
+    return apply_machine_requirements(requirements, replace(spec, capabilities=capabilities))

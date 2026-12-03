@@ -29,7 +29,7 @@ from uuid import uuid4
 from shellbox.context import ShellboxContext
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
-from shellbox.requirements import apply_machine_requirements
+from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
@@ -474,11 +474,13 @@ def _grader_machine_grading(
     return grading, placement
 
 
-def required_verifier_capabilities(grader: ScriptGrader | VerifyitGrader) -> MachineCapability:
-    """Require Python and persistent processes for the script judge's guest relay."""
+def required_verifier_capabilities(task: TaskSpec) -> MachineCapability:
+    """Return the capabilities needed by a fresh verifier and its resources."""
+    capabilities = resource_capabilities(task.resources.all + task.resources.worker + task.resources.verifier)
+    grader = task.grader
     if isinstance(grader, ScriptGrader) and grader.judge is not None:
-        return MachineCapability.PYTHON | MachineCapability.PERSISTENT_PROCESS
-    return MachineCapability.NONE
+        capabilities |= MachineCapability.PYTHON | MachineCapability.PERSISTENT_PROCESS
+    return capabilities
 
 
 def _grading_files(
@@ -573,7 +575,7 @@ async def grade_in_sandbox(
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
-    request = _verifier_request(grading.grader, placement.environment, request)
+    request = _verifier_request(task, placement.environment, request)
     machines.check(request)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
@@ -714,7 +716,7 @@ async def grade_empty_in_sandbox(
     unsupported. Machine failures propagate.
     """
     grading, placement = _grader_machine_grading(task, None, timeout)
-    request = _verifier_request(grading.grader, placement.environment, request)
+    request = _verifier_request(task, placement.environment, request)
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:
@@ -728,11 +730,11 @@ async def grade_empty_in_sandbox(
 
 
 def _verifier_request(
-    grader: ScriptGrader | VerifyitGrader,
+    task: TaskSpec,
     environment: EnvironmentRequirements,
     request: MachineSpec,
 ) -> MachineSpec:
-    request = replace(request, capabilities=request.capabilities | required_verifier_capabilities(grader))
+    request = replace(request, capabilities=request.capabilities | required_verifier_capabilities(task))
     return apply_machine_requirements(environment, request)
 
 

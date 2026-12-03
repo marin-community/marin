@@ -792,7 +792,7 @@ class DaytonaMachineFactory(MachineFactory):
         self.labels = {"owner": "shellbox", **(labels or {})}
         self.create_timeout = create_timeout
         self.output_collection_timeout = output_collection_timeout
-        self.network_policy = network_policy
+        self._online_network = {"network_block_all": False} if network_policy is None else network_policy.parameters()
         self.image_build = image_build
 
     def _clients(self) -> Callable[[], AsyncDaytona]:
@@ -808,13 +808,18 @@ class DaytonaMachineFactory(MachineFactory):
         user = spec.required_command_user
         if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
             raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
-        if self.network_policy is not None:
-            self.network_policy.parameters()
         return source
+
+    def _network_parameters(self, spec: MachineSpec) -> dict[str, str | bool]:
+        network = self._online_network if spec.network is NetworkPolicy.ALLOW else {"network_block_all": True}
+        if network.get("network_block_all") and MachineCapability.NETWORK in spec.capabilities:
+            raise UnsupportedMachineSpec("Daytona guest policy blocks required network access")
+        return network
 
     def matches(self, spec: MachineSpec) -> bool:
         try:
             source = self._check_spec(spec)
+            self._network_parameters(spec)
             if isinstance(source, DockerBuildContext):
                 dockerfile = next(resource for resource in source.files if resource.path == DOCKERFILE)
                 validate_dockerfile(base64.b64decode(dockerfile.source.content_base64).decode())
@@ -823,13 +828,6 @@ class DaytonaMachineFactory(MachineFactory):
         except UnsupportedMachineSpec:
             return False
         reference = source.reference if isinstance(source, RegistryImage) else None
-        if self.network_policy is not None:
-            network = (
-                NetworkPolicy.DENY if self.network_policy.mode == DaytonaNetworkMode.BLOCK_ALL else NetworkPolicy.ALLOW
-            )
-            if spec.network is NetworkPolicy.DENY and network is NetworkPolicy.ALLOW:
-                return False
-            spec = replace(spec, network=network)
         return matches_execution_requirements(
             spec,
             capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER,
@@ -838,11 +836,7 @@ class DaytonaMachineFactory(MachineFactory):
 
     @machine_errors("create")
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
-        network = (
-            {"network_block_all": spec.network is NetworkPolicy.DENY}
-            if self.network_policy is None
-            else self.network_policy.parameters()
-        )
+        network = self._network_parameters(spec)
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(_open_client(self._clients()))
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout

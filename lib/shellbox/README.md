@@ -338,7 +338,9 @@ prefix and lane, without personal information or credentials. The default
 labels contain only `owner=shellbox`; callers supply the lane and job labels.
 The factory accepts `DaytonaNetworkPolicy` with `block_all`, `unrestricted`,
 `network_allow_list`, or `domain_allow_list`. The two allow-list modes require a
-`value`. Without a policy override, the factory uses `MachineSpec.network`.
+`value`. When `MachineSpec.network` allows access, the factory uses the configured
+policy or allows unrestricted access by default. A deny request blocks all guest
+access. A policy that blocks access cannot satisfy a required `NETWORK` bit.
 `MachineSpec.startup_timeout` bounds image preparation and sandbox creation. Without
 this value, the factory uses its `create_timeout` setting.
 Daytona gives stdout and stderr collection a shared 60-second deadline after a
