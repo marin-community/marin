@@ -518,8 +518,8 @@ def test_attention_paged_decode_ragged_fill_in_chunks():
 
 
 @pytest.mark.tpu
-@pytest.mark.parametrize("capacity", [8, 16])
-def test_kv_cache_updates_sharded_heads_in_order(capacity):
+@pytest.mark.parametrize(("capacity", "active"), [(8, 3), (16, 3), (512, 3), (512, 257)])
+def test_kv_cache_updates_sharded_heads_in_order(capacity, active):
     devices = jax.local_devices()[:2]
     heads = len(devices)
     page_size = SLOT.size
@@ -530,17 +530,18 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity):
         pages = jax.device_put(jnp.full((3, 4, 2 * heads, 2), 7.0), cache_sharding)
         cache = KvPageCache(hax.named(pages, ("page", "slot", "kv_head", "head_size")))
 
-        # The third token overwrites the first one, and padded rows must leave
+        # Writes revisit two active destinations, while padding must leave
         # the otherwise valid location (0, 0) untouched.
         repeated = page_size + 1
-        destinations = hax.named(jnp.array([repeated, 2 * page_size + 1, repeated] + [0] * (capacity - 3)), "position")
+        destinations = np.zeros(capacity, dtype=np.int32)
+        destinations[:active] = np.resize([repeated, 2 * page_size + 1, repeated], active)
         batch = PageBatchInfo(
             slot_ids=hax.named(jnp.array([0]), "seq"),
             page_indices=hax.named(jnp.array([[1, 2]]), ("seq", "page")),
-            seq_lens=hax.named(jnp.array([3]), "seq"),
-            cu_q_lens=hax.named(jnp.array([0, 3]), "seq"),
+            seq_lens=hax.named(jnp.array([active]), "seq"),
+            cu_q_lens=hax.named(jnp.array([0, active]), "seq"),
             num_seqs=jnp.array(1),
-            new_token_dests=destinations,
+            new_token_dests=hax.named(jnp.asarray(destinations), "position"),
             page_size=page_size,
         )
         keys = np.arange(capacity * heads * 2, dtype=np.float32).reshape(capacity, heads, 2) + 1
@@ -553,6 +554,6 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity):
 
     interleaved = np.stack((keys, values), axis=2).reshape(capacity, 2 * heads, 2)
     expected = np.full(cache_shape, 7, dtype=np.float32)
-    expected[1, 1] = interleaved[2]
-    expected[2, 1] = interleaved[1]
+    for dest, update in zip(destinations[:active], interleaved[:active], strict=True):
+        expected[dest // page_size, dest % page_size] = update
     np.testing.assert_array_equal(updated.kv_pages.array, expected)

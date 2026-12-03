@@ -35,6 +35,7 @@ class PageCache(eqx.Module):
 
 
 _SEQUENTIAL_UPDATE_MAX_CAPACITY = 8
+_SHORT_SCATTER_CAPACITY = 256
 
 
 class KvPageCache(PageCache):
@@ -164,6 +165,22 @@ def kv_update_unified_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
     new_k, new_v: [T, H, D]
     K: int32 scalar = number of valid updates (num_new_tokens)
     """
+    if t_pages.shape[0] <= _SHORT_SCATTER_CAPACITY:
+        return _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K)
+
+    def write_short_prefix(cache):
+        short = slice(0, _SHORT_SCATTER_CAPACITY)
+        return _write_kv_prefix(cache, t_pages[short], t_slots[short], new_k[short], new_v[short], K)
+
+    def write_full_prefix(cache):
+        return _write_kv_prefix(cache, t_pages, t_slots, new_k, new_v, K)
+
+    # Prefill may pad a small number of live rows to a wide token buffer.
+    return lax.cond(K <= _SHORT_SCATTER_CAPACITY, write_short_prefix, write_full_prefix, kv_pages)
+
+
+@functools.partial(jax.jit, donate_argnums=(0,))
+def _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
     kv_ev = _interleave_kv(new_k.astype(kv_pages.dtype), new_v.astype(kv_pages.dtype))  # [T, 2H, D]
 
     cache_sharding = jax.typeof(kv_pages).sharding
