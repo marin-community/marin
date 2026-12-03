@@ -39,7 +39,6 @@ from experiments.post_training.task_curation.difficulty.ledger import read_rows
 from experiments.post_training.task_curation.difficulty.protocols import require_protocol_activation
 from experiments.post_training.task_curation.difficulty.report import cells_for_catalog
 from experiments.post_training.task_curation.difficulty.runtime import (
-    solver_pool_connection,
     solver_pool_endpoint_names,
     solver_pool_record,
 )
@@ -265,7 +264,12 @@ def _tpu_pool_is_live(pool: dict) -> bool:
         LOGGER.warning("DIFFICULTY_POOL_UNAVAILABLE solver=%s reason=%s", pool["solver"], reason)
         return False
     for attempt in range(1, POOL_PROBE_ATTEMPTS + 1):
-        reasons = [reason for name, endpoint in targets for reason in (_endpoint_advertises_model(pool, name, endpoint),) if reason]
+        reasons = [
+            reason
+            for name, endpoint in targets
+            for reason in (_endpoint_advertises_model(pool, name, endpoint),)
+            if reason
+        ]
         if not reasons:
             return True
         if attempt < POOL_PROBE_ATTEMPTS:
@@ -276,9 +280,7 @@ def _tpu_pool_is_live(pool: dict) -> bool:
                 json.dumps(reasons, sort_keys=True),
             )
             time.sleep(POOL_PROBE_BACKOFF)
-    LOGGER.warning(
-        "DIFFICULTY_POOL_UNAVAILABLE solver=%s reason=%s", pool["solver"], ",".join(sorted(set(reasons)))
-    )
+    LOGGER.warning("DIFFICULTY_POOL_UNAVAILABLE solver=%s reason=%s", pool["solver"], ",".join(sorted(set(reasons))))
     return False
 
 

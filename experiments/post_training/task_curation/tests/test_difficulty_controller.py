@@ -34,8 +34,7 @@ from iris.testing.controller import MockController, make_controller_state
 from rigging.secrets import resolve_secret_spec
 from rigging.server_auth import VerifiedIdentity, identity_scope
 
-from experiments.post_training.task_curation.difficulty import controller, iris_backend, runtime
-from experiments.post_training.task_curation.difficulty.tpu import SHAPES
+from experiments.post_training.task_curation.difficulty import controller, iris_backend
 from experiments.post_training.task_curation.difficulty.executor import EscalationLog, action_rows, collect_finished
 from experiments.post_training.task_curation.difficulty.iris_backend import IrisBackend
 from experiments.post_training.task_curation.difficulty.ledger import (
@@ -51,6 +50,7 @@ from experiments.post_training.task_curation.difficulty.planner import (
     action_payload,
 )
 from experiments.post_training.task_curation.difficulty.state import CatalogSource, Outcome
+from experiments.post_training.task_curation.difficulty.tpu import SHAPES
 from experiments.post_training.task_curation.difficulty_protocol import PINS
 from experiments.post_training.task_curation.tests.test_difficulty_reconciler import SOURCE
 
@@ -627,7 +627,9 @@ def test_tpu_controller_withholds_stale_pool_and_readmits_it_after_recovery(
         return f"http://127.0.0.1:{review_server.server_port}/{solver}"
 
     monkeypatch.setattr(review_server.RequestHandlerClass, "do_GET", get)
-    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
+    monkeypatch.setattr(
+        controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve))
+    )
     expected = frozenset({Solver.SMALL, Solver.SNOWBALL, Solver.HOSTED})
     assert controller.qualified_tpu_solvers(str(pools)) == expected
     broken = True
@@ -758,7 +760,9 @@ def test_live_slice_keeps_pool_qualified_while_owner_link_is_dead(tmp_path, monk
             raise ConnectError(Code.NOT_FOUND, "Pool owner has withdrawn its endpoint")
         return f"http://127.0.0.1:{review_server.server_port}/small"
 
-    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
+    monkeypatch.setattr(
+        controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve))
+    )
     assert controller.qualified_tpu_solvers(str(pools)) == frozenset({Solver.SMALL, Solver.HOSTED})
 
 
@@ -783,7 +787,9 @@ def test_transient_endpoint_failure_retries_before_withholding_solver(tmp_path, 
         return f"http://127.0.0.1:{review_server.server_port}/small"
 
     monkeypatch.setattr(review_server.RequestHandlerClass, "do_GET", get)
-    monkeypatch.setattr(controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve)))
+    monkeypatch.setattr(
+        controller, "iris_ctx", lambda: SimpleNamespace(client=SimpleNamespace(resolve_endpoint=resolve))
+    )
     sleeps = []
     monkeypatch.setattr(controller.time, "sleep", lambda seconds: sleeps.append(seconds))
     with caplog.at_level(logging.INFO, logger=controller.LOGGER.name):
