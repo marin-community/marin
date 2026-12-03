@@ -8,7 +8,9 @@ from its ``started_at`` to its ``finished_at``. An unfinished attempt counts thr
 range if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
 range end. A worker that dies can leave an attempt without a finish time. Unfinished attempts without
 a recent sample are excluded from chip totals for the entire range, including during gaps in cluster
-sample forwarding.
+sample forwarding. Samples carry no submission, and ``(task_id, attempt_id)`` repeats when a job name is
+reused, so an unfinished attempt claims a sample only if no later-started attempt of the lookback has
+the same ``(cluster, task_id, attempt_id)``.
 Each attempt's newest row within ``FLEET_ALLOCATED_LOOKBACK_MS`` of the range counts, so an attempt
 unchanged for longer than that before the range is missed. The hub returns the attempts clipped to the range, grouped by
 their attributes and interval, and the bridge spreads them over the buckets.
@@ -163,8 +165,13 @@ def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int
 WITH cfg AS ({_newest_rows_sql("iris.controller_db__job_config", _JOB_KEY,
                       "accelerator_kind, accelerator_type, accelerators_per_task, priority_band", lookback)}),
 owner AS ({_newest_rows_sql("iris.controller_db__jobs", _JOB_KEY, "user_id", lookback)}),
-attempt AS ({_newest_rows_sql("iris.controller_db__task_attempts", _ATTEMPT_KEY,
-                     "job_id, started_at, finished_at, state", attempt_rows)}),
+attempt AS (
+    SELECT *, row_number() OVER (
+        PARTITION BY "cluster", task_id, attempt_id ORDER BY started_at DESC NULLS LAST, submitted_at_ms DESC
+    ) AS recency
+    FROM ({_newest_rows_sql("iris.controller_db__task_attempts", _ATTEMPT_KEY,
+                           "job_id, started_at, finished_at, state", attempt_rows)})
+),
 live AS (
     SELECT DISTINCT {_ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
     WHERE ts >= to_timestamp_millis({end_ms - FLEET_ALLOCATED_LIVE_SAMPLE_MS}) AND ts < to_timestamp_millis({end_ms})
@@ -176,7 +183,8 @@ clipped AS (
            least(COALESCE(a.finished_at, to_timestamp_millis({end_ms})), to_timestamp_millis({end_ms})) AS ended
     FROM attempt a LEFT JOIN live l USING ("cluster", task_id, attempt_id)
     WHERE a.started_at IS NOT NULL
-      AND (a.finished_at IS NOT NULL OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL))
+      AND (a.finished_at IS NOT NULL
+           OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL AND a.recency = 1))
 )
 SELECT a."cluster", c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
        SUM(c.accelerators_per_task) AS chips
@@ -255,11 +263,11 @@ FROM allocated"""
                 last_whole,
                 bucket_ms,
             ),
-            # The top users are taken over every cluster and chip type in the selection.
+            # The top users are taken over the shown buckets of every cluster and chip type in the selection.
             "by_cluster_user": _with_idle_buckets(
                 f"""
 SELECT bucket, "cluster", generation, user_id, {chips_allocated} AS chips_allocated
-FROM ({_with_top_users(selected)}) WHERE {whole} GROUP BY 1, 2, 3, 4""",
+FROM ({_with_top_users(f"SELECT * FROM ({selected}) WHERE {whole}")}) GROUP BY 1, 2, 3, 4""",
                 "user_id",
                 first_whole,
                 last_whole,

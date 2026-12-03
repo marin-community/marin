@@ -239,6 +239,64 @@ def test_fleet_allocated_fills_a_chart_rows_idle_buckets_with_zero_and_leaves_to
 
 
 @pytest.mark.parametrize(
+    ("newer", "chips"),
+    [
+        # A lone unfinished attempt that still samples counts through the range end, as before.
+        (None, 8),
+        # A resubmission under the same name repeats (task_id, attempt_id); the sample is the newer
+        # attempt's, so the stale one does not count, and the newer one counts from minute 2.
+        ("running", 8 * 8 / 10),
+        # The newer attempt finished at minute 11 with its last sample at minute 11: it counts for its own
+        # interval only, and the stale one still does not count.
+        ("finished", 8 * 8 / 10),
+    ],
+)
+def test_fleet_allocated_lets_only_the_newest_attempt_of_a_reused_task_claim_its_samples(newer, chips):
+    database = _database()
+    stale = START - 2 * DAY
+    _job(database, GPU_CLUSTER, "/user-r/gpu", "user-r", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, stale)
+    _attempt(database, GPU_CLUSTER, "/user-r/gpu/0", stale, minutes=None, state="TASK_STATE_RUNNING", started_ms=stale)
+    if newer is not None:
+        resubmitted = START - MINUTE
+        _job(database, GPU_CLUSTER, "/user-r/gpu", "user-r", "PRIORITY_BAND_BATCH", "gpu", "H100", 8, resubmitted)
+        _attempt(
+            database,
+            GPU_CLUSTER,
+            "/user-r/gpu/0",
+            resubmitted,
+            minutes=None if newer == "running" else 9,
+            state="TASK_STATE_RUNNING" if newer == "running" else "TASK_STATE_SUCCEEDED",
+            started_ms=START + 2 * MINUTE,
+        )
+    _sample(database, GPU_CLUSTER, "/user-r/gpu/0", PARAMS["to"] - MINUTE)
+    client, _ = recording_hub_client(database)
+    with client:
+        rows = _get(client, "by_cluster_user", generations="H100")
+
+    assert {row["user_id"]: row["chips_allocated"] for row in rows}["user-r"] == pytest.approx(chips)
+
+
+def test_fleet_allocated_names_the_top_users_of_the_shown_buckets_only(monkeypatch):
+    monkeypatch.setattr(fleet_allocated_observability, "FLEET_ALLOCATED_TOP_USERS", 1)
+    database = _database()
+    # 100 H100s in the bucket from minute 10 only, which the forwarding lag drops from the chart.
+    _job(database, GPU_CLUSTER, "/user-s/gpu", "user-s", "PRIORITY_BAND_BATCH", "gpu", "H100", 100, START - DAY)
+    _attempt(database, GPU_CLUSTER, "/user-s/gpu/0", START - DAY, minutes=2, started_ms=START + 10 * MINUTE)
+    client, _ = recording_hub_client(database)
+    with client:
+        users = _get(client, "by_cluster_user", generations="H100,v5p,other")
+        bands = _get(client, "by_cluster_band", generations="H100,v5p,other")
+
+    # user-a and user-b tie on the shown bucket; the first name takes the one slot.
+    assert {row["user_id"] for row in users} == {"user-a", "others"}
+    total = sum(row["chips_allocated"] for row in bands)
+    named = sum(row["chips_allocated"] for row in users if row["user_id"] != "others")
+    others = sum(row["chips_allocated"] for row in users if row["user_id"] == "others")
+    assert others == pytest.approx(total - named)
+    assert others == pytest.approx(8 + 1)
+
+
+@pytest.mark.parametrize(
     "params",
     [
         {"to": START + 7 * DAY + 1},
