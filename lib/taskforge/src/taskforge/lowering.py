@@ -110,7 +110,7 @@ def verifier_timeout(grader: Grader) -> float:
 
 
 def rollout_engine(machines: ShellboxContext, *, command_timeout: float | None) -> RolloutEngine:
-    """Register RolloutEngine's shell harness as ``TOOL_HARNESS`` for the deployment.
+    """Build the rollout engine used by Taskforge's shell tasks.
 
     ``command_timeout`` bounds each shell command of a turn; ``None`` leaves it to the turn deadlines.
     ``RolloutEngine.check`` requires it to be shorter than a spec's ``tool_turn_timeout`` when both are set.

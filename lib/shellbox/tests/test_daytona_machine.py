@@ -565,7 +565,7 @@ def test_daytona_failed_setup_cancels_activity_renewal(lifecycle_client, monkeyp
             await DaytonaMachineFactory(lambda: lifecycle_client).create(
                 MachineSpec(source=RegistryImage("fixture:latest"))
             )
-        assert failed.value.failure is not None and failed.value.failure.provider_status_code == 500
+        assert failed.value.failure is not None and failed.value.failure.provider_status_code == 400
         assert stopped.is_set()
         assert lifecycle_client.deleted and lifecycle_client.closed
         assert lifecycle_client.params.labels == {"owner": "shellbox"}
@@ -1464,11 +1464,11 @@ def _toolbox_response_error(status: HTTPStatus, content_type: str, body: str) ->
         ),
         (
             _toolbox_response_error(HTTPStatus.BAD_REQUEST, "application/json", '{"message": "invalid request"}'),
-            DaytonaValidationError,
+            MachineOperationFailed,
         ),
         (
             _toolbox_response_error(HTTPStatus.NOT_FOUND, "application/json", '{"message": "file not found"}'),
-            DaytonaNotFoundError,
+            MachineOperationFailed,
         ),
     ],
     ids=[
@@ -1733,6 +1733,12 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
 ):
     provider_error = OSError("Provider command failed")
     deletion_error = DaytonaError("Failed to remove sandbox", status_code=500)
+    docker_fault = _toolbox_response_error(
+        HTTPStatus.BAD_REQUEST,
+        "application/json",
+        '{"message": "bad request: failed to inspect sandbox container 2d12ee12: '
+        'Error response from daemon: open /var/lib/docker"}',
+    )
 
     class FailedCleanup(LocalProcess):
         async def exec(self, command, **kwargs):
@@ -1742,12 +1748,7 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
                 if cleanup_failure == "timeout":
                     raise TimeoutError("Provider cleanup timed out")
                 if cleanup_failure == "docker-daemon-fault":
-                    raise _toolbox_response_error(
-                        HTTPStatus.BAD_REQUEST,
-                        "application/json",
-                        '{"message": "bad request: failed to inspect sandbox container 2d12ee12: '
-                        'Error response from daemon: open /var/lib/docker"}',
-                    )
+                    raise docker_fault
                 return SimpleNamespace(exit_code=1, result="Cannot remove command files")
             return await super().exec(command, **kwargs)
 

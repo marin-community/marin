@@ -29,7 +29,7 @@ async def upload_resource_archive(machine: Machine, resource: TaskResource) -> N
         source = Path(directory) / "resource"
         write_resource(resource, source)
         archive.add(source, arcname=resource.path)
-    result = await machine.run(Command(("tar", "-xopf", "-", "-C", "/"), cwd="/", stdin=payload.getvalue()))
+    result = await machine.run(Command(("/bin/tar", "-xopf", "-", "-C", "/"), cwd="/", stdin=payload.getvalue()))
     if result.exit_code != 0:
         raise RuntimeError(f"Cannot install resource {resource.path}: {result.stderr.decode(errors='replace')}")
 

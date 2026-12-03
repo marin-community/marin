@@ -64,8 +64,8 @@ Answer-only tasks can omit the task machine.
 A `GraderMachine` grader requires a `verifier_machine` selection, except a judge, which grades on the host.
 Every other grader requires `verifier_machine=None`.
 An `AgentMachine` grader requires a task machine.
-Each attempt leases a verifier from Shellbox. Taskforge can retain the same lease
-across a round and reset the machine between grades.
+An attempt with a separate verifier normally leases its machine from Shellbox.
+Taskforge owns the verifier machine for a round and resets it between grades.
 
 SkyRL accepts Parquet rows with a `task_spec` JSON column. Its dataset loader turns
 each canonical `TaskSpec` into a `TaskRolloutSpec` when it loads the data, using

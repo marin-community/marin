@@ -38,7 +38,8 @@ class _DaytonaOptions(BaseModel):
     output_collection_timeout: float | None = None
     network_policy: dict[str, str] | None = None
 
-    def credential(self) -> str | None:
+    def credential_name(self) -> str | None:
+        """Return the secret name, or None when a client factory supplies the connection."""
         if "client_factory" in self.model_fields_set:
             return None
         if not self.api_key_env:
@@ -135,7 +136,7 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
     )
 
     settings = _DaytonaOptions.model_validate(options)
-    credential = settings.credential()
+    credential = settings.credential_name()
 
     @cache
     def connect(key_env: str) -> Callable[[], object]:
@@ -154,7 +155,7 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
 
 
 def _daytona_secrets(options: Mapping[str, object]) -> tuple[str, ...]:
-    credential = _DaytonaOptions.model_validate(options).credential()
+    credential = _DaytonaOptions.model_validate(options).credential_name()
     return () if credential is None else (credential,)
 
 
