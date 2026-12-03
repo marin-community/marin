@@ -5,17 +5,17 @@
 """Image and conversation sources, preprocessing, batching, and caching."""
 
 import abc
-from dataclasses import dataclass
+import logging
+from dataclasses import asdict, dataclass
 from functools import cached_property
 from io import BytesIO
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, cast
+from typing import Any, Dict, Mapping, Optional, Sequence
 
-import datasets
 import jax
 import numpy as np
 import requests
 from datasets.fingerprint import Hasher
-from draccus import field
+from draccus import ChoiceRegistry, field
 from jaxtyping import PRNGKeyArray
 from PIL import Image
 from rigging.filesystem.storage_path import StoragePath, prefix_join
@@ -30,6 +30,7 @@ from levanter.data.sharded_datasource import (
     UrlDataSource,
     datasource_from_hf_or_none,
 )
+from levanter.data.text.datasets import BlockShuffleConfig
 from levanter.store.cache import CacheOptions, TreeCache, build_or_load_cache
 from levanter.tokenizers import chat_template_has_generation_block
 from levanter.utils.jax_utils import key_iterator
@@ -40,6 +41,9 @@ from transformers import (  # noqa: E402
     PreTrainedTokenizerBase,
     ProcessorMixin,
 )
+
+
+logger = logging.getLogger(__name__)
 
 
 class ConversationMessage(TypedDict):
@@ -110,7 +114,13 @@ def load_image(image_data: Any) -> Image.Image:
 
 def _processor_fields(processor: ProcessorMixin, encoded: Mapping[str, Any]) -> ImageTextDict:
     """Remove the batch axis from text fields while preserving grouped image fields."""
-    sequence_keys = {*processor.tokenizer.model_input_names, "input_ids", "attention_mask", "mm_token_type_ids"}
+    sequence_keys = {
+        *processor.tokenizer.model_input_names,
+        "input_ids",
+        "attention_mask",
+        "token_type_ids",
+        "mm_token_type_ids",
+    }
     return {key: np.asarray(value[0] if key in sequence_keys else value) for key, value in encoded.items()}
 
 
@@ -168,16 +178,12 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
         *,
         max_length: int,
         padding: bool = True,
-        messages_key: str = "messages",
-        images_key: str = "images",
         add_generation_prompt: bool = False,
         mask_prompt: bool = True,
     ):
         self.processor = processor
         self.max_length = max_length
         self.padding = padding
-        self.messages_key = messages_key
-        self.images_key = images_key
         self.add_generation_prompt = add_generation_prompt
         self.mask_prompt = mask_prompt
         self.template = processor.chat_template or processor.tokenizer.chat_template
@@ -188,22 +194,28 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
         if mask_prompt and not chat_template_has_generation_block(self.template):
             raise ValueError("Assistant masking requires a chat template with a generation block")
 
-    def _process(self, messages, images, *, truncate: bool) -> ImageTextDict:
+    def _process(
+        self, messages: list[ConversationMessage], images: list[Image.Image], *, max_length: int | None
+    ) -> ImageTextDict | None:
         tokenizer = self.processor.tokenizer
         template_args = dict(chat_template=self.template, add_generation_prompt=self.add_generation_prompt)
         prompt = self.processor.apply_chat_template(messages, tokenize=False, **template_args)
+        pad = self.padding and max_length is not None
+        # Keep all images for this prompt in one sample. Truncation could split their expanded tokens.
         text_options: dict[str, Any] = dict(
             return_tensors="np",
             return_attention_mask=True,
-            padding="max_length" if truncate and self.padding else False,
-            truncation=truncate,
-            max_length=self.max_length if truncate else None,
+            padding="max_length" if pad else False,
+            max_length=max_length if pad else None,
+            truncation=False,
+            add_special_tokens=False,
         )
-        text_options["add_special_tokens"] = False
-        # Keep all images for this prompt in one sample, as in ProcessorMixin.apply_chat_template.
         encoded = self.processor(text=[prompt], images=[images] if images else None, **text_options)
         result = _processor_fields(self.processor, encoded)
         ids = result["input_ids"]
+        if max_length is not None and len(ids) > max_length:
+            return None
+
         active = result["attention_mask"].astype(bool)
         image_ids = self.processor.image_token_ids
         text = active & ~np.isin(ids, image_ids)
@@ -215,12 +227,11 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
             )
             original_ids = np.asarray(original["input_ids"])
             original_text = ~np.isin(original_ids, image_ids)
-            count = int(text.sum())
-            start = int(original_text.sum()) - count if tokenizer.truncation_side == "left" else 0
-            keep = slice(start, start + count)
-            if not np.array_equal(ids[text], original_ids[original_text][keep]):
-                raise ValueError("Cannot align the processor's text tokens with the chat template's assistant mask")
-            loss[text] = np.asarray(original["assistant_masks"])[original_text][keep]
+            if not np.array_equal(ids[text], original_ids[original_text]):
+                raise ValueError(
+                    f"Cannot align {type(self.processor).__name__} text tokens with the chat template's assistant mask"
+                )
+            loss[text] = np.asarray(original["assistant_masks"])[original_text]
         result["loss_mask"] = loss
         return result
 
@@ -228,22 +239,29 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
     def output_exemplar(self) -> ImageTextDict:
         image = Image.new("RGB", (32, 32))
         record = image_caption_to_conversation({"image": image, "text": "caption"})
-        return self._process(record["messages"], [image], truncate=False)
+        fields = self._process(record["messages"], [image], max_length=None)
+        assert fields is not None
+        return fields
 
-    def __call__(self, batch: Sequence[Mapping[str, Any]]) -> Sequence[ImageTextDict]:
+    def __call__(self, batch: Sequence[ConversationDict]) -> Sequence[ImageTextDict]:
         results = []
         for item in batch:
             if item.get("audio") or item.get("videos"):
                 raise ValueError("Image preprocessing accepts image and text content")
-            messages = item[self.messages_key]
-            images = [load_image(image) for image in item.get(self.images_key, [])]
-            fields = self._process(messages, images, truncate=True)
+            images = [load_image(image) for image in item.get("images", [])]
+            fields = self._process(item["messages"], images, max_length=self.max_length)
+            if fields is None:
+                continue
             if not images:
                 # TreeCache requires the same fields and ranks for text-only rows.
                 for key, exemplar in self.output_exemplar.items():
                     if key not in fields:
                         fields[key] = exemplar[:0]
             results.append(fields)
+        if dropped := len(batch) - len(results):
+            logger.warning(
+                "Dropped %d conversations longer than %d tokens after image expansion", dropped, self.max_length
+            )
         return results
 
     @property
@@ -253,7 +271,6 @@ class ImageTextConversationProcessor(BatchProcessor[ConversationDict, ImageTextD
             "processor": self.processor.to_dict(),
             "tokenizer": self.processor.tokenizer.name_or_path,
             "padding_side": self.processor.tokenizer.padding_side,
-            "truncation_side": self.processor.tokenizer.truncation_side,
             "template": self.template,
             "max_length": self.max_length,
             "padding": self.padding,
@@ -277,96 +294,76 @@ def image_caption_to_conversation(record: ImageCaptionDict) -> ConversationDict:
     }
 
 
-def _raw_source(
-    config: "ImageTextSource", split: str, columns: list[str] | None = None
-) -> ShardedDataSource[dict] | None:
-    """Build a split source; column projection applies only to URL-backed records."""
-    if config.id is not None:
-        return datasource_from_hf_or_none(config.id, split=split, name=config.name, streaming=config.stream)
-    urls = config.urls_for_split(split)
-    return UrlDataSource(urls, columns=columns) if urls else None
-
-
-def _raw_records(config: "ImageTextSource", split: str, columns: list[str] | None = None) -> Iterator[dict]:
-    if config.id is not None:
-        rows = datasets.load_dataset(config.id, split=split, name=config.name, streaming=config.stream)
-        for row in rows:
-            yield cast(dict, row)
-    elif (source := _raw_source(config, split, columns)) is not None:
-        yield from source
-
-
-def _image_split_urls(split: str, split_urls: Mapping[str, Sequence[str]]) -> List[str]:
-    if split not in split_urls:
-        raise ValueError(f"Unknown split: {split}")
-    return image_source_urls(split_urls[split])
-
-
-def _validate_source_location(id: str | None, train_urls: Sequence[str], validation_urls: Sequence[str]) -> None:
-    if id is not None and (train_urls or validation_urls):
-        raise ValueError("Configure either a Hugging Face dataset ID or split URLs, not both")
-
-
 @dataclass
-class ImageCaptionDatasetSourceConfig:
-    """Read one image and caption per record."""
+class ImageTextSource(ChoiceRegistry, abc.ABC):
+    """Source for image-caption pairs or image-text conversations."""
 
-    id: Optional[str] = None  # Hugging Face dataset ID or path
-    name: Optional[str] = None  # Hugging Face dataset configuration
-
+    id: str | None = None  # Hugging Face dataset ID or path
+    name: str | None = None  # Hugging Face dataset configuration
     stream: bool = True
-    image_key: str = "image"
-    text_key: str = "text"
 
     train_split: str = "train"
     validation_split: str = "validation"
-    train_urls: List[str] = ()  # type: ignore
-    validation_urls: List[str] = ()  # type: ignore
+    train_urls: list[str] = field(default_factory=list)
+    validation_urls: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        _validate_source_location(self.id, self.train_urls, self.validation_urls)
+        if self.id is not None and (self.train_urls or self.validation_urls):
+            raise ValueError("Configure either a Hugging Face dataset ID or split URLs, not both")
 
-    def get_shard_source(self, split: str) -> Optional[ShardedDataSource[ImageCaptionDict]]:
-        """Return image-caption records for the split, or None if it has no data."""
-        source = _raw_source(self, split, [self.image_key, self.text_key])
+    def urls_for_split(self, split: str) -> list[str]:
+        split_urls = {self.train_split: self.train_urls, self.validation_split: self.validation_urls}
+        if split not in split_urls:
+            raise ValueError(f"Unknown split: {split}")
+        return image_source_urls(split_urls[split])
+
+    def _raw_source(
+        self, split: str, urls: Sequence[str] | None, columns: list[str] | None = None
+    ) -> ShardedDataSource[dict] | None:
+        if self.id is not None:
+            return datasource_from_hf_or_none(self.id, split=split, name=self.name, streaming=self.stream)
+        if urls is None:
+            urls = self.urls_for_split(split)
+        return UrlDataSource(urls, columns=columns) if urls else None
+
+    @abc.abstractmethod
+    def get_shard_source(
+        self, split: str, *, urls: Sequence[str] | None = None
+    ) -> ShardedDataSource[ImageCaptionDict | ConversationDict] | None:
+        """Open a split, optionally reusing its resolved shard URLs."""
+        raise NotImplementedError
+
+
+@ImageTextSource.register_subclass("caption")
+@dataclass
+class ImageCaptionDatasetSourceConfig(ImageTextSource):
+    """Read one image and caption per record."""
+
+    image_key: str = "image"
+    text_key: str = "text"
+
+    def get_shard_source(
+        self, split: str, *, urls: Sequence[str] | None = None
+    ) -> ShardedDataSource[ImageCaptionDict] | None:
+        source = self._raw_source(split, urls, [self.image_key, self.text_key])
         return None if source is None else source.map(self._caption_fields)
 
     def _caption_fields(self, record: dict) -> ImageCaptionDict:
         return {"image": record[self.image_key], "text": record[self.text_key]}
 
-    def doc_iterator(self, split: str) -> Iterator[ImageCaptionDict]:
-        """Yield records with image and text fields."""
-        for row in _raw_records(self, split, [self.image_key, self.text_key]):
-            yield self._caption_fields(row)
 
-    def urls_for_split(self, split: str) -> List[str]:
-        return _image_split_urls(
-            split, {self.train_split: self.train_urls, self.validation_split: self.validation_urls}
-        )
-
-
+@ImageTextSource.register_subclass("conversation")
 @dataclass
-class ConversationDatasetSourceConfig:
+class ImageTextConversationSourceConfig(ImageTextSource):
     """Read chat turns with one image reference per placeholder, in order."""
 
-    id: Optional[str] = None  # Hugging Face dataset ID or path
-    name: Optional[str] = None  # Hugging Face dataset configuration
-
-    stream: bool = True
     messages_key: str = "messages"
     images_key: str = "images"
 
-    train_split: str = "train"
-    validation_split: str = "validation"
-    train_urls: List[str] = ()  # type: ignore
-    validation_urls: List[str] = ()  # type: ignore
-
-    def __post_init__(self) -> None:
-        _validate_source_location(self.id, self.train_urls, self.validation_urls)
-
-    def get_shard_source(self, split: str) -> Optional[ShardedDataSource[ConversationDict]]:
-        """Return the split as conversations, or None if it has no data."""
-        source = _raw_source(self, split)
+    def get_shard_source(
+        self, split: str, *, urls: Sequence[str] | None = None
+    ) -> ShardedDataSource[ConversationDict] | None:
+        source = self._raw_source(split, urls)
         return None if source is None else source.map(self._conversation)
 
     def _conversation(self, record: dict) -> ConversationDict:
@@ -376,19 +373,6 @@ class ConversationDatasetSourceConfig:
             "audio": record.get("audio", []),
             "videos": record.get("videos", []),
         }
-
-    def doc_iterator(self, split: str) -> Iterator[ConversationDict]:
-        """Iterate over conversations with normalized field names."""
-        for row in _raw_records(self, split):
-            yield self._conversation(row)
-
-    def urls_for_split(self, split: str) -> List[str]:
-        return _image_split_urls(
-            split, {self.train_split: self.train_urls, self.validation_split: self.validation_urls}
-        )
-
-
-ImageTextSource = ImageCaptionDatasetSourceConfig | ConversationDatasetSourceConfig
 
 
 @dataclass
@@ -403,10 +387,6 @@ class ImageTextTaskConfig(abc.ABC):
     @cached_property
     def the_processor(self) -> ProcessorMixin:
         return load_processor(self.processor)
-
-    @cached_property
-    def pad_token_id(self) -> int:
-        return self.the_processor.tokenizer.pad_token_id
 
     @cached_property
     def the_tokenizer(self) -> PreTrainedTokenizerBase:
@@ -449,20 +429,26 @@ class ImageTextIODatasetConfig(ImageTextTaskConfig):
         split: str,
         cache_options: CacheOptions = CacheOptions.default(),
     ) -> Optional[TreeCache[ImageTextDict]]:
-        source = self.source.get_shard_source(split)
+        urls = self.source.urls_for_split(split) if self.source.id is None else None
+        source = self.source.get_shard_source(split, urls=urls)
         if source is None:
             return None
         match self.source:
             case ImageCaptionDatasetSourceConfig():
                 processor = ImageCaptionProcessor(self.the_processor, max_length=self.max_length, padding=self.padding)
-            case ConversationDatasetSourceConfig():
+            case ImageTextConversationSourceConfig():
                 processor = ImageTextConversationProcessor(
                     self.the_processor,
                     max_length=self.max_length,
                     padding=self.padding,
                     mask_prompt=self.mask_prompt,
                 )
-        fingerprint = Hasher.hash(processor.metadata)
+            case _:
+                raise TypeError(f"Unsupported image source: {type(self.source).__name__}")
+        source_config = asdict(self.source)
+        for key in ("train_urls", "validation_urls", "train_split", "validation_split"):
+            del source_config[key]
+        fingerprint = Hasher.hash({"source": source_config, "urls": urls, "processor": processor.metadata})
         cache_dir = prefix_join(self.cache_dir, split)
         return build_or_load_cache(
             prefix_join(cache_dir, f"processor-inputs/{fingerprint}"), source, processor, options=cache_options
@@ -478,12 +464,15 @@ class ImageTextMixtureDatasetConfig(ImageTextTaskConfig):
     configs: Dict[str, ImageTextSource] = field(default_factory=dict)
     train_weights: Dict[str, float] = field(default_factory=dict)
     """Relative sampling weights, keyed by source name."""
-    shuffle: bool | int = False
-    """Use True for a full shuffle, False to keep source order, or an integer to shuffle within eras of that size."""
+    shuffle: bool | BlockShuffleConfig = False
+    """Use a full permutation, source order, or hierarchical block shuffling."""
     stop_strategy: str = field(default=StopStrategy.RESTART_STRATEGY)
     mixture_block_size: int = 2048
 
     def __post_init__(self) -> None:
+        if not isinstance(self.shuffle, (bool, BlockShuffleConfig)):
+            raise TypeError("shuffle must be a bool or BlockShuffleConfig")
+
         if not self.configs:
             raise ValueError("At least one dataset must be provided")
 
@@ -507,12 +496,17 @@ class ImageTextMixtureDatasetConfig(ImageTextTaskConfig):
         mix_key, shuffle_key = jax.random.split(key)
 
         if self.shuffle:
-            shuffled = {}
+            shuffled: dict[str, AsyncDataset[ImageTextDict]] = {}
             for (name, ds), source_key in zip(image_datasets.items(), key_iterator(shuffle_key)):
                 if self.shuffle is True:
                     shuffled[name] = ds.shuffle(source_key)
                 else:
-                    shuffled[name] = ds.era_shuffle(self.shuffle, key=source_key)
+                    shuffled[name] = ds.block_shuffle(
+                        io_block_size=self.shuffle.io_block_size,
+                        window_blocks=self.shuffle.window_blocks,
+                        perm_type=self.shuffle.perm_type,
+                        key=source_key,
+                    )
             image_datasets = shuffled
 
         return MixtureDataset(
@@ -555,7 +549,3 @@ class ImageTextMixtureDatasetConfig(ImageTextTaskConfig):
             if cache is not None:
                 caches[name] = cache
         return caches
-
-    @property
-    def sources(self) -> Mapping[str, ImageTextSource]:
-        return self.configs

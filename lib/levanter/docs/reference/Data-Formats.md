@@ -204,12 +204,18 @@ Direct datasets are expected to yield `LmExample` instances that already include
 
 ## Image captions and conversations
 
-- **Captions** — `ImageCaptionDatasetSourceConfig` reads one `image` and one `text` caption per row. Use `image_key` and `text_key` for other column names.
-- **Conversations** — `ConversationDatasetSourceConfig` reads turns from `messages`. Each `{"type": "image"}` in a turn takes the next image from the row’s `images` list.
+- **Captions (`type: caption`)** — `ImageCaptionDatasetSourceConfig` reads one `image` and one `text` caption per row. Use `image_key` and `text_key` for other column names.
+- **Conversations (`type: conversation`)** — `ImageTextConversationSourceConfig` reads turns from `messages`. Each `{"type": "image"}` in a turn takes the next image from the row’s `images` list.
 
 Set `id` for a Hugging Face dataset, or list JSON, JSONL, or Parquet files in `train_urls` and `validation_urls`. Do not configure both forms on one source.
 
 Captions work without a chat template. For conversations, wrap assistant replies in `{% generation %}` and `{% endgeneration %}`, or set `mask_prompt: false` to train on all text tokens.
+
+For mixtures, set `shuffle` to `true` for a full shuffle, `false` for source order, or a `BlockShuffleConfig` with `io_block_size` and `window_blocks`.
+
+The cache skips conversations that exceed `max_length` after image tokens are expanded and logs how many rows it drops. Text-only conversations can omit the `images` list.
+
+The cache stores processor outputs as produced. For float32 RGB pixels, budget about 1.8 MB per 384×384 image before compression. Image read and decode errors fail the cache build. For web-sourced datasets, stage the images as local or object-store files before building the cache.
 
 # API
 

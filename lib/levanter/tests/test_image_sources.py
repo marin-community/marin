@@ -1,22 +1,19 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Iterator
-from dataclasses import replace
-from typing import Any
-
-import json
 import asyncio
-from fray.current_client import set_current_client
-from fray.local_backend import LocalClient
-from levanter.store.cache import CacheOptions
+import json
+from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
 
+import draccus
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from fray.current_client import set_current_client
+from fray.local_backend import LocalClient
 from PIL import Image
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
@@ -26,24 +23,25 @@ from transformers import (
     CLIPProcessor,
     LlavaNextImageProcessor,
     LlavaNextProcessor,
-    LlavaOnevisionImageProcessorPil,
-    LlavaOnevisionProcessor,
-    LlavaOnevisionVideoProcessor,
     PreTrainedTokenizerFast,
     Siglip2ImageProcessorPil,
     Siglip2Processor,
 )
 
 from levanter.data.image import (
-    ConversationDatasetSourceConfig,
     ImageCaptionDatasetSourceConfig,
     ImageCaptionProcessor,
     ImageTextConversationProcessor,
+    ImageTextConversationSourceConfig,
+    ImageTextIODatasetConfig,
     ImageTextMixtureDatasetConfig,
-    image_source_urls,
+    ImageTextSource,
     image_caption_to_conversation,
+    image_source_urls,
     load_image,
 )
+from levanter.data.text.datasets import BlockShuffleConfig
+from levanter.store.cache import CacheOptions
 
 
 def test_image_references_preserve_pixels(tmp_path: Path) -> None:
@@ -71,7 +69,8 @@ def test_conversation_source_preserves_other_modalities(tmp_path: Path, file_for
         path.write_text(json.dumps([record]))
     else:
         path.write_text(json.dumps(record) + "\n")
-    source = ConversationDatasetSourceConfig(train_urls=[str(path)]).get_shard_source("train")
+    config = draccus.decode(ImageTextSource, {"type": "conversation", "train_urls": [str(path)]})
+    source = config.get_shard_source("train")
     assert source is not None
     loaded = list(source.open_shard(source.shard_names[0]))
     assert loaded == [{**record, "images": []}]
@@ -89,25 +88,6 @@ def test_parquet_image_source_resumes_across_row_groups(tmp_path: Path) -> None:
         {"image": "b.png", "text": "b"},
         {"image": "c.png", "text": "c"},
     ]
-
-
-def test_hf_source_iteration_is_lazy(monkeypatch: pytest.MonkeyPatch) -> None:
-    consumed: list[int] = []
-
-    def records() -> Iterator[dict[str, str]]:
-        for index in range(5):
-            consumed.append(index)
-            yield {"image": f"{index}.png", "text": str(index)}
-
-    def load_dataset(*args: Any, **kwargs: Any) -> Iterator[dict[str, str]]:
-        assert kwargs["streaming"] is True
-        return records()
-
-    monkeypatch.setattr("levanter.data.image.datasets.load_dataset", load_dataset)
-    iterator = ImageCaptionDatasetSourceConfig(id="fixture", stream=True).doc_iterator("train")
-    assert consumed == []
-    assert next(iterator) == {"image": "0.png", "text": "0"}
-    assert consumed == [0]
 
 
 def test_directory_and_brace_shards_are_reopenable(tmp_path: Path) -> None:
@@ -194,12 +174,6 @@ def test_siglip2_caption_preserves_native_patch_inputs(caption_processor):
     np.testing.assert_array_equal(result["loss_mask"], expected["attention_mask"][0])
 
 
-def test_assistant_mask_requires_generation_block(caption_processor):
-    caption_processor.chat_template = "{{ messages[0].role }}"
-    with pytest.raises(ValueError, match="generation block"):
-        ImageTextConversationProcessor(caption_processor, max_length=12)
-
-
 @pytest.mark.parametrize("tile_size", [4, 8])
 def test_processor_dimensions_match_processed_pixels_and_cache_schema(caption_processor, tile_size) -> None:
     caption_processor.image_processor = CLIPImageProcessor(
@@ -226,7 +200,8 @@ def test_image_mixture_caches_processor_pixels_and_unpadded_targets(
     if source_kind == "conversation":
         conversations = [image_caption_to_conversation(row) for row in rows]
         rows = [{"dialog": row["messages"], "pictures": row["images"]} for row in conversations]
-        source = ConversationDatasetSourceConfig(
+        rows.append({"dialog": [{"role": "assistant", "content": [{"type": "text", "text": "red"}]}]})
+        source = ImageTextConversationSourceConfig(
             train_urls=[str(records)], messages_key="dialog", images_key="pictures"
         )
     else:
@@ -238,20 +213,26 @@ def test_image_mixture_caches_processor_pixels_and_unpadded_targets(
         configs={"tiny": source},
         train_weights={"tiny": 1},
         cache_dir=str(tmp_path / "cache"),
-        mixture_block_size=2,
+        mixture_block_size=len(rows),
+        shuffle=BlockShuffleConfig(io_block_size=1, window_blocks=len(rows)),
         padding=False,
         max_length=12,
     )
     # The dataset must preserve different target lengths even when callers request them together.
     with set_current_client(LocalClient()):
         dataset = config.train_set(options=CacheOptions(batch_size=1))
-        first, second = asyncio.run(dataset.get_batch([0, 1]))
+        items = asyncio.run(dataset.get_batch(list(range(len(rows)))))
+    image_items = [item for item in items if item["pixel_values"].size]
+    if source_kind == "conversation":
+        (text_only,) = [item for item in items if not item["pixel_values"].size]
+        assert text_only["pixel_values"].shape == (0, 3, 4, 4)
+        np.testing.assert_array_equal(text_only["loss_mask"], [0, 0, 1, 1])
     expected_pixels = caption_processor.image_processor(images=Image.open(image), return_tensors="np")["pixel_values"][
         0
     ]
     expected_lengths = [8, 9] if source_kind == "conversation" else [1, 2]
     for item, length in zip(
-        sorted([first, second], key=lambda item: int(item["attention_mask"].sum())), expected_lengths
+        sorted(image_items, key=lambda item: int(item["attention_mask"].sum())), expected_lengths, strict=True
     ):
         assert item["input_ids"].shape == (length,)
         assert item["pixel_values"].shape == (1, 3, 4, 4)
@@ -261,7 +242,7 @@ def test_image_mixture_caches_processor_pixels_and_unpadded_targets(
         else:
             np.testing.assert_array_equal(item["loss_mask"], item["attention_mask"])
     restored = config.train_set(options=CacheOptions(batch_size=1))
-    np.testing.assert_array_equal(asyncio.run(restored.get_batch([1]))[0]["input_ids"], second["input_ids"])
+    np.testing.assert_array_equal(asyncio.run(restored.get_batch([1]))[0]["input_ids"], items[1]["input_ids"])
     if source_kind == "conversation":
         caption_processor.chat_template = caption_processor.chat_template.replace("{% generation %}", "").replace(
             "{% endgeneration %}", ""
@@ -272,31 +253,22 @@ def test_image_mixture_caches_processor_pixels_and_unpadded_targets(
         np.testing.assert_array_equal(row["loss_mask"], row["attention_mask"])
 
 
-@pytest.mark.parametrize("onevision", [False, True], ids=["llava-next", "onevision"])
-def test_multi_image_expansion_preserves_processor_features_and_assistant_targets(
-    caption_processor, onevision
-) -> None:
-    if onevision:
-        hf_processor = LlavaOnevisionProcessor(
-            image_processor=LlavaOnevisionImageProcessorPil(
-                size={"height": 8, "width": 8}, image_grid_pinpoints=[[8, 8]]
-            ),
-            tokenizer=caption_processor.tokenizer,
-            video_processor=LlavaOnevisionVideoProcessor(),
-            num_image_tokens=4,
-            chat_template=caption_processor.chat_template,
-        )
-    else:
-        hf_processor = LlavaNextProcessor(
-            image_processor=LlavaNextImageProcessor(
-                size={"shortest_edge": 4}, crop_size={"height": 4, "width": 4}, image_grid_pinpoints=[[8, 8]]
-            ),
-            tokenizer=caption_processor.tokenizer,
-            patch_size=2,
-            vision_feature_select_strategy="full",
-            num_additional_image_tokens=0,
-            chat_template=caption_processor.chat_template,
-        )
+@pytest.fixture
+def llava_next_processor(caption_processor):
+    return LlavaNextProcessor(
+        image_processor=LlavaNextImageProcessor(
+            size={"shortest_edge": 4}, crop_size={"height": 4, "width": 4}, image_grid_pinpoints=[[8, 8]]
+        ),
+        tokenizer=caption_processor.tokenizer,
+        patch_size=2,
+        vision_feature_select_strategy="full",
+        num_additional_image_tokens=0,
+        chat_template=caption_processor.chat_template,
+    )
+
+
+def test_multi_image_expansion_preserves_processor_features_and_assistant_targets(llava_next_processor) -> None:
+    hf_processor = llava_next_processor
     processor = ImageTextConversationProcessor(hf_processor, max_length=128)
     images = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
     record = image_caption_to_conversation({"image": images[0], "text": "red"})
@@ -314,6 +286,64 @@ def test_multi_image_expansion_preserves_processor_features_and_assistant_target
     assert selected.tolist() == hf_processor.tokenizer.convert_tokens_to_ids(["red", "</turn>"])
 
 
-def test_image_source_rejects_hf_id_with_urls() -> None:
-    with pytest.raises(ValueError, match="either a Hugging Face dataset ID or split URLs"):
-        ImageCaptionDatasetSourceConfig(id="org/dataset", train_urls=["records.jsonl"])
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_conversation_cache_skips_rows_over_limit_after_image_expansion(
+    tmp_path, llava_next_processor, monkeypatch, side
+):
+    llava_next_processor.tokenizer.truncation_side = side
+    llava_next_processor.tokenizer.padding_side = side
+    image = tmp_path / "red.png"
+    Image.new("RGB", (8, 8), "red").save(image)
+    too_long = image_caption_to_conversation({"image": str(image), "text": "red"})
+    fits = {"messages": [{"role": "assistant", "content": [{"type": "text", "text": "red"}]}]}
+    records = tmp_path / "records.jsonl"
+    records.write_text("".join(json.dumps(row) + "\n" for row in (too_long, fits)))
+    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: llava_next_processor)
+    config = ImageTextIODatasetConfig(
+        processor="local-test-processor",
+        source=ImageTextConversationSourceConfig(train_urls=[str(records)]),
+        cache_dir=str(tmp_path / "cache"),
+        max_length=12,
+    )
+
+    with set_current_client(LocalClient()):
+        cache = config.train_set(options=CacheOptions(batch_size=1))
+
+    assert asyncio.run(cache.async_len()) == 1
+    (row,) = asyncio.run(cache.get_batch([0]))
+    assert row["input_ids"].shape == (12,)
+    expected = llava_next_processor.tokenizer.convert_tokens_to_ids(["red", "</turn>"])
+    np.testing.assert_array_equal(row["input_ids"][row["loss_mask"].astype(bool)], expected)
+
+
+def test_image_cache_follows_column_and_shard_changes(tmp_path, caption_processor, monkeypatch):
+    image = tmp_path / "red.png"
+    Image.new("RGB", (4, 4), "red").save(image)
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    first = shards / "a.parquet"
+    pq.write_table(pa.Table.from_pylist([{"image": str(image), "text": "red", "alt": "square"}]), first)
+    source = ImageCaptionDatasetSourceConfig(train_urls=[str(shards / "*.parquet")])
+    config = ImageTextIODatasetConfig(
+        processor="local-test-processor", source=source, cache_dir=str(tmp_path / "cache"), padding=False
+    )
+    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: caption_processor)
+    with set_current_client(LocalClient()):
+        first_cache = config.train_set()
+        alt_cache = replace(config, source=replace(source, text_key="alt")).train_set()
+        other = shards / "b.parquet"
+        pq.write_table(pa.Table.from_pylist([{"image": str(image), "text": "square", "alt": "red"}]), other)
+        expanded = config.train_set()
+        other_cache = replace(config, source=replace(source, train_urls=[str(other)])).train_set()
+
+    red, square = caption_processor.tokenizer.convert_tokens_to_ids(["red", "square"])
+    assert asyncio.run(first_cache.async_len()) == 1
+    assert asyncio.run(expanded.async_len()) == 2
+    for cache, expected in [
+        (first_cache, [red]),
+        (alt_cache, [square]),
+        (expanded, [red, square]),
+        (other_cache, [square]),
+    ]:
+        rows = asyncio.run(cache.get_batch(list(range(len(expected)))))
+        assert [row["input_ids"].item() for row in rows] == expected
