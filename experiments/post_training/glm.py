@@ -14,7 +14,13 @@ DEFAULT_GLM_RELAY_JOB = "/muchanem/glm53-relay"
 
 
 def resolve_glm_base_url(relay_job: str) -> str:
-    """Resolve the OpenAI-compatible GLM endpoint registered by an Iris relay job."""
+    """Resolve the OpenAI-compatible GLM endpoint from an Iris relay's registered name.
+
+    ``relay_job`` is the relay's stable registered endpoint prefix (for example
+    ``/muchanem/glm53-relay``), which survives relay generation changes; a
+    generation job id (``/muchanem/glm53-relay-e``) registers endpoints under
+    the stable prefix and resolves to nothing.
+    """
 
     client = iris_ctx().client
     if client is None:

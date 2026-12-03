@@ -123,7 +123,15 @@ def job_advertise_host() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--relay-job", required=True)
+    parser.add_argument(
+        "--relay-job",
+        required=True,
+        help=(
+            "The relay's stable registered endpoint prefix, e.g. /muchanem/glm53-relay — "
+            "NOT the relay's generation job id (the -e generation registers its endpoints "
+            "under the stable prefix, so a generation id resolves to nothing)."
+        ),
+    )
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, stream=sys.stdout)

@@ -30,7 +30,11 @@ from experiments.post_training.task_curation.difficulty import runtime as diffic
 from experiments.post_training.task_curation.difficulty.glm_forwarder import FORWARDER_ENDPOINT_NAME
 from experiments.post_training.task_curation.difficulty_config import CandidateRun
 from experiments.post_training.task_curation.difficulty_prepared import PreparedSource, PreparedTask
-from experiments.post_training.task_curation.difficulty_provider import bearer_headers
+from experiments.post_training.task_curation.difficulty_provider import (
+    DECLARED_JUDGE_REQUEST_TIMEOUT,
+    MODEL_REQUEST_TIMEOUT,
+    bearer_headers,
+)
 from experiments.post_training.task_curation.difficulty_sampling import sampling_settings
 from experiments.post_training.task_curation.judges import JUDGE_TIERS
 from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
@@ -317,7 +321,9 @@ def test_campaign_qualifies_only_required_judge_routes(
             assert config.judge.identity.revision == "opaque-provider"
             assert serving["judge"]["judge_version"] == difficulty_runtime.JUDGE_VERSION
     if with_judge:
-        assert config.judge.provider_limits.request_timeout == (30 if declared else 600)
+        assert config.judge.provider_limits.request_timeout == (
+            DECLARED_JUDGE_REQUEST_TIMEOUT if declared else MODEL_REQUEST_TIMEOUT
+        )
         assert serving["judge_provider_limits"] == {
             "max_in_flight": config.judge.provider_limits.max_in_flight,
             "attempts": config.judge.provider_limits.attempts,
