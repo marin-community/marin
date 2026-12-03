@@ -253,8 +253,8 @@ Record the old run's exact launch SHA and command for rollback.
 The handoff must be a complete permanent checkpoint: the newest scheduled one, or one requested from the old
 run's `training-control` endpoint with the `request-permanent-checkpoint` header value (see
 [Train an LM](../../../docs/tutorials/train-an-lm.md)). Permanent checkpoints are written to the run's
-output root and never pruned by the checkpointer. Hero scaling ladder rolling checkpoints expire
-three days after they are written.
+output root and never pruned. Temporary checkpoints expire three days after they are written, so
+those a replaced run leaves behind clear themselves.
 
 `HERO_SCHEDULE_EXTENSION` in `hero_recipe.py` is set to `ScheduleExtension(steps=3240, final_lr_ratio=0.01)`,
 which stops the hero at step 393491. A cutover that trains past the schedule sets it in the deploy PR as
@@ -692,12 +692,10 @@ its CP1 size would multiply that load by CP. The eval sets are read as one strea
 does not change the `eval_dropless/*` losses.
 
 A rung resumes from the newest checkpoint it finds. The permanent checkpoints above go to the
-durable output root. The hourly rolling checkpoint goes to scratch storage. The main scaling ladder
-uses a three-day lifecycle TTL, and the H100 ladder uses the shared 14-day TTL. The checkpointer
-keeps the newest rolling checkpoint. On SIGTERM, recovery saves use the rolling root when retries
-search it. The CoreWeave scaling and hero SFT launchers request 600 seconds of Kubernetes pod
-termination grace. If the rolling checkpoint expires while the retry is queued, the run can resume
-from an older checkpoint. The training job retries 1000 times on failure and 100 times on preemption.
+durable output root, and a rolling temporary checkpoint every hour goes to region-local temp
+storage with the shared 14-day lifecycle TTL. One temporary checkpoint is kept. A hardware fault, a
+host out-of-memory, or a preemption thus costs at most one hour of training. The training job
+retries 1000 times on failure and 100 times on preemption.
 
 The [new mixture](../../../docs/reports/hero-mixture-log.md) starts at ~27.7%
 of training, with cooldown weights at ~80% (hero steps 108,000 and 312,192).
