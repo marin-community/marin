@@ -288,6 +288,7 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
             if policy.setting("band.accept_too_easy", bool)
             else frozenset({BandOutcome.IN_BAND})
         ),
+        harden_repaired_too_easy=policy.setting("repair.harden_too_easy", bool),
     )
     return TaskforgeConfig(
         policy,

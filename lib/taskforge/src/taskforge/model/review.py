@@ -102,6 +102,7 @@ class BandRules:
     low: float
     high: float
     accepted: frozenset[BandOutcome]
+    harden_repaired_too_easy: bool = False
 
     def __post_init__(self) -> None:
         if not 0 <= self.low <= self.high <= 1:

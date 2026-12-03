@@ -1000,3 +1000,31 @@ async def test_adversary_window_exhaustion_passes_and_notes_only_an_accept(
     assert len(client.requests) == 1
     assert isinstance(bundle.envs, Environments) and bundle.envs.created[0].closed
     await ctx.drain()
+
+
+def test_repaired_too_easy_accepts_without_hardening_and_frames_intake(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    repaired = Workpiece("rep", Repaired(workpiece.submission), submission=workpiece.submission)
+    setup = build_config(load_policy(DEFAULTS_DIR), "S", {})
+
+    # Round-1 intake with 3/3 solved reports neutral context without calling it too_easy.
+    no_controls = replace(evidence(3), controls=())
+    intake = default_review(repaired.with_(evidence=(no_controls,)), setup.band, setup.budget)
+    assert isinstance(intake, Modify) and NO_CONTROLS in intake.findings
+    assert any("all solvers passed; do not make the task harder" in f for f in intake.findings)
+    assert not any("too_easy" in f for f in intake.findings)
+
+    # Once controls pass with 3/3 solved, a repaired task accepts immediately without hardening.
+    accepted = decide(repaired.with_(round=1, evidence=(evidence(3),)))
+    assert accepted.terminal is Terminal.ACCEPTED and accepted.accepted_with is BandOutcome.TOO_EASY
+    assert accepted.too_easy_baseline is None and accepted.round == 1
+
+    # Explicit opt-in via policy restores hardening for repaired tasks.
+    opt_in_band = replace(setup.band, harden_repaired_too_easy=True)
+    hardening = default_review(repaired.with_(round=1, evidence=(evidence(3),)), opt_in_band, setup.budget)
+    assert isinstance(hardening, Modify) and hardening.placement is BandOutcome.TOO_EASY
+
+    # 0/3 solved on a repaired task carries anti-simplification guidance.
+    too_hard = default_review(repaired.with_(round=1, evidence=(evidence(0),)), setup.band, setup.budget)
+    assert isinstance(too_hard, Modify) and too_hard.placement is BandOutcome.TOO_HARD
+    assert any("do not simplify" in f for f in too_hard.findings)
