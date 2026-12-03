@@ -524,10 +524,11 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity, active):
     heads = len(devices)
     page_size = SLOT.size
     cache_shape = (3, page_size, 2 * heads, 2)
+    initial_value = 7.0
     mesh = Mesh(np.asarray(devices), ("head",), (AxisType.Explicit,))
     with jax.set_mesh(mesh):
         cache_sharding = NamedSharding(mesh, P(None, None, "head", None))
-        pages = jax.device_put(jnp.full((3, 4, 2 * heads, 2), 7.0), cache_sharding)
+        pages = jax.device_put(jnp.full(cache_shape, initial_value), cache_sharding)
         cache = KvPageCache(hax.named(pages, ("page", "slot", "kv_head", "head_size")))
 
         # Writes revisit two active destinations, while padding must leave
@@ -553,7 +554,7 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity, active):
         )
 
     interleaved = np.stack((keys, values), axis=2).reshape(capacity, 2 * heads, 2)
-    expected = np.full(cache_shape, 7, dtype=np.float32)
+    expected = np.full(cache_shape, initial_value, dtype=np.float32)
     for dest, update in zip(destinations[:active], interleaved[:active], strict=True):
         expected[dest // page_size, dest % page_size] = update
     np.testing.assert_array_equal(updated.kv_pages.array, expected)

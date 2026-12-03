@@ -181,18 +181,18 @@ def kv_update_unified_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
 
 @functools.partial(jax.jit, donate_argnums=(0,))
 def _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
-    kv_ev = _interleave_kv(new_k.astype(kv_pages.dtype), new_v.astype(kv_pages.dtype))  # [T, 2H, D]
+    interleaved_kv = _interleave_kv(new_k.astype(kv_pages.dtype), new_v.astype(kv_pages.dtype))  # [T, 2H, D]
 
     cache_sharding = jax.typeof(kv_pages).sharding
     if not cache_sharding.mesh.empty:
         # Interleaving can erase the explicit cache-head sharding.
         update_spec = cache_sharding.spec.update(partitions=(None, *cache_sharding.spec[2:]))
-        kv_ev = jax.reshard(kv_ev, cache_sharding.update(spec=update_spec))
+        interleaved_kv = jax.reshard(interleaved_kv, cache_sharding.update(spec=update_spec))
 
     if t_pages.shape[0] <= _SEQUENTIAL_UPDATE_MAX_CAPACITY:
         # Small decode updates avoid a whole-cache layout conversion on TPU.
         def update_token(i, cache):
-            update = kv_ev[i][None, None, :, :]
+            update = interleaved_kv[i][None, None, :, :]
             return lax.dynamic_update_slice(cache, update, (t_pages[i], t_slots[i], 0, 0))
 
         return lax.fori_loop(0, K, update_token, kv_pages)
@@ -206,4 +206,4 @@ def _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
     no_write = -1
     last_write = jnp.full(kv_pages.shape[:2], no_write, dtype=jnp.int32).at[pages, slots].max(rows, mode="drop")
     keep = active & (last_write.at[pages, slots].get(mode="fill", fill_value=no_write) == rows)
-    return kv_pages.at[jnp.where(keep, pages, invalid_page), slots].set(kv_ev, mode="drop")
+    return kv_pages.at[jnp.where(keep, pages, invalid_page), slots].set(interleaved_kv, mode="drop")
