@@ -24,6 +24,7 @@ from datetime import timedelta
 import jax
 import jmp
 from fray.cluster import ResourceConfig
+from levanter.callbacks.profiler import ProfileOptionsConfig, ProfilerConfig, XprofUploadConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.distributed import DistributedConfig
 from levanter.tensorstore_serialization import TensorStoreWriteConfig
@@ -100,6 +101,14 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             JsonLoggerConfig(),
         ),
         log_dir=args.log_dir,
+        profiler=ProfilerConfig(
+            enabled=args.profile_steps > 0,
+            start_step=args.profile_start,
+            num_steps=args.profile_steps,
+            upload=XprofUploadConfig(enabled=False),
+            # HLO protos let trace tools attribute kernels to HLO ops.
+            profile_options=ProfileOptionsConfig(enable_hlo_proto=True, python_tracer_level=0),
+        ),
         # Gradient and parameter norms need memory the 67B step does not have at 8 microbatches of 8 per device.
         watch=WatchConfig(interval=0),
         use_explicit_mesh_axes=True,
@@ -163,6 +172,8 @@ def main() -> None:
     parser.add_argument("--eval-batch-size", type=int, default=64)
     parser.add_argument("--max-eval-batches", type=int, default=4)
     parser.add_argument("--log-dir", default="logs")
+    parser.add_argument("--profile-steps", type=int, default=0, help="Profile this many steps (0 disables).")
+    parser.add_argument("--profile-start", type=int, default=10, help="First profiled step.")
     parser.add_argument("--benchmark", action="store_true", help="No checkpoint saves and no evals, for step timing.")
     args = parser.parse_args()
 
