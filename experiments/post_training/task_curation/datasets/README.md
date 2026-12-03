@@ -88,6 +88,58 @@ ones stay out of `final/`.
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 
+## Taskforge artifact completion
+
+[Taskforge artifact completion](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/8c031fe9f495fd251b2f25c83a8c04c0f6163542)
+is registered in `pending_measurement_sources()` for the Atlas on
+`atlas-env-audit`. It has three separately selectable sources: `train` (5,000,
+TRAIN), `calibration` (6, EVAL), and `evaluation` (60, EVAL). The
+[converter](taskforge_artifact_completion.py) reads only each split's pinned
+Parquet file and rejects rows labeled for another split. It preserves instructions,
+worker files, tools, output paths and private graders, adopts Atlas's task ID and
+pinned row provenance, and installs the published reference program only as a private
+oracle resource. Neither `case_json` nor its answers enter the policy workspace.
+
+DeepSeek V4.1 Flash authored six generators through Taskforge's staged SDK. The
+5,000-task expansion reused their seeded generation programs without more model
+calls. The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/7b2d8222de8fb7c1a8590c56012af70066eb23e9/experiments/2026-12-02-taskforge-artifact-completion/README.md)
+describes the proposals, generation and validation. Each of the 5,066 tasks passed
+its reference program in Docker and rejected six invalid-answer checker inputs
+(30,396 calls). Missing-file and chat-only/wrong-path controls share the same
+absent-file input. Scripted full-rollout controls cover 12 training and 6 calibration
+tasks; these do not measure model accuracy. DeepSeek V4.1 Flash saved the correct
+artifact and stopped cleanly on 60/60 evaluation tasks. No model accuracy was
+measured on train. Splits have disjoint seeds and generated input files but share
+templates. Small answer spaces and fixed paths limit diversity, and reward does not penalize continued
+looping after the correct artifact is saved.
+
+To reproduce conversion locally, generate the exact-pin license receipt and run
+the normal QUICK path. These commands also require read access to the Atlas
+catalog's referenced storage artifacts:
+
+```bash
+uv run python -m experiments.post_training.task_curation.license_check \
+  'https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion@8c031fe9f495fd251b2f25c83a8c04c0f6163542' \
+  --source-id 'timodonnell:taskforge-artifact-completion/train' \
+  --output /tmp/taskforge-license-check.json \
+  --receipts-output /tmp/taskforge-license-receipts.json
+uv run python -m experiments.post_training.task_curation.driver \
+  --source taskforge-artifact-completion-train --mode quick \
+  --license-receipts /tmp/taskforge-license-receipts.json \
+  --output-root /tmp/taskforge-train-quick --run
+```
+
+Use the corresponding split name in both commands for held-out conversion.
+QUICK produces conversion evidence. An admitted training release still requires
+shared license-receipt publication, execution measurements for the agent and grader,
+deduplication and text-overlap receipts, reference-solution filtering of all tasks,
+and Atlas content review, as described in the
+[curation workflow](../../../../docs/references/task-curation.md).
+The source supplies its original reference program for filtering and a rubric for
+content review. External validation is recorded separately and does not certify Atlas
+admission. These entries appear in the Pending intake view after the normal
+Atlas publication workflow; they do not enter the default training selection.
+
 ## Judge-graded sources
 
 The judged, open-QA and MultiChallenge sources grade with verifyit's judge mode.

@@ -35,6 +35,13 @@ PENDING_ADMISSION_OWNER = SourceOwner(owner="pending-sweep", note="Typed build a
 
 
 SOURCE_OWNERS: dict[str, SourceOwner] = {
+    **{
+        f"timodonnell:taskforge-artifact-completion/{split}": SourceOwner(
+            owner="Taskforge artifact-completion intake",
+            note="Pinned converter and external validation prepared for review; Atlas qualification pending.",
+        )
+        for split in ("train", "calibration", "evaluation")
+    },
     "TaskTrove:laion__nemo-prism-math-v3": SourceOwner(
         owner="repair-env-grader-lexical",
         note="Coordinator ruling499: repair the measured CURRENT execution/delivery contract gap, then re-qualify.",

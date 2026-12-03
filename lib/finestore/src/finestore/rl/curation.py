@@ -196,6 +196,7 @@ class SourceOrigin(StrEnum):
     TIGER_LAB = "Tiger-lab"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
+    TIMODONNELL = "timodonnell"
     TEVATRON = "Tevatron"
     TERMINALWORLD = "TerminalWorld"
     OPEN_REASONER_ZERO = "Open-Reasoner-Zero"
