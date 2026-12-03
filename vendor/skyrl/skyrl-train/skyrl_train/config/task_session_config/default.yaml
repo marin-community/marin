@@ -1,4 +1,10 @@
 # @package environment.task_sessions
+# local enables the bubblewrap backend on Linux hosts. Its keys:
+#   registry_pull_token_env: environment variable holding the ghcr.io pull credential.
+#   registry_images: recorded by the launcher (do not set by hand); the image set to warm.
+#   image_preflight: warm registry images into the node cache before rollouts. Keys:
+#     max_pull_attempts: pulls per image before the job fails (default 3).
+#     stall_seconds: no byte progress for this window fails the job (default 300).
 local: null # Explicitly enable with {} on Linux hosts with working bubblewrap.
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.

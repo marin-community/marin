@@ -9,6 +9,7 @@ writable directories such as ``/app``, ``/tmp``, and ``HOME``.
 """
 
 import asyncio
+import errno
 import fcntl
 import io
 import json
@@ -518,6 +519,10 @@ class LocalProcessScope:
 
 class LocalMachine:
     """A persistent bubblewrap member, with commands entering pinned namespaces."""
+
+    # The admission cap this machine holds a slot from, released by ``_destroy``.
+    _admission: "MachineAdmission | None" = None
+    _admission_handle = None
 
     def __init__(
         self,
@@ -1101,6 +1106,17 @@ class LocalMachine:
             logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
 
     async def _destroy(self) -> None:
+        try:
+            await self._destroy_resources()
+        finally:
+            # The admission slot must free even when teardown itself fails partway:
+            # a leaked slot would starve the node of machine budget until process death.
+            admission, handle = self._admission, self._admission_handle
+            self._admission = self._admission_handle = None
+            if admission is not None and handle is not None:
+                await asyncio.to_thread(admission.release, handle)
+
+    async def _destroy_resources(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
         # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
         await self._reap_guest_init()
@@ -1201,6 +1217,82 @@ def check_local_environment(
     )
 
 
+def admission_limit(
+    node_memory_mb: int | None,
+    per_machine_mb: int | None,
+    headroom_fraction: float = 0.5,
+) -> int | None:
+    """The concurrent local-machine cap for a node, or ``None`` when it cannot be sized.
+
+    The cap divides the share of node memory left after ``headroom_fraction`` (kept for the
+    trainer itself) by one machine's reservation, and never falls below one machine: a node
+    that cannot fit even one machine is a launch-time error, not a runtime stall.
+    """
+    if node_memory_mb is None or not per_machine_mb or per_machine_mb <= 0:
+        return None
+    return max(1, int(node_memory_mb * headroom_fraction) // int(per_machine_mb))
+
+
+class MachineAdmission:
+    """Bound concurrent local machines so starts queue instead of overcommitting node memory.
+
+    The rollout workers that share a local backend run as separate Ray processes, so the cap
+    must hold across processes. Slots are therefore kernel-held file locks: one exclusive
+    ``flock`` per slot file, released automatically when its holder dies — an OOM-killed
+    worker frees its slots without any cleanup path running.
+
+    The cap is advisory headroom, not a reservation: the local backend cannot reserve memory,
+    so admission only prevents the startup-storm pattern where many in-flight unpacks and
+    sandboxes accumulate faster than timeouts and cleanup reclaim them. A ``None`` limit
+    disables admission (the behavior before this guard).
+    """
+
+    SLOT_PREFIX = "admission-"
+
+    def __init__(self, limit: int | None, directory: Path):
+        if limit is not None and limit <= 0:
+            raise ValueError("The concurrent local-machine limit must be positive")
+        self.limit = limit
+        self.directory = directory
+
+    def slots(self) -> list[Path]:
+        """The slot lock files for this admission limit."""
+        if self.limit is None:
+            return []
+        return [self.directory / f"{self.SLOT_PREFIX}{index}.lock" for index in range(self.limit)]
+
+    def acquire(self):
+        """Take one admission slot, blocking its thread until a slot frees; None disables admission.
+
+        The returned handle owns the slot: callers close it (directly or via ``release``) to free
+        the slot, and the kernel drops the lock if the holder process dies.
+        """
+        if self.limit is None:
+            return None
+        for slot in self.slots():
+            handle = open(slot, "a+b")  # noqa: SIM115 - the slot handle outlives this acquire call
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return handle
+            except OSError as error:
+                if error.errno != errno.EWOULDBLOCK:
+                    handle.close()
+                    raise
+                handle.close()
+        # Every slot is held: queue on slot 0. The kernel grants the lock when a holder
+        # releases or dies, waking this worker without any cross-process coordination.
+        handle = open(self.slots()[0], "a+b")  # noqa: SIM115 - held until release or process death
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        return handle
+
+    def release(self, handle) -> None:
+        """Free a slot taken by ``acquire``; its holder's death also frees it via the kernel."""
+        if handle is None:
+            return
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
 class LocalMachineFactory:
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
@@ -1253,6 +1345,7 @@ class LocalMachineFactory:
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
+        max_concurrent_machines: int | None = None,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1284,6 +1377,7 @@ class LocalMachineFactory:
         }
         self.bwrap = _working_bwrap(candidates, system_directories, self._system_mounts, environment)
         logger.info("Local backend sandboxes commands with %s, system directories %s", self.bwrap, system_directories)
+        self.admission = MachineAdmission(max_concurrent_machines, self.image_cache.directory)
 
     def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
         check_local_environment(requirements, spec, cgroup_parent=self.cgroup_parent)
@@ -1319,13 +1413,13 @@ class LocalMachineFactory:
 
         try:
             aliases = "127.0.0.1 localhost " + " ".join(container.name for container in spec.containers) + "\n"
-            primary_machine = await self._create(primary.machine, aliases=aliases)
+            primary_machine = await self._create_admitted(primary.machine, aliases=aliases)
             members.append(primary_machine)
             containers = {primary.name: primary_machine}
             for container in spec.containers:
                 if container.name == primary.name:
                     continue
-                member = await self._create(container.machine, peer=primary_machine, aliases=aliases)
+                member = await self._create_admitted(container.machine, peer=primary_machine, aliases=aliases)
                 members.append(member)
                 containers[container.name] = member
             task = Task(containers, spec, close)
@@ -1355,6 +1449,28 @@ class LocalMachineFactory:
         except BaseException:
             await finish_owned(own_cleanup(close()))
             raise
+
+    async def _create_admitted(
+        self,
+        spec: MachineSpec,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
+    ) -> LocalMachine:
+        """Create one machine under the admission cap, so starts queue at the node boundary.
+
+        The slot spans the machine's lifetime and is released by ``_destroy``, so the cap
+        counts live machines, not just in-flight creations. The blocking slot wait runs off
+        the event loop: a queued start must not stall every other rollout on this worker.
+        """
+        handle = await asyncio.to_thread(self.admission.acquire)
+        try:
+            machine = await self._create(spec, peer=peer, aliases=aliases)
+        except BaseException:
+            await asyncio.to_thread(self.admission.release, handle)
+            raise
+        machine._admission = self.admission
+        machine._admission_handle = handle
+        return machine
 
     async def _create(
         self,

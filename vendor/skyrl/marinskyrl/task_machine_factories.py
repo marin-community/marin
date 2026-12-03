@@ -7,14 +7,38 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
 from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.backends.local.machine import LocalMachineFactory, admission_limit
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, MachineFactory
 from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
+
+
+def _node_memory_mb() -> int | None:
+    """This process's cgroup memory limit, or ``None`` when no limit is set or readable."""
+    try:
+        text = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+    except OSError:
+        return None
+    if text == "max":
+        return None
+    return int(text) // (1024 * 1024)
+
+
+def local_admission_limit(local: DictConfig) -> int | None:
+    """The per-node concurrent local-machine cap derived from node memory and one machine's reservation.
+
+    The rollout workers that share the local backend run as separate processes, so the cap is
+    advisory: it bounds the startup-storm pattern (many in-flight unpacks and sandboxes
+    accumulating faster than timeouts and cleanup reclaim them), not a hard reservation. The
+    node's cgroup limit is read at worker start; launches on hosts without one disable the
+    cap rather than guess.
+    """
+    reservation_mb = OmegaConf.select(local, "task_spec.task_machine_by_backend.local.memory_mb")
+    return admission_limit(_node_memory_mb(), int(reservation_mb) if reservation_mb else None)
 
 
 def _daytona_factory(api_key: str, ttl_minutes: int, image_build: DaytonaImageBuild) -> DaytonaMachineFactory:
@@ -55,7 +79,10 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
             if not token:
                 raise ValueError(f"Missing credential environment variable: {token_env}")
             authfile = registry_authfile(token)
-        factories[Backend.LOCAL] = LocalMachineFactory(authfile=authfile)
+        factories[Backend.LOCAL] = LocalMachineFactory(
+            authfile=authfile,
+            max_concurrent_machines=local_admission_limit(task_sessions.local),
+        )
     daytona = task_sessions.get("daytona")
     if daytona is not None:
         api_key = os.environ[daytona.api_key_env]

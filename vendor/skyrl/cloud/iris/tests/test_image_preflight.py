@@ -1,0 +1,266 @@
+"""Image preflight: plan-derived image sets, one owner per node, fail-closed liveness.
+
+The preflight exists because #105's local-backend rows pin a private 5.8 GiB image: without a
+warm-up, every rollout node's first task pays the pull inside its 600s start budget and the
+retry storm that follows overcommits node memory. These tests drive the pure pieces — image-set
+derivation, lock ownership, stall detection, and the fail-closed barrier — with fakes, not the
+network.
+"""
+
+import asyncio
+import json
+import threading
+import time
+from pathlib import Path
+
+import pyarrow.parquet as pq
+import pytest
+from omegaconf import OmegaConf
+from rigging.task_errors import RetrySettings
+from marinskyrl.image_preflight import (
+    DEFAULT_CACHE,
+    PreflightSettings,
+    bytes_on_disk,
+    cache_lock_path,
+    pinned_digest,
+    preflight_images,
+    present_image,
+)
+from shellbox.image import RegistryImage
+
+PINNED = "ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:" + "a" * 64
+UNPINNED = "ghcr.io/marin-community/rl-data-nemo-skills-sandbox:latest"
+
+
+def test_present_image_strips_the_digest():
+    assert present_image(PINNED) == "ghcr.io/marin-community/rl-data-nemo-skills-sandbox"
+
+
+def test_pinned_digest_extracts_the_sha():
+    assert pinned_digest(PINNED) == "sha256:" + "a" * 64
+
+
+def test_pinned_digest_rejects_unpinned_references():
+    with pytest.raises(ValueError, match="digest-pinned"):
+        pinned_digest(UNPINNED)
+
+
+def test_cache_lock_path_is_a_plain_filename():
+    path = cache_lock_path(Path("/cache"), PINNED)
+    assert path.parent == Path("/cache")
+    assert path.name.startswith("preflight-")
+    assert path.name.endswith(".lock")
+
+
+def test_settings_from_task_sessions():
+    sessions = {"local": {"image_preflight": {"max_pull_attempts": 5, "stall_seconds": 12.5}}}
+    settings = PreflightSettings.from_task_sessions(sessions)
+    assert settings == PreflightSettings(max_pull_attempts=5, stall_seconds=12.5)
+
+
+def test_settings_absent_without_a_local_session():
+    assert PreflightSettings.from_task_sessions({"local": None}) is None
+    assert PreflightSettings.from_task_sessions({}) is None
+    assert PreflightSettings.from_task_sessions({"local": {}}) is None
+
+
+def test_bytes_on_disk_counts_nested_files(tmp_path):
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "file").write_bytes(b"12345")
+    (tmp_path / "nested" / "inner").write_bytes(b"1234567890")
+    assert bytes_on_disk(tmp_path) == 15
+    assert bytes_on_disk(tmp_path / "missing") == 0
+
+
+def _settings(**overrides) -> PreflightSettings:
+    return PreflightSettings(**{"max_pull_attempts": 1, "stall_seconds": 0.2, **overrides})
+
+
+class FakeCache:
+    """A pull double that publishes into the cache directory at a controlled rate.
+
+    ``prepare`` is synchronous, matching the blocking ``ImageCache.prepare`` the real preflight
+    runs off-thread.
+    """
+
+    def __init__(self, directory: Path, chunks: int = 3, delay: float = 0.01, fail: bool = False):
+        self.directory = directory
+        self.chunks = chunks
+        self.delay = delay
+        self.fail = fail
+
+    def prepare(self, reference: RegistryImage):
+        time.sleep(self.delay)
+        (self.directory / "pull-progress").mkdir(parents=True, exist_ok=True)
+        for index in range(self.chunks):
+            time.sleep(self.delay)
+            (self.directory / "pull-progress" / f"chunk-{index}").write_bytes(b"x" * 100)
+        if self.fail:
+            raise RuntimeError("registry unreachable")
+
+
+@pytest.mark.asyncio
+async def test_preflight_pulls_and_warms_the_cache(tmp_path):
+    """A single worker owning the lock pulls once and the image set lands on disk."""
+    from marinskyrl import image_preflight
+
+    cache = FakeCache(tmp_path)
+
+    async def run():
+        original = image_preflight.image_cache
+        image_preflight.image_cache = lambda directory, authfile: cache
+        try:
+            await preflight_images([PINNED], tmp_path, None, _settings())
+        finally:
+            image_preflight.image_cache = original
+
+    await run()
+    assert (tmp_path / "pull-progress" / "chunk-2").is_file()
+
+
+@pytest.mark.asyncio
+async def test_preflight_fails_closed_when_the_pull_fails(tmp_path):
+    """A failed pull raises, naming the image: the job fails before any rollout timer starts."""
+    from marinskyrl import image_preflight
+
+    cache = FakeCache(tmp_path, fail=True)
+
+    async def run():
+        original = image_preflight.image_cache
+        image_preflight.image_cache = lambda directory, authfile: cache
+        try:
+            await preflight_images([PINNED], tmp_path, None, _settings())
+        finally:
+            image_preflight.image_cache = original
+
+    with pytest.raises(RuntimeError, match="preflight pull failed"):
+        await run()
+
+
+@pytest.mark.asyncio
+async def test_preflight_fails_closed_when_the_pull_stalls(tmp_path):
+    """No byte progress for the stall window fails the pull even though the process is alive."""
+    from marinskyrl import image_preflight
+
+    release = threading.Event()
+
+    class StalledCache(FakeCache):
+        def prepare(self, reference):
+            (self.directory / "pull-progress").mkdir(parents=True, exist_ok=True)
+            (self.directory / "pull-progress" / "one").write_bytes(b"x" * 100)
+            release.wait(timeout=30)  # Stalled: bytes on disk, no progress, process alive.
+
+    cache = StalledCache(tmp_path)
+
+    async def run():
+        original = image_preflight.image_cache
+        image_preflight.image_cache = lambda directory, authfile: cache
+        try:
+            await preflight_images([PINNED], tmp_path, None, _settings())
+        finally:
+            image_preflight.image_cache = original
+
+    try:
+        with pytest.raises(RuntimeError, match="no byte progress"):
+            await run()
+    finally:
+        release.set()  # Release the stalled pull thread before the process exits.
+
+
+@pytest.mark.asyncio
+async def test_preflight_retries_transient_errors(tmp_path):
+    """A pull that fails once then succeeds does not fail the job."""
+    from marinskyrl import image_preflight
+
+    class FlakyCache(FakeCache):
+        def __init__(self, directory):
+            super().__init__(directory)
+            self.attempts = 0
+
+        def prepare(self, reference):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("transient network error")
+            return super().prepare(reference)
+
+    cache = FlakyCache(tmp_path)
+
+    async def run():
+        original = image_preflight.image_cache
+        image_preflight.image_cache = lambda directory, authfile: cache
+        try:
+            await preflight_images([PINNED], tmp_path, None, _settings(max_pull_attempts=2))
+        finally:
+            image_preflight.image_cache = original
+
+    await run()
+    assert cache.attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_two_workers_one_owner(tmp_path):
+    """Concurrent workers on one node: exactly one pulls, the other fast-paths after waiting."""
+    from marinskyrl import image_preflight
+
+    cache = FakeCache(tmp_path, chunks=5, delay=0.02)
+    original = image_preflight.image_cache
+    image_preflight.image_cache = lambda directory, authfile: cache
+
+    async def both():
+        await asyncio.gather(
+            preflight_images([PINNED], tmp_path, None, _settings()),
+            preflight_images([PINNED], tmp_path, None, _settings()),
+        )
+
+    try:
+        await asyncio.wait_for(both(), timeout=10)
+    finally:
+        image_preflight.image_cache = original
+    # One pull wrote the progress directory; the waiter fast-pathed on the cache hit.
+    assert (tmp_path / "pull-progress" / "chunk-4").is_file()
+
+
+def test_default_cache_points_at_the_shellbox_cache():
+    assert DEFAULT_CACHE == Path.home() / ".cache/shellbox/images"
+
+
+@pytest.mark.asyncio
+async def test_worker_startup_awaits_the_preflight_before_returning():
+    """The barrier: a worker's startup does not finish until its preflight does."""
+    from skyrl_train.rollouts.task_worker import TaskRolloutWorker
+
+    started = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def slow_preflight():
+        started.set()
+        await asyncio.sleep(0.05)
+        finished.set()
+
+    from skyrl_train.rollouts.task_projections import WholeTaskProjection
+    from cloud.iris.tests.task_worker_fixtures import WorkerTokenizer
+
+    config = {"backend": "vllm", "sampling_params": {}}
+    worker = TaskRolloutWorker(
+        config,
+        WholeTaskProjection(OmegaConf.create(config), WorkerTokenizer()),
+        ScriptedModelClient(),
+        {"shellsim": SimpleFactory()},
+        retry=RetrySettings(max_retries=0),
+        retry_wait=asyncio.sleep,
+        shutdown_timeout=1,
+        preflight=slow_preflight(),
+    )
+    task = asyncio.create_task(worker.startup())
+    await asyncio.wait_for(started.wait(), timeout=2)
+    assert not task.done(), "startup must not return before the preflight completes"
+    await asyncio.wait_for(task, timeout=2)
+    assert finished.is_set()
+
+
+class ScriptedModelClient:
+    pass
+
+
+class SimpleFactory:
+    pass

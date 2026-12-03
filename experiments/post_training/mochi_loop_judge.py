@@ -110,7 +110,13 @@ _TASK_SESSIONS = RecipePatch(
             "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
             # math_tir's rows pin a private ghcr.io image; the local backend's
             # skopeo pull needs the read-only GHCR credential as an authfile.
-            "local": {"registry_pull_token_env": "GH_GHCR_PULL"},
+            # image_preflight warms that image into each rollout node's on-disk
+            # cache before any task start, so the first math_tir task does not
+            # pay the 5.8 GiB pull inside its 600s start budget (failure #8).
+            "local": {
+                "registry_pull_token_env": "GH_GHCR_PULL",
+                "image_preflight": {"max_pull_attempts": 3, "stall_seconds": 300},
+            },
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
             "max_verifier_workers": 256,
