@@ -15,6 +15,10 @@ from transformers import PreTrainedTokenizerFast
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 from skyrl_train.batch_metrics import reward_metrics
 from skyrl_train.rollouts.buffer import RowFacts
+from skyrl_train.models.megatron_router_replay import dense_replay_targets
+from skyrl_train.closure_repair import ClosureTarget, ClosureTargetKind
+from skyrl_train.closure_training import closure_replay_rows
+from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 
 import torch
 from omegaconf import OmegaConf, open_dict
@@ -68,13 +72,20 @@ def config():
 
 
 @pytest.mark.parametrize("lease", [None, 2])
-def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs(config, lease):
+@pytest.mark.parametrize("replay", [False, True], ids=["native-routing", "captured-routing"])
+def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs(config, lease, replay, tmp_path):
     config.trainer.algorithm.ftpo = {
         "boundary": "verified_closure_and_continuation",
         "chosen_balance_strength": 0,
         "repair_sft_weight": 0.7,
         "auxiliary_weight": None,
     }
+    if replay:
+        config.trainer.policy.megatron_config.moe_router_replay = True
+        config.trainer.ref.megatron_config.moe_router_replay = True
+        OmegaConf.update(config, "generator.engine_init_kwargs.enable_return_routed_experts", True, force_add=True)
+        (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen2_moe", "num_experts": 384}))
+        config.trainer.policy.model.path = str(tmp_path)
     validate_cfg(config)
     backend = Tokenizer(models.BPE())
     backend.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
@@ -140,6 +151,11 @@ def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs
         "is_last_step": [True] * 4,
         "exclude_from_baseline": [False, False, False, True],
     }
+    if replay:
+        trajectory["rollout_routed_experts"] = [
+            np.tile(np.array([[[1, 383], [2, 3]]], dtype=np.int16), (len(row), 1, 1)) for row in responses
+        ]
+        original_routes = deepcopy(trajectory["rollout_routed_experts"])
     uids = ["a", "b", "c", "d"]
     batch = trainer.convert_to_training_input(
         trajectory, uids, rollout_staleness=None if lease is None else [lease] * 4
@@ -156,6 +172,40 @@ def test_verified_closure_trainer_preserves_rollouts_and_trains_verified_repairs
     assert tokenizer.decode(repaired, clean_up_tokenization_spaces=False) == 'assistant [{"a":1 }]'
     assert batch["student_topk_indices"][batch["ftpo_chosen_mask"]].tolist() == [candidates[1]]
     assert trainer.all_metrics["ftpo/selected_boundaries"] == 1
+    if replay:
+        routes = batch.routed_expert_rows
+        assert routes.dtype == torch.int16
+        for index in (0, 2, 3):
+            np.testing.assert_array_equal(routes.rows[index], original_routes[index])
+        np.testing.assert_array_equal(routes.rows[1][:1], original_routes[1])
+        assert not routes.rows[1][1:].any()
+        _, replay_mask = dense_replay_targets(
+            batch.routed_experts_tensor(), 4, batch["sequences"].shape[1], batch.metadata["response_length"]
+        )
+        assert replay_mask.sum(1).tolist() == [2, 1, 2, 2]
+        for actual, original in zip(trajectory["rollout_routed_experts"], original_routes, strict=True):
+            np.testing.assert_array_equal(actual, original)
+
+
+def test_closure_repairs_replay_only_unchanged_prefixes_for_shorter_and_longer_responses():
+    original = np.tile(np.array([[[1, 383], [2, 382]]], dtype=np.int16), (5, 1, 1))
+    rows = RoutedExpertRows(tuple(original.copy() for _ in range(3)), 5, 384)
+    repairs = [
+        ClosureTarget(ClosureTargetKind.MISSING_SUFFIX, 2, (90,)),
+        ClosureTarget(ClosureTargetKind.MISSING_SUFFIX, 3, (90, 91, 92, 93)),
+        None,
+    ]
+    mapped = closure_replay_rows(rows, repairs, [[1, 2, 90], [1, 2, 3, 90, 91, 92, 93], [1, 2, 3, 4, 5]])
+    tensor = mapped.materialize()
+    assert tensor.dtype == torch.int16
+    _, replay_mask = dense_replay_targets(tensor, 3, 11, 7)
+    assert replay_mask.sum(1).tolist() == [2, 3, 5]
+    for row, boundary in zip(mapped.rows[:2], [2, 3], strict=True):
+        np.testing.assert_array_equal(row[:boundary], original[:boundary])
+        assert not row[boundary:].any()
+    np.testing.assert_array_equal(mapped.rows[2], original)
+    for row in rows.rows:
+        np.testing.assert_array_equal(row, original)
 
 
 @pytest.mark.parametrize("token_rewards", [False, True], ids=["scalar", "token"])

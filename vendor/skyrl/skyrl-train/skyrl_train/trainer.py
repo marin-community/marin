@@ -70,6 +70,7 @@ from skyrl_train.closure_training import (
     boundary_route_metrics,
     closure_target_metrics,
     closure_training_targets,
+    closure_replay_rows,
     mixed_boundary_modes,
 )
 from skyrl_train.ftpo import select_ftpo_candidates
@@ -2203,8 +2204,7 @@ class RayPPOTrainer:
                 if ftpo.repair_sft_weight is None:
                     raise ValueError("Verified suffix repairs require an explicit repair_sft_weight")
                 if (
-                    routed_experts is not None
-                    or "token_level_shaping" in training_input
+                    "token_level_shaping" in training_input
                     or "response_span_tags" in training_input
                     or trajectory_batch.get("loop_advantages") is not None
                 ):
@@ -2281,6 +2281,10 @@ class RayPPOTrainer:
                         "ftpo_repair_mask": repair_mask,
                     }
                 )
+                if training_input.routed_expert_rows is not None:
+                    training_input.routed_expert_rows = closure_replay_rows(
+                        training_input.routed_expert_rows, closure_targets.repairs, response_ids
+                    )
                 training_input.metadata["response_length"] = width
                 self.all_metrics["closure/repair_tokens"] = float(repair_mask.sum())
             training_input["student_topk_indices"] = candidates

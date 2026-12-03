@@ -3,7 +3,10 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
+import numpy as np
 import torch
+
+from skyrl_train.dataset.routed_expert_batch import RoutedExpertRows
 from skyrl_train.closure_repair import (
     ClosureTarget,
     ClosureTargetKind,
@@ -194,3 +197,20 @@ def closure_training_targets(
         )
         boundaries[row] = VerifiedFTPOBoundary(target.response_position, chosen)
     return ClosureTrainingTargets(boundaries, repairs)
+
+
+def closure_replay_rows(
+    routes: RoutedExpertRows, repairs: Sequence[ClosureTarget | None], responses: Sequence[Sequence[int]]
+) -> RoutedExpertRows:
+    """Replay unchanged response prefixes; route synthetic repair suffixes natively."""
+    rows = []
+    for original, repair, response in zip(routes.rows, repairs, responses, strict=True):
+        if repair is None:
+            rows.append(original)
+            continue
+        if not 0 <= repair.response_position <= len(original):
+            raise ValueError("Repair boundary lies outside the captured response")
+        mapped = np.zeros((len(response), *original.shape[1:]), dtype=original.dtype)
+        mapped[: repair.response_position] = original[: repair.response_position]
+        rows.append(mapped)
+    return RoutedExpertRows(tuple(rows), max(map(len, responses)), routes.num_experts)

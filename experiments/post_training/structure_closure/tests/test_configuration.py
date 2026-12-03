@@ -20,7 +20,7 @@ def test_frozen_reference_replays_the_policy_routes():
     assert recipe["trainer"]["ref"]["megatron_config"]["moe_router_replay"]
 
 
-def test_repeat_profiles_cover_initial_and_intermediate_policies():
+def test_repeat_profiles_cover_both_optimizer_updates():
     workload = CLOSURE_FTPO.recipe.layout.workload
     callbacks = workload.callbacks(CLOSURE_FTPO, CLOSURE_FTPO.evaluations[0], {}, 14784, None)
     profiles = {
@@ -29,7 +29,7 @@ def test_repeat_profiles_cover_initial_and_intermediate_policies():
         for name, profile in callback.to_skyrl().get("additional_evaluations", {}).items()
     }
     assert set(profiles) == {"closure_seed43", "closure_seed44"}
-    for step in (0, 1, 2):
+    for step in (1, 2):
         assert all(evaluation_profile_due(profile, step=step, last_step=step == 2) for profile in profiles.values())
 
 

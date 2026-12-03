@@ -29,7 +29,7 @@ def closure_evaluations(*, training: bool) -> tuple[Evaluation, ...]:
             file="full_validation",
             source="held_out",
             every=1 if training and index == 0 else None,
-            at_start=training and index == 0,
+            at_start=False,
             profile=EvaluationProfile(
                 n_samples_per_prompt=1,
                 sampling_params=EvalSamplingParams(
@@ -75,7 +75,7 @@ CLOSURE_BASELINE = replace(
 CLOSURE_FTPO = replace(
     SMOKE,
     name="closure-ftpo",
-    revision=VERSION,
+    revision="2026.12.03.1",
     tasks=TARGET_TASKS,
     held_out_tasks=NATIVE_TASKS,
     accepts_init=False,
@@ -83,12 +83,14 @@ CLOSURE_FTPO = replace(
     sample_namespace="datasets/mochi-structure-closure",
     batch_mix=None,
     recipe=Recipe(layout=closure_layout(), fixed_reply_tokens=None, config=closure_config()),
+    # Reuse the audited untrained-policy panel from abfb8a29e12e; all three
+    # seeds still run after each update. See logbook #104, comment 7374412890.
     evaluations=closure_evaluations(training=True)[:1],
     additional_callbacks=(
         EvaluationCallback(
             type="evaluation",
             eval_steps=1,
-            eval_before_train=True,
+            eval_before_train=False,
             eval_on_train_end=False,
             additional_evaluations={
                 evaluation.name: evaluation.profile.replace(schedule="every_evaluation")
