@@ -78,19 +78,34 @@ def test_iris_derives_durable_loop_judge_trace_root_when_enabled(math_rl_config_
     source = OmegaConf.load(math_rl_config_path)
     OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
     parsed = parse_rl_config(source)
+    # The Marin launcher supplies the pod-local /app/experiments as experiments_dir;
+    # the durable root must come from the launch's trace_jobs_root, never that path.
     cfg = compose_skyrl_config(
         parsed,
-        {"job_name": "judged-run", "experiments_dir": "s3://bucket/iris/", "num_nodes": 4},
+        {
+            "job_name": "judged-run",
+            "experiments_dir": "/app/experiments",
+            "trace_jobs_root": "s3://bucket/runs/judged-run/trace_jobs",
+            "num_nodes": 4,
+        },
         _HPCStub(),
     ).config
-    assert cfg.generator.loop_judge.trace_root == "s3://bucket/iris/judged-run/trace_jobs/loop_judge_traces"
+    assert cfg.generator.loop_judge.trace_root == "s3://bucket/runs/judged-run/trace_jobs/loop_judge_traces"
+
+
+def test_iris_requires_a_trace_jobs_root_when_judging(math_rl_config_path):
+    source = OmegaConf.load(math_rl_config_path)
+    OmegaConf.update(source, "generator.loop_judge.enabled", True, force_add=True)
+    parsed = parse_rl_config(source)
+    with pytest.raises(ValueError, match="trace_jobs_root"):
+        compose_skyrl_config(parsed, {"job_name": "judged-run", "experiments_dir": "/app/experiments"}, _HPCStub())
 
 
 def test_iris_leaves_loop_judge_trace_root_unset_when_disabled(math_rl_config_path):
     parsed = parse_rl_config(OmegaConf.load(math_rl_config_path))
     cfg = compose_skyrl_config(
         parsed,
-        {"job_name": "unjudged-run", "experiments_dir": "s3://bucket/iris/", "num_nodes": 4},
+        {"job_name": "unjudged-run", "experiments_dir": "/app/experiments", "num_nodes": 4},
         _HPCStub(),
     ).config
     assert cfg.generator.loop_judge.enabled is False

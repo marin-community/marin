@@ -3,12 +3,21 @@
 
 """Cover the RLOO advantage clamp for equally graded failures."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 import torch
+from omegaconf import open_dict
 
+from skyrl_train.batch_assembly import BatchPlan, assemble_slice
+from skyrl_train.config.utils import get_default_config
 from skyrl_train.group_admission import GroupAdvantageInvariant
-from skyrl_train.utils.advantage_estimators import compute_rloo_n_outcome_advantage
+from skyrl_train.rollouts.buffer import RolloutGroup, RowFacts
+from skyrl_train.trajectory_runners.types import BatchFields
+from skyrl_train.trainer import RayPPOTrainer
+from skyrl_train.training_batch import TrainingInputBatch
+from skyrl_train.utils.advantage_estimators import batch_advantages, compute_rloo_n_outcome_advantage
 
 INVARIANT = GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=8, minimum_group_size=2)
 
@@ -97,3 +106,90 @@ def test_clamp_does_not_touch_excluded_rows():
     )
     values = advantages.sum(-1).tolist()
     assert values[1] == 0.0, "excluded rows keep zero advantage"
+
+
+def test_driver_batch_advantages_applies_the_clamp_from_batch_metadata():
+    """The driver path must clamp through the outcomes carried on batch metadata."""
+    batch = {
+        "prompt_token_ids": [[1]] * 8,
+        "response_ids": [[2, 3]] * 8,
+        "loss_masks": [[1, 1]] * 8,
+        "rewards": [list(row) for row in torch.asarray(ALL_FAIL_SHAPED)[:, None].tolist()],
+        "is_last_step": [True] * 8,
+        "stop_reasons": ["stop"] * 8,
+        "unshaped_rewards": [0.0] * 8,
+    }
+    group = RolloutGroup(batch, "g0", 0, {"uid": "g0"})
+    facts = RowFacts.from_batch(batch)
+    plan = BatchPlan(
+        global_step=0,
+        uids=("g0",) * 8,
+        facts=(facts,),
+        fields=BatchFields.from_batch(batch),
+        rollout_staleness=None,
+        num_experts=None,
+    )
+    assembled = assemble_slice(plan, range(8), batch, pad_token_id=0, algorithm=_clamp_algorithm())
+    assert assembled.metadata["unshaped_outcomes"] == [0.0] * 8
+
+    def driver_call(clamp):
+        algorithm = _clamp_algorithm()
+        algorithm.rloo_clamp_all_fail_positive_advantage = clamp
+        batch = TrainingInputBatch(
+            {
+                "rewards": assembled["rewards"],
+                "response_mask": assembled["response_mask"],
+            }
+        )
+        batch.metadata = {"uids": list(plan.uids), "unshaped_outcomes": [0.0] * 8}
+        advantages, _ = batch_advantages(batch, algorithm, invariant=INVARIANT)
+        return advantages.sum(-1).tolist()
+
+    clamped = driver_call(True)
+    assert clamped[0] < 0 and clamped[1] < 0, "looping rows must keep negative advantage"
+    assert clamped[2:] == [0.0] * 6, "clean wrong answers must get exactly zero advantage"
+    unclamped = driver_call(False)
+    assert any(value > 0 for value in unclamped[2:]), "without the flag the driver path must not clamp"
+
+
+def _clamp_algorithm():
+    cfg = get_default_config()
+    algorithm = cfg.trainer.algorithm
+    algorithm.advantage_estimator = "rloo_n"
+    algorithm.group_advantage_min_size = 2
+    algorithm.rloo_n_filter_zero_reward_groups = True
+    with open_dict(algorithm):
+        algorithm.resolved_group_advantage = INVARIANT.to_config()
+    return algorithm
+
+
+def test_pad_batch_extends_unshaped_outcomes_with_the_rows():
+    """DP padding must keep one outcome per row so the clamp's row contract holds."""
+    cfg = get_default_config()
+    cfg.trainer.train_batch_size = 4
+    cfg.trainer.policy_mini_batch_size = 4
+    cfg.generator.n_samples_per_prompt = 2
+    with open_dict(cfg):
+        cfg.trainer.algorithm.resolved_group_advantage = INVARIANT.to_config()
+    trainer = RayPPOTrainer(
+        cfg=cfg,
+        tracker=None,
+        tokenizer=None,
+        train_dataset=range(4),
+        inference_engine_client=None,
+        trajectory_runner=SimpleNamespace(set_trajectory_sink=lambda sink: None),
+        context=None,
+        callbacks=[],
+    )
+    trainer.policy_model = SimpleNamespace(actor_infos=[SimpleNamespace(rank=SimpleNamespace(dp_size=2))])
+    batch = TrainingInputBatch(
+        {
+            "rewards": torch.zeros((3, 2), dtype=torch.float32),
+            "response_mask": torch.ones((3, 2), dtype=torch.float32),
+        }
+    )
+    batch.metadata = {"uids": ["g0", "g0", "g1"], "unshaped_outcomes": [0.0, 0.0, 1.0]}
+    padded = trainer.pad_batch(batch)
+    assert padded.batch_size == 4
+    assert padded.metadata["uids"] == ["g0", "g0", "g1", "pad0"]
+    assert padded.metadata["unshaped_outcomes"] == [0.0, 0.0, 1.0, 1.0]

@@ -116,9 +116,11 @@ def _restored_assistant_texts(
     """Return per-message replacement text: empty string where the recorded content stands.
 
     Assistant messages are matched to turns from the end, so each is restored from
-    its own turn's tokens. With fewer turns than assistant messages, or without
-    turn text, the last assistant message falls back to the full decoded response
-    suffix — exactly one turn for a step row or a single-turn conversation.
+    its own turn's tokens. Without turn text (``turn_texts is None``), the last
+    assistant message falls back to the full decoded response suffix — exactly
+    one turn for a step row or a single-turn conversation. With fewer turns than
+    assistant messages, the trailing messages pair with the available turns and
+    the unmatched earlier messages keep their recorded content.
     """
     if turn_texts is None:
         last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "assistant"), None)

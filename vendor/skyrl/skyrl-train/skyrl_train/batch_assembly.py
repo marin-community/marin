@@ -269,6 +269,11 @@ def assemble_slice(
         training_input.metadata["exclude_from_baseline"] = np.concatenate(
             [facts.exclude_from_baseline for facts in plan.facts]
         )
+    if "unshaped_rewards" in plan.fields.present:
+        # One entry per row, in plan order: the grader's outcome before shaping.
+        training_input.metadata["unshaped_outcomes"] = [
+            outcome for facts in plan.facts for outcome in facts.rewards.outcome
+        ]
     return training_input
 
 
@@ -324,8 +329,6 @@ def install_plan_advantages(
     scores = reduction.combine(scores, "sum").cpu()
     invariant = GroupAdvantageInvariant.from_config(algorithm.resolved_group_advantage)
     if bool(algorithm.rloo_clamp_all_fail_positive_advantage):
-        if algorithm.advantage_estimator != AdvantageEstimator.RLOO_N:
-            raise ValueError("rloo_clamp_all_fail_positive_advantage requires the rloo_n advantage estimator")
         # One entry per plan row, in plan order: the grader's outcome before shaping.
         unshaped_outcomes = [outcome for facts in plan.facts for outcome in facts.rewards.outcome]
     else:

@@ -49,6 +49,11 @@ def batch_advantages(
     data: TrainingInputBatch, algorithm: DictConfig, *, invariant: GroupAdvantageInvariant
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute batch credit through the configured full-width token estimator."""
+    # The all-fail clamp reads the grader's outcomes recorded on the batch metadata;
+    # absent metadata means shaping was not enabled for this run.
+    unshaped_outcomes = data.metadata.get("unshaped_outcomes") if bool(
+        getattr(algorithm, "rloo_clamp_all_fail_positive_advantage", False)
+    ) else None
     return compute_advantages_and_returns(
         token_level_rewards=data["rewards"],
         response_mask=data["response_mask"],
@@ -60,6 +65,7 @@ def batch_advantages(
         exclude_from_baseline=data.metadata.get("exclude_from_baseline"),
         token_level_shaping=data.get("token_level_shaping"),
         group_advantage_invariant=invariant,
+        unshaped_outcomes=unshaped_outcomes,
     )
 
 
