@@ -9,6 +9,8 @@
 #   ARM_FLAGS  "marco" (default: launch_env.sh plus the 23 AMD-fork XLA flags and HIP env) or "base"
 #   ARM_XLA    extra XLA flags appended last
 #   ARM_ARGS   extra soak.py arguments (default microbatches: 16)
+# With SHARED_AUTOTUNE=1 every arm reads and writes one per-fusion autotune cache in the job's output directory, so
+# fusions that two arms share get the same kernels and the arms differ only in what the arm changes.
 # and export any other environment variable; every arm starts from the same environment.
 # Submit from the checkout root:
 #   ARMS_FILE=experiments/amd/june_67b_a2b/vultr/hillclimb/arms.sh ORDER="best mb8" STEPS=15 \
@@ -60,6 +62,10 @@ for arm in $ORDER; do
     source "$LOGS/arms.sh"
     ARM_CODE=$SUBMIT_DIR ARM_FLAGS=marco ARM_XLA= ARM_ARGS=
     "arm_$arm"
+    if [ "${SHARED_AUTOTUNE:-0}" = 1 ]; then
+      mkdir -p "$OUT/autotune"
+      ARM_XLA="--xla_gpu_per_fusion_autotune_cache_dir=$OUT/autotune $ARM_XLA"
+    fi
     if [ "$ARM_FLAGS" = marco ]; then
       export XLA_FLAGS="$BASE_XLA_FLAGS $MARCO_XLA_FLAGS $ARM_XLA"
       export $MARCO_ENV
