@@ -987,8 +987,11 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="swe-repo",
             # Mixed derived contract (14 single-turn of 246): the multi-turn tag
             # contradicted it and is removed (the 2026-11-30 exclusion-declaration
-            # wiring).
-            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            # wiring). The agentic tag went with the 2026-12-03 re-measured
+            # population (0/199 agentic at pin 868e9369): the semantic tool-action
+            # judge grades reply-shaped rows with no tools bound, so the measured
+            # population carries no agentic task.
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=246,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
