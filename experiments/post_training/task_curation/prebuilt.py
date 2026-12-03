@@ -25,7 +25,7 @@ from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
 from taskcompendium.pipeline.conversion import normalization_columns
-from taskcompendium.pipeline.models import SourceStatus
+from taskcompendium.pipeline.models import IntendedUse, SourceStatus
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 
 from experiments.post_training.task_curation.calibforge_publish import TASKS_FILENAME
@@ -45,6 +45,7 @@ class PrebuiltCohort:
     repo: str
     revision: str
     expected_rows: int
+    intended_use: IntendedUse = IntendedUse.TRAIN
 
     @property
     def dataset(self) -> SourceReference:
@@ -116,7 +117,7 @@ def import_prebuilt(source: RlDataSource[PrebuiltCohort], options: PipelineOptio
                 pq.write_table(pa.Table.from_pylist(tasks, schema=NORMALIZED_SCHEMA), handle)
         manifest = {
             "mode": invocation.mode.value,
-            "intended_use": "train",
+            "intended_use": invocation.cohort.intended_use.value,
             "input_rows": len(tasks),
             "converted_rows": len(tasks),
             "admitted_rows": len(tasks),
