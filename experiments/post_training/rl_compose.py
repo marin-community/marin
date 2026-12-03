@@ -484,8 +484,8 @@ def _training_config(
     return config
 
 
-def _refuse_judged(summary: dict, filename: str) -> None:
-    if summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
+def _refuse_judged(summary: dict, filename: str, *, admit: bool = False) -> None:
+    if not admit and summary["grader_kind_counts"][filename].get(GraderKind.REMOTE_JUDGE, 0):
         raise click.BadParameter("task selections must contain no AI-judge-graded tasks")
 
 
@@ -570,7 +570,7 @@ def run_spec(
     config = config.merge(RecipePatch.from_document({"trainer": derived}))
     default, selection = task_selections(preset, tasks)
     summary = selection_summary(selection)
-    _refuse_judged(summary, "train")
+    _refuse_judged(summary, "train", admit=preset.admits_judged_training)
     training_selection = _training_selection(selection, summary, authored)
     chosen = preset.evaluations
     if preset.batch_mix is not None:
