@@ -28,6 +28,11 @@ from taskcompendium.pipeline.assessment import (
 from taskcompendium.pipeline.execution_telemetry import SourceTelemetry, execute_phase
 from taskcompendium.pipeline.models import ReviewStatus
 from taskcompendium.pipeline.query_cache import cached_request_output
+from taskcompendium.pipeline.review import (
+    DEFAULT_RETRY_BACKOFF_SECONDS,
+    DEFAULT_REVIEW_RETRY_MAX_TOKENS,
+    sleep_retry_backoff,
+)
 from taskcompendium.pipeline.review_requests import RequestOutput, TypedBatchRecord, typed_batch_records
 from taskcompendium.pipeline.reviewer_spec import ReviewerSpec
 
@@ -221,6 +226,8 @@ def _grade_shard(
     for attempt in range(1, model.max_attempts + 1):
         if not pending:
             break
+        if attempt > 1:
+            sleep_retry_backoff(model.retry_backoff_seconds, attempt - 1)
         # Scoped per attempt: a repaired-but-rejected response never outlives the record that
         # produced it, so a later clean answer cannot inherit the coercion mark.
         coerced: set[str] = set()
