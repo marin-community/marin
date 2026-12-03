@@ -458,9 +458,11 @@ VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
 """The structured execution receipt beside the archive's numeric reward file."""
 
 VERIFIER_REWARD_PATH = "/logs/verifier/reward.txt"
-REPAIR_IMPORTER_REVISION = "3"
+REPAIR_IMPORTER_REVISION = "4"
 """The repaired lowering's version: V1 published importer_revision 1 rows, so consumers can
-tell the receipt-bearing rebuild apart from the release it replaces."""
+tell the receipt-bearing rebuild apart from the release it replaces. Revision 4 fixes the
+receipt wrapper's grading semantics: it no longer turns a missing or unparseable reward
+file into a graded 0.0."""
 
 SOURCE_TEST_SH = "test.source.sh"
 """The archive's own verifier, staged beside the wrapper that reports its execution."""
@@ -473,30 +475,26 @@ set -u
 mkdir -p /logs/verifier
 bash "$(dirname "$0")/{SOURCE_TEST_SH}"
 status=$?
-reward=0
-if [ -f {VERIFIER_REWARD_PATH} ]; then
-  reward=$(head -n 1 {VERIFIER_REWARD_PATH} || true)
-fi
+# Write the receipt only when the archive's reward file exists and parses as a JSON
+# number, so a crashed verifier (no reward file) stays a MISSING_REWARD grading failure
+# instead of becoming a graded 0.0, and a malformed reward reaches the NUMBER fallback's
+# INVALID_REWARD rather than being replaced by zero. Anything else the fallback reads
+# itself.
+reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)
+receipt=1
 case "$reward" in
-  ''|*[!0-9]*) reward=0 ;;
+  ''|*[[:space:]]*) receipt=0 ;;
+  *) printf '%s\\n' "$reward" | grep -Eq '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$' || receipt=0 ;;
 esac
-total=0
-if [ -f /logs/verifier/ctrf.json ] && command -v python3 >/dev/null 2>&1; then
-  total=$(python3 - "$total" <<'PYEOF'
-import json, sys
-try:
-    with open("/logs/verifier/ctrf.json") as handle:
-        summary = json.load(handle)["results"]["summary"]
-    tests = summary.get("tests")
-    if isinstance(tests, int) and tests >= 0:
-        print(tests)
-    else:
-        print(sys.argv[1])
-except (OSError, ValueError, KeyError, TypeError):
-    print(sys.argv[1])
-PYEOF
-)
+if [ "$receipt" -eq 0 ]; then
+  exit "$status"
 fi
+# Read the CTRF executed-test count without an interpreter: three of the pinned bases
+# ship no python3, and sed/grep are present wherever bash is.
+total=$(sed -n 's/.*"tests": *\\([0-9][0-9]*\\).*/\\1/p' /logs/verifier/ctrf.json 2>/dev/null | head -n 1)
+case "$total" in
+  ''|*[!0-9]*) total=0 ;;
+esac
 printf '{{"reward": %s, "total": %s}}\\n' "$reward" "$total" > {VERIFIER_RECEIPT_PATH}
 exit "$status"
 """
@@ -529,8 +527,9 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     # not repeat: "tests/test.sh" would land at /tests/tests/test.sh and the grader's
     # "bash /tests/test.sh" would exit 127 with the file missing. The archive's own
     # verifier runs unchanged as test.source.sh behind a wrapper that also reports a
-    # structured execution receipt; the numeric reward file stays the fallback for a
-    # wrapper that cannot parse its own receipt.
+    # structured execution receipt when the archive's reward file parses as a JSON
+    # number; otherwise the wrapper writes no receipt and the numeric reward file's
+    # fallback keeps the grading failure the archive's own semantics produced.
     verifier = []
     for path in sorted(files):
         if not path.startswith("tests/"):

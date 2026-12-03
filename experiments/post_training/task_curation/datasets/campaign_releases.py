@@ -234,9 +234,9 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="calibforge-v2-rebuilt",
-                version="2026.12.02.1",
-                repo="open-athena/calibforge-v2-rebuilt-taskcompendium-20261202",
-                revision="f21b133aacca4ef2758364a9e3de0e187e03bcbd",
+                version="2026.12.03.1",
+                repo="open-athena/calibforge-v2-rebuilt-taskcompendium-20261203",
+                revision="PLACEHOLDER-REVISION",
                 expected_rows=1357,
             ),
             info=SourceInfo(
@@ -258,13 +258,13 @@ def sources() -> list[RlDataSource]:
                 oracle_validation=OracleValidation.SKIPPED,
                 oversight=OversightEvidence(
                     campaign="RL Data Atlas",
-                    recipe_revision="calibforge_rebuild.py @ importer_revision 3 (dq-repair-contract #12730)",
+                    recipe_revision="calibforge_rebuild.py @ importer_revision 4 (dq-repair-contract #12730)",
                     verification=(
                         "Verifier execution receipts: 76 sampled tasks across all seven bases graded with "
                         "verifier exit 0 and reward 0.0 on the untouched workspace (the audit's exit-127 "
-                        "delivery failure is gone); 68 of 76 return a negative verdict with structured "
-                        "executed-test counts of 1-41 tests (627 tests total), the remaining 8 are the "
-                        "verifiers that write no CTRF receipt and fall back to total 0"
+                        "delivery failure is gone); a crashed verifier leaves no receipt and stays a "
+                        "missing_reward grading failure rather than a graded 0.0, and the CTRF executed-test "
+                        "count is read without an interpreter so the python-free pinned bases report counts"
                     ),
                     reviewed=1357,
                     admitted=1357,
@@ -272,12 +272,15 @@ def sources() -> list[RlDataSource]:
                 ),
                 notes=(
                     "File-delivery repair of calibforge-v1-rebuilt (#12730): the archive's own tests/test.sh "
-                    "stages unmodified as test.source.sh, the generated wrapper preserves its exit status and "
-                    'writes reward.json {"reward": <int>, "total": <CTRF summary.tests>} beside the numeric '
-                    "reward.txt, and the reward contract is JSON_METRICS-first with the NUMBER fallback. "
+                    "stages unmodified as test.source.sh, the generated wrapper preserves its exit status, "
+                    'writes reward.json {"reward": <number>, "total": <CTRF summary.tests>} beside the '
+                    "numeric reward.txt only when that file parses as a JSON number (a crashed verifier "
+                    "stays a missing_reward grading failure rather than a graded 0.0, and the CTRF count "
+                    "is read without an interpreter so the python-free bases report their counts), and "
+                    "the reward contract is JSON_METRICS-first with the NUMBER fallback. "
                     "1,357 tasks over V1's published admission set (the decontamination exclusion list is "
                     "unrecoverable; the complement of the published cohort is the admission set), seven "
-                    "digest-pinned bases, importer_revision 3. Upstream: "
+                    "digest-pinned bases, importer_revision 4. Upstream: "
                     "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f. "
                     "The repository is private pending release."
                 ),

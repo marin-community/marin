@@ -34,8 +34,8 @@ pointed at `/tests/test.sh` while the runtime staged the verifier at
 | Change | Detail |
 | --- | --- |
 | Verifier staging | the archive's `tests/test.sh` is staged unmodified as `test.source.sh`; the generated `test.sh` wrapper runs it, preserves its exit status, and writes the reward receipt |
-| Executed-test receipts | the wrapper writes `reward.json` (`{"reward": <int>, "total": <CTRF summary.tests>}`) beside the numeric `reward.txt`; the reward contract is JSON_METRICS-first with the NUMBER fallback |
-| Repair revision | `importer_revision` 3; recipe `calibforge_rebuild.py` in this repository |
+| Executed-test receipts | when the archive's `reward.txt` parses as a JSON number, the wrapper writes `reward.json` (`{"reward": <number>, "total": <CTRF summary.tests>}`) beside the numeric `reward.txt`; the reward contract is JSON_METRICS-first with the NUMBER fallback. A verifier that writes no reward file leaves no receipt, so the fallback reports the grading failure (`missing_reward`) rather than a graded 0.0, and an unparseable reward reaches the fallback's `invalid_reward` instead of being replaced by zero. The executed-test count is read from the CTRF report without an interpreter, so the three pinned bases that ship no `python3` report their counts too |
+| Repair revision | `importer_revision` 4; recipe `calibforge_rebuild.py` in this repository |
 
 Every task's own instruction, fixture bytes, file modes and verifier script are
 preserved unchanged inside the wrapper. The rebuild changes staging and receipts,
@@ -78,7 +78,9 @@ The cohort ships no oracle solutions, so execution was qualified without one:
   receipt; their wrapper falls back to `total: 0`, so they classify
   `unverified_execution` rather than claiming executed tests.
 - **Reward contract** — every sampled grader wrote the JSON receipt beside the numeric
-  reward file; the composition reads JSON_METRICS first.
+  reward file; the composition reads JSON_METRICS first. A verifier that writes no
+  reward file leaves no receipt, and the fallback reports the grading failure rather
+  than a graded 0.0.
 
 ## License
 
