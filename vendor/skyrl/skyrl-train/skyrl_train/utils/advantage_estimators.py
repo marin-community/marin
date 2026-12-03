@@ -7,7 +7,7 @@ licensed under Apache 2.0.
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Optional
+from typing import Optional, Sequence
 
 import loguru
 import numpy as np
@@ -185,6 +185,7 @@ def compute_rloo_n_outcome_advantage(
     exclude_from_baseline: Optional[np.ndarray] = None,
     group_advantage_invariant: GroupAdvantageInvariant | None = None,
     config=None,
+    unshaped_outcomes: Optional[Sequence[float]] = None,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """
@@ -308,6 +309,28 @@ def compute_rloo_n_outcome_advantage(
                 factor = n_included / (n_included - 1)
                 scores[i] = (scores[i] - id2mean[group_id]) * factor
 
+        if unshaped_outcomes is not None:
+            if len(unshaped_outcomes) != bsz:
+                raise ValueError(
+                    f"unshaped_outcomes must have one entry per row: got {len(unshaped_outcomes)} for {bsz} rows"
+                )
+            # Shaping can create within-group variance among equally graded failures.
+            # The clamp prevents RLOO from reinforcing the unpenalized failures.
+            n_clamped = 0
+            for group_id in set(index):
+                included = id2included_indices[group_id]
+                if id2no_variance.get(group_id, False) or len(included) < min_group_size:
+                    continue
+                unshaped = [float(unshaped_outcomes[i]) for i in included]
+                if any(value > 0 for value in unshaped) or max(unshaped) != min(unshaped):
+                    continue
+                for i in included:
+                    if scores[i] > 0:
+                        scores[i] = 0.0
+                        n_clamped += 1
+            if n_clamped:
+                loguru.logger.info(f"RLOO-N: clamped {n_clamped} positive advantages in all-fail groups")
+
         # Log summary statistics
         n_excluded = sum(len(v) for v in id2excluded_indices.values())
         n_groups_all_excluded = sum(1 for group_id in set(index) if len(id2included_scores[group_id]) == 0)
@@ -340,6 +363,7 @@ def compute_rloo_n_pbs_advantage(
     group_advantage_invariant: GroupAdvantageInvariant | None = None,
     config=None,
     token_level_shaping: Optional[torch.Tensor] = None,
+    unshaped_outcomes: Optional[Sequence[float]] = None,
     **kwargs,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Combine RLOO-N outcome advantage with potential-based token shaping.
@@ -374,6 +398,7 @@ def compute_rloo_n_pbs_advantage(
         exclude_from_baseline=exclude_from_baseline,
         group_advantage_invariant=group_advantage_invariant,
         config=config,
+        unshaped_outcomes=unshaped_outcomes,
         **kwargs,
     )
 

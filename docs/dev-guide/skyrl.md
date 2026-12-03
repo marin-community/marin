@@ -587,20 +587,25 @@ warning, omits the step's reference metrics and JSONL, and continues training.
 
 ## Outcome-gated loop judge
 
-`generator.loop_judge.enabled=true` enables the frozen R9+G1 loop judge in
-TaskCompendium rollout workers. Set `trace_root` to a durable object-store prefix.
-The worker calls VerifyIt's `judge_reply` with GLM-5.3-Flash, endpoint-default
-sampling, and low reasoning effort. Configure `VERIFYIT_JUDGE_API_KEY` and
-`VERIFYIT_JUDGE_BASE_URL` through the job's secrets and environment.
+`generator.loop_judge.enabled=true` enables the frozen-rubric loop judge in
+TaskCompendium rollout workers. The launch derives `trace_root` under the run's
+experiments directory and owns that path; the recipe never sets it, and the
+worker rejects a non-object-store prefix. The worker calls VerifyIt's
+`judge_reply` with GLM-5.3-Flash, endpoint-default sampling, and low reasoning
+effort. Configure the judge endpoint through the job's `remote_judge` session or
+the `VERIFYIT_JUDGE_*` environment.
 
-The callback judges verified failures with a nonpositive raw outcome and an
-eligible loss mask. It skips passes, baseline-excluded trajectories, and missing
-verdicts. It restores the final response's reasoning tokens in the conversation
-using the same serialization and head/tail truncation as the validated replay.
-Only `looping` or `rambling` flags apply `-penalty` to the terminal reward;
-`off_policy` is diagnostic. Raw verifier rewards remain in `unshaped_rewards`.
-The judge penalty adds to existing reward shaping. Evaluation records verdicts
-without changing evaluation rewards.
+Each failed trajectory is judged on its own — including failures inside mixed
+pass/fail prompt groups. The callback judges verified failures with a
+nonpositive raw outcome and an eligible loss mask. It skips passes,
+baseline-excluded trajectories, and missing verdicts. It restores each
+assistant turn's reasoning tokens from that turn's own sampled tokens, using
+the same head/tail truncation as the validated replay; a multi-turn
+conversation never repeats earlier turns or tool observations inside an
+assistant message. Only `looping` or `rambling` flags apply `-penalty` to the
+terminal reward; `off_policy` is diagnostic. Raw verifier rewards remain in
+`unshaped_rewards`. The judge penalty adds to existing reward shaping.
+Evaluation records verdicts without changing evaluation rewards.
 
 `max_concurrent` bounds calls per worker across concurrent batches. Calls run in
 threads so other rollout work can continue; a group's admission waits for its
@@ -616,11 +621,13 @@ it is independent of the sampled trajectory-retention byte limits.
 
 `reward_floor` (default −2.0, `0` disables) clamps the terminal reward of a
 judged failed row after the judge penalty is applied, so the combined shaping
-stack cannot push a charged failure below the floor. When the floor binds,
-`generate/loop_judge/floor_clipped_delta` accumulates the clamped distance
-(negative) and the delta is added back to the reward; the per-row
-`reward_shaping_components.loop_judge` still records the full unclamped judge
-penalty. It never applies to passes, unjudged rows, or eval rows.
+stack cannot push a charged failure below the floor. The clamp never raises a
+reward above its pre-judge value: judging can only charge a row, never rescue
+it. When the floor binds, `generate/loop_judge/floor_clipped_delta` accumulates
+the clamped distance (negative) and the delta is added back to the reward; the
+per-row `reward_shaping_components.loop_judge` records the net applied charge,
+so component sums stay equal to the reward actually applied. It never applies to
+passes, unjudged rows, or eval rows.
 
 Per-step `generate/loop_judge/` counters sum calls, flags, failures, token counts,
 latency, and penalties across consumed groups. Divide `latency_total` by `calls`

@@ -3,9 +3,9 @@
 
 """Matched two-arm Mochi RL binding for the LLM loop-judge penalty (#105).
 
-Both arms share one protocol: the .715/.131 optimizer settings, the .744
-static degeneration family, the #10625/#10626 marker-token penalty, and the
-pinned v2-mix-026 pool. The arms differ in exactly one lever — the loop judge
+Both arms share one protocol: the MuonH/Adam optimizer settings, the static
+degeneration family, the marker-token penalty, and the pinned
+v2-mix-026 pool. The arms differ in exactly one lever — the loop judge
 — so the comparison attributes the incremental judge effect. See
 marin-logbooks issue #105 for the design record.
 """
@@ -25,7 +25,7 @@ from experiments.post_training.rl_presets import (
     Training,
 )
 
-# The design's initializer: exp3-v5 SFT export step-2100, not #104's 400407.
+# The design's initializer: the exp3-v5 SFT export step-2100.
 _INITIALIZER = ArtifactHfModel(
     ArtifactStep.adopt(
         "models/mochi-long-loop/long-loop-mochi-sft-exp3-v5-bankadam-128/sft/2026.11.24.128/exports/step-2100",
@@ -37,10 +37,9 @@ _INITIALIZER = ArtifactHfModel(
     relative_path="",
 )
 
-# The qualified .744 geometry: PP24/CP4/EP4/TP1 with 96 policy GPUs. PP16 was
-# disqualified at legal maximum; both arms use the same layout. The inference
-# engines keep the .715/.131 serving shape (5 engines, TP1/PP1, DP16/EP16) and
-# the .715 dspark draft model.
+# Both arms share one layout: PP24/CP4/EP4/TP1 with 96 policy GPUs (PP16 was
+# disqualified at legal maximum). The inference engines keep the serving shape
+# (5 engines, TP1/PP1, DP16/EP16) and the dspark draft model.
 _DSPARK = sections.SpeculatorModel(
     source_uri="s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl",
     source_identity="sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468",
@@ -65,10 +64,10 @@ _POOL_NAME = "v2-mix-026@2026.11.27.709"
 _POOL_URI = (
     "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-026/pools/2026.11.27.709"
 )
-# The pinned v2-mix-026 pool: the .731/.709-line artifact .715 trained on
-# (published artifact `rl-data-campaign/v2-mix-026/pools@2026.11.27.709`,
-# fingerprint 25563c6a). Both arms consume the identical pool; the pool is
-# supplied at run time via --tasks so the binding never rebuilds it.
+# The pinned v2-mix-026 pool (published artifact
+# `rl-data-campaign/v2-mix-026/pools@2026.11.27.709`, fingerprint 25563c6a).
+# Both arms consume the identical pool; the pool is supplied at run time via
+# --tasks so the binding never rebuilds it.
 
 _JUDGE_LAYOUT = Layout(
     name="mochi-loop-judge",
@@ -84,14 +83,14 @@ _JUDGE_LAYOUT = Layout(
     job_timeout_seconds=48 * 3600,
 )
 
-# The shared protocol: .715/.131 optimizer (MuonH 1e-5 / Adam 2.307692307692308e-6,
-# the canonical 13:3 ratio; grad-norm clip 0.5; constant schedule) and algorithm
-# (rloo_n, minimum-baseline-eligible groups of 8 with floor 2, no KL loss,
-# TIS off-policy correction) with the .744 static family (loop period
+# The shared protocol: MuonH 1e-5 / Adam 2.307692307692308e-6 (the canonical
+# 13:3 ratio; grad-norm clip 0.5; constant schedule) and algorithm (rloo_n,
+# minimum-baseline-eligible groups of 8 with floor 2, no KL loss, TIS off-policy
+# correction) with the static degeneration family (loop period
 # 512/tail 4096/occurrences 4, penalty 1; ngram 8/0.5/64; near-dup 0.8/8/3;
-# non-termination 1; outcome-gated joint cap max(1,1)=1) plus the
-# #10625/#10626 marker-token penalty (0.1, marker) and .744's explicit
-# all-fail RLOO positive-advantage clamp, all identically in both arms.
+# non-termination 1; outcome-gated joint cap max(1,1)=1) plus the marker-token
+# penalty (0.1, marker) and the all-fail RLOO positive-advantage clamp, all
+# identically in both arms.
 _SHARED_PROTOCOL = RecipePatch(
     context_budget=ContextBudget(
         request_window_tokens=131_072,
@@ -158,6 +157,9 @@ _SHARED_PROTOCOL = RecipePatch(
             enabled=True,
             schema_version=3,
             loop=sections.Loop(
+                # The token-credit triple matches the periodic_* family defaults so the
+                # credit-span detection window (which also feeds loop-incidence metrics)
+                # never reports a credit span the family window would miss.
                 max_period_tokens=512,
                 tail_tokens=4096,
                 minimum_occurrences=4,
@@ -176,9 +178,9 @@ _SHARED_PROTOCOL = RecipePatch(
     ),
 )
 
-# LoopJudge is mounted on the Generator section: enabled with penalty 1.0,
-# reward floor -2.0, per-worker concurrency 4, and a trace root (required when
-# enabled). The control arm differs ONLY here — enabled=False.
+# LoopJudge is mounted on the Generator section; the launch derives the
+# durable trace root under the run's experiments directory. The control arm
+# differs ONLY here — enabled=False.
 _JUDGE_PATCH = RecipePatch(
     generator=sections.Generator(
         loop_judge=sections.LoopJudge(
@@ -186,7 +188,6 @@ _JUDGE_PATCH = RecipePatch(
             penalty=1.0,
             reward_floor=-2.0,
             max_concurrent=4,
-            trace_root="${oc.env:SKYRL_RUN_ID,${trainer.run_name}}/loop-judge-traces",
         ),
     ),
 )

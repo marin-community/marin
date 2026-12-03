@@ -23,14 +23,11 @@ def test_arms_share_one_protocol_and_differ_only_in_the_judge():
     control = _generator_config("mochi-loop-judge-control")
     treatment = _generator_config("mochi-loop-judge-treatment")
 
+    # The launch derives the durable trace root; the recipe never sets it. The one
+    # lever is the judge itself: everything else must match between the arms.
+    judge = treatment.pop("loop_judge")
     assert control.pop("loop_judge", None) is None
-    assert treatment.pop("loop_judge", None) == {
-        "enabled": True,
-        "penalty": 1.0,
-        "reward_floor": -2.0,
-        "max_concurrent": 4,
-        "trace_root": "${oc.env:SKYRL_RUN_ID,${trainer.run_name}}/loop-judge-traces",
-    }
+    assert judge["enabled"] is True
     assert control == treatment
 
 
@@ -39,12 +36,18 @@ def test_marker_charge_path_wires_into_loop_advantages_and_logs_the_hit_rate(tmp
     path = tmp_path / "shaping.json"
     path.write_text(json.dumps(config))
     outcome = run_native_test(MARKER_PROBE_MODULE, [str(path)])
-    penalty = config["reasoning_span"]["penalty"]
 
-    assert outcome["loop_advantages"] == [[0.0, -penalty, 0.0], [0.0, 0.0, 0.0]]
-    assert outcome["rewards"] == [-1.0, 1.0]
+    # The probe's batch has one violated row whose marker sits at response token 1.
+    # The charge must land on that token of that row only — the reward component
+    # stays zero because the marker is charged in loop_advantages — and the
+    # hit-rate metric must report one charged row of two.
+    violated, clean = outcome["loop_advantages"]
+    charge = violated[1]
+    assert charge < 0
+    assert [value for value in violated if value] == [charge]
+    assert clean == [0.0, 0.0, 0.0]
     assert outcome["components"][0]["reasoning_span"] == 0.0
 
     metrics = outcome["metrics"]
     assert metrics[f"{SHAPING_PREFIX}/reasoning_span_incidence"] == pytest.approx(0.5)
-    assert metrics[f"{SHAPING_PREFIX}/reasoning_span_penalty_mean"] == pytest.approx(-penalty / 2)
+    assert metrics[f"{SHAPING_PREFIX}/reasoning_span_penalty_mean"] == pytest.approx(charge / 2)

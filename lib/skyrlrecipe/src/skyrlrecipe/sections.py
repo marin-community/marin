@@ -418,6 +418,7 @@ class Algorithm(Section):
     ] = field("token_mean")
     grpo_norm_by_std: bool = field(True)
     rloo_n_filter_zero_reward_groups: bool = field(True)
+    rloo_clamp_all_fail_positive_advantage: bool = field(False)
     gamma: int | float = field(1.0)
     eps_clip_low: int | float = field(0.2)
     eps_clip_high: int | float = field(0.2)
@@ -688,6 +689,14 @@ class Family(Section):
     near_dup_chain: int = field(3)
 
 
+class LoopJudge(Section):
+    enabled: bool = field(False)
+    penalty: NonNegativeFloat = field(1.0)
+    reward_floor: float = field(-2.0)
+    "Terminal-reward floor for judged failed rows; 0 disables the floor."
+    max_concurrent: PositiveInt = field(4)
+
+
 class Loop(Section):
     max_period_tokens: int = field(64)
     tail_tokens: int = field(256)
@@ -767,15 +776,6 @@ class TrajectoryRetention(Section):
     "Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance."
     resume_path: str = unset_field()
     inference_backend: Literal["vllm"] = unset_field()
-
-
-class LoopJudge(Section):
-    enabled: bool = field(False)
-    penalty: NonNegativeFloat = field(1.0)
-    reward_floor: float = field(-2.0)
-    "Terminal-reward floor for judged failed rows; 0 disables the floor"
-    max_concurrent: PositiveInt = field(4)
-    trace_root: str = field("")
 
 
 class Generator(Section):

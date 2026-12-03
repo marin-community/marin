@@ -3,14 +3,15 @@
 
 """Charge a synthetic malformed reasoning span under a supplied shaping config.
 
-Used by the Marin-side binding tests for the #105 two-arm loop-judge
-experiment: the caller writes one arm's compiled ``trajectory_reward_shaping``
-config to a file and this module runs the real ``shape_trajectory_rewards``
-path over a fixed batch with one recorded marker violation, then prints the
-resulting loop advantages, per-row reward components, and logged metrics as
-JSON. This exercises the marker-charge path (``loop_advantages`` at the
-violation token) and the marker-hit-rate logging in the runtime that will
-actually train, not a re-implementation.
+The Mochi loop-judge binding tests (``experiments/post_training/rl_tests/
+test_mochi_loop_judge.py``) write one arm's compiled
+``trajectory_reward_shaping`` config to a file and run this probe inside the
+checkout that Iris will actually launch: it runs the real
+``shape_trajectory_rewards`` path over a fixed batch with one recorded marker
+violation, then prints the resulting loop advantages, per-row reward
+components, and logged metrics as JSON. This exercises the marker-charge path
+(``loop_advantages`` at the violation token) and the marker-hit-rate logging in
+the runtime that will train, not a re-implementation.
 """
 
 import json

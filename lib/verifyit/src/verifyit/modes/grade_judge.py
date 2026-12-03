@@ -210,16 +210,19 @@ class JudgeReply:
     detail: dict[str, Any]
 
 
-def judge_reply(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeReply:
+def judge_reply(
+    spec: JudgeSpec, messages: list[ChatCompletionMessageParam], connection: JudgeConnection | None = None
+) -> JudgeReply:
     """Return the judge's reply to ``messages``, retrying transient transport failures.
 
     Only the chat completions API with the completed-text policy is supported. An incomplete, empty or
-    refused reply raises ``GradingInfraError``.
+    refused reply raises ``GradingInfraError``. A supplied ``connection`` names the endpoint and
+    credentials explicitly; without one the ``VERIFYIT_JUDGE_*`` environment supplies them.
     """
     validated_judge_spec(spec)
     if spec.api != "chat_completions" or spec.completion_policy is not JudgeCompletionPolicy.COMPLETED_TEXT:
         raise InvalidTask("judge_reply needs the chat_completions API and the completed_text policy")
-    client, model = _client(spec, None)
+    client, model = _client(spec, connection)
     try:
         with client:
             completion = _label_completion(

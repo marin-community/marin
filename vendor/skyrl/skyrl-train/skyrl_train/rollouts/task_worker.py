@@ -484,7 +484,9 @@ class TaskRolloutWorker:
         self.projection = replace(projection, error_handling=self.error_handling)
         loop_judge_config = LoopJudgeConfig.from_mapping(trajectory_runner_cfg.get("loop_judge", {}))
         self.loop_judge = (
-            LoopJudgeCallback(loop_judge_config, projection.tokenizer) if loop_judge_config.enabled else None
+            LoopJudgeCallback(loop_judge_config, projection.tokenizer, judge_connection=judge_connection)
+            if loop_judge_config.enabled
+            else None
         )
         self.verifier_executor = (
             ThreadPoolExecutor(max_workers=max_verifier_workers, thread_name_prefix="task-verifier")

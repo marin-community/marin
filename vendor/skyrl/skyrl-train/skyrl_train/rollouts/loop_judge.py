@@ -1,7 +1,7 @@
 """Outcome-gated loop judging before rollout buffer admission."""
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
@@ -14,13 +14,13 @@ from uuid import uuid4
 
 from openai.types.chat import ChatCompletionMessageParam
 from rigging.redaction import redact_string
-from marinskyrl.resource_locator import join_resource_path
-from verifyit.judge_contract import validated_judge_spec
+from marinskyrl.resource_locator import is_cloud_uri, join_resource_path
 from skyrl_train.metric_names import LOOP_JUDGE_METRIC_PREFIX as METRIC_PREFIX
 from skyrl_gym.verification import VerificationStatus
 from transformers import PreTrainedTokenizerBase
-from verifyit.grade import GradingInfraError
-from verifyit.modes.grade_judge import judge_reply
+from verifyit.grade import GradingInfraError, InvalidTask
+from verifyit.judge_contract import validated_judge_spec
+from verifyit.modes.grade_judge import JudgeConnection, judge_reply
 from verifyit.spec import JudgeSamplingParams, JudgeSpec
 
 from skyrl_train.io import io
@@ -40,6 +40,7 @@ CONTEXT_LIMIT = 480_000
 CONTEXT_HEAD = 120_000
 CONTEXT_TAIL = 120_000
 TASK_LIMIT = 20_000
+FLOOR_CLIPPED_DELTA = "floor_clipped_delta"
 
 
 @dataclass(frozen=True)
@@ -60,15 +61,34 @@ class LoopJudgeConfig:
             raise ValueError("loop_judge.reward_floor must be a finite nonpositive number")
         if config.enabled and not config.trace_root:
             raise ValueError("loop_judge.trace_root is required when judging is enabled")
+        if config.enabled and not is_cloud_uri(config.trace_root):
+            raise ValueError(
+                "loop_judge.trace_root must be a durable object-store prefix (s3:// or gs://) when judging is enabled"
+            )
         return config
 
 
-def judge_context(task: str, messages: list[dict[str, Any]], response: str, stop: str, verifier: str) -> str:
-    """Serialize task, reasoning-faithful conversation, stop reason, and verifier output."""
-    last_assistant = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "assistant"), None)
+def judge_context(
+    task: str,
+    messages: list[dict[str, Any]],
+    response: str,
+    stop: str,
+    verifier: str,
+    turn_texts: Sequence[str] | None = None,
+) -> str:
+    """Serialize task, reasoning-faithful conversation, stop reason, and verifier output.
+
+    ``response`` is the decoded full response suffix of the row and restores the
+    reasoning tokens the recorded messages strip. ``turn_texts`` decodes each
+    model turn's own sampled tokens, oldest first; when present, each trailing
+    assistant message is restored from its own turn instead of the whole suffix,
+    so multi-turn rows never repeat earlier turns or tool observations inside an
+    assistant message.
+    """
+    restored = _restored_assistant_texts(messages, response, turn_texts)
     parts = [
-        f"[{message.get('role', '?')}] {response if i == last_assistant and response else message.get('content') or ''}\n"
-        for i, message in enumerate(messages)
+        f"[{message.get('role', '?')}] {text or message.get('content') or ''}\n"
+        for message, text in zip(messages, restored, strict=True)
     ]
     if not parts and response:
         parts.append(f"[assistant] {response}\n")
@@ -90,6 +110,29 @@ def judge_context(task: str, messages: list[dict[str, Any]], response: str, stop
     )
 
 
+def _restored_assistant_texts(
+    messages: list[dict[str, Any]], response: str, turn_texts: Sequence[str] | None
+) -> list[str]:
+    """Return per-message replacement text: empty string where the recorded content stands.
+
+    Assistant messages are matched to turns from the end, so each is restored from
+    its own turn's tokens. With fewer turns than assistant messages, or without
+    turn text, the last assistant message falls back to the full decoded response
+    suffix — exactly one turn for a step row or a single-turn conversation.
+    """
+    if turn_texts is None:
+        last = next((i for i in reversed(range(len(messages))) if messages[i].get("role") == "assistant"), None)
+        if last is None or not response:
+            return ["" for _ in messages]
+        return [""] * last + [response] + [""] * (len(messages) - last - 1)
+    assistant_positions = [i for i, message in enumerate(messages) if message.get("role") == "assistant"]
+    restored: dict[int, str] = {}
+    for position, text in zip(reversed(assistant_positions), reversed(turn_texts), strict=False):
+        if text:
+            restored[position] = text
+    return [restored.get(i, "") for i in range(len(messages))]
+
+
 @dataclass(frozen=True)
 class JudgeCategory:
     flag: bool
@@ -109,11 +152,20 @@ class LoopVerdict:
 
 
 @dataclass(frozen=True)
+class JudgeError:
+    """The recorded cause of a failed judge attempt."""
+
+    cause: str
+    type: str
+    message: str
+
+
+@dataclass(frozen=True)
 class JudgeResult:
     reply: str | None
     detail: dict[str, Any]
     verdict: LoopVerdict | None
-    error: dict[str, str] | None
+    error: JudgeError | None
     latency: float
 
 
@@ -149,14 +201,18 @@ def parse_loop_verdict(text: str) -> LoopVerdict:
     categories = []
     for name in ("looping", "rambling", "off_policy"):
         category = verdict.get(name)
-        if not isinstance(category, dict) or type(category.get("flag")) is not bool:
+        if not isinstance(category, dict):
+            raise ValueError(f"judge verdict lacks a boolean {name}.flag")
+        flag = category.get("flag")
+        if not isinstance(flag, bool):
             raise ValueError(f"judge verdict lacks a boolean {name}.flag")
         confidence = category.get("confidence")
-        if type(confidence) not in (float, int) or not 0 <= confidence <= 1:
+        if not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
             raise ValueError(f"judge verdict lacks a valid {name}.confidence")
-        if not isinstance(category.get("evidence_span"), str):
+        evidence_span = category.get("evidence_span")
+        if not isinstance(evidence_span, str):
             raise ValueError(f"judge verdict lacks {name}.evidence_span")
-        categories.append(JudgeCategory(category["flag"], float(confidence), category["evidence_span"]))
+        categories.append(JudgeCategory(flag, float(confidence), evidence_span))
     return LoopVerdict(*categories)
 
 
@@ -168,11 +224,29 @@ class _JudgeFailure(Exception):
     exception: Exception
 
 
-def _fail_closed(cause: str, exception: Exception) -> _JudgeFailure:
-    return _JudgeFailure(cause, exception)
+FAIL_CLOSED_TRANSPORT = "transport"
+FAIL_CLOSED_PARSE = "parse"
 
 
-async def call_loop_judge(spec: JudgeSpec, messages: list[ChatCompletionMessageParam]) -> JudgeResult:
+def _judge_failure_cause(exception: Exception) -> str:
+    """Classify a judge_reply failure as delivery (transport) or reply (parse).
+
+    A ``GradingInfraError`` carrying the delivered provider response — the full
+    reply (``judge_response``) or a truncated/empty one (``response_message``) —
+    rejected the reply's shape after successful delivery; that is a parse-class
+    rejection. Everything else — provider outages, exhausted transport budgets,
+    HTTP and deserialization failures — is a transport failure.
+    """
+    if isinstance(exception, GradingInfraError) and (
+        "judge_response" in exception.detail or "response_message" in exception.detail
+    ):
+        return FAIL_CLOSED_PARSE
+    return FAIL_CLOSED_TRANSPORT
+
+
+async def call_loop_judge(
+    spec: JudgeSpec, messages: list[ChatCompletionMessageParam], connection: JudgeConnection | None = None
+) -> JudgeResult:
     """Convert provider or parser failures to recorded, non-charging results."""
     started = monotonic()
     verdict = None
@@ -181,26 +255,28 @@ async def call_loop_judge(spec: JudgeSpec, messages: list[ChatCompletionMessageP
     error = None
     try:
         try:
-            reply = await asyncio.to_thread(judge_reply, spec, messages)
+            reply = await asyncio.to_thread(judge_reply, spec, messages, connection)
+        except InvalidTask as exception:
+            # A misconfigured endpoint is a deployment error, not a per-call failure to
+            # swallow; fail loudly so the run stops instead of silently not judging.
+            raise
         except Exception as exception:
-            # Provider/transport failures (including GradingInfraError from judge_reply's
-            # transport and deserialization paths) are delivery failures.
-            raise _fail_closed("transport", exception) from exception
+            raise _JudgeFailure(_judge_failure_cause(exception), exception) from exception
         reply_text, detail = reply.text, reply.detail
         try:
             verdict = parse_loop_verdict(reply_text)
         except Exception as exception:
             # A reply that survives transport but violates the strict verdict schema
             # is a parse rejection; relaxing it is a recorded design change, not a retry.
-            raise _fail_closed("parse", exception) from exception
+            raise _JudgeFailure(FAIL_CLOSED_PARSE, exception) from exception
     except _JudgeFailure as failure:
         # Explicit fail-closed boundary: judge failures never turn into task penalties.
         # Trace I/O and reward mutation stay outside this handler and propagate failures.
-        error = {
-            "cause": failure.cause,
-            "type": type(failure.exception).__name__,
-            "message": redact_string(str(failure.exception)),
-        }
+        error = JudgeError(
+            cause=failure.cause,
+            type=type(failure.exception).__name__,
+            message=redact_string(str(failure.exception)),
+        )
         if isinstance(failure.exception, GradingInfraError):
             detail = json.loads(redact_string(json.dumps(failure.exception.detail)))
     return JudgeResult(reply_text, detail, verdict, error, monotonic() - started)
@@ -215,13 +291,19 @@ class LoopJudgeCallback:
     changing evaluation rewards.
     """
 
-    def __init__(self, config: LoopJudgeConfig, tokenizer: PreTrainedTokenizerBase):
+    def __init__(
+        self,
+        config: LoopJudgeConfig,
+        tokenizer: PreTrainedTokenizerBase,
+        judge_connection: JudgeConnection | None = None,
+    ):
         self.config = config
         self.tokenizer = tokenizer
+        self.judge_connection = judge_connection
         self.slots = asyncio.Semaphore(config.max_concurrent)
         rubric = Path(__file__).with_name("loop_judge_rubric.md").read_bytes()
         if hashlib.sha256(rubric).hexdigest() != RUBRIC_SHA256:
-            raise ValueError("loop-judge rubric differs from the validated R9+G1 rubric")
+            raise ValueError("loop-judge rubric differs from the validated rubric")
         match = re.search(r"```\n(.*?)\n```", rubric.decode(), re.DOTALL)
         if match is None:
             raise ValueError("loop-judge rubric has no prompt fence")
@@ -274,7 +356,7 @@ class LoopJudgeCallback:
             "completion_tokens",
             "total_tokens",
             "penalty_total",
-            "floor_clipped_delta",
+            FLOOR_CLIPPED_DELTA,
         ):
             metrics[METRIC_PREFIX + name] = 0.0
         await asyncio.gather(*(self._judge(request, output, group) for group in eligible))
@@ -286,6 +368,25 @@ class LoopJudgeCallback:
             await self._judge_in_slot(request, output, group)
 
     async def _judge_in_slot(self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]) -> None:
+        """Judge one group and apply its verdict: build context, call, persist, charge."""
+        last = group[-1]
+        trace, messages = self._trajectory_trace(request, output, group)
+        path = join_resource_path(
+            self.config.trace_root, trace.phase, str(trace.global_step), f"{uuid4().hex}.json"
+        )
+        await asyncio.to_thread(write_judge_trace, path, trace)
+        result = await call_loop_judge(self.spec, messages, self.judge_connection)
+        flagged = result.verdict is not None and result.verdict.flagged
+        penalty = -self.config.penalty if flagged and trace.phase == "train" else 0.0
+        await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
+        self._record_call_metrics(output, result, flagged, penalty)
+        if penalty:
+            self._apply_penalty(output, last, penalty)
+
+    def _trajectory_trace(
+        self, request: TrajectoryRequestBatch, output: TrajectoryBatch, group: list[int]
+    ) -> tuple[JudgeTrace, list[ChatCompletionMessageParam]]:
+        """Build the judge prompt and its pre-call trace record for one group."""
         last = group[-1]
         verification = output["verification_results"][last]
         assert verification is not None
@@ -294,12 +395,14 @@ class LoopJudgeCallback:
         identity = identities[last]
         batch = request.batch_metadata
         assert batch is not None
+        turn_texts = self._turn_texts(output, last)
         context = judge_context(
             self.tokenizer.decode(output["prompt_token_ids"][group[0]]),
             (output.get("evidence_messages") or [None] * len(output["rewards"]))[last] or [],
             self.tokenizer.decode(output["response_ids"][last]),
             (output.get("stop_reasons") or [""] * len(output["rewards"]))[last],
             verification.reason or "",
+            turn_texts,
         )
         messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": f"{self.prompt}\n\n{context}\nJSON:"}]
         outcomes = output.get("unshaped_rewards")
@@ -317,22 +420,27 @@ class LoopJudgeCallback:
             verifier_passed=verification.passed,
             unshaped_reward=outcomes[last],
         )
-        path = join_resource_path(
-            self.config.trace_root, batch.training_phase, str(batch.global_step), f"{uuid4().hex}.json"
-        )
-        await asyncio.to_thread(write_judge_trace, path, trace)
-        result = await call_loop_judge(self.spec, messages)
-        flagged = result.verdict is not None and result.verdict.flagged
-        penalty = -self.config.penalty if flagged and batch.training_phase == "train" else 0.0
-        await asyncio.to_thread(write_judge_trace, path, replace(trace, result=result, penalty=penalty))
-        metrics = output.get("rollout_metrics") or {}
-        output["rollout_metrics"] = metrics
+        return trace, messages
+
+    def _turn_texts(self, output: TrajectoryBatch, last: int) -> list[str] | None:
+        """Decode each model turn's own sampled tokens for the judged row."""
+        spans = (output.get("response_turn_spans") or [None] * len(output["rewards"]))[last]
+        if not spans:
+            return None
+        response_ids = output["response_ids"][last]
+        return [self.tokenizer.decode(response_ids[start:end]) for start, end in spans]
+
+    def _record_call_metrics(
+        self, output: TrajectoryBatch, result: JudgeResult, flagged: bool, penalty: float
+    ) -> None:
+        """Accumulate this call's counters onto the batch's rollout metrics."""
+        failed = result.error is not None
         counts = {
             "calls": 1,
             "flags": int(flagged),
-            "fail_closed": int(result.error is not None),
-            "fail_closed_transport": int(result.error is not None and result.error["cause"] == "transport"),
-            "fail_closed_parse": int(result.error is not None and result.error["cause"] == "parse"),
+            "fail_closed": int(failed),
+            "fail_closed_transport": int(failed and result.error.cause == FAIL_CLOSED_TRANSPORT),
+            "fail_closed_parse": int(failed and result.error.cause == FAIL_CLOSED_PARSE),
             "latency_total": result.latency,
             "penalty_total": penalty,
         }
@@ -340,27 +448,37 @@ class LoopJudgeCallback:
         counts.update(
             {f"{kind}_tokens": usage.get(f"{kind}_tokens", 0) or 0 for kind in ("prompt", "completion", "total")}
         )
+        self._accumulate_metrics(output, counts)
+
+    def _apply_penalty(self, output: TrajectoryBatch, last: int, penalty: float) -> None:
+        """Charge the terminal reward of a judged failed row, clamped at the floor.
+
+        The clamp never raises the reward above its pre-judge value, so judging a
+        row can only charge it, never rescue it, relative to an unjudged one.
+        """
+        components = output.get("reward_shaping_components")
+        if components is None:
+            raise ValueError("loop judging requires reward shaping components")
+        loss_mask = output["loss_masks"][last]
+        pre_judge = NormalizedReward.from_output(output["rewards"][last])
+        shaped = pre_judge.with_penalty(loss_mask, penalty)
+        floor = self.config.reward_floor
+        if floor < 0:
+            # The floor clamps the terminal reward of a judged failed row so the
+            # shaping stack cannot push below the design's worst-case charge; 0 disables it.
+            post_judge = NormalizedReward.from_output(shaped)
+            bound = min(floor, pre_judge.total)
+            clipped = min(0.0, post_judge.total - bound)
+            if clipped < 0:
+                shaped = post_judge.with_penalty(loss_mask, -clipped)
+                self._accumulate_metrics(output, {FLOOR_CLIPPED_DELTA: clipped})
+                penalty -= clipped
+        components[last]["loop_judge"] = penalty
+        output["rewards"][last] = shaped
+
+    def _accumulate_metrics(self, output: TrajectoryBatch, counts: Mapping[str, float]) -> None:
+        metrics = output.get("rollout_metrics") or {}
+        output["rollout_metrics"] = metrics
         for name, value in counts.items():
             key = METRIC_PREFIX + name
             metrics[key] = metrics.get(key, 0.0) + value
-        if penalty:
-            components = output.get("reward_shaping_components")
-            if components is None:
-                raise ValueError("loop judging requires reward shaping components")
-            components[last]["loop_judge"] = penalty
-            shaped = NormalizedReward.from_output(output["rewards"][last]).with_penalty(
-                output["loss_masks"][last], penalty
-            )
-            floor = self.config.reward_floor
-            if floor < 0:
-                # The judge floor clamps the terminal reward of a judged failed row so the
-                # shaping stack cannot exceed the design's worst-case charge; 0 disables it.
-                # The metric records how far below the floor the unclamped reward would sit.
-                normalized = NormalizedReward.from_output(shaped)
-                clipped = min(0.0, normalized.total - floor)
-                if clipped < 0:
-                    shaped = normalized.with_penalty(output["loss_masks"][last], -clipped)
-                    metrics[METRIC_PREFIX + "floor_clipped_delta"] = (
-                        metrics.get(METRIC_PREFIX + "floor_clipped_delta", 0.0) + clipped
-                    )
-            output["rewards"][last] = shaped

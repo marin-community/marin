@@ -381,6 +381,7 @@ def _training_batch(
     _attach_routed_experts(batch, rollouts)
     _attach_policy_steps(batch, rollouts)
     _attach_span_tags(batch, rollouts)
+    batch["response_turn_spans"] = [_response_turn_spans(rollout) for rollout in rollouts]
     if any(metrics):
         batch["env_metrics"] = metrics
         batch["env_classes"] = list(env_metric_classes)
@@ -514,6 +515,18 @@ def _attach_span_tags(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout
     tags = _token_channels(batch, rollouts, RESPONSE_SPAN_TAGS_KEY, np.int64)
     if tags is not None:
         batch["response_span_tags"] = [row.tolist() for row in tags]
+
+
+def _response_turn_spans(rollout: TrainingRollout) -> list[tuple[int, int]]:
+    """Half-open [start, end) spans of each model turn's own sampled tokens."""
+    if not rollout.steps:
+        return [(0, len(rollout.response_token_ids))] if rollout.response_token_ids else []
+    spans = []
+    for step in rollout.steps:
+        length = len(step.turn.response_token_ids)
+        end = step.response_end + 1
+        spans.append((end - length, end))
+    return spans
 
 
 def _violation_tokens(rollout: TrainingRollout) -> list[int]:

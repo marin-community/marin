@@ -261,6 +261,15 @@ def _apply_trajectory_retention_path(generator: Dict[str, Any], experiments_dir:
         generator["trajectory_retention"] = retention
 
 
+def _apply_loop_judge_trace_root(generator: Dict[str, Any], experiments_dir: str, job_name: str) -> None:
+    """Bind the judge trace root to durable run storage; the launch owns this path."""
+    judge = dict(generator.get("loop_judge", {}))
+    if judge.get("enabled") and experiments_dir and job_name:
+        judge["trace_root"] = join_resource_path(experiments_dir, job_name, "trace_jobs", "loop_judge_traces")
+    if judge:
+        generator["loop_judge"] = judge
+
+
 def _skyrl_config_sections(
     parsed: ParsedRLConfig,
     exp_args: Mapping[str, Any],
@@ -290,6 +299,7 @@ def _skyrl_config_sections(
     elif not trainer.get("ckpt_path") and experiments_dir and job_name:
         trainer["ckpt_path"] = join_resource_path(experiments_dir, job_name, "checkpoints")
     _apply_trajectory_retention_path(generator, experiments_dir, job_name)
+    _apply_loop_judge_trace_root(generator, experiments_dir, job_name)
     if exp_args.get("trajectory_root"):
         generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
     if exp_args.get("resume_checkpoint_count") is not None:

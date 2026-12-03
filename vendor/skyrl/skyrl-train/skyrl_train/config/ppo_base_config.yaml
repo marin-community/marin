@@ -184,6 +184,7 @@ trainer:
     loss_reduction: "token_mean"
     grpo_norm_by_std: true
     rloo_n_filter_zero_reward_groups: true
+    rloo_clamp_all_fail_positive_advantage: false
     gamma: 1.0
     eps_clip_low: 0.2
     eps_clip_high: 0.2
