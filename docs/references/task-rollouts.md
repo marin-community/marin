@@ -354,9 +354,10 @@ evaluator records messages. SkyRL runs the same harness through its exact-token 
 
 `pi_harness(options, tokenize)` from `rolloutengine.agents.pi.agent` runs Harbor's installed Pi agent in the task
 machine. The task image provides Pi, Node.js and `python3`; with `PiOptions.version` set, setup fails unless the
-image's `pi --version` matches. The task context must be one user instruction. The agent keeps Harbor's provider
-and compaction configuration, its context-budget extension, its command line and its endpoint staging. Pi's output
-goes to `/logs/agent/pi.txt` in the task machine.
+image's `pi --version` matches. The task context must be one user instruction, which can start with a dash.
+The agent uses Harbor's provider and compaction configuration, context-budget extension, and endpoint staging.
+The harness sets Pi's `httpIdleTimeoutMs` to zero so that the rollout's model-turn deadline governs slow requests.
+Pi's output goes to `/logs/agent/pi.txt` in the task machine.
 
 Pi calls the model through a relay at `http://127.0.0.1:8788/v1` inside the task machine. Shellbox's HTTP service
 carries each request over the machine's process pipes to the host, where the relay answers it with the harness's
@@ -383,11 +384,12 @@ engine = RolloutEngine(machine_factories, {"pi": pi_harness(options, VllmTokeniz
 
 The relay moves request fields that are not OpenAI chat parameters, such as `chat_template_kwargs`, into
 `extra_body`. Serve it with `ChatModel` under `TraceMode.MESSAGES`, so that context-length rejections reach Pi as
-`context_length_exceeded` errors. When Pi exits with an error, including its context-length failure, the agent
-ends normally and the engine grades the attempt, as Harbor runs its verifier after a failed agent; an attempt
-without a completed turn gets no grade. A signal kill fails the attempt. When the relay answered a `/tokenize`
-request with a 502 response because `tokenize` failed, Pi's error exit fails the attempt with the tokenizer's
-error, which an evaluation retries. The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
+`context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
+normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
+Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
+authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
+`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 
 ### mini-swe-agent
@@ -633,9 +635,18 @@ No end event is emitted when a token-contract error or cancellation propagates.
 
 ```python
 log = FinelogRolloutLog(client)
-scope = RolloutScope(run_id=run_id, run_attempt_id=run_attempt_id, phase="train", step=step)
-engine = RolloutEngine(machine_factories, harnesses, observer=FinelogObserver(log, scope, content_fraction=1.0))
-await engine.run_task(spec, model, rollout_id=unique_rollout_id)
+engine = RolloutEngine(machine_factories, harnesses)
+scope = RolloutScope(
+    run_id=run_id,
+    run_attempt_id=run_attempt_id,
+    phase="train",
+    policy_step=policy_step,
+    group_id=group_id,
+    repetition_index=repetition_index,
+    retry_index=retry_index,
+)
+observer = FinelogObserver(log, scope, content_fraction=1.0)
+await engine.run_task(spec, model, rollout_id=unique_rollout_id, observer=observer)
 await asyncio.to_thread(log.flush, 60)
 ```
 
@@ -645,8 +656,12 @@ await asyncio.to_thread(log.flush, 60)
 | `rolloutengine.messages` | Message | The message as JSON in `content`, and one `options` row for each conversation |
 
 Every row has the scope: `run_id` and `run_attempt_id` are the `run_id` and `attempt_id` of
-`marin.rollout_runs`, which has the producer, the model, and the job of a run. `phase` and `step` place the task
-attempt in the run. `rollout_id` is the `rollout_id` of `run_task`, so give each task attempt a unique one.
+`marin.rollout_runs`, which has the producer, the model, and the job of a run. `phase` is the part of the run,
+such as training or evaluation, and `policy_step` is the step of the weights that the task attempt sampled from.
+`group_id` names the rollout group, the repetitions of one task that the loop dispatched together;
+`repetition_index` numbers the attempt's repetition in that group, and `retry_index` counts the earlier attempts
+of the same repetition, from 0. `rollout_id` is the `rollout_id` of `run_task`, so give each task attempt a
+unique one.
 
 In the events table, payloads share the columns `duration`, `stop_reason`, `done`, and `error`, so the meaning
 of those follows `event_type`. Other columns name their payload: `tool_call_id` and `tool_name` are the `call_id`

@@ -1,0 +1,60 @@
+# Mochi SFT step 400407: the unreleased 535B-A23B Grug MoE ("Hero") with ShortConv, exported as BF16 schema-3
+# safetensors (about 1.07 TB). The export is MOCHI_STEP_400407_EXPORT in experiments/post_training/mochi_assets.py,
+# in the same region as the GB200 fleet. Its generation_config.json, written with Levanter's
+# export_generation_config as the SFT recipe does, stops on <|end_of_text|>, <|eom_id|> and <|eot_id|> and sets
+# Marin's sampling defaults.
+#
+# One server spans four 4x GB200 tasks in one NVLink domain: TP1, DP16, EP16, the layout measured in
+# marin-community/marin#11430. The weights exceed one GB200 host and Hero TP>1 is not in the fork, so ranks are
+# data- and expert-parallel. Full decode CUDA graphs (FULL_AND_PIECEWISE, marin-community/vllm#130, in the
+# 47a8e415bff1 pin) need vllm::grug_moe_short_conv in splitting_ops; without it the fork resolves cudagraph_mode to
+# NONE. Check the resolved mode in the worker startup log. NCCL symmetric memory lowers single-request decode from
+# about 20 to 18 ms/token. Prefix caching is left at vLLM's default (on) for multi-turn agents.
+#
+# The template sends Reasoning: /think or /nothink only when enable_thinking is set, so the server default turns
+# thinking on and a benchmark's enable_thinking=false still selects /nothink, which Mochi honors. A reply with more
+# than one think span is a model defect (#10400); grug routes the first to reasoning and leaves the rest in the
+# answer, where grading counts them.
+name: mochi-sft-step400407
+location: s3://marin-us-east-08a/marin/models/mochi-sft/hero-sft-fullab-step393k-v2/step-400407/2af3f828aa-cpu-a1
+tokenizer: marin-community/marin-tokenizer-tools
+tokenizer_revision: 3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09  # gitleaks:allow (public Hugging Face commit SHA)
+apply_chat_template: true
+resource_hint:
+  gpu:
+    GB200: 4
+  cpu: 100
+  memory: 880g
+  disk: 1t
+# Long reasoning at 131,072 tokens outlasts the default 30-minute request deadline on a loaded server; the reply cap,
+# not the clock, should end a reply. Not part of the launch identity.
+evaluation_request_timeout: 7200
+serve:
+  tensor_parallel_size: 1
+  data_parallel_size: 16
+  gpu_memory_utilization: 0.9
+  max_model_len: 131072
+  # In the #11430 measurements, 8,192 only shortened a lone long prefill and slowed decode for concurrent requests.
+  max_num_batched_tokens: 2048
+  # Per DP engine. About 1.0M KV tokens per engine fit about 13 sequences at 65K; 64 leaves room for typical replies.
+  max_num_seqs: 64
+  tool_call_parser: hermes
+  reasoning_parser: grug
+  vllm_use_nccl_symm_mem: true
+  auto_overrides: false
+  vllm_extra_args:
+  - --enable-expert-parallel
+  # Distributed Run:ai streaming defaults to an unbounded CPU buffer with no reuse, so each host would hold its
+  # ranks' whole share of the 1.07 TB export and exceed the memory request partway through loading. The 16 GiB cap
+  # and concurrency 4 are the loader settings of the #11430 measurements.
+  - --model-loader-extra-config
+  - '{"distributed": true, "concurrency": 4, "memory_limit": 17179869184}'
+  - --compilation-config
+  - '{"cudagraph_mode": "FULL_AND_PIECEWISE", "splitting_ops": ["vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv"], "inductor_compile_config": {"enable_auto_functionalized_v2": false, "combo_kernels": true, "benchmark_combo_kernel": true}}'
+  - --default-chat-template-kwargs
+  - '{"enable_thinking": true}'
+agent:
+  agent_kwargs:
+    thinking_format: chat-template
+    # Terminus otherwise drops reasoning from history, and Mochi then stops reasoning after the first few steps.
+    interleaved_thinking: true
