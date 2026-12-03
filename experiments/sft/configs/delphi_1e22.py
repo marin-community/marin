@@ -16,9 +16,10 @@ model-agnostic.
     ``nyu-dice-lab/wildchat50m-rewild-sft-385700`` at the same weights and LR, so the instruction
     dataset is the only varying factor.
 
-``model_ref`` pins a prepared Delphi checkpoint + tokenizer on the Hub (reserved slots renamed so
-``<|start_think|>``=128002 … are single ids, embeddings reinitialized). ``HFModel`` copies that commit
-to the regional prefix on CPU before training and loads both from the copy.
+``model_ref`` pins a prepared Delphi checkpoint + tokenizer on the Hub. Reserved slots are renamed so
+``<|start_think|>``=128002 … are single ids, and since pretraining rarely or never predicted those
+tokens, their embedding and LM-head rows are reinitialized. ``HFModel`` copies that commit to the
+regional prefix on CPU before training and loads both from the copy.
 :func:`delphi_prepared_checkpoint_step` regenerates a prepared checkpoint reproducibly from the raw
 ``laion/delphi-*`` base. A future config can instead depend on such a step directly (``PreparedModel``) to build
 its inputs from a clean prefix.
@@ -44,7 +45,7 @@ from experiments.sft.delphi_chat_template import DELPHI_RESERVED_TOKEN_RENAMES, 
 from experiments.sft.launcher import DatasetSpec, HFModel, SFTSpec, run_sft_cli
 from experiments.sft.prepare_checkpoint import HubCheckpoint, MeanRowInit, prepare_checkpoint_step
 
-# Prepared (reserved-slot-renamed + embedding-reinit'd) checkpoint + tokenizer; build a new one with
+# Prepared (reserved slots renamed, their token rows reinitialized) checkpoint + tokenizer; build one with
 # delphi_prepared_checkpoint_step.
 DELPHI_1E22_PREPARED_CKPT = "laion/delphi-1e22-p33m67-32p07b-lr0.67-54770ae7"
 # The Hub commit SFT loads; HFModel copies it to the regional prefix before training.
@@ -75,7 +76,8 @@ _DELPHI_OPTIMIZER = AdamConfig(
 def delphi_prepared_checkpoint_step() -> ArtifactStep:
     """The ``ArtifactStep`` that reproducibly builds the prepared Delphi checkpoint from the raw base.
 
-    Renames the reserved slots and reinitializes their embedding rows. ``SPEC`` points ``model_ref``
+    Renames the reserved slots and redraws their embedding and LM-head rows (:class:`MeanRowInit`),
+    since pretraining rarely or never predicted those tokens. ``SPEC`` points ``model_ref``
     at a staged copy of this step's output; run it to (re)generate that artifact.
     """
     return prepare_checkpoint_step(
