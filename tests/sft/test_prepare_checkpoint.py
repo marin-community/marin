@@ -4,6 +4,7 @@
 """Tests for the SFT checkpoint-preparation step and its wiring into ``sft_step``."""
 from __future__ import annotations
 
+import builtins
 import json
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import numpy as np
 import pytest
 from fray.current_client import set_current_client
 from fray.types import ResourceConfig
+from fsspec.implementations.local import LocalFileSystem
 from levanter.optim.config import AdamConfig
 from marin.execution.lazy import materialized_config
 from safetensors.numpy import load, save
@@ -30,6 +32,9 @@ from experiments.sft.prepare_checkpoint import (
     PrepareCheckpointConfig,
     _reinit_rows,
     _reinit_shard_bytes,
+    _resolve_source,
+    _Source,
+    _target_shards,
     prepare_checkpoint_step,
     run_prepare_checkpoint,
 )
@@ -464,3 +469,44 @@ def test_prepare_rejects_an_export_whose_index_names_a_missing_shard(tmp_path):
             )
         )
     assert list(output.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "make_init", [lambda: MeanRowInit((-1,), 0), lambda: AnchorRowInit({-1: 3})], ids=["mean", "anchor"]
+)
+def test_row_init_rejects_negative_token_ids(make_init):
+    """numpy would read a negative id as a row from the end and silently overwrite it."""
+    with pytest.raises(ValueError, match="nonnegative"):
+        make_init()
+
+
+def test_mean_init_rejects_token_ids_past_the_vocabulary():
+    shard = save({"model.embed_tokens.weight": np.zeros((16, 8), dtype=np.float32)})
+    with pytest.raises(ValueError, match="16-token vocabulary"):
+        _reinit_shard_bytes(shard, ids=[16], seed=0)
+
+
+class _RangedReadsOnly(LocalFileSystem):
+    """Serves only byte-ranged ``cat_file`` reads, the way a cross-region guard charges only those bytes.
+
+    A whole-file ``open`` (which the guard charges for the full file) fails.
+    """
+
+    def open(self, path, mode="rb", **kwargs):
+        raise AssertionError(f"whole-file open of {path}")
+
+    def cat_file(self, path, start=None, end=None, **kwargs):
+        assert start is not None and end is not None, f"unranged read of {path}"
+        with builtins.open(path, "rb") as f:
+            f.seek(start)
+            return f.read(end - start)
+
+
+def test_single_file_checkpoint_header_is_read_with_ranged_reads(tmp_path):
+    """The pre-submit check reads only the safetensors header, not the whole single-file checkpoint."""
+    tensors = {name: np.zeros((16, 8), dtype=np.float32) for name in ("model.embed_tokens.weight", "lm_head.weight")}
+    (tmp_path / "model.safetensors").write_bytes(save(tensors))
+    listed = _resolve_source(CheckpointDir(str(tmp_path)))
+    source = _Source(_RangedReadsOnly(), listed.root, listed.files)
+
+    assert _target_shards(source, ("model.embed_tokens.weight", "lm_head.weight")) == {"model.safetensors"}

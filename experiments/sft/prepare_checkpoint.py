@@ -111,6 +111,8 @@ class MeanRowInit:
     def __post_init__(self):
         if not self.token_ids or len(set(self.token_ids)) != len(self.token_ids):
             raise ValueError("token_ids must be nonempty and unique")
+        if min(self.token_ids) < 0:  # numpy would read a negative id as a row from the end
+            raise ValueError(f"token_ids must be nonnegative, got {self.token_ids}")
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,8 @@ class AnchorRowInit:
             raise ValueError("anchors must name at least one token")
         if set(self.anchors.values()) & set(self.anchors):
             raise ValueError("an anchor token must not be reseeded itself")
+        if min(*self.anchors, *self.anchors.values()) < 0:
+            raise ValueError(f"anchor ids must be nonnegative, got {dict(self.anchors)}")
 
 
 RowInit = MeanRowInit | AnchorRowInit
@@ -171,6 +175,9 @@ def _reinit_shard_bytes(data: bytes, ids: Sequence[int], seed: int) -> bytes:
     tensors = load(data)
     for name in _EMBEDDING_TENSORS:
         if name in tensors:
+            vocab_size = tensors[name].shape[0]
+            if max(ids) >= vocab_size:
+                raise ValueError(f"token ids {list(ids)} must lie in the {vocab_size}-token vocabulary")
             rng = np.random.default_rng([seed, _EMBEDDING_TENSORS.index(name)])
             tensors[name] = _reinit_rows(tensors[name], ids, rng)
     return save(tensors, metadata=metadata)
@@ -280,8 +287,10 @@ def _weight_map(source: _Source) -> dict[str, str]:
         return weight_map
     if _SINGLE_SAFETENSORS not in source.files:
         raise ValueError(f"checkpoint has neither {_SAFETENSORS_INDEX} nor {_SINGLE_SAFETENSORS}")
-    with source.fs.open(source.path(_SINGLE_SAFETENSORS), "rb") as f:
-        header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+    # Ranged reads, so a cross-region guard charges only the header bytes, not the whole file.
+    path = source.path(_SINGLE_SAFETENSORS)
+    header_len = int.from_bytes(source.fs.cat_file(path, start=0, end=8), "little")
+    header = json.loads(source.fs.cat_file(path, start=8, end=8 + header_len))
     return {name: _SINGLE_SAFETENSORS for name in header if name != "__metadata__"}
 
 
