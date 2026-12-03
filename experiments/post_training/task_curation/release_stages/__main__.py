@@ -87,12 +87,17 @@ from experiments.post_training.task_curation.release_stages import (
     published_release,
 )
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
-from experiments.post_training.task_curation.release_stages.atlas_drift import apply_demotions
+from experiments.post_training.task_curation.release_stages.atlas_drift import (
+    DriftDecision,
+    DriftReport,
+    apply_demotions,
+)
 from experiments.post_training.task_curation.release_stages.build_gate import (
     BUILD_EVIDENCE_SHA256_ENV,
     BUILD_EVIDENCE_URI_ENV,
     build_gate,
 )
+from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
 from experiments.post_training.task_curation.release_stages.frozen_build import BuildExecutionScope
 from experiments.post_training.task_curation.release_stages.graph import (
     ADC_SECRET_NAME,
@@ -128,6 +133,18 @@ from experiments.post_training.task_curation.release_stages.release_config impor
 from experiments.post_training.task_curation.release_stages.sizing import gpu_embedding_sizing
 from experiments.post_training.task_curation.source_status import metadata_rows, pending_rows
 from experiments.post_training.task_curation.sources import all_sources
+
+
+def merged_drift_demotions(checks: DriftReport) -> dict[str, DriftDecision]:
+    """The ruled build-route deferrals merged over the measured drift decisions.
+
+    Every demotions consumer in this entry point — derive, run and submit —
+    must see one identical set: the plan seals and re-checks the same merged
+    decisions, so a site that forgets the merge refuses a plan the others
+    accepted. A measured drift decision wins a collision with a ruled
+    deferral: the measurement is evidence, the ruling is its absence.
+    """
+    return {**build_route_deferral_decisions(), **checks.demotions()}
 
 
 def _plan_document(args) -> ReleasePlan:
@@ -298,7 +315,7 @@ def mode_release(args) -> int:
         return open_paced_query(ATLAS_SERVICE.service_url, ATLAS_SERVICE.applet_id, RetryControl())(sql, parameters)
 
     checks = build_gate(config.release_id, config.drift_evidence, REPO_ROOT, receipt_root=None)
-    demotions = checks.demotions()
+    demotions = merged_drift_demotions(checks)
     sources = apply_demotions(all_sources(), demotions)
     lifecycle = lifecycle_inventory(
         {source.info.id: source.declaration.model_dump(mode="json") for source in sources.values()},
@@ -374,7 +391,7 @@ def mode_run(args) -> int:
             plan_uri=str(StoragePath(plan.release_root) / "release-plan.json"), data_revision=plan.source_revision
         ),
     )
-    if checks.demotions() != plan.drift_demotions:
+    if merged_drift_demotions(checks) != plan.drift_demotions:
         raise ValueError("Admission drift decisions changed; derive a fresh plan before building")
     selection = SliceSelection(source=args.source, max_files=args.max_files)
     policy = PreflightPolicy(ensure=lambda node: ensure_node_preflight(node, plan, selection=selection))
@@ -1305,7 +1322,7 @@ def _submit_root(args) -> int:
             plan_uri=str(StoragePath(plan.release_root) / "release-plan.json"), data_revision=plan.source_revision
         ),
     )
-    if checks.demotions() != plan.drift_demotions:
+    if merged_drift_demotions(checks) != plan.drift_demotions:
         raise ValueError("Admission drift decisions changed; derive a fresh plan before submission")
     stages = tuple(_selected_nodes(release_graph(plan), args.stage)) if args.stage else ()
     revision = _bundle_revision(plan, plan_path)

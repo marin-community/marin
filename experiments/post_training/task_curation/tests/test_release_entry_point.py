@@ -20,6 +20,7 @@ from experiments.post_training.task_curation.release_stages import graph as rele
 from experiments.post_training.task_curation.release_stages import preflight as preflight_module
 from experiments.post_training.task_curation.release_stages import preflight_slices
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftReport
+from experiments.post_training.task_curation.release_stages.build_route_deferrals import build_route_deferral_decisions
 from experiments.post_training.task_curation.release_stages.graph import write_plan
 from experiments.post_training.task_curation.release_stages.plan_derivation import DerivedRelease
 from experiments.post_training.task_curation.tests.release_graph_fixtures import fixture_plan
@@ -36,6 +37,9 @@ def fixture_admission(monkeypatch):
     monkeypatch.setattr(entry_point, "all_sources", lambda: {})
     monkeypatch.setattr(entry_point, "pending_rows", lambda: [])
     monkeypatch.setattr(entry_point, "metadata_rows", lambda: [])
+    # No standing build-route ruling in this world: the modes under test here
+    # model drift mechanics, not the current deferral ruling's data.
+    monkeypatch.setattr(entry_point, "build_route_deferral_decisions", lambda: {})
 
 
 @pytest.fixture
@@ -204,6 +208,34 @@ def test_resubmission_is_the_same_submit_command(tmp_path, plan_document, monkey
     exit_code = entry_point.main(_argv(plan_document, "submit", "--cluster", "cw-us-east-02a"))
     assert exit_code == 0
     assert captured == {"cluster": "cw-us-east-02a"}
+
+
+def test_submit_consistency_check_accepts_a_plan_carrying_the_ruled_deferrals(tmp_path, monkeypatch, capsys):
+    """The submit path compares the plan against the same merged demotions the derive path seals.
+
+    Regression: mode_submit compared the measured gate demotions alone, so a
+    plan sealed with the ruled build-route deferrals was refused at submission
+    with "Admission drift decisions changed" although derive and run accepted
+    it. The check runs early in _submit_root; a later, distinctive refusal
+    proves the drift equality passed.
+    """
+    plan = fixture_plan(release_root=str(tmp_path / "release"), slice_output_root=str(tmp_path / "slice"))
+    plan = plan.model_copy(update={"drift_demotions": build_route_deferral_decisions()})
+    plan_document = Path(write_plan(plan, plan.release_root)["uri"])
+    # The autouse fixture neutralizes the standing ruling for the mode tests;
+    # this test exercises it, so restore the real one (the later setattr wins).
+    # With it, the measured gate returns no demotions of its own — the
+    # deferrals are ruled data, not measured drift — so the merge is the only
+    # source of the equality under test.
+    monkeypatch.setattr(entry_point, "build_route_deferral_decisions", build_route_deferral_decisions)
+
+    def past_the_drift_check(plan, plan_path):
+        raise ValueError("MARKER: drift equality passed")
+
+    monkeypatch.setattr(entry_point, "_bundle_revision", past_the_drift_check)
+    exit_code = entry_point.main(_argv(plan_document, "submit", "--cluster", "cw-us-east-02a"))
+    assert exit_code == 2
+    assert "MARKER: drift equality passed" in capsys.readouterr().err
 
 
 def test_submit_environment_carries_the_hf_login(monkeypatch, tmp_path):

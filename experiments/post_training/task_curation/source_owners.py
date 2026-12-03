@@ -433,12 +433,14 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="converter-v4 republish + SAMPLE/FULL QA (coordinator-assigned)",
     ),
     "TaskTrove:DCAgent__exp_rle_adversarial-v6": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:DCAgent__exp_rpt_nemotron-cpp": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="routes manifest v3 · sealed DECLARATIVE executed-admission route",
+        note="Available — the 2026-12-03 structured-outputs-v3 routes manifest carries its "
+        "qualification chain (grading receipt, MATCHED comparison, 32/32 probe)",
     ),
     "TaskTrove:DCAgent__exp_rpt_pymethods2test-large-v2@backfilled-20261122": SourceOwner(
         owner="repair-census · ses_ddc38f71fffe",
@@ -521,8 +523,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="zero-task converting (basepin wave 3)",
     ),
     "TaskTrove:laion__exp_rpt_ghactions-v3": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_methods2test-large-v4": SourceOwner(
         owner="atlas-pending-burndown · ses_de7b345a3ffe",
@@ -533,24 +536,29 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__exp_rpt_scaffold-v3": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-cpp-v4": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-dockerfile-gpt5mini-v7": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-go-v5": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-jest-v5": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-junit-v6": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
@@ -561,8 +569,9 @@ SOURCE_OWNERS: dict[str, SourceOwner] = {
         note="excluded — SAMPLE QC v4 running",
     ),
     "TaskTrove:laion__exp_rpt_stack-pytest-large-v3": SourceOwner(
-        owner="TaskSpec re-admission · ses_df2a1f590ffe",
-        note="excluded — SAMPLE QC v4 running",
+        owner="v12 build-route re-qualification · atlas release captain",
+        note="Pending — build route unrecorded under the strict census; no surviving qualification "
+        "evidence; user sign-off 2026-12-03 defers re-qualification to v12",
     ),
     "TaskTrove:laion__exp_rpt_stack-rspec-v4": SourceOwner(
         owner="TaskSpec re-admission · ses_df2a1f590ffe",
