@@ -168,13 +168,13 @@ def _resolve_source(source: CheckpointSource) -> _Source:
             files = tuple(list_repo_files(repo, revision=revision))
             return _Source(HfFileSystem(), f"{repo}@{revision}", files)
         case CheckpointDir(path=path):
-            base = StoragePath(path)
-            files = tuple(
-                sorted((dirpath / name).relative_to(base) for dirpath, _, names in base.walk() for name in names)
-            )
+            # Name files relative to the resolved root, in the filesystem's own path namespace, so a
+            # relative path or a file:// URL lists the same names as a bare absolute path.
+            fs, root = url_to_fs(path)
+            base = StoragePath(root)
+            files = tuple(sorted(StoragePath(found).relative_to(base) for found in fs.find(root)))
             if not files:
                 raise ValueError(f"{path} is not a nonempty checkpoint directory")
-            fs, root = url_to_fs(path)
             return _Source(fs, root, files)
 
 
@@ -207,12 +207,19 @@ def _prepare_tokenizer(source: _Source, renames: Mapping[int, str], output_path:
 
 
 def _target_shards(source: _Source, tensors: Sequence[str]) -> set[str]:
-    """The shard filename(s) holding ``tensors``, from the safetensors index."""
-    weight_map = (
-        json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
-        if _SAFETENSORS_INDEX in source.files
-        else {}
-    )
+    """The shard filename(s) holding ``tensors``, from the safetensors index.
+
+    Raises before anything is written if the checkpoint is incomplete: a shard the index names is
+    missing, or an unindexed checkpoint has no ``model.safetensors``.
+    """
+    if _SAFETENSORS_INDEX not in source.files:
+        if _SINGLE_SAFETENSORS not in source.files:
+            raise ValueError(f"checkpoint has neither {_SAFETENSORS_INDEX} nor {_SINGLE_SAFETENSORS}")
+        return {_SINGLE_SAFETENSORS}
+    weight_map = json.loads(source.fs.cat_file(source.path(_SAFETENSORS_INDEX)))["weight_map"]
+    missing = sorted(set(weight_map.values()) - set(source.files))
+    if missing:
+        raise ValueError(f"{_SAFETENSORS_INDEX} names shards missing from the checkpoint: {missing}")
     return {weight_map.get(name, _SINGLE_SAFETENSORS) for name in tensors}
 
 
