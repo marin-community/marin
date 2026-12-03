@@ -97,10 +97,14 @@ HELDOUT_FAMILIES = MappingProxyType(
 AAII_CATEGORIES = MappingProxyType(
     {
         "agentic": "coding",
+        "calibforge": "coding",
         "calendar": "format",
         "competitive_coding": "coding",
+        "curriculum_easy": "coding",
+        "math_tir": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
 )
@@ -130,6 +134,7 @@ LOCAL_GRADERS = frozenset((GraderKind.IN_PROCESS, GraderKind.PACKAGE))
 class PanelFormat(StrEnum):
     HISTORICAL = "historical"
     TASK_SPEC = "task_spec"
+    LOWERED = "lowered"
     TASK_DIGEST = "task_digest"
     NORMALIZED = "normalized"
     EVALUATION = "evaluation"
@@ -151,13 +156,29 @@ class ReleaseAdmission(BaseModel):
     sha256: str
 
 
+class ValidationReceipt(BaseModel):
+    """First-use admission: the release's own validation receipt, read and pinned by digest.
+
+    A released source with no prior training attempts enters a selection through the
+    validation evidence its publisher shipped with it. Each named check must appear in
+    the receipt document; admission cites it instead of a probe selection's attempts.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    uri: str
+    sha256: str
+    checks: tuple[str, ...] = ()
+
+
 class ReleasedSource(HeldoutSource):
-    format: Literal[PanelFormat.TASK_SPEC]
+    format: Literal[PanelFormat.TASK_SPEC] | Literal[PanelFormat.LOWERED]
     family: str
     sha256: str
     agentic: bool
     license: str
     admission: ReleaseAdmission | None = Field(default=None, exclude_if=lambda admission: admission is None)
+    validation_receipt: ValidationReceipt | None = Field(default=None, exclude_if=lambda receipt: receipt is None)
 
 
 class SelectionRecipe(BaseModel):
@@ -394,6 +415,11 @@ def _panel_source_tasks(
         tasks = (TaskSpec.model_validate_json(value) for value in raw if value is not None)
     elif source.format == PanelFormat.HISTORICAL:
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
+    elif source.format == PanelFormat.LOWERED:
+        tasks = (
+            TaskSpec.model_validate(json.loads(row[LOWERED_TASK_SPEC_COLUMN], object_pairs_hook=unique_object)["task"])
+            for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
+        )
     else:
         tasks = (TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN]) for row in _parquet_rows(root, TASK_SPEC_COLUMN))
     for task in tasks:
@@ -458,6 +484,9 @@ def _admitted_records(source: SelectionInput) -> Iterator[tuple[TaskSpec, str]]:
 
 
 def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
+    receipt = source.validation_receipt
+    if receipt is not None:
+        return _validation_receipt_attempts(source, receipt)
     admission = source.admission
     if admission is None:
         raise ValueError(f"Released source requires admission evidence: {source.uri}")
@@ -484,9 +513,29 @@ def _release_admission_attempts(source: ReleasedSource) -> list[dict[str, Any]]:
     return attempts
 
 
+def _validation_receipt_attempts(source: ReleasedSource, receipt: ValidationReceipt) -> list[dict[str, Any]]:
+    """Admit a first-use release through its publisher's validation receipt.
+
+    The receipt is read and pinned by SHA-256; when it names checks, each must appear
+    in the document. The selection's summary records the receipt URI, digest and
+    checks, so a first-use admission cites published validation evidence instead of
+    prior training attempts.
+    """
+    contents = StoragePath(receipt.uri).read_bytes()
+    if hashlib.sha256(contents).hexdigest() != receipt.sha256:
+        raise ValueError(f"Validation receipt SHA-256 mismatch: {receipt.uri}")
+    if receipt.checks:
+        document = json.loads(contents)
+        if not isinstance(document, dict) or any(check not in document for check in receipt.checks):
+            raise ValueError(f"Validation receipt does not record its named checks: {receipt.uri}")
+    return []
+
+
 def _check_release_admission(
     source: ReleasedSource, released: set[tuple[str, str]], attempts: list[dict[str, Any]]
 ) -> None:
+    if not attempts and source.validation_receipt is not None:
+        return
     observed = set()
     graded = set()
     for attempt in attempts:
@@ -508,7 +557,7 @@ def with_agentic_tag(task: TaskSpec) -> TaskSpec:
     return task if "agentic" in task.tags else task.model_copy(update={"tags": (*task.tags, "agentic")})
 
 
-def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+def _release_parquet(source: ReleasedSource) -> pq.ParquetFile:
     contents = StoragePath(source.uri).read_bytes()
     if hashlib.sha256(contents).hexdigest() != source.sha256:
         raise ValueError(f"Released source SHA-256 mismatch: {source.uri}")
@@ -516,10 +565,28 @@ def _released_records(source: ReleasedSource, attempts: list[dict[str, Any]]) ->
     count = parquet.metadata.num_rows
     if count != source.rows:
         raise ValueError(f"Panel source row count changed: {source.uri}: expected {source.rows}, read {count}")
+    return parquet
+
+
+def _release_column(source: ReleasedSource, columns: tuple[str, ...]) -> str:
+    available = set(columns)
+    if source.format == PanelFormat.LOWERED:
+        if LOWERED_TASK_SPEC_COLUMN not in available:
+            raise ValueError(f"Lowered release lacks its envelope column: {source.uri}")
+        return LOWERED_TASK_SPEC_COLUMN
+    if TASK_SPEC_COLUMN not in available:
+        raise ValueError(f"TaskSpec release lacks its task column: {source.uri}")
+    return TASK_SPEC_COLUMN
+
+
+def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> Iterator[tuple[TaskSpec, str]]:
+    parquet = _release_parquet(source)
+    column = _release_column(source, tuple(parquet.schema_arrow.names))
     released = set()
-    for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[TASK_SPEC_COLUMN]):
+    for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
-            task = TaskSpec.model_validate_json(raw)
+            document = json.loads(raw, object_pairs_hook=unique_object)
+            task = TaskSpec.model_validate(document["task"] if column == LOWERED_TASK_SPEC_COLUMN else document)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
@@ -628,9 +695,7 @@ def write_training(
         for source in sources:
             release = releases.get(source.source_id)
             rows = (
-                _released_records(release, attempts[source.source_id])
-                if release is not None
-                else _admitted_records(source)
+                _release_tasks(release, attempts[source.source_id]) if release is not None else _admitted_records(source)
             )
             for task, task_json in rows:
                 source_counts = counts[source.source_id]
@@ -753,6 +818,15 @@ def prepare(config: SelectionConfig) -> None:
         write_parquet_file(manifest_rows(), str(directory / TASK_MANIFEST_FILENAME), schema=TASK_MANIFEST_SCHEMA)
         recipe_document = config.recipe.model_dump(mode="json")
         recipe_document["admitted_graders"] = sorted(config.recipe.admitted_graders)
+        first_use = {
+            source.uri: {
+                "receipt": source.validation_receipt.uri,
+                "sha256": source.validation_receipt.sha256,
+                "checks": list(source.validation_receipt.checks),
+            }
+            for source in config.recipe.released
+            if source.validation_receipt is not None
+        }
         summary = {
             "selection_strata": (
                 SelectionDefinition(
@@ -775,6 +849,8 @@ def prepare(config: SelectionConfig) -> None:
         }
         if harness_datasets:
             summary["harness_graded_datasets"] = sorted(harness_datasets)
+        if first_use:
+            summary["first_use_admissions"] = first_use
         task_files = (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME)
         _publish_selection(directory, config.output_path, task_files, summary)
 
