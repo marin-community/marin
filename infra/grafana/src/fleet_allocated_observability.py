@@ -27,12 +27,11 @@ The scan reads every attempt, config and job row of the lookback, so the range i
 ``FLEET_ALLOCATED_MAX_WINDOW_MS``.
 """
 
-from config import FINELOG_HUB_CLUSTER
+from config import CLUSTERS, FINELOG_HUB_CLUSTER, K8S_CLUSTERS
 from dashboard_dataset import (
     DashboardDataset,
     SourceQuery,
     bounded_bucket_ms,
-    validate_configured_clusters,
     validate_values,
 )
 from node_observability import NODE_IDENTITY_MAX_LENGTH
@@ -63,7 +62,8 @@ _MAX_WINDOW_ERROR = (
 # whose generation is the part before the first '-'. Any other type is shown as "other". The GPU
 # types are the variants the Iris cluster configs give (lib/iris/config/cw-*.yaml).
 GPU_GENERATIONS = ("GB200", "H100")
-TPU_GENERATIONS = {"v4": "v4", "v5litepod": "v5e", "v5p": "v5p", "v6e": "v6e"}
+# (type prefix, generation) pairs.
+TPU_GENERATIONS = (("v4", "v4"), ("v5litepod", "v5e"), ("v5p", "v5p"), ("v6e", "v6e"))
 OTHER_GENERATION = "other"
 # Users outside the top FLEET_ALLOCATED_TOP_USERS by chip-hours.
 OTHER_USERS = "others"
@@ -71,7 +71,7 @@ GPU_KIND = "gpu"
 TPU_KIND = "tpu"
 # A band or owner the config and job rows did not give.
 UNKNOWN = "unknown"
-GENERATIONS = (*GPU_GENERATIONS, *dict.fromkeys(TPU_GENERATIONS.values()), OTHER_GENERATION)
+GENERATIONS = (*GPU_GENERATIONS, *dict.fromkeys(name for _, name in TPU_GENERATIONS), OTHER_GENERATION)
 
 # A job name can be submitted again; the submission time tells the submissions apart.
 _JOB_KEY = '"cluster", job_id, submitted_at_ms'
@@ -87,7 +87,7 @@ def _generation_sql() -> str:
     """Map an accelerator kind and type to its chip generation in DuckDB."""
     tpu = " ".join(
         f"WHEN split_part(accelerator_type, '-', 1) = {sql_string(prefix)} THEN {sql_string(name)}"
-        for prefix, name in TPU_GENERATIONS.items()
+        for prefix, name in TPU_GENERATIONS
     )
     return (
         f"CASE WHEN accelerator_kind = {sql_string(GPU_KIND)} AND accelerator_type IN "
@@ -98,14 +98,18 @@ def _generation_sql() -> str:
 
 
 def _validate_scope(clusters: tuple[str, ...], generations: tuple[str, ...]) -> None:
-    validate_configured_clusters(clusters, max_length=NODE_IDENTITY_MAX_LENGTH)
+    known = {cluster.name for cluster in CLUSTERS} | {cluster.name for cluster in K8S_CLUSTERS}
+    validate_values("clusters", clusters, max_values=len(known), max_length=NODE_IDENTITY_MAX_LENGTH)
+    unknown_clusters = sorted(set(clusters) - known)
+    if unknown_clusters:
+        raise ValueError(f"unknown clusters {unknown_clusters}; configured: {sorted(known)}")
     validate_values("generations", generations, max_values=len(GENERATIONS), max_length=NODE_IDENTITY_MAX_LENGTH)
     unknown = sorted(set(generations) - set(GENERATIONS))
     if unknown:
         raise ValueError(f"unknown generations {unknown}; configured: {list(GENERATIONS)}")
 
 
-def _newest(table: str, key: str, columns: str, where: str) -> str:
+def _newest_rows_sql(table: str, key: str, columns: str, where: str) -> str:
     """Return SQL selecting each controller key's newest row within ``where``."""
     return f"""
     SELECT {key}, {columns} FROM (
@@ -133,10 +137,10 @@ def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int
     lookback = _lookback(start_ms, end_ms)
     attempt_rows = f'{lookback} AND "cluster" IN ({sql_values(clusters)})'
     return f"""
-WITH cfg AS ({_newest("iris.controller_db__job_config", _JOB_KEY,
+WITH cfg AS ({_newest_rows_sql("iris.controller_db__job_config", _JOB_KEY,
                       "accelerator_kind, accelerator_type, accelerators_per_task, priority_band", lookback)}),
-owner AS ({_newest("iris.controller_db__jobs", _JOB_KEY, "user_id", lookback)}),
-attempt AS ({_newest("iris.controller_db__task_attempts", _ATTEMPT_KEY,
+owner AS ({_newest_rows_sql("iris.controller_db__jobs", _JOB_KEY, "user_id", lookback)}),
+attempt AS ({_newest_rows_sql("iris.controller_db__task_attempts", _ATTEMPT_KEY,
                      "job_id, started_at, finished_at, state", attempt_rows)}),
 live AS (
     SELECT DISTINCT {_ROW_CLUSTER} AS "cluster", task_id, attempt_id FROM "iris.task"
