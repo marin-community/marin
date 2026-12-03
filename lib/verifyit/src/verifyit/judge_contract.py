@@ -132,7 +132,7 @@ def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
 
 def require_request_timeout(seconds: int | float) -> None:
     """Reject a judge request deadline that is not a finite positive number."""
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0 or not math.isfinite(seconds):
+    if type(seconds) not in (int, float) or seconds <= 0 or not math.isfinite(seconds):
         raise InvalidTask("judge request timeout must be finite and positive")
 
 

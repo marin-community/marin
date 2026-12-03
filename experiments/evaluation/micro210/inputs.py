@@ -5,7 +5,7 @@
 
 The lowering keeps each package's provisioning, verifier, and grading semantics, binds the
 runtime judge transport where a frozen grading plan consults the judge, and writes the derived
-native task table with its binding receipt.
+lowered task table with its binding receipt.
 """
 
 import json
@@ -87,7 +87,7 @@ def frozen_plan_uses_judge(task: TaskSpec) -> bool:
 
 def lower_frozen_package(task: TaskSpec, agent_timeout: float, image_digests: Mapping[str, str]) -> NativePackage:
     """Stage the archived package and replace its host credential references with a runtime judge binding."""
-    with TemporaryDirectory(prefix="micro210-native-") as directory:
+    with TemporaryDirectory(prefix="micro210-lowered-") as directory:
         package = Path(directory)
         for resource in task.resources.verifier:
             path = package / resource.path
@@ -116,7 +116,7 @@ def lower_frozen_package(task: TaskSpec, agent_timeout: float, image_digests: Ma
     return NativePackage(lowered, settings, needs_judge)
 
 
-def native_rollout(rollout: TaskRolloutSpec, policy: dict, image_digests: Mapping[str, str]) -> TaskRolloutSpec:
+def lower_rollout(rollout: TaskRolloutSpec, policy: dict, image_digests: Mapping[str, str]) -> TaskRolloutSpec:
     """Lower a frozen package without selecting new tasks or changing its verifier."""
     task = rollout.task
     if rollout.harness != "harbor_trial":
@@ -134,14 +134,14 @@ def native_rollout(rollout: TaskRolloutSpec, policy: dict, image_digests: Mappin
     harbor = policy["evaluation"]["config"]["terminal_bench"]["harbor"]
     package = lower_frozen_package(task, harbor["override_timeout_sec"], image_digests)
     lowered, settings = package.lowered, package.settings
-    native, episode = lowered.task, lowered.episode
-    grader = native.grader
+    pi_task, episode = lowered.task, lowered.episode
+    grader = pi_task.grader
     assert isinstance(grader, ScriptGrader)
     if package.judge_required:
         grader = bind_script_judge(
             grader, policy["evaluation"]["judge"]["model"], policy["evaluation"]["judge"]["bixbench_request_timeout"]
         )
-    native = native.model_copy(
+    pi_task = pi_task.model_copy(
         update={
             "tags": task.tags,
             "labels": task.labels,
@@ -170,7 +170,7 @@ def native_rollout(rollout: TaskRolloutSpec, policy: dict, image_digests: Mappin
     )
     return rollout.model_copy(
         update={
-            "task": native,
+            "task": pi_task,
             "harness": PI_HARNESS,
             "task_machine": machine,
             "limits": limits,
@@ -178,17 +178,17 @@ def native_rollout(rollout: TaskRolloutSpec, policy: dict, image_digests: Mappin
     )
 
 
-def native_inputs(
+def lower_rollouts_table(
     source: str, destination: str, policy: dict, image_digests: dict[str, str], *, rows: tuple[int, ...] = ()
 ) -> None:
-    """Write the native binding of the sealed table in its original row order."""
+    """Write the lowered binding of the sealed table in its original row order."""
     table = pq.read_table(source)
     if rows:
         table = table.take(pa.array(rows))
-    native_rows = []
+    lowered_rows = []
     for row in table.to_pylist():
-        rollout = native_rollout(TaskRolloutSpec.model_validate_json(row["task_rollout_spec"]), policy, image_digests)
-        native_rows.append(
+        rollout = lower_rollout(TaskRolloutSpec.model_validate_json(row["task_rollout_spec"]), policy, image_digests)
+        lowered_rows.append(
             {**row, "task_spec": rollout.task.model_dump_json(), "task_rollout_spec": rollout.model_dump_json()}
         )
-    pq.write_table(pa.Table.from_pylist(native_rows, schema=table.schema), destination)
+    pq.write_table(pa.Table.from_pylist(lowered_rows, schema=table.schema), destination)

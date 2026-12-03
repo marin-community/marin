@@ -405,22 +405,28 @@ def test_invalid_script_judge_is_schema_feedback(judge):
         ScriptGrader(argv=("true",), placement=GraderMachine(environment=GRADING_ENVIRONMENT), judge=judge)
 
 
+def test_script_judge_keeps_a_task_owned_rubric_and_a_valid_judge_contract():
+    # An empty rubric is task-owned: the script grades itself and only needs the judge service,
+    # so its contract holds with no references. A named, valid reference rubric stages as-is.
+    placement = GraderMachine(environment=GRADING_ENVIRONMENT)
+    for judge in (
+        JudgeSpec(model="fixture-judge", rubric=""),
+        JudgeSpec(model="fixture-judge", rubric="reference", references=("done",)),
+    ):
+        assert ScriptGrader(argv=("true",), placement=placement, judge=judge).judge == judge
+
+
 @pytest.mark.parametrize(
     "judge,match",
     [
-        (JudgeSpec(model="fixture-judge", rubric=""), None),
-        (JudgeSpec(model="fixture-judge", rubric="reference", references=("done",)), None),
         (JudgeSpec(model="fixture-judge", rubric="", request_timeout=0), "request timeout"),
         (JudgeSpec(model="fixture-judge", rubric="equivalence"), "unknown judge rubric"),
     ],
 )
-def test_script_judge_contract(judge, match):
+def test_script_judge_rejects_an_invalid_judge_contract(judge, match):
     grader = dict(argv=("true",), placement=GraderMachine(environment=GRADING_ENVIRONMENT), judge=judge)
-    if match is None:
-        assert ScriptGrader(**grader).judge == judge
-    else:
-        with pytest.raises(ValidationError, match=match):
-            ScriptGrader(**grader)
+    with pytest.raises(ValidationError, match=match):
+        ScriptGrader(**grader)
 
 
 TASK_SPEC_0_30 = Path(__file__).parent / "fixtures" / "task_spec_0_30.json"

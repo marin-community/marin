@@ -291,5 +291,5 @@ source files. Read each command's `--help` before writing to production storage.
 ## Micro210 judge policy
 
 Micro210 is packaged under [`micro210/`](micro210/README.md): its judge policy,
-frozen protocol references, and native launch live there. Diagnostic runs are not
+frozen protocol references, and lowered launch live there. Diagnostic runs are not
 full Micro210 scores. Mini840 keeps its existing judge policy.

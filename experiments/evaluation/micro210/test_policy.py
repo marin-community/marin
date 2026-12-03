@@ -4,7 +4,7 @@
 import hashlib
 import json
 import re
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,8 +18,9 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.evaluation.judge_config import MICRO210_JUDGE
 from experiments.evaluation.micro210.eval import (
     PREPARED_INPUTS,
+    Micro210Run,
+    lowered_binding_code_sha256,
     micro210_step,
-    native_binding_code_sha256,
     run_micro210,
 )
 from experiments.evaluation.micro210.policy import (
@@ -37,7 +38,7 @@ from tests.rl.micro210_fixture import policy_fixture_reference
 def policy_reference(monkeypatch):
     reference = policy_fixture_reference()
     monkeypatch.setattr("experiments.evaluation.micro210.policy.POLICY_REFERENCE", reference)
-    monkeypatch.setattr("experiments.evaluation.micro210.eval.NATIVE_INPUTS_FINGERPRINT", None)
+    monkeypatch.setattr("experiments.evaluation.micro210.eval.LOWERED_INPUTS_FINGERPRINT", None)
     return reference
 
 
@@ -64,6 +65,22 @@ def test_micro210_model_rejects_mutable_references(identity, revision):
 def test_default_policy_references_pin_immutable_hugging_face_revisions():
     for reference in (LEGACY_POLICY_REFERENCE, POLICY_REFERENCE):
         assert re.fullmatch(r"hf://datasets/open-athena/micro210-policy@[0-9a-f]{40}/policy.json", reference.uri)
+
+
+@dataclass
+class VerifiedLaunch:
+    """A launch whose inputs already verified, plus the handles its drift tests mutate."""
+
+    run_config: Micro210Run
+    output: Path
+    submitted: list
+    protocol: dict
+    protocol_sha256: str
+    lowered_table_digest: str
+    lowered_inputs_uri: str
+    binding_path: Path
+    manifest_path: Path
+    token_content: dict
 
 
 @pytest.fixture
@@ -106,19 +123,19 @@ def verified_launch(tmp_path, monkeypatch, policy_reference):
             deps=step.deps,
         )
     )
-    native_inputs_uri = yaml.safe_load(config.skyrl.launch_config_yaml)["inputs"]["validation_data"][0]["uri"]
-    native_root = Path(native_inputs_uri)
-    native_root.mkdir(parents=True)
-    native_bytes = b"native-prepared-task-fixture"
-    native_digest = hashlib.sha256(native_bytes).hexdigest()
-    (native_root / "rollouts.parquet").write_bytes(native_bytes)
-    (native_root / "binding.json").write_text(
+    lowered_inputs_uri = yaml.safe_load(config.skyrl.launch_config_yaml)["inputs"]["validation_data"][0]["uri"]
+    lowered_root = Path(lowered_inputs_uri)
+    lowered_root.mkdir(parents=True)
+    lowered_bytes = b"lowered-prepared-task-fixture"
+    lowered_digest = hashlib.sha256(lowered_bytes).hexdigest()
+    (lowered_root / "rollouts.parquet").write_bytes(lowered_bytes)
+    (lowered_root / "binding.json").write_text(
         json.dumps(
             {
                 "source_sha256": protocol["prepared_rollouts_sha256"],
-                "rollouts_sha256": native_digest,
+                "rollouts_sha256": lowered_digest,
                 "smoke_rows": [],
-                "converter_sha256": native_binding_code_sha256(),
+                "converter_sha256": lowered_binding_code_sha256(),
                 "image_digests": json.loads(Path(__file__).with_name("images.json").read_text()),
             }
         )
@@ -145,25 +162,22 @@ def verified_launch(tmp_path, monkeypatch, policy_reference):
     monkeypatch.setattr("marin.inference.iris.prepare_inference", refuse_hosted_judge)
     monkeypatch.setattr("experiments.evaluation.micro210.eval.run_skyrl", submit_evaluation)
     run_micro210(config)
-    return SimpleNamespace(
-        config=config,
+    return VerifiedLaunch(
+        run_config=config,
         output=output,
         submitted=submitted,
-        launch=submitted[0],
         protocol=protocol,
         protocol_sha256=hashlib.sha256(raw).hexdigest(),
-        native_digest=native_digest,
-        native_inputs_uri=native_inputs_uri,
-        binding_path=native_root / "binding.json",
-        binding=json.loads((native_root / "binding.json").read_text()),
+        lowered_table_digest=lowered_digest,
+        lowered_inputs_uri=lowered_inputs_uri,
+        binding_path=lowered_root / "binding.json",
         manifest_path=model_dir / ".marinskyrl-model-manifest.json",
-        manifest=manifest,
         token_content=token_content,
     )
 
 
 def test_verified_launch_records_inputs_and_judge_route(verified_launch):
-    launch = verified_launch.launch
+    launch = verified_launch.submitted[0]
     assert launch["skyrl"]["environment"]["task_sessions"]["remote_judge"]["base_url"] == "https://api.together.ai/v1"
     assert launch["skyrl"]["environment"]["task_sessions"]["agent_harnesses"]["pi"]["version"] == "0.87.0"
     assert all("test-together-key" not in str(value) for value in launch.values())
@@ -171,8 +185,8 @@ def test_verified_launch_records_inputs_and_judge_route(verified_launch):
         Micro210Record, json.loads((verified_launch.output / "canonical-evaluation.json").read_text())
     )
     assert record.policy_reference.sha256 == verified_launch.protocol_sha256
-    assert record.native_inputs_sha256 == verified_launch.native_digest
-    assert record.native_inputs_uri == verified_launch.native_inputs_uri
+    assert record.lowered_inputs_sha256 == verified_launch.lowered_table_digest
+    assert record.lowered_inputs_uri == verified_launch.lowered_inputs_uri
     sampling = verified_launch.protocol["evaluation"]["config"]["generator"]["eval_sampling_params"]
     assert launch["skyrl"]["generator"]["eval_sampling_params"] == sampling
     assert launch["skyrl"]["generator"]["error_handling"] == {
@@ -187,10 +201,11 @@ def test_verified_launch_records_inputs_and_judge_route(verified_launch):
 
 def test_verified_launch_refuses_modified_launch_yaml(verified_launch):
     verified_launch.submitted.clear()
-    altered = yaml.safe_load(verified_launch.config.skyrl.launch_config_yaml)
+    altered = yaml.safe_load(verified_launch.run_config.skyrl.launch_config_yaml)
     altered["skyrl"]["generator"]["eval_sampling_params"]["temperature"] = 0.1
     config = replace(
-        verified_launch.config, skyrl=replace(verified_launch.config.skyrl, launch_config_yaml=yaml.safe_dump(altered))
+        verified_launch.run_config,
+        skyrl=replace(verified_launch.run_config.skyrl, launch_config_yaml=yaml.safe_dump(altered)),
     )
     with pytest.raises(ValueError, match="launch_config_yaml"):
         run_micro210(config)
@@ -207,9 +222,10 @@ def test_verified_launch_refuses_modified_launch_yaml(verified_launch):
 )
 def test_verified_launch_rejects_binding_drift(verified_launch, field, value, message):
     verified_launch.submitted.clear()
-    verified_launch.binding_path.write_text(json.dumps({**verified_launch.binding, field: value}))
+    binding = json.loads(verified_launch.binding_path.read_text())
+    verified_launch.binding_path.write_text(json.dumps({**binding, field: value}))
     with pytest.raises(ValueError, match=message):
-        run_micro210(verified_launch.config)
+        run_micro210(verified_launch.run_config)
     assert verified_launch.submitted == []
 
 
@@ -217,7 +233,7 @@ def test_verified_launch_rejects_changed_model_manifest(verified_launch):
     verified_launch.submitted.clear()
     verified_launch.manifest_path.write_bytes(b'{"files": ["changed"]}')
     with pytest.raises(ValueError, match="export manifest differs"):
-        run_micro210(verified_launch.config)
+        run_micro210(verified_launch.run_config)
     assert verified_launch.submitted == []
 
 
@@ -225,7 +241,7 @@ def test_verified_launch_rejects_incompatible_stop_tokens(verified_launch):
     verified_launch.submitted.clear()
     verified_launch.token_content[128009] = "ordinary-token"
     with pytest.raises(ValueError, match="incompatible stop token ID: 128009"):
-        run_micro210(verified_launch.config)
+        run_micro210(verified_launch.run_config)
     assert verified_launch.submitted == []
 
 
@@ -266,8 +282,8 @@ def test_new_prepared_inputs_do_not_reuse_old_policy_provenance(
         name="fixture/new-policy",
         version="2026.11.20",
     )
-    native = next(dep for dep in step.deps if dep.name == "evaluation/micro210/native")
-    prepared = native.deps[0]
+    lowered = next(dep for dep in step.deps if dep.name == "evaluation/micro210/lowered")
+    prepared = lowered.deps[0]
     run(prepared)
     old_record = read_record(str(tmp_path / "evaluation/micro210/prepared" / previous_version))
     new_record = read_record(str(tmp_path / "evaluation/micro210/prepared" / "2026.11.23"))
@@ -283,22 +299,22 @@ def test_prepared_inputs_adopt_the_pinned_hugging_face_source():
         name="fixture/prepared-source",
         version="2026.11.20",
     )
-    native = next(dep for dep in step.deps if dep.name == "evaluation/micro210/native")
-    prepared = native.deps[0]
+    lowered = next(dep for dep in step.deps if dep.name == "evaluation/micro210/lowered")
+    prepared = lowered.deps[0]
     assert prepared.adopt_source == PREPARED_INPUTS
     assert re.fullmatch(r"hf://datasets/open-athena/micro210-prepared-tasks@[0-9a-f]{40}", PREPARED_INPUTS)
 
 
 @pytest.mark.parametrize("change", ["image_lock", "converter"])
-def test_native_artifact_pin_rejects_conversion_drift(tmp_path, monkeypatch, change):
+def test_lowered_artifact_pin_rejects_conversion_drift(tmp_path, monkeypatch, change):
     source = Path(__file__).with_name("eval.py")
     for name in ("images.json", "inputs.py", "policy.py"):
         (tmp_path / name).write_bytes(source.with_name(name).read_bytes())
     monkeypatch.setattr("experiments.evaluation.micro210.eval.__file__", str(tmp_path / "eval.py"))
     model = Micro210Model("s3://fixture/model", "sha256:" + "a" * 64, "fixture/tokenizer", "b" * 40)
     step = micro210_step(model, name="fixture/pinned-binding", version="2026.11.24")
-    native = next(dep for dep in step.deps if dep.name == "evaluation/micro210/native")
-    monkeypatch.setattr("experiments.evaluation.micro210.eval.NATIVE_INPUTS_FINGERPRINT", native.fingerprint())
+    lowered = next(dep for dep in step.deps if dep.name == "evaluation/micro210/lowered")
+    monkeypatch.setattr("experiments.evaluation.micro210.eval.LOWERED_INPUTS_FINGERPRINT", lowered.fingerprint())
     lower(micro210_step(model, name="fixture/pinned-binding", version="2026.11.24"))
     lock_path = tmp_path / "images.json"
     if change == "image_lock":

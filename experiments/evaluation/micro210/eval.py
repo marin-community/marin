@@ -38,7 +38,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from transformers import AutoTokenizer
 
 from experiments.evaluation.judge_config import JudgeConfig
-from experiments.evaluation.micro210.inputs import native_inputs
+from experiments.evaluation.micro210.inputs import lower_rollouts_table
 from experiments.evaluation.micro210.policy import (
     MODEL_IDENTITY_PREFIX,
     PREPARED_COMMIT,
@@ -54,22 +54,22 @@ from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 # with the standard HF_TOKEN.
 PREPARED_INPUTS = f"hf://datasets/{PREPARED_REPO}@{PREPARED_COMMIT}"
 
-# Native task bindings have their own artifact identity alongside the frozen source.
-NATIVE_INPUTS_VERSION = "2026.11.27"
-NATIVE_INPUTS_FINGERPRINT = "64fba0ac"
+# Lowered task bindings have their own artifact identity alongside the frozen source.
+LOWERED_INPUTS_VERSION = "2026.12.03"
+LOWERED_INPUTS_FINGERPRINT = "2c4d6661"
 
-NATIVE_ROLLOUTS = "rollouts.parquet"
-"""The published native table name; the launch reads the derived artifact at this fixed
+LOWERED_ROLLOUTS = "rollouts.parquet"
+"""The published lowered table name; the launch reads the derived artifact at this fixed
 location rather than the frozen source's policy-relative layout."""
 
-NATIVE_BINDING_RECEIPT = "binding.json"
-"""The receipt recorded beside the native table: source, converter, table digest, and image pins."""
+LOWERED_BINDING_RECEIPT = "binding.json"
+"""The receipt recorded beside the lowered table: source, converter, table digest, and image pins."""
 
 STOP_TOKEN_CONTENT = {128001: "<|end_of_text|>", 128009: "<|eot_id|>"}
 
 
-class NativeInputsBinding(BaseModel):
-    """The receipt recorded beside a derived native task table."""
+class LoweredInputsBinding(BaseModel):
+    """The receipt recorded beside a derived lowered task table."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -104,25 +104,25 @@ def judge_runtime_config(config: dict, judge: JudgeConfig) -> dict:
     return config
 
 
-def native_binding_code_sha256() -> str:
+def lowered_binding_code_sha256() -> str:
     sources = (Path(__file__).with_name(name) for name in ("inputs.py", "policy.py"))
     digests = "".join(file_sha256(StoragePath(str(path))) for path in sources)
     return hashlib.sha256(digests.encode()).hexdigest()
 
 
 def image_lock() -> dict[str, str]:
-    """The pinned container image digests native task provisioning runs."""
+    """The pinned container image digests lowered task provisioning runs."""
     return json.loads(Path(__file__).with_name("images.json").read_text())
 
 
-def native_inputs_step_name(rows: tuple[int, ...]) -> str:
-    """The native inputs artifact a row selection builds; equal selections share one conversion."""
+def lowered_inputs_step_name(rows: tuple[int, ...]) -> str:
+    """The lowered inputs artifact a row selection builds; equal selections share one conversion."""
     if not rows:
-        return "evaluation/micro210/native"
-    return "evaluation/micro210/native-smoke-" + "-".join(map(str, rows))
+        return "evaluation/micro210/lowered"
+    return "evaluation/micro210/lowered-smoke-" + "-".join(map(str, rows))
 
 
-def prepare_native_inputs(
+def prepare_lowered_inputs(
     source: str,
     destination: str,
     policy: dict,
@@ -130,26 +130,26 @@ def prepare_native_inputs(
     rows: tuple[int, ...],
     converter_sha256: str,
 ) -> None:
-    """Verify the frozen source before writing its native runtime binding."""
-    if converter_sha256 != native_binding_code_sha256():
-        raise ValueError("Micro210 native converter differs from its artifact binding")
+    """Verify the frozen source before writing its lowered runtime binding."""
+    if converter_sha256 != lowered_binding_code_sha256():
+        raise ValueError("Micro210 lowered converter differs from its artifact binding")
     raw = (StoragePath(source) / policy["evaluation"]["data_relative_path"]).read_bytes()
     if hashlib.sha256(raw).hexdigest() != policy["prepared_rollouts_sha256"]:
         raise ValueError("Canonical Micro210 prepared task bytes changed")
     with TemporaryDirectory(prefix="micro210-inputs-") as directory:
-        original, native = Path(directory) / "source.parquet", Path(directory) / "rollouts.parquet"
+        original, lowered = Path(directory) / "source.parquet", Path(directory) / "rollouts.parquet"
         original.write_bytes(raw)
-        native_inputs(str(original), str(native), policy, image_digests, rows=rows)
+        lower_rollouts_table(str(original), str(lowered), policy, image_digests, rows=rows)
         output = StoragePath(destination)
-        (output / NATIVE_ROLLOUTS).write_bytes(native.read_bytes())
-        binding = NativeInputsBinding(
+        (output / LOWERED_ROLLOUTS).write_bytes(lowered.read_bytes())
+        binding = LoweredInputsBinding(
             source_sha256=policy["prepared_rollouts_sha256"],
             converter_sha256=converter_sha256,
-            rollouts_sha256=file_sha256(StoragePath(str(native))),
+            rollouts_sha256=file_sha256(StoragePath(str(lowered))),
             image_digests=image_digests,
             smoke_rows=rows,
         )
-        (output / NATIVE_BINDING_RECEIPT).write_text(binding.model_dump_json(indent=2))
+        (output / LOWERED_BINDING_RECEIPT).write_text(binding.model_dump_json(indent=2))
 
 
 def validate_model_binding(evaluation: Micro210Evaluation) -> None:
@@ -168,21 +168,21 @@ def validate_model_binding(evaluation: Micro210Evaluation) -> None:
                 raise ValueError(f"Canonical Micro210 tokenizer has incompatible stop token ID: {token_id}")
 
 
-def verified_native_evaluation(evaluation: Micro210Evaluation, inputs: str) -> Micro210Evaluation:
-    """Verify the native inputs the launch consumes and bind their identity to the run record.
+def verified_lowered_evaluation(evaluation: Micro210Evaluation, inputs: str) -> Micro210Evaluation:
+    """Verify the lowered inputs the launch consumes and bind their identity to the run record.
 
     The launch checks the artifact's binding receipt — its frozen source, converter, and image
     pins — against this evaluation; the artifact system owns the table's byte identity.
     """
     root = StoragePath(inputs)
-    binding = NativeInputsBinding.model_validate_json((root / NATIVE_BINDING_RECEIPT).read_text())
+    binding = LoweredInputsBinding.model_validate_json((root / LOWERED_BINDING_RECEIPT).read_text())
     if binding.source_sha256 != evaluation.policy()["prepared_rollouts_sha256"]:
-        raise ValueError("Micro210 native binding has a different frozen source")
-    if binding.converter_sha256 != native_binding_code_sha256():
-        raise ValueError("Micro210 native binding has a different converter")
+        raise ValueError("Micro210 lowered binding has a different frozen source")
+    if binding.converter_sha256 != lowered_binding_code_sha256():
+        raise ValueError("Micro210 lowered binding has a different converter")
     if binding.image_digests != image_lock():
-        raise ValueError("Micro210 native binding has different image pins")
-    return replace(evaluation, native_inputs_sha256=binding.rollouts_sha256, native_inputs_uri=inputs)
+        raise ValueError("Micro210 lowered binding has different image pins")
+    return replace(evaluation, lowered_inputs_sha256=binding.rollouts_sha256, lowered_inputs_uri=inputs)
 
 
 def run_micro210(config: Micro210Run) -> SkyRLRun:
@@ -190,8 +190,8 @@ def run_micro210(config: Micro210Run) -> SkyRLRun:
         raise ValueError("Canonical Micro210 refuses modified field: launch_config_yaml")
     validate_model_binding(config.evaluation)
     document = yaml.safe_load(config.skyrl.launch_config_yaml)
-    native_inputs_uri = document["inputs"]["validation_data"][0]["uri"]
-    evaluation = verified_native_evaluation(config.evaluation, native_inputs_uri)
+    lowered_uri = document["inputs"]["validation_data"][0]["uri"]
+    evaluation = verified_lowered_evaluation(config.evaluation, lowered_uri)
     (StoragePath(evaluation.output_uri) / "canonical-evaluation.json").write_text(
         json.dumps(asdict(evaluation.record()), indent=2)
     )
@@ -228,18 +228,18 @@ def micro210_step(
     rows = () if smoke is None else smoke.rows
     # Smoke tables are their own artifact, so equal selections share one conversion across runs.
     inputs = apply(
-        native_inputs_step_name(rows),
-        prepare_native_inputs,
+        lowered_inputs_step_name(rows),
+        prepare_lowered_inputs,
         source=frozen_inputs,
         destination=OUT,
         policy=frozen,
         image_digests=image_lock(),
         rows=rows,
-        converter_sha256=native_binding_code_sha256(),
-        version=NATIVE_INPUTS_VERSION,
+        converter_sha256=lowered_binding_code_sha256(),
+        version=LOWERED_INPUTS_VERSION,
     )
     if smoke is None:
-        inputs = replace(inputs, expected_fingerprint=NATIVE_INPUTS_FINGERPRINT)
+        inputs = replace(inputs, expected_fingerprint=LOWERED_INPUTS_FINGERPRINT)
     role_policy = evaluation_policy["role_plan"]
     runtime = runtime_policy_config(frozen)
     if smoke is not None:
@@ -277,7 +277,7 @@ def micro210_step(
             ),
             model=ArtifactHfModel(model_artifact, model.tokenizer_uri, model.tokenizer_revision, relative_path=""),
             train_data=(),
-            validation_data=(ArtifactDataSource(inputs, relative_path=NATIVE_ROLLOUTS),),
+            validation_data=(ArtifactDataSource(inputs, relative_path=LOWERED_ROLLOUTS),),
             topology=SkyRLTopology(roles.num_nodes, roles.gpus_per_node, evaluation_policy["gpu_variant"], roles),
             retention=SkyRLRetentionPolicy(resume_checkpoint_count=1),
             seed=evaluation_policy["seed"],

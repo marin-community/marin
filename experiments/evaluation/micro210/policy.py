@@ -14,21 +14,30 @@ from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.pi.agent import PI_HARNESS
 
 MODEL_IDENTITY_PREFIX = "sha256:"
+
+# The policy is versioned by calendar version on Hugging Face. Each version is
+# published to open-athena/micro210-policy as a git tag on the dataset
+# repository, so a policy reference pins three things: the version (the tag
+# name, "-together" marking the switch to the Together judge), the commit the
+# tag resolved to, and the content digest of policy.json at that commit.
 LEGACY_POLICY_DIGEST = "e0faa32c68994e8bf01d0ab7177893aa9c29f8c4309b9183de5c3dfcb6fa67aa"
 LEGACY_POLICY_REVISION = "2026.11.18"
 LEGACY_POLICY_COMMIT = "6ae1211cf3aa80beb0ca364b171f149a9506c05a"
 
 POLICY_REPO = "open-athena/micro210-policy"
 POLICY_DIGEST = "9d850b9f05c13c7a56df4c0bd9db23e7c805c505018cd330b175519ddca2057e"
-POLICY_VERSION = "2026.11.23"
-POLICY_REVISION = f"{POLICY_VERSION}-together"
+POLICY_REVISION = "2026.11.23-together"
 POLICY_COMMIT = "7ab57cf5e33cacc98440bfcc2dfd452b94c44344"
 
 
 @dataclass(frozen=True)
 class Micro210PolicyReference:
+    """One immutable policy publication: ``revision`` is the dataset tag, the ``uri`` pins its commit."""
+
     uri: str
+    """``hf://datasets/<repo>@<commit>/policy.json`` — the commit the published tag resolved to."""
     revision: str
+    """The calendar-version tag on the policy dataset, e.g. ``2026.11.23-together``."""
     sha256: str
     byte_size: int
 
@@ -80,9 +89,9 @@ class Micro210Record:
     run_id: str
     output_uri: str
     policy_reference: Micro210PolicyReference
-    native_inputs_uri: str
-    """The verified native inputs artifact the evaluation ran on."""
-    native_inputs_sha256: str
+    lowered_inputs_uri: str
+    """The verified lowered inputs artifact the evaluation ran on."""
+    lowered_inputs_sha256: str
     """Digest of the derived task table, recorded in that artifact's binding receipt."""
 
 
@@ -93,23 +102,23 @@ class Micro210Evaluation:
     model: Micro210Model
     run_id: str
     output_uri: str
-    native_inputs_sha256: str | None = None
-    native_inputs_uri: str | None = None
+    lowered_inputs_sha256: str | None = None
+    lowered_inputs_uri: str | None = None
 
     def policy(self) -> dict:
         return read_micro210_policy(POLICY_REFERENCE)
 
     def record(self) -> Micro210Record:
         self.policy()
-        if self.native_inputs_sha256 is None or self.native_inputs_uri is None:
-            raise ValueError("Micro210 native inputs must be verified before recording")
+        if self.lowered_inputs_sha256 is None or self.lowered_inputs_uri is None:
+            raise ValueError("Micro210 lowered inputs must be verified before recording")
         return Micro210Record(
             self.model,
             self.run_id,
             self.output_uri,
             POLICY_REFERENCE,
-            self.native_inputs_uri,
-            self.native_inputs_sha256,
+            self.lowered_inputs_uri,
+            self.lowered_inputs_sha256,
         )
 
 
@@ -128,8 +137,8 @@ def read_micro210_policy(reference: Micro210PolicyReference) -> dict:
     return json.loads(raw)
 
 
-class NativePiHarness(BaseModel):
-    """The frozen Pi agent's session settings in the native runtime."""
+class PiHarnessSession(BaseModel):
+    """The frozen Pi agent's session settings in the rollout runtime."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -139,7 +148,7 @@ class NativePiHarness(BaseModel):
     setup_timeout: float
 
 
-class NativeDaytonaSessions(BaseModel):
+class DaytonaSessions(BaseModel):
     """The task-machine provisioning the frozen Harbor protocol selects."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -149,18 +158,18 @@ class NativeDaytonaSessions(BaseModel):
     image_build: str
 
 
-class NativeTaskSessions(BaseModel):
-    """The native ``environment.task_sessions`` entries bound from the frozen Harbor protocol."""
+class TaskSessionSettings(BaseModel):
+    """The ``environment.task_sessions`` entries bound from the frozen Harbor protocol."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    daytona: NativeDaytonaSessions
+    daytona: DaytonaSessions
     agent_max_retries: int
     max_concurrent_agents: int | None
-    agent_harnesses: dict[str, NativePiHarness]
+    agent_harnesses: dict[str, PiHarnessSession]
 
 
-def native_error_handling() -> dict:
+def rollout_error_handling() -> dict:
     """How the rollout runner treats agent failures the frozen protocol still scores."""
     return {
         "enable_error_classification": True,
@@ -169,15 +178,15 @@ def native_error_handling() -> dict:
     }
 
 
-def native_task_sessions(policy: dict) -> NativeTaskSessions:
-    """Bind the frozen Harbor block into typed native task-session settings."""
+def task_session_settings(policy: dict) -> TaskSessionSettings:
+    """Bind the frozen Harbor block into typed task-session settings."""
     harbor_block = policy["evaluation"]["config"]["terminal_bench"]
     harbor, installed = harbor_block["harbor"], harbor_block["installed_agent"]
     agent = installed["agent"]
     if agent["name"] != "pi":
         raise ValueError("Micro210 requires the frozen Pi agent")
-    return NativeTaskSessions(
-        daytona=NativeDaytonaSessions(
+    return TaskSessionSettings(
+        daytona=DaytonaSessions(
             api_key_env=harbor["daytona_api_key_env"],
             ttl_minutes=180,
             image_build=harbor["daytona_provisioning"],
@@ -185,7 +194,7 @@ def native_task_sessions(policy: dict) -> NativeTaskSessions:
         agent_max_retries=harbor["max_retries"],
         max_concurrent_agents=harbor["n_concurrent_trials"],
         agent_harnesses={
-            PI_HARNESS: NativePiHarness(
+            PI_HARNESS: PiHarnessSession(
                 version=agent["kwargs"]["version"],
                 thinking=agent["kwargs"]["thinking"],
                 thinking_format=agent["kwargs"]["thinking_format"],
@@ -196,12 +205,12 @@ def native_task_sessions(policy: dict) -> NativeTaskSessions:
 
 
 def runtime_policy_config(policy: dict) -> dict:
-    """Bind the frozen Harbor protocol to the native evaluation runtime."""
+    """Bind the frozen Harbor protocol to the rollout evaluation runtime."""
     config = deepcopy(policy["evaluation"]["config"])
     config.pop("entrypoint")
     config.pop("config_groups")
     config.pop("terminal_bench")
     config["trainer"]["placement"]["colocate_all"] = False
-    config["environment"]["task_sessions"].update(native_task_sessions(policy).model_dump())
-    config["generator"]["error_handling"] = native_error_handling()
+    config["environment"]["task_sessions"].update(task_session_settings(policy).model_dump())
+    config["generator"]["error_handling"] = rollout_error_handling()
     return config

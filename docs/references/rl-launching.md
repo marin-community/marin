@@ -500,23 +500,23 @@ role settings and the effective `NCCL_BUFFSIZE` in worker INIT logs before scali
 a new configuration. Reference workers now retain larger buffers, so include that
 memory in colocated-role capacity estimates.
 
-## Micro210 native evaluation
+## Micro210 lowered evaluation
 
 `experiments.evaluation.micro210.eval` binds the sealed Micro210 policy at
 `open-athena/micro210-policy@7ab57cf5e33cacc98440bfcc2dfd452b94c44344`
 and prepared tasks at
 `open-athena/micro210-prepared-tasks@2d33d7be129e6a93bb4279af8a4998a6915771a9`.
 
-The graph verifies the prepared Parquet digest and derives a native table without
-changing row order, repetitions, prompts, or task membership. Package resources
-become native Pi tasks with their own CPU, memory, disk, network, and verifier
+The graph verifies the prepared Parquet digest and lowers the frozen table to Pi
+rollouts without changing row order, repetitions, prompts, or task membership. Package resources
+become Pi tasks with their own CPU, memory, disk, network, and verifier
 limits. `binding.json` records the source and derived table digests and image pins.
-The launch verifies the native binding receipt — frozen source, converter code, and
+The launch verifies the lowering binding receipt — frozen source, converter code, and
 image pins — before allocation; the artifact system owns the table's byte identity.
-The evaluation record includes the verified `native_inputs_uri` and
-`native_inputs_sha256`. The production
-native artifact pins its fingerprint; bump `NATIVE_INPUTS_VERSION` and update
-`NATIVE_INPUTS_FINGERPRINT` when the converter or image lock changes.
+The evaluation record includes the verified `lowered_inputs_uri` and
+`lowered_inputs_sha256`. The production
+lowered artifact pins its fingerprint; bump `LOWERED_INPUTS_VERSION` and update
+`LOWERED_INPUTS_FINGERPRINT` when the converter or image lock changes.
 The launch uses a generation plan and retains the policy's vLLM startup settings.
 Context overflow and agent timeout retain the verifier verdict; unnamed errors
 are excluded from scored denominators.
@@ -530,6 +530,6 @@ For a diagnostic smoke, use the production command with row and engine scale
 options, for example `--smoke-row 0 --smoke-row 1 --smoke-row 12 --smoke-engines 1`.
 All other task, sampling, timeout, and serving settings remain those of the
 production protocol.
-Each row selection builds its own cached native-table artifact, so repeated
+Each row selection builds its own cached lowered-table artifact, so repeated
 selections reuse one conversion; a smoke is not a full Micro210 score.
 Use a fresh calendar version for each runtime change.

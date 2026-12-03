@@ -235,6 +235,32 @@ class RolloutOperation(StrEnum):
     GRADE = "grade"
 
 
+WORKSPACE_LIMIT_FAILURES = (TimeoutError, ContextWindowExceeded)
+"""Failures that end the attempt at a limit, with the workspace the agent stopped in left intact."""
+
+
+def gradeable_failure(
+    task: TaskSpec, failure: tuple[RolloutOperation, BaseException] | None, *, has_response: bool
+) -> bool:
+    """Whether the attempt's failure still leaves work for the grader.
+
+    A model failure after a completed turn leaves that work intact. A task that declares
+    ``verifies_stopped_workspace`` also keeps its workspace gradeable when the attempt ended
+    at a limit — the agent's turn timeout or the model's context window; other failures leave
+    the workspace unknown, so their tasks stay ungraded.
+    """
+    if failure is None:
+        return True
+    operation, cause = failure
+    if operation is RolloutOperation.MODEL:
+        return has_response
+    return (
+        task.verifies_stopped_workspace
+        and operation is RolloutOperation.ADVANCE
+        and isinstance(cause, WORKSPACE_LIMIT_FAILURES)
+    )
+
+
 class RolloutInterrupted(RuntimeError):
     """An attempt that failed during ``operation``, with the rollout so far and the original exception as cause.
 
