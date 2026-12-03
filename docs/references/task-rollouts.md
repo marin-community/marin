@@ -361,9 +361,10 @@ evaluator records messages. SkyRL runs the same harness through its exact-token 
 
 `pi_harness(options, tokenize)` from `rolloutengine.agents.pi.agent` runs Harbor's installed Pi agent in the task
 machine. The task image provides Pi, Node.js and `python3`; with `PiOptions.version` set, setup fails unless the
-image's `pi --version` matches. The task context must be one user instruction. The agent keeps Harbor's provider
-and compaction configuration, its context-budget extension, its command line and its endpoint staging. Pi's output
-goes to `/logs/agent/pi.txt` in the task machine.
+image's `pi --version` matches. The task context must be one user instruction, which can start with a dash.
+The agent uses Harbor's provider and compaction configuration, context-budget extension, and endpoint staging.
+The harness sets Pi's `httpIdleTimeoutMs` to zero so that the rollout's model-turn deadline governs slow requests.
+Pi's output goes to `/logs/agent/pi.txt` in the task machine.
 
 Pi calls the model through a relay at `http://127.0.0.1:8788/v1` inside the task machine. Shellbox's HTTP service
 carries each request over the machine's process pipes to the host, where the relay answers it with the harness's
@@ -390,11 +391,12 @@ engine = RolloutEngine(machine_factories, {"pi": pi_harness(options, VllmTokeniz
 
 The relay moves request fields that are not OpenAI chat parameters, such as `chat_template_kwargs`, into
 `extra_body`. Serve it with `ChatModel` under `TraceMode.MESSAGES`, so that context-length rejections reach Pi as
-`context_length_exceeded` errors. When Pi exits with an error, including its context-length failure, the agent
-ends normally and the engine grades the attempt, as Harbor runs its verifier after a failed agent; an attempt
-without a completed turn gets no grade. A signal kill fails the attempt. When the relay answered a `/tokenize`
-request with a 502 response because `tokenize` failed, Pi's error exit fails the attempt with the tokenizer's
-error, which an evaluation retries. The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
+`context_length_exceeded` errors. Context-length exits and ordinary errors after a completed turn end the agent
+normally so the engine can grade its work. An ordinary error before the first completed turn fails the attempt with
+Pi's diagnostic. If Pi reports a transport failure, the evaluation can retry the attempt. Signal kills and
+authentication errors fail the attempt. When the relay answered a `/tokenize` request with a 502 response because
+`tokenize` failed, Pi's error exit fails the attempt with the tokenizer's error, which an evaluation retries.
+The harness accepts the task's `mcp:v1` tool providers, the MCP servers that Harbor's
 importer lowers from `task.toml`, and configures Pi's MCP extension for them.
 
 ### mini-swe-agent

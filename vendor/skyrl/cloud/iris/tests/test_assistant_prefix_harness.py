@@ -288,7 +288,7 @@ async def test_a_malformed_turn_is_rejected_or_penalized_by_reward_shaping(
     )
     try:
         (rollout,) = await worker.generate(request)
-        batch = await worker.training_batch(request, [rollout])
+        batch = worker.training_batch(request, [rollout])
     finally:
         await worker.shutdown()
 

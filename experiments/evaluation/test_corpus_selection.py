@@ -20,6 +20,7 @@ from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity, run_ev
 from rolloutengine.models import ModelRequest, ModelTurn, RolloutLimits, TokenUsage
 from shellbox.context import ShellboxContext
 from shellbox.machine import CommandSemantics, PackageSpec
+from taskcompendium.evaluation.corpus import EvaluationCorpus
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, select_cases
 from taskcompendium.evaluation.spec import (
     ContextPolicy,
@@ -230,7 +231,7 @@ def test_mrcr_selects_interleaved_cohort_and_preserves_history_and_safe_output_c
     tokenizer = WordTokenizer()
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="mrcr-fixture",
             context_window=16384,
@@ -270,7 +271,7 @@ def test_mrcr_records_every_exclusion_when_no_official_bin_fits(interleaved_mrcr
     root, protocol, filename, rows = interleaved_mrcr
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="too-small",
             context_window=4096,
@@ -287,7 +288,7 @@ def test_mrcr_refills_cohort_after_served_context_exclusion(refill_mrcr):
     root, protocol, filename, _rows = refill_mrcr
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="mrcr-refill",
             context_window=8192,
@@ -324,7 +325,7 @@ def test_protocol_context_cap_precedes_bin_selection_and_per_prompt_budget(
     root, protocol, filename = publish_fixture(tmp_path, "MRCR", rows, context_window=10000)
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="capped",
             context_window=served_window,
@@ -349,7 +350,7 @@ def test_graphwalks_filters_before_limit_and_retains_reference_dependent_budgets
     tokenizer = WordTokenizer()
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="graphs",
             context_window=10000,
@@ -391,7 +392,7 @@ def test_graphwalks_counts_huggingface_chat_tokens_before_admitting_a_prompt(gra
     root, protocol, _, _ = graph_corpus
     decisions = list(
         select_cases(
-            root,
+            EvaluationCorpus(root),
             protocol,
             dataset_id="huggingface-graphs",
             context_window=10000,

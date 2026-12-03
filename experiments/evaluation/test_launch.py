@@ -901,9 +901,9 @@ def test_pi_benchmarks_require_the_models_pi_thinking_format(agent_command, agen
         assert f"agent=pi@{EPISODE_HARNESS_REVISIONS['pi']}" in result.output
 
 
-def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
-    spec = LaunchSpec(
-        evals=load_evaluations(agent_selection),
+def _agent_launch(tmp_path: Path, selection: Path) -> LaunchSpec:
+    return LaunchSpec(
+        evals=load_evaluations(selection),
         model=_agent_model(),
         platform=Platform.GPU,
         accelerator="H100x1",
@@ -915,11 +915,26 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
         run_id="agent-identity",
     )
 
-    def run_id(launch: LaunchSpec) -> str:
-        return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
 
-    original = run_id(spec)
-    assert run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
-    assert run_id(replace(spec, task_machine_backend=Backend.DOCKER)) != original
+def _first_run_id(launch: LaunchSpec) -> str:
+    return prepare_evaluation_batch(launch).evaluations[0].identity.run_id
+
+
+def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, agent_selection, monkeypatch):
+    spec = _agent_launch(tmp_path, agent_selection)
+    original = _first_run_id(spec)
+    assert _first_run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
+    assert _first_run_id(replace(spec, task_machine_backend=Backend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
-    assert run_id(spec) != original
+    assert _first_run_id(spec) != original
+
+
+def test_a_runs_item_subset_changes_its_identity_only_when_set(tmp_path, agent_selection):
+    def run_id(run: str) -> str:
+        path = tmp_path / "selection.yaml"
+        path.write_text(f"evaluations:\n  terminal-agent:\n    benchmark: terminal-agent\n{run}")
+        return _first_run_id(_agent_launch(tmp_path, path))
+
+    original = run_id("")
+    assert run_id("    run:\n      source_rows: []\n") == original
+    assert run_id("    run:\n      source_rows: [task-a]\n") != original

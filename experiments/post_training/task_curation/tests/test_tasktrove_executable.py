@@ -16,7 +16,6 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
-    Backend,
     Command,
     CommandSemantics,
     DockerImage,
@@ -175,14 +174,9 @@ class GradingMachine(ShellboxMachine):
 
 
 @dataclass
-class GradingMachines(DockerMachineFactory):
-    backend: Backend = Backend.DOCKER
+class GradingMachineFactory(DockerMachineFactory):
     machines: list[GradingMachine] = field(default_factory=list)
     verdict_status: str = "scored"
-
-    def matches(self, spec: MachineSpec) -> bool:
-        factory = ShellSimMachineFactory() if self.backend == Backend.SHELLSIM else DockerMachineFactory()
-        return factory.matches(spec)
 
     async def create(self, spec: MachineSpec) -> GradingMachine:
         machine = GradingMachine(verdict_status=self.verdict_status)
@@ -226,7 +220,7 @@ def test_linux_file_names_survive_conversion_and_traversal_cannot_produce_task()
 
 
 def test_task_without_an_oracle_grades_an_empty_submission(executable_task):
-    machines = GradingMachines()
+    machines = GradingMachineFactory()
     report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=ShellboxContext((machines,)))
     assert checks(report) == {"empty": CheckStatus.PASS}
     assert machines.machines and all(machine.closed for machine in machines.machines)
@@ -236,7 +230,7 @@ def test_task_without_an_oracle_grades_an_empty_submission(executable_task):
     "verdict_status, expected", [("invalid_task", CheckStatus.FAIL), ("infra_error", CheckStatus.INFRA_ERROR)]
 )
 def test_ungraded_zero_reward_cannot_pass_the_empty_control(executable_task, verdict_status, expected):
-    machines = GradingMachines(verdict_status=verdict_status)
+    machines = GradingMachineFactory(verdict_status=verdict_status)
     report = run_controls(without_oracle(executable_task), controls=CONTROLS, machines=ShellboxContext((machines,)))
     assert checks(report) == {"empty": expected}
 
@@ -244,7 +238,7 @@ def test_ungraded_zero_reward_cannot_pass_the_empty_control(executable_task, ver
 @pytest.mark.parametrize("program, reward", [(b"print(7)\n", 1.0), (b"print(0)\n", 0.0)])
 @pytest.mark.asyncio
 async def test_captured_submission_cannot_supply_its_own_reward(executable_task, program, reward):
-    machines = GradingMachines()
+    machines = GradingMachineFactory()
     files = {
         "/app/solution.py": program,
         "/logs/verifier/verdict.json": b'{"status":"scored","reward":1,"detail":{}}',
@@ -272,10 +266,9 @@ def simulator_task(task: TaskSpec) -> TaskSpec:
 
 
 def test_grader_controls_reject_simulation_of_linux_processes_before_start(executable_task):
-    machines = GradingMachines(backend=Backend.SHELLSIM)
+    machines = ShellboxContext((ShellSimMachineFactory(),))
     with pytest.raises(UnsupportedMachineSpec):
-        run_controls(executable_task, controls=CONTROLS, machines=ShellboxContext((machines,)))
-    assert not machines.machines
+        run_controls(executable_task, controls=CONTROLS, machines=machines)
 
 
 @pytest.mark.parametrize("language,execution", [("python", "shared"), ("cpp", "separate")])

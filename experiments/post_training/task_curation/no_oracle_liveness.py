@@ -75,7 +75,6 @@ class LivenessResult:
     outcome: LivenessOutcome
     exit_code: int | None
     reward: float | None
-    snapshot: str
     detail: str = ""
     tests_executed: int = 0
 
@@ -117,12 +116,12 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
     requirements = grader_environment(task.grader)
     if requirements is None:
         return LivenessResult(
-            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "Grader declares no sandbox environment"
+            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "Grader declares no sandbox environment"
         )
     shape = spec.verifier_machine
     if shape.gpus:
         return LivenessResult(
-            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "CPU qualification cannot provision GPUs"
+            task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "CPU qualification cannot provision GPUs"
         )
     try:
         request = replace(
@@ -135,7 +134,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
         )
         result = await grade_empty_in_sandbox(task, machines, request, timeout=VERIFIER_TIMEOUT)
     except TimeoutError as error:
-        return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, "", str(error))
+        return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, str(error))
     except Exception as error:
         logger.exception("liveness grading failed for %s", task.id)
         return LivenessResult(
@@ -144,13 +143,12 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
             LivenessOutcome.INFRA_ERROR,
             None,
             None,
-            "",
             f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
         )
-    return classify_result(task.id, base, "", result)
+    return classify_result(task.id, base, result)
 
 
-def classify_result(task_id: str, base: str, snapshot: str, result: GradeResult) -> LivenessResult:
+def classify_result(task_id: str, base: str, result: GradeResult) -> LivenessResult:
     """Require a completed verifier and a structured executed-test count before qualification."""
     exit_code = result.diagnostics.get("exit_code")
     detail = (result.error or json.dumps(result.diagnostics, default=str))[-1500:]
@@ -165,7 +163,7 @@ def classify_result(task_id: str, base: str, snapshot: str, result: GradeResult)
         outcome = LivenessOutcome.UNVERIFIED_EXECUTION
     else:
         outcome = LivenessOutcome.NEGATIVE_VERDICT if result.reward < 1.0 else LivenessOutcome.POSITIVE_REWARD
-    return LivenessResult(task_id, base, outcome, exit_code, result.reward, snapshot, detail, tests_executed)
+    return LivenessResult(task_id, base, outcome, exit_code, result.reward, detail, tests_executed)
 
 
 async def run(

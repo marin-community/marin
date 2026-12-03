@@ -52,17 +52,6 @@ MINIMUM_TASK_COVERAGE = 0.99
 
 CHECKPOINT_EVALUATION = checkpoint_cohorts()
 STOP_TOKEN_IDS = (128001, 128009)
-SAMPLED_TRAJECTORIES = sections.TrajectoryRetention(
-    phases=("train", "eval"),
-    sample_fraction=0.1,
-    sample_count_per_step=0,
-    required=True,
-    always_retain_failures=False,
-    always_retain_non_terminating=False,
-    always_retain_loops=False,
-)
-
-
 RL_TRAINING_BASE = RecipePatch(
     environment=sections.Environment(task_sessions={"factory_order": ["shellsim", "docker", "local"]}),
     data=sections.Data(kind="parquet", shuffle=True),

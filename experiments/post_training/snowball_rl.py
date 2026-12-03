@@ -36,7 +36,6 @@ from experiments.post_training.rl_compose import BATCH_SETTINGS
 from experiments.post_training.rl_presets import (
     CHECKPOINT_EVALUATION,
     RL_TRAINING_BASE,
-    SAMPLED_TRAJECTORIES,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     Evaluation,
@@ -404,7 +403,6 @@ _AGENTIC_PATCH = RecipePatch(
         sampling_params=sections.SamplingParams(
             temperature=0.7, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
         ),
-        trajectory_retention=SAMPLED_TRAJECTORIES,
     ),
 )
 

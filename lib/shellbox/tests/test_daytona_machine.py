@@ -4,6 +4,7 @@
 """Exercise the Daytona adapter against a local process and filesystem fake."""
 
 import asyncio
+import base64
 import json
 import math
 import os
@@ -46,6 +47,7 @@ from daytona import (
 )
 from daytona._utils.errors import intercept_errors
 from daytona_api_client_async import SnapshotState
+from daytona_toolbox_api_client_async.exceptions import ApiException as ToolboxApiException
 from multidict import CIMultiDict, CIMultiDictProxy
 from rigging.task_errors import RetryDisposition
 from shellbox.backends.daytona import machine as daytona_machine
@@ -73,7 +75,7 @@ from shellbox.backends.daytona.snapshot import (
 from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.context import ShellboxContext
-from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.image import DockerfileSource, InlineFile, RegistryImage, TaskResource
 from shellbox.machine import (
     Command,
     CommandOutputLost,
@@ -221,6 +223,90 @@ def test_daytona_creation_reports_a_sandbox_removed_while_starting_as_unavailabl
                     await _create_sandbox(client, params, 60)
 
     asyncio.run(scenario())
+
+
+GATEWAY_ERROR_PAGE = "<html><head><title>502 Bad Gateway</title></head><body>502 Bad Gateway</body></html>"
+
+
+@pytest.mark.parametrize(
+    "failure,expected",
+    [("gateway-page-while-starting", ConnectionError), ("invalid-spec", DaytonaValidationError)],
+)
+def test_daytona_creation_reports_only_a_refused_request_as_the_provider_error(failure, expected):
+    async def scenario():
+        async def endpoint(request):
+            if request.method == "POST" and failure == "invalid-spec":
+                return web.json_response({"message": "Invalid snapshot"}, status=HTTPStatus.BAD_REQUEST)
+            if request.method == "POST":
+                return web.json_response(sandbox_json("starting", "starting", "https://fixture.invalid/toolbox"))
+            return web.Response(text=GATEWAY_ERROR_PAGE, status=HTTPStatus.BAD_GATEWAY, content_type="text/html")
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                with pytest.raises(expected):
+                    await _create_sandbox(client, params, 60)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("failure", ["gateway-then-created", "accepted-then-gateway"])
+def test_daytona_creation_retries_a_gateway_error_and_finds_an_accepted_sandbox(no_retry_wait, failure):
+    async def scenario():
+        requests = []
+        created = False
+
+        async def endpoint(request):
+            nonlocal created
+            if request.path.startswith("/socket.io"):
+                return web.Response(status=HTTPStatus.NOT_FOUND)
+            requests.append(request.method)
+            if request.method == "POST" and created:
+                return web.json_response({"message": "name already exists"}, status=HTTPStatus.CONFLICT)
+            if request.method == "POST" and requests.count("POST") == 1:
+                # Daytona either never saw the request, or created the sandbox and its answer was lost.
+                created = failure == "accepted-then-gateway"
+                return web.Response(text=GATEWAY_ERROR_PAGE, status=HTTPStatus.BAD_GATEWAY, content_type="text/html")
+            created = True
+            return web.json_response(sandbox_json("created-once", "started", "https://fixture.invalid/toolbox"))
+
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                sandbox = await _create_sandbox(client, params, 60)
+                assert sandbox.id == "created-once"
+        assert requests.count("POST") == 2
+        # Only the accepted sandbox is looked up by name after the second create's conflict.
+        after_second_create = requests[[i for i, method in enumerate(requests) if method == "POST"][1] + 1 :]
+        assert ("GET" in after_second_create) == (failure == "accepted-then-gateway")
+
+    asyncio.run(scenario())
+
+
+def test_daytona_creation_keeps_a_connection_that_cannot_succeed_permanent(no_retry_wait):
+    class UntrustedCertificate:
+        requests = 0
+
+        async def create(self, params, timeout):
+            self.requests += 1
+            failure = DaytonaConnectionError("TLS connection failed")
+            failure.__cause__ = SSLCertVerificationError("certificate verify failed")
+            raise failure
+
+    client = UntrustedCertificate()
+    params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+    with pytest.raises(DaytonaConnectionError) as failure:
+        asyncio.run(_create_sandbox(client, params, 60))
+    assert not isinstance(failure.value, ConnectionError)
+    assert client.requests == 1
 
 
 def command_script(command: str) -> str:
@@ -471,7 +557,7 @@ def test_daytona_failed_setup_cancels_activity_renewal(lifecycle_client, monkeyp
 
         async def failed_setup(_command, **_kwargs):
             await sleeping.wait()
-            raise DaytonaError("setup failed", status_code=500)
+            raise DaytonaValidationError("setup failed", status_code=400)
 
         lifecycle_client.sandbox.process.exec = failed_setup
         monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
@@ -503,6 +589,70 @@ def test_daytona_failed_creation_deletes_an_accepted_sandbox(error_type):
         assert client.closed
 
     asyncio.run(scenario())
+
+
+class SlowStart:
+    """A started sandbox whose first ``unanswered`` commands fail with ``error``; ``setsid`` names its result."""
+
+    def __init__(self, error: DaytonaError, *, unanswered: float, setsid: int = 0):
+        self.error = error
+        self.unanswered = unanswered
+        self.setsid = setsid
+        self.requests = 0
+
+    async def exec(self, command: str, **_kwargs):
+        self.requests += 1
+        await asyncio.sleep(0)
+        if self.requests <= self.unanswered:
+            raise self.error
+        if "command -v setsid" in command:
+            return SimpleNamespace(exit_code=self.setsid, result="" if self.setsid else "/usr/bin/setsid\n")
+        return SimpleNamespace(exit_code=0, result="/work\n")
+
+    async def close(self):
+        pass
+
+
+@pytest.mark.parametrize("lost", ["timed-out", "connection-reset", "execution-timeout"])
+def test_daytona_slow_starting_sandbox_answers_its_startup_checks(no_retry_wait, lost):
+    error = {
+        "timed-out": _sdk_error(TimeoutError()),
+        "connection-reset": CONNECTION_RESET,
+        # The toolbox's answer when a command outlasts its execution limit.
+        "execution-timeout": DaytonaError("PROCESS_EXECUTION_TIMEOUT", status_code=HTTPStatus.REQUEST_TIMEOUT),
+    }[lost]
+    client = LocalDaytona()
+    client.sandbox.process = SlowStart(error, unanswered=5)
+
+    async def scenario():
+        machine = await DaytonaMachineFactory(lambda: client).create(
+            MachineSpec(RegistryImage("fixture:latest"), workdir="")
+        )
+        try:
+            assert machine.spec.workdir == "/work"
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+    assert client.sandbox.process.requests == 7
+
+
+def test_daytona_unanswered_startup_checks_report_a_lost_connection_at_the_startup_deadline(no_retry_wait):
+    client = LocalDaytona()
+    client.sandbox.process = SlowStart(_sdk_error(TimeoutError()), unanswered=math.inf)
+    factory = DaytonaMachineFactory(lambda: client, create_timeout=0.2)
+    with pytest.raises(ConnectionError):
+        asyncio.run(factory.create(MachineSpec(RegistryImage("fixture:latest"))))
+    assert client.deleted and client.closed
+
+
+def test_daytona_startup_check_that_answers_a_missing_setsid_fails_at_once(no_retry_wait):
+    client = LocalDaytona()
+    client.sandbox.process = SlowStart(_sdk_error(TimeoutError()), unanswered=1, setsid=1)
+    with pytest.raises(UnsupportedMachineSpec):
+        asyncio.run(DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("fixture:latest"))))
+    assert client.sandbox.process.requests == 2
+    assert client.deleted and client.closed
 
 
 @pytest.mark.asyncio
@@ -1203,6 +1353,10 @@ def _bad_gateway() -> ClientResponseError:
     return ClientResponseError(request, (), status=502, message="Bad Gateway")
 
 
+def _toolbox_rejection() -> DaytonaValidationError:
+    return DaytonaValidationError("Invalid request", status_code=400, headers={"Content-Type": "application/json"})
+
+
 def _sdk_error(error: Exception) -> DaytonaError:
     """The error the Daytona SDK raises when a request fails with ``error``."""
 
@@ -1224,8 +1378,8 @@ def _sdk_error(error: Exception) -> DaytonaError:
         (_sdk_error(_bad_gateway()), SandboxState.STARTED, ConnectionError),
         (DaytonaValidationError("Is the Sandbox started?"), SandboxState.STOPPED, MachineTerminated),
         (DaytonaValidationError("Is the Sandbox started?"), None, MachineTerminated),
-        (DaytonaValidationError("Invalid request", status_code=400), SandboxState.STARTED, MachineOperationFailed),
-        (DaytonaValidationError("Invalid request", status_code=400), "unreachable", ConnectionError),
+        (_toolbox_rejection(), SandboxState.STARTED, MachineOperationFailed),
+        (_toolbox_rejection(), "unreachable", ConnectionError),
     ],
     ids=["lost-connection", "timed-out", "bad-gateway", "stopped", "destroyed", "started", "probe-unreachable"],
 )
@@ -1259,6 +1413,94 @@ def test_daytona_provider_failures_report_a_lost_machine(provider_error, state, 
             assert caught.value is provider_error or caught.value.__cause__ is provider_error
         finally:
             await machine.close()
+
+    asyncio.run(scenario())
+
+
+def _toolbox_response_error(status: HTTPStatus, content_type: str, body: str) -> DaytonaError:
+    """The error the Daytona SDK raises when a toolbox request receives this HTTP response."""
+    response = SimpleNamespace(
+        status=status,
+        reason=status.phrase,
+        data=body.encode(),
+        headers=CIMultiDictProxy(CIMultiDict({"Content-Type": content_type})),
+    )
+    return _sdk_error(ToolboxApiException(http_resp=response))
+
+
+@pytest.mark.parametrize(
+    "provider_error,expected",
+    [
+        (
+            _toolbox_response_error(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                "text/html; charset=UTF-8",
+                "<!doctype html><html><head><title>Example Domain</title></head></html>",
+            ),
+            ConnectionError,
+        ),
+        (_toolbox_response_error(HTTPStatus.UNAUTHORIZED, "text/plain", ""), ConnectionError),
+        (
+            _toolbox_response_error(HTTPStatus.NOT_FOUND, "text/plain; charset=utf-8", "404 page not found"),
+            ConnectionError,
+        ),
+        (
+            _toolbox_response_error(
+                HTTPStatus.BAD_REQUEST,
+                "application/json",
+                '{"message": "bad request: failed to resolve container IP after 3 attempts: no IP address found. '
+                'Is the Sandbox started?"}',
+            ),
+            ConnectionError,
+        ),
+        (
+            _toolbox_response_error(
+                HTTPStatus.BAD_REQUEST,
+                "application/json",
+                '{"message": "Failed to execute command: bad request: failed to inspect sandbox container 2d12ee12: '
+                'failed to inspect sandbox container 2d12ee12: Error response from daemon: open /var/lib/docker"}',
+            ),
+            ConnectionError,
+        ),
+        (
+            _toolbox_response_error(HTTPStatus.BAD_REQUEST, "application/json", '{"message": "invalid request"}'),
+            DaytonaValidationError,
+        ),
+        (
+            _toolbox_response_error(HTTPStatus.NOT_FOUND, "application/json", '{"message": "file not found"}'),
+            DaytonaNotFoundError,
+        ),
+    ],
+    ids=[
+        "web-page",
+        "unauthenticated",
+        "foreign-not-found",
+        "missing-container-ip",
+        "docker-daemon-fault",
+        "invalid-request",
+        "missing-path",
+    ],
+)
+def test_daytona_started_sandbox_reports_failures_other_than_a_rejected_request_as_unreachable(provider_error, expected):
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise provider_error
+
+    async def refresh_data(request_timeout=None):
+        pass
+
+    sandbox = SimpleNamespace(
+        id="fixture", state=SandboxState.STARTED, process=Toolbox(), fs=LocalFiles(), refresh_data=refresh_data
+    )
+
+    async def scenario():
+        machine = DaytonaMachine(sandbox, MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""), AsyncExitStack())
+        with pytest.raises(expected) as caught:
+            await machine.run(Command(("true",)))
+        assert caught.value is provider_error or caught.value.__cause__ is provider_error
+        # The failed command cleanup closed the machine, so later commands report it lost.
+        with pytest.raises(MachineTerminated):
+            await machine.run(Command(("true",)))
 
     asyncio.run(scenario())
 
@@ -1483,7 +1725,7 @@ def test_daytona_completion_between_probe_and_stop_preserves_the_machine(tmp_pat
 
 
 @pytest.mark.parametrize("primary_failure", [False, True])
-@pytest.mark.parametrize("cleanup_failure", ["timeout", "exit"])
+@pytest.mark.parametrize("cleanup_failure", ["timeout", "exit", "docker-daemon-fault"])
 @pytest.mark.parametrize("deletion_failure", [False, True])
 @pytest.mark.requires_host_setsid
 def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error(
@@ -1499,6 +1741,13 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
             if "rm -rf /tmp/.shellbox-" in command:
                 if cleanup_failure == "timeout":
                     raise TimeoutError("Provider cleanup timed out")
+                if cleanup_failure == "docker-daemon-fault":
+                    raise _toolbox_response_error(
+                        HTTPStatus.BAD_REQUEST,
+                        "application/json",
+                        '{"message": "bad request: failed to inspect sandbox container 2d12ee12: '
+                        'Error response from daemon: open /var/lib/docker"}',
+                    )
                 return SimpleNamespace(exit_code=1, result="Cannot remove command files")
             return await super().exec(command, **kwargs)
 
@@ -1508,7 +1757,7 @@ def test_daytona_file_cleanup_failure_closes_machine_and_preserves_primary_error
         machine = await DaytonaMachineFactory(lambda: client).create(
             MachineSpec(RegistryImage("ubuntu:24.04"), workdir="")
         )
-        error_type = OSError if primary_failure else RuntimeError
+        error_type = OSError if primary_failure else MachineTerminated
         with pytest.raises(error_type) as caught:
             await machine.run(Command(("printf", "candidate-fail")))
         if primary_failure:
@@ -1679,19 +1928,22 @@ def test_daytona_accepts_numeric_root_and_declines_other_explicit_groups(tmp_pat
 
 @pytest.mark.parametrize("mode, exit_code", [(0o755, 0), (0o640, 126)])
 @pytest.mark.requires_host_setsid
-def test_daytona_upload_preserves_script_metadata(tmp_path: Path, mode: int, exit_code: int) -> None:
+def test_daytona_resource_preserves_script_metadata(tmp_path: Path, mode: int, exit_code: int) -> None:
     async def scenario() -> None:
-        source = tmp_path / "grader.sh"
-        source.write_text("#!/bin/sh\nprintf '1.0\\n'\n")
-        source.chmod(mode)
         mtime = 1_725_555_600
-        os.utime(source, (mtime, mtime))
         target = tmp_path / "remote" / "private grader.sh"
+        script = b"#!/bin/sh\nprintf '1.0\\n'\n"
+        resource = TaskResource(
+            path=target.relative_to("/").as_posix(),
+            source=InlineFile(content_base64=base64.b64encode(script).decode()),
+            mode=f"{mode:o}",
+            mtime_ns=mtime * 10**9,
+        )
         machine = await DaytonaMachineFactory(LocalDaytona).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(target.parent))
         )
         try:
-            await machine.upload(source, str(target))
+            await machine.upload_resource(resource)
             assert stat.S_IMODE(target.stat().st_mode) == mode
             assert target.stat().st_mtime == mtime
             result = await machine.run(Command((str(target),)))

@@ -134,6 +134,7 @@ def runtime_config(
         terminus_interleaved_thinking=terminus_interleaved_thinking(model),
         concurrency=settings.concurrency,
         source_limit=settings.source_limit,
+        source_rows=settings.source_rows,
         seed=settings.seed,
         judge=settings.judge,
         task_evidence=settings.task_evidence,

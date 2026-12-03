@@ -3,14 +3,16 @@
 
 import asyncio
 import json
+import os
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import openai
@@ -63,6 +65,7 @@ from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     Backend,
+    Command,
     CommandOutputLost,
     CommandSemantics,
     MachineDiskFull,
@@ -1187,7 +1190,13 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         "acc,none": 1,
         "perplexity,none": -0.5,
     }
-    wire = next(body for path, body in endpoint.requests if path.endswith("/chat/completions") and body.get("seed") == 7)
+    wire = next(
+        body
+        for path, body in endpoint.requests
+        if path.endswith("/chat/completions")
+        and body.get("seed") == 7
+        and body["messages"][-1]["content"] == "chat/final"
+    )
     assert wire == {
         "model": "fixture",
         "messages": [
@@ -1691,6 +1700,92 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
 
     outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
     assert outcomes == ["infra_error", "graded"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_type", "message", "status_code"),
+    [
+        ("DaytonaError", "Failed to execute command: <!doctype html><title>Example Domain</title>", 405),
+        ("DaytonaAuthenticationError", "Failed to execute command: ", 401),
+    ],
+    ids=["web-page", "unauthenticated"],
+)
+async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
+    tmp_path, run_config, error_type, message, status_code
+):
+    daytona = pytest.importorskip("daytona")
+    daytona_machine = pytest.importorskip("shellbox.backends.daytona.machine")
+    corpus = publish_episodes(tmp_path, ("episode/solve",), PiAgent())
+    toolbox_error = getattr(daytona, error_type)(message, status_code=status_code)
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise toolbox_error
+
+    async def refresh_data(request_timeout=None):
+        pass
+
+    class DaytonaFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            sandbox = SimpleNamespace(
+                id="sandbox", state=daytona.SandboxState.STARTED, process=Toolbox(), refresh_data=refresh_data
+            )
+            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack())
+
+    episodes = []
+
+    async def run_pi(context, complete):
+        episodes.append(context.rollout_id)
+        if len(episodes) == 1:
+            # Like a terminal session, the agent's cleanup runs a command on the machine after the failure.
+            context.cleanup.push("agent_session", lambda: context.machine.run(Command(("tmux", "kill-server"))))
+            await context.machine.run(Command(("tmux", "send-keys", "ls")))
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime()})
+    arguments = {
+        "factory": DaytonaFactory(),
+        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert outcomes == ["infra_error", "graded"]
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(tmp_path, published_corpora, run_config):
+    requests = []
+
+    async def model(request):
+        requests.append(request)
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    colors, paints = published_corpora
+    config = run_config.model_copy(update={"source_limit": None, "source_rows": ("rows.jsonl:1",)})
+    output = str(tmp_path / "subset")
+    await run_evaluation((colors, paints), output, config, model)
+    rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert {row["source_row"] for row in rows} == {"rows.jsonl:1"}
+    assert len({row["dataset"] for row in rows}) == 2
+
+    # A listed row that no corpus holds stops the run before any of the listed rows that exist is sent.
+    requests.clear()
+    unknown = config.model_copy(update={"source_rows": ("rows.jsonl:1", "rows.jsonl:9")})
+    with pytest.raises(ExceptionGroup) as failure:
+        await run_evaluation((colors, paints), str(tmp_path / "unknown"), unknown, model)
+    assert failure.group_contains(KeyError, match="rows.jsonl:9")
+    assert requests == []
+    assert not os.path.exists(tmp_path / "unknown") or not list(
+        ReadView(str(tmp_path / "unknown")).iter_rows(SELECTIONS_TABLE)
+    )
 
 
 class RecordingFactory(ShellSimMachineFactory):

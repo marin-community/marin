@@ -20,7 +20,6 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from decimal import Decimal
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
@@ -39,7 +38,7 @@ from iris.rpc.errors import DEFAULT_RETRY_MAX_ATTEMPTS, DEFAULT_RETRY_MAX_ELAPSE
 from rigging.secrets import SecretSpec, resolve_secret_spec
 from rigging.timing import Duration, ExponentialBackoff, retry_with_backoff
 
-from shellbox.image import RegistryImage
+from shellbox.image import RegistryImage, TaskResource
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -68,6 +67,7 @@ from shellbox.machine import (
     write_file_script,
 )
 from shellbox.task import MachineFactory
+from shellbox.transfer import upload_resource_archive
 
 # The worker runs `docker exec` or `kubectl exec` with the command as argv, and Linux caps one
 # argument at 128 KiB (MAX_ARG_STRLEN). An upload chunk travels base64-encoded inside one
@@ -519,6 +519,12 @@ class IrisMachine(Machine):
             raise
         return True
 
+    async def upload_resource(self, resource: TaskResource) -> None:
+        if resource.mtime_ns is None:
+            await super().upload_resource(resource)
+        else:
+            await upload_resource_archive(self, resource)
+
     async def upload(self, source: Path, target: str) -> None:
         if source.is_dir():
             with tempfile.NamedTemporaryFile(suffix=".tar.gz") as archive:
@@ -534,11 +540,8 @@ class IrisMachine(Machine):
                 await self._script(f"rm -f {shlex.quote(remote_archive)}")
             return
         await self._upload_bytes(source.read_bytes(), target, caller_path=True)
-        metadata = source.stat()
-        mode = stat.S_IMODE(metadata.st_mode)
-        mtime = Decimal(metadata.st_mtime_ns).scaleb(-9)
-        path = shlex.quote(target)
-        await self._checked(f"chmod {mode:o} -- {path} && touch -m -d @{mtime:f} -- {path}")
+        mode = stat.S_IMODE(source.stat().st_mode)
+        await self._checked(f"chmod {mode:o} -- {shlex.quote(target)}")
 
     async def download_file(self, source: str, target: Path) -> None:
         """Download one file; a directory raises ``GuestPathError`` with ``EISDIR`` before any transfer."""
