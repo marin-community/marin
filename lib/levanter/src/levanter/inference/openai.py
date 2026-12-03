@@ -178,7 +178,7 @@ class InferenceContext:
         self.batch_thread.start()
 
     def shutdown(self):
-        """Signal shutdown and give the serving workers a shared deadline."""
+        """Signal shutdown and stop waiting for the workers at a shared deadline."""
         logger.info("Shutting down inference context.")
         self.shutdown_event.set()
         deadline = time.monotonic() + self.config.shutdown_timeout
