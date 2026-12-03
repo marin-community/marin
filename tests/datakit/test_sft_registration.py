@@ -91,7 +91,7 @@ def _eval_fixtures(tmp_path: Path) -> dict:
         root = tmp_path / "evals" / family
         data = parquet(root / "data.parquet", [{"id": f"{family}-1", "text": "one two three four five six seven"}])
         if family == "lm_eval":
-            parquet(root / "optional.parquet", [{"id": "optional", "text": "another eval with at least five words"}])
+            parquet(root / "optional.parquet", [{"id": "optional", "text": "another eval with at least thirteen words"}])
             manifest = json_file(
                 root / "manifest.json",
                 {
@@ -184,7 +184,7 @@ def registration(tmp_path, request):
     )
     policy = {
         "text_field": "text",
-        "ngram_length": 5,
+        "ngram_length": 13,
         "overlap_threshold": 0.5,
         "min_matched_features": 2,
         "paragraph_delimiter": "\n\n",
@@ -257,8 +257,8 @@ def registration(tmp_path, request):
             paths[SftStage.FILTER],
             {
                 "input": identity.model_dump(mode="json"),
-                "input_rows": 2,
-                "filtered_rows": 1,
+                "input_rows": 3,
+                "filtered_rows": 2,
                 "output_manifest": output.model_dump(),
                 "input_manifest": input_manifest.model_dump(),
                 "stage_files": {stage.value: ref.model_dump() for stage, ref in stage_files.items()},
@@ -293,7 +293,7 @@ def test_registration_writes_only_content_bound_complete_receipt(registration):
     assert loaded.status is DeconReceiptStatus.REMEDIATED
     assert loaded.decontaminated_against.model_dump(mode="json") == {
         "eval_corpus_version": "fixture-v1",
-        "ngram_length": 5,
+        "ngram_length": 13,
         "min_matched_features": 2,
         "eval_bloom_uri": str(root / "eval_bloom/filter.bin"),
         "aa": ["aa"],

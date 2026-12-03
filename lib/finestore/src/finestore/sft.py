@@ -59,7 +59,7 @@ class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
 
     eval_corpus_version: str = Field(min_length=1)
-    ngram_length: int = Field(gt=0)
+    ngram_length: int = Field(ge=13, le=13)
     min_matched_features: int = Field(gt=0)
     eval_bloom_uri: str = Field(min_length=1)
     aa: tuple[str, ...] = Field(min_length=1)

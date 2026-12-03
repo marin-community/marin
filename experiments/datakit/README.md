@@ -298,11 +298,12 @@ uv run fsutil ls s3://marin-us-east-02a/marin/datakit/
 
 Chat sources use the [chat registration workflow](../../docs/tutorials/add-chat-dataset.md)
 and `marin.datakit.sft_sources.all_sft_sources`. Prepare the required eval corpus
-first. The final SFT workflow builds a five-word Bloom from the same required
+first. The final SFT workflow builds a thirteen-word Bloom from the same required
 Artificial Analysis, lm-eval, Uncheatable and Atlas-reference binding used by
 Datakit preparation. It then builds full-source decontamination marks, removes
 contaminated conversations and exact token-and-mask duplicates, and writes the
-prepared training Parquet. It does not reuse the PT pipeline's 13-word marks.
+prepared training Parquet. SFT, the PT pipeline, and RL curation all use
+13-word n-grams.
 
 ```bash
 uv run python -m experiments.datakit.register_sft --request registration-request.json

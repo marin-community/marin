@@ -55,7 +55,7 @@ from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME, ArtifactRecord
 from marin.execution.step_status import StatusFile
 
-SFT_NGRAM_LENGTH = 5
+SFT_NGRAM_LENGTH = 13
 SFT_MIN_MATCHED_FEATURES = 2
 TRAINING_MANIFEST_FILENAME = "training-manifest.json"
 DOWNLOAD_SUFFIXES = SUPPORTED_EXTENSIONS
@@ -214,7 +214,7 @@ def _validate_bloom_config(
     lmh = evals[SftEvalFamily.LM_EVAL]
     required = sorted([sorted(aa.names), sorted(uncheatable.names)])
     if config.get("ngram_length") != SFT_NGRAM_LENGTH or config.get("required_eval_suites") != required:
-        raise ValueError("SFT Bloom does not bind the required suites and five-word policy")
+        raise ValueError("SFT Bloom does not bind the required suites and thirteen-word policy")
     if not config.get("required_eval_corpus_version") == aa.version == uncheatable.version == lmh.version:
         raise ValueError("SFT Bloom uses another eval corpus")
     if dict(config.get("best_effort_required_tasks", [])) != lmh.required_tasks or not lmh.required_tasks:
