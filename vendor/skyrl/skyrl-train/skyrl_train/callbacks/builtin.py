@@ -481,7 +481,8 @@ class EvaluationCallback(TrainerCallback):
         primary_evaluation_steps: Restrict the primary dataset to these steps and request
             evaluation events there; None keeps the primary dataset at every event.
         additional_evaluations: Named sampling, sample count, dataset and schedule overrides.
-            The schedule is every_evaluation or final (the configured last update only).
+            The schedule is every_evaluation, final (the configured last update only),
+            or steps (the explicit completed updates).
             A final profile at an off-periodic last update evaluates the primary dataset too.
             Resuming at the last update reruns final evaluation. It requires a primary evaluation
             dataset, and does not run after an early stop.
