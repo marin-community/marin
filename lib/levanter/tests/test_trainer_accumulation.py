@@ -91,8 +91,8 @@ class WeightedBatch(eqx.Module):
 def test_token_weighted_microbatches_match_full_batch_weighted_mean(tmp_path):
     Batch = hax.Axis("batch", 4)
     values = jnp.asarray([1.0, 3.0, 5.0, 7.0])
-    # The second microbatch has no weight; unweighted accumulation would give it a quarter of the step.
-    weights = jnp.asarray([1.0, 0.0, 2.0, 8.0])
+    # Unweighted accumulation would give the lightly weighted second microbatch a quarter of the step.
+    weights = jnp.asarray([1.0, 0.25, 2.0, 8.0])
     batch = WeightedBatch(hax.named(values, Batch), hax.named(weights, Batch))
 
     def loss(model, batch, *, key=None):
