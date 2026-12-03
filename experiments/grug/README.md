@@ -64,25 +64,14 @@ The entrypoint job is CPU-only; the `StepRunner` inside it submits TPU sub-tasks
 
 ## Preemption checkpoints
 
-The Grug trainer variants coordinate SIGTERM at each completed step. Most
-variants save to the permanent checkpoint root and wait for the commit before
-exiting. The pipeline variant uses its canonical checkpoint root.
+Grug trainers coordinate SIGTERM at each completed step. Hero EP saves to the
+rolling checkpoint root when checkpoint loading is enabled and retries search
+that root. Other variants save to their permanent checkpoint root. Hero EP
+saves its final checkpoint permanently on normal completion.
 
-Hero EP writes a recovery checkpoint to the rolling root when checkpoint loading
-is enabled and retries search that root. It reuses a checkpoint already committed
-at the current step. On a permanent checkpoint milestone, the retry recomputes
-the step so the regular policy can commit it permanently. Normal completion writes
-the final checkpoint to the permanent root.
-
-Retries must use the same run ID and checkpoint roots. Discovery requires a
-completed `metadata.json`. The trainer exits with SIGTERM status so Iris
-retries the task.
-
-Grug dispatch normally requests 60 seconds of termination grace. The hero
-CoreWeave launchers request 600 seconds for Kubernetes pod termination. Iris
-adds five seconds to the pod budget for teardown. Host loss and forced
-eviction can end the task sooner, so retries can still replay from an older
-checkpoint.
+Grug dispatch requests 60 seconds of termination grace by default. The Hero
+CoreWeave launchers request 600 seconds on Kubernetes. Iris RPC workers accept
+up to 110 seconds.
 
 A controlled two-H100 base-model probe with remote CoreWeave checkpoints passed
 preemption during a step and an async save, exact restore, and continuation with
