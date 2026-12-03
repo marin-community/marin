@@ -74,7 +74,7 @@ _ROLE_PLAN = SkyRLRolePlan(
 # task-selection step from the recipe in experiments/post_training/task_curation/
 # recipes. Both arms consume the identical selection, supplied at run time via
 # --tasks; the selection name is pinned once it is published.
-_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.3"
+_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.4"
 
 # The five-release selection (#105): one family per release, exact shares per
 # training update. 13/13/13/13/12 groups at train_batch_size 64 sum to 64; the
@@ -397,8 +397,12 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         seed=20261020,
         sample_namespace="datasets/mochi-rl",
         wandb_entity="marin-community",
-        retention=SkyRLRetentionPolicy(resume_checkpoint_count=2, temporary_storage_ttl_days=3),
-        temporary_output=True,
+        # .131 wrote run output under a durable user prefix with separate TTL
+        # scratch. A durable root also keeps exports past the 96h coordinator
+        # window, which the 3-day temporary root did not; checkpoints, attempts
+        # and retained trajectories stay under the 14-day scratch root.
+        retention=SkyRLRetentionPolicy(resume_checkpoint_count=2, temporary_storage_ttl_days=14),
+        temporary_output=False,
         # Micro210 scores the export, so the launch runs with --export latest
         # (and --checkpoints latest --checkpoint-every N); "best" selection needs an
         # in-run evaluation panel these arms do not carry.

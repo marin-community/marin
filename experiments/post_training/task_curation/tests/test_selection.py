@@ -736,7 +736,7 @@ def test_loop_judge_recipe_pins_the_five_released_sources():
     recipe = SelectionRecipe.model_validate_json(
         (Path(__file__).parents[1] / "recipes" / "mochi-loop-judge-105.json").read_text()
     )
-    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.03.3"
+    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.03.4"
     # Every release enters through first-use admission evidence, not prior-run attempts.
     assert not recipe.sources and not recipe.heldout
     assert len(recipe.released) == 5 and len({source.family for source in recipe.released}) == 5

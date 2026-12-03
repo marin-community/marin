@@ -92,20 +92,20 @@
       "agentic": true,
       "family": "calibforge",
       "format": "lowered",
-      "license": "Apache-2.0",
+      "license": "other",
       "rows": 1357,
-      "sha256": "c4739df78af61381aba4b5c0e68b545aeb5518fa01a6fc46309a038f14375362",
-      "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261202@f21b133aacca4ef2758364a9e3de0e187e03bcbd/tasks.parquet",
+      "sha256": "ca929a83c42fe49eb123ff4cdecc2dd374cd0b6988e85d1e0fb5283de75f5de7",
+      "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261203@c342859c19d83844dfe1be8b52700f287e76898f/tasks.parquet",
       "validation_receipt": {
         "checks": [],
-        "sha256": "a7258b2a564833c00b7281399043147a42465b2875571692f3b5c1efaf250959",
-        "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261202@f21b133aacca4ef2758364a9e3de0e187e03bcbd/README.md"
+        "sha256": "f04b00eec4fa61d52ca52a56b1c5e372735aa74dbc2d4061012a286e1068da6a",
+        "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261203@c342859c19d83844dfe1be8b52700f287e76898f/README.md"
       },
-      "version": "2026.12.02.3"
+      "version": "2026.12.03.1"
     }
   ],
   "seed": 20261203,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.03.3"
+  "version": "2026.12.03.4"
 }
