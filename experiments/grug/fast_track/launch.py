@@ -608,20 +608,16 @@ def main(
     save_checkpoints: bool,
     submit: bool,
     target_cluster: str | None,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
 ) -> ArtifactStep[ThroughputResult]:
     if (mix_cache is None) != (mix_share is None):
         raise click.UsageError("--mix-cache and --mix-share go together")
     mix = TrainMix(mix_cache, mix_share) if mix_cache is not None and mix_share is not None else None
     if submit:
-        # build_options keeps the --tracking-* values to itself, so read them from the click context.
-        tags = click.get_current_context().params
         # Re-execs iris; never returns.
         _submit_to_cluster(
-            run_id,
-            target_cluster,
-            priority,
-            tags["tracking_category"] or JobCategory.PRE_TRAINING.value,
-            tags["tracking_gh_issue"],
+            run_id, target_cluster, priority, tracking_category or JobCategory.PRE_TRAINING.value, tracking_gh_issue
         )
     return build_h100_ladder_run(
         run_id=run_id,
