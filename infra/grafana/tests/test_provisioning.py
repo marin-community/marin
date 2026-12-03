@@ -180,7 +180,7 @@ class _FakeIris:
                 batch=2,
                 scavenger=1,
                 total=8,
-                idle_or_preemptible_percent=50.0,
+                alert_capacity_percent=50.0,
             )
         ]
 
