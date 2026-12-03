@@ -81,7 +81,11 @@ def hub_native_inventory(prior: dict, source: str) -> dict:
                 "pin": pin,
                 "original_pin": pin,
                 "max_bytes": file["provisioned_uuid_column_bytes"],
-                "historical_marker_sha256": file["historical_marker_sha256"],
+                **(
+                    {"historical_marker_sha256": file["historical_marker_sha256"]}
+                    if "historical_marker_sha256" in file
+                    else {}
+                ),
             }
         )
     require(sum(file["rows"] for file in files) == prior["provider_rows"], "Hub provider inventory has missing rows")
