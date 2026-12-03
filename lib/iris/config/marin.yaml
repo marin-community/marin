@@ -344,13 +344,9 @@ user_budgets:
       - amysartran
       - tim
       - eczech
-    budget_limit: 150000
-    max_band: PRIORITY_BAND_PRODUCTION
-  # Employee Interactive budget.
-  - user_ids:
       - ryan
     budget_limit: 150000
-    max_band: PRIORITY_BAND_INTERACTIVE
+    max_band: PRIORITY_BAND_PRODUCTION
   # Loom service jobs keep their existing Interactive budget.
   - user_ids: [loom]
     budget_limit: 75000
