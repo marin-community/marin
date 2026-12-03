@@ -14,6 +14,7 @@ from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout
+from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
 from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
@@ -124,3 +125,64 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         return
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
+
+
+def _timeout_rollout(stop_reason: str, reward: float | None) -> TrainingRollout:
+    return TrainingRollout(
+        task_id="fixture",
+        messages=(),
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3),
+        loss_mask=(1, 1),
+        logprobs=None,
+        grade=GradeResult(Outcome.GRADED, reward),
+        stop_reason=stop_reason,
+    )
+
+
+def _project_decision(rollout: TrainingRollout, handling: ErrorHandlingConfig):
+    config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
+    projection = WholeTaskProjection(config, EvidenceTokenizer(), error_handling=handling)
+    request = TaskRequestBatch(rows=(task_input(lowered_task(text_task())),))
+    return projection.project([rollout], request)
+
+
+def test_failed_wall_clock_timeout_defaults_to_zero_reward():
+    batch = _project_decision(
+        _timeout_rollout("total_turn_timeout", 0.0), ErrorHandlingConfig(enable_error_classification=True)
+    )
+    assert batch["error_treatments"] == ["zero"]
+    assert batch["exclude_from_baseline"] == [False]
+    assert batch["loss_masks"] == [[1, 1]]
+
+
+def test_failed_wall_clock_timeout_masks_through_existing_config():
+    batch = _project_decision(
+        _timeout_rollout("total_turn_timeout", 0.0),
+        ErrorHandlingConfig(enable_error_classification=True, mask_exceptions=frozenset({"AgentTimeoutError"})),
+    )
+    assert batch["error_treatments"] == ["mask"]
+    assert batch["exclude_from_baseline"] == [True]
+    assert batch["loss_masks"] == [[0, 0]]
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/task_rollout/masked_timeout_fraction"] == 1.0
+
+
+def test_passing_wall_clock_timeout_keeps_its_reward():
+    batch = _project_decision(
+        _timeout_rollout("total_turn_timeout", 1.0), ErrorHandlingConfig(enable_error_classification=True)
+    )
+    assert "error_treatments" not in batch or batch.get("error_treatments") == [None]
+    assert batch["exclude_from_baseline"] == [False]
+    assert batch["loss_masks"] == [[1, 1]]
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/task_rollout/masked_timeout_fraction"] == 0.0
+
+
+def test_repeat_stall_timeout_classification_unchanged():
+    batch = _project_decision(
+        _timeout_rollout("repeat_stall", 0.0), ErrorHandlingConfig(enable_error_classification=True)
+    )
+    assert "error_treatments" not in batch or batch.get("error_treatments") == [None]
+    assert batch["exclude_from_baseline"] == [False]
+    assert batch["loss_masks"] == [[1, 1]]

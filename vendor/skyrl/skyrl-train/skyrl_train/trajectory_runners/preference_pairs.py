@@ -158,6 +158,7 @@ class PreferencePairTrajectoryRunner:
             "unshaped_reward_available": None,
             "reward_shaping_components": None,
             "reward_shaping_loop_spans": None,
+            "reward_shaping_loop_family_hits": None,
             "loop_advantages": None,
             "reward_shaping_versions": None,
             "verification_results": [None] * len(response_ids),

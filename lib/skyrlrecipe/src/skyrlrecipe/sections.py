@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field, NonNegativeInt, PositiveInt
+from pydantic import Field, NonNegativeFloat, NonNegativeInt, PositiveInt
 
 from .declared import Callback, CorrectionRule, LoggingBackend, Teacher, TeacherRouting, TrainerMemoryProfile
 from .model import CountMap, NumberMap, OpenMap, Section, SectionMap, field, unset_field
@@ -418,6 +418,8 @@ class Algorithm(Section):
     ] = field("token_mean")
     grpo_norm_by_std: bool = field(True)
     rloo_n_filter_zero_reward_groups: bool = field(True)
+    rloo_clamp_all_fail_positive_advantage: bool = field(False)
+    "In all-fail groups that unfiltered only via reward shaping, clamp positive advantages on failed rows to 0."
     gamma: int | float = field(1.0)
     eps_clip_low: int | float = field(0.2)
     eps_clip_high: int | float = field(0.2)
@@ -681,6 +683,14 @@ class Loop(Section):
     minimum_occurrences: int = field(4)
     advantage_penalty_per_token: int | float = field(0.0)
     max_advantage_penalty: int | float = field(0.2)
+    penalty: int | float = field(0.0)
+    "Outcome-gated trajectory charge when the loop-detector family fires on a failed final row."
+    ngram: int = field(8)
+    ngram_ratio_threshold: int | float = field(0.5)
+    ngram_min_tokens: int = field(64)
+    near_dup_jaccard: int | float = field(0.8)
+    near_dup_window: int = field(8)
+    near_dup_chain: int = field(3)
 
 
 class Passthrough(Section):
@@ -712,7 +722,7 @@ class ReasoningSpan(Section):
 
 
 class TrajectoryRewardShaping(Section):
-    schema_version: int = field(2)
+    schema_version: int = field(3)
     enabled: bool = field(False)
     loop: Loop = Field(default_factory=Loop)
     passthrough: Passthrough = Field(default_factory=Passthrough)
@@ -750,6 +760,15 @@ class TrajectoryRetention(Section):
     "Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance."
     resume_path: str = unset_field()
     inference_backend: Literal["vllm"] = unset_field()
+
+
+class LoopJudge(Section):
+    enabled: bool = field(False)
+    penalty: NonNegativeFloat = field(1.0)
+    reward_floor: float = field(-2.0)
+    "Terminal-reward floor for judged failed rows; 0 disables the floor"
+    max_concurrent: PositiveInt = field(4)
+    trace_root: str = field("")
 
 
 class Generator(Section):
@@ -828,6 +847,7 @@ class Generator(Section):
     temperature-only sampling."""
     eval_sampling_params: EvalSamplingParams = Field(default_factory=EvalSamplingParams)
     eval_n_samples_per_prompt: int = field(1)
+    loop_judge: LoopJudge = Field(default_factory=LoopJudge)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
     trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
     apply_overlong_filtering: bool = field(False)
