@@ -10,7 +10,7 @@ from pathlib import Path
 
 from iris.cli.connect import open_iris_client
 from iris.client.client import IrisClient, Job
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.task_worker import (
     DAYTONA_API_KEY,
@@ -27,8 +27,6 @@ from marin.evaluation.task_worker import (
     worker_egress,
     worker_setup_script,
 )
-from marin.evaluation.tracking import evaluation_job_tags
-from marin.experiment.tracking import TrackingOptions
 from marin.rollouts.evaluation import EvaluationRunConfig
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.storage_path import StoragePath
@@ -71,7 +69,7 @@ def submit_evaluation(
         container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
-        tags=evaluation_job_tags(TrackingOptions()),
+        tags=job_pb2.JobTags(category=JobCategory.EVALUATION),
     )
 
 

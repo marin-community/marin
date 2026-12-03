@@ -43,24 +43,18 @@ whatever the root says. An evaluation root's vLLM servers are therefore
 `inference`, and a pre-training pipeline's tokenization is `data-processing`: to
 group compute by purpose, group by the root job's category, not each job's own.
 
-- Evaluation launchers: the orchestrator `experiments/evaluation/launch.py`
-  submits is `evaluation`, and `experiments.evaluation.cli launch` takes
-  `--tracking-category` and `--tracking-gh-issue` to tag it. The launch's
-  `--description` is the orchestrator job's description, so it is refused
-  before planning when longer than 1000 characters. The task-driver and
-  curated-evaluation workers and the perplexity-scoring job are `evaluation`.
-
-Fray jobs take `JobRequest(tracking_category=..., tracking_gh_issue=...)` and
-`ActorConfig(tracking_category=...)` for the tags, and
+Fray jobs take `JobRequest(tags=JobTags(category=..., gh_issue=...))` and
+`ActorConfig(tags=...)`, with `JobTags` from `fray.types`, and
 `JobRequest(description=...)` for the job's own description; only the Iris
 backend uses them.
 
 ### Names
 
-A tag has two spellings. Among unrelated options or parameters it carries the
-`tracking` prefix: `--tracking-category`, `JobRequest(tracking_gh_issue=...)`.
-Inside `JobTags`, and in the JSON stored from it, it is the plain `category` or
-`gh_issue`. The description is not a tag and is `description` everywhere.
+A tag has two spellings. As a command-line flag, among unrelated options, it
+carries the `tracking` prefix: `--tracking-category`, `--tracking-gh-issue`. In
+Python it is a field of `JobTags`, passed as `tags=`, and there and in the JSON
+stored from it it is the plain `category` or `gh_issue`. The description is not
+a tag and is `description` everywhere.
 
 The flags are declared once, in `iris.cli.tracking` (`tracking_options` for the
 two tags, `description_option` for `--description`); `iris job run` and the
@@ -77,8 +71,8 @@ parent's. To read a job tree's purpose, read the root job's description.
 When a GitHub issue is being used to track the work for a job, pass it with
 `--tracking-gh-issue https://github.com/<owner>/<repo>/issues/<n>` or the short
 form `--tracking-gh-issue <owner>/<repo>#<n>`, which the CLI stores as the URL.
-The controller refuses any other form, such as `#1234` or a pull request link.
-The SDK (`JobTags(gh_issue=...)`) takes only the URL form, with the owner
-and repository in lowercase; the CLI lowercases them for you. It is optional;
+`IrisClient.submit(tags=JobTags(gh_issue=...))` takes the same two forms and
+sends the URL with the owner and repository in lowercase. Any other form, such
+as `#1234` or a pull request link, is refused. It is optional;
 a child job that sets none takes its parent's. Like the description, it is
 exported to Finelog and kept permanently, so use only a public issue link.

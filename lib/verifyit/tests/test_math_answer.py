@@ -13,6 +13,7 @@ import latex2sympy2_extended
 import math_verify
 import sympy
 from math_verify.errors import TimeoutException
+from verifyit.candidate import grade_candidate
 from verifyit.execution.worker import call_bounded
 from verifyit.grade import GradingInfraError, InvalidTask, Status, run, write_reward
 from verifyit.grade import grade as dispatch
@@ -52,6 +53,108 @@ def _answer(workspace: Path, text: str) -> None:
 def test_math_scalar_answers_are_compared_symbolically(tmp_path, expected, text, reward):
     _answer(tmp_path, text)
     assert grade_math.grade(MathSpec(expected=expected), tmp_path, tmp_path).reward == reward
+
+
+@pytest.mark.parametrize(
+    "expected,text,reward",
+    [
+        (r"\sqrt{2}", r"The answer is \sqrt{2}.", 1.0),
+        (r"\frac{\pi}{4}", r"After simplifying, the result equals \frac{\pi}{4}.", 1.0),
+        ("(2,3)", "That gives the coordinates. Answer: (2,3).", 1.0),
+        ("C", "Answer: C", 1.0),
+        ("C", "C.", 1.0),
+        (r"\$5", r"The answer is \$5.", 1.0),
+        ("0.25", r"The answer is $\dfrac{1}{4}$.", 1.0),
+        ("0.2", "The answer is 20%.", 1.0),
+        ("20", "The answer is 20%.", 0.0),
+        ("3.14", "The answer is 3.14.", 1.0),
+        ("6", "The answer is 3!.", 1.0),
+        ("2", r"The answer is 2\sqrt{3}.", 0.0),
+        ("-8", "The answer is -8i.", 0.0),
+        ("2", "The answer is 2 or 3.", 0.0),
+        ("2", "Answer: $2$ or $3$.", 0.0),
+        ("2", "I tried 2 but could not solve it.", 0.0),
+        ("2", "First I calculated 2.\nThe answer is ...", 0.0),
+        ("2", r"Final answer: \begin{pmatrix} 1 & 2 \end{pmatrix}", 0.0),
+        ("2", r"Answer: \begin{pmatrix} 1 & 2 \end{pmatrix} + 2", 0.0),
+        ("42", "Final answer: 42", 1.0),
+        ("42", "The answer is:42.", 1.0),
+        ("42", "Conclusion: The answer is 42.", 1.0),
+        ("42", "**Conclusion:** The answer is 42.", 1.0),
+        ("42", "Conclusion: **Final answer: 42**", 1.0),
+        ("42", "**Answer:** 42", 1.0),
+        ("42", "**Answer**: 42", 1.0),
+        ("42", "__Answer: 42__", 1.0),
+        ("42", "Answer: __42__", 1.0),
+        ("42", "__Answer__: 42", 1.0),
+        ("42", "__The answer is__ 42", 1.0),
+        ("42", "__The answer is__: 42", 1.0),
+        ("42", "**The answer is**: 42", 1.0),
+        ("42", "__The result equals__ 42", 1.0),
+        ("42", "__The result equals__: 42", 1.0),
+        ("42", "The answer is **42**.", 1.0),
+        ("42", "**Final answer: 42**", 1.0),
+        ("42", "Final answer: **42.** I hope it is correct.", 1.0),
+        ("42", "Final answer: __42.__ I hope it is correct.", 1.0),
+        ("42", "**The answer is 42.** I hope it is correct.", 1.0),
+        ("42", "Conclusion: __Answer: 42__ or 41.", 0.0),
+        (r"\text{It is not possible}", r"\text{It is not possible}", 1.0),
+        (r"\text{A. Parallel}", r"\text{A. Parallel}", 1.0),
+        (r"\$49", r"$\$49$", 1.0),
+        ("2", "The answer is 2 because the total is 4.", 1.0),
+        ("4", "The answer is 2 because the total is 4.", 0.0),
+        ("4", "The answer is 2 because the calculation yields: the result is 4.", 0.0),
+        ("2", "The answer is 2 because the calculation yields: the result is 4.", 1.0),
+        ("4", "The answer is 3; earlier I wrote: the answer is 4.", 0.0),
+        ("2", "The answer is 2. The total is 4.", 1.0),
+        ("4", "The answer is 3. The answer is 4.", 1.0),
+        ("4", "The answer is 3. Actually the answer is 4.", 1.0),
+        ("4", "The answer is 3. **The answer is 4.**", 1.0),
+        ("3", "The answer is 3. __The answer is 4.__", 0.0),
+        ("4", "The answer is 3. I was wrong: the answer is 4.", 1.0),
+        ("4", "The answer is 3. Correction: the answer is 4.", 1.0),
+        ("4", "The answer is 3. Conclusion: the answer is 4.", 1.0),
+        ("4", "The answer is 3. Wait, I was wrong: the answer is 4.", 1.0),
+        ("4", "The answer is 3; I was wrong: the answer is 4.", 1.0),
+        ("4", "The answer is **3;** I was wrong: the answer is 4.", 1.0),
+        ("4", "The answer is __3,__ Correction: the answer is 4.", 1.0),
+        ("4", "The answer is 3. In conclusion: the answer is 4.", 1.0),
+        ("42", "The answer is 41. **Correction:** the answer is 42.", 1.0),
+        ("42", "The answer is 41. **Correction**: the answer is 42.", 1.0),
+        ("42", "The answer is 41. __Correction:__the answer is 42.", 1.0),
+        ("3", "The answer is 3. I was wrong: the answer is 4.", 0.0),
+        ("3", "The answer is 3. I think __Answer: 4.__", 0.0),
+        ("4", "The answer is **3.** The correct answer is 4.", 1.0),
+        ("3", "The answer is 3. The correct answer is 4.", 0.0),
+        ("4", "The answer is 3. I made an error; the answer is 4.", 1.0),
+        ("3", "The answer is 3. We recheck: the answer is 4.", 0.0),
+        ("3", "The answer is 3. I think the answer is 4.", 0.0),
+        ("3", "The answer is 3. I think __Answer__: 4.", 0.0),
+        ("4", "The answer is 3, which is wrong, so the answer is 4.", 1.0),
+        ("3", "The answer is 3, which is wrong, so the answer is 4.", 0.0),
+        ("2", "The answer is 2, which is the smallest prime.", 1.0),
+        ("42", "The answer is 42, because 6*7=42.", 1.0),
+        ("42", "The answer is 42,because 6*7=42.", 1.0),
+        ("42", "The answer is 42, since 6*7=42.", 1.0),
+        ("42", "Final answer: 42, since both factors are integers.", 1.0),
+        ("2", "The answer is 2. Or 3.", 0.0),
+        ("10", "There are 10 ways.", 1.0),
+        ("5", "5 cm", 1.0),
+        ("18", "The answer is $18.", 1.0),
+        ("18", "$18 + 2", 0.0),
+        ("18", "#### 18", 1.0),
+        ("5", "The final answer is $5$. I hope it is correct.", 1.0),
+        ("5", "Final Answer: The final answer is $5$. I hope it is correct.", 1.0),
+        ("2", r"The answer is 2 \text{or 3}.", 0.0),
+        (r"\textbf{(D)}\ 7", "The answer is D.", 1.0),
+        (r"\textbf{(D)}\ 7", "**Final answer:** D because the total is 7.", 1.0),
+        (r"\textbf{(D)}\ 7", r"The answer is (D) 7 \text{or 8}.", 0.0),
+        ("7", "The answer is (D) 7", 0.0),
+    ],
+)
+def test_unboxed_math_grades_the_whole_final_answer(expected, text, reward):
+    result = grade_candidate(MathSpec(expected=expected), text, {})
+    assert (result.status, result.reward) == (Status.SCORED, reward)
 
 
 @pytest.mark.parametrize("power", [(19, 9), (17, 6), (5, 4)])
@@ -272,7 +375,6 @@ def test_math_reference_unit_chains_ordinals_and_powers_grade_numeric_value(refe
         (r"\textbf{(D)}\ 7", "D", 1.0),
         (r"\textbf{(D)}\ 7", "(D)", 1.0),
         (r"\textbf{(D)}\ 7", "7", 1.0),
-        (r"\textbf{(D)}\ 7", "The answer is D.", 1.0),
         (r"\textbf{(D)}\ 7", "The answer is 7.", 1.0),
         (r"\textbf{(D)}\ 7", "(D) 7", 1.0),
         (r"\textbf{(D)}\ 7", r"\boxed{\textbf{(D)}\ 7}", 1.0),
@@ -436,16 +538,16 @@ def test_parser_failure_cannot_trigger_fallback_or_positive_reward(monkeypatch, 
     monkeypatch.setattr(math_verify, "parse", parser_failure)
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text(f'mode="math"\nexpected="2"\nprofile="{profile}"\n')
-    _answer(tmp_path, "2")
+    _answer(tmp_path, r"\boxed{2}")
     result = run(spec_path, tmp_path)
     assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
 
 
-@pytest.mark.parametrize("operation", ["parse", "verify"])
-def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation):
+@pytest.mark.parametrize("operation, status", [("parse", Status.SCORED), ("verify", Status.INFRA_ERROR)])
+def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, operation, status):
     spec_path = tmp_path / "verifier.toml"
     spec_path.write_text('mode="math"\nexpected="2"\n')
-    _answer(tmp_path, "2")
+    _answer(tmp_path, "The answer is 1+1.")
     logs = tmp_path / "logs"
     positive = run(spec_path, tmp_path)
     assert (positive.status, positive.reward) == (Status.SCORED, 1.0)
@@ -454,14 +556,27 @@ def test_backend_timeout_removes_prior_positive_reward(monkeypatch, tmp_path, op
     def expired(*args, **kwargs):
         raise TimeoutException("backend deadline exhausted")
 
-    monkeypatch.setattr(math_verify, operation, expired)
+    if operation == "parse":
+        original_parse = latex2sympy2_extended.latex2sympy
+
+        def parse_with_candidate_timeout(text, **kwargs):
+            if text == "1+1":
+                raise TimeoutException("candidate deadline exhausted")
+            return original_parse(text, **kwargs)
+
+        monkeypatch.setattr(latex2sympy2_extended, "latex2sympy", parse_with_candidate_timeout)
+    else:
+        monkeypatch.setattr(math_verify, "verify", expired)
     result = run(spec_path, tmp_path)
-    assert (result.status, result.reward) == (Status.INFRA_ERROR, 0.0)
-    assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
+    assert (result.status, result.reward) == (status, 0.0)
     write_reward(logs, result)
-    assert not (logs / "reward.txt").exists()
-    assert not (logs / "reward.json").exists()
-    assert json.loads((logs / "verdict.json").read_text())["status"] == Status.INFRA_ERROR
+    assert json.loads((logs / "verdict.json").read_text())["status"] == status
+    if status is Status.SCORED:
+        assert float((logs / "reward.txt").read_text()) == 0.0
+    else:
+        assert result.detail["code"] == grade_math.MATH_VERIFIER_DEADLINE
+        assert not (logs / "reward.txt").exists()
+        assert not (logs / "reward.json").exists()
 
 
 def test_math_deadline_verdicts_carry_their_phase(monkeypatch):

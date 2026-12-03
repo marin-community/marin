@@ -23,6 +23,7 @@ from evalrecords.records import (
     TaskMachineBackend,
     TaskMachineSettings,
 )
+from fray.types import JobTags
 from iris.client.client import IrisClient
 from iris.cluster.client import remote_client
 from iris.rpc import controller_pb2, job_pb2
@@ -36,7 +37,6 @@ from marin.evaluation.runner import (
 )
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
-from marin.experiment.tracking import TrackingOptions
 from marin.inference.iris import RemoteInferenceStartupError
 from taskcompendium.evaluation.spec import PiAgent
 
@@ -585,20 +585,20 @@ _ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
 
 
 @pytest.mark.parametrize(
-    ("description", "tracking", "tags"),
+    ("description", "launch_tags", "tags"),
     [
-        (None, TrackingOptions(), job_pb2.JobTags(category="evaluation")),
-        ("Made-up sweep note.", TrackingOptions(), job_pb2.JobTags(category="evaluation")),
+        (None, None, job_pb2.JobTags(category="evaluation")),
+        ("Made-up sweep note.", None, job_pb2.JobTags(category="evaluation")),
         (
             "Made-up sweep note.",
-            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7),
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
             job_pb2.JobTags(category="ci-testing", gh_issue=_ISSUE_7),
         ),
     ],
     ids=["untagged", "description-only", "tracking-flags"],
 )
 def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluation_unless_a_flag_says_otherwise(
-    tmp_path, monkeypatch, description, tracking, tags
+    tmp_path, monkeypatch, description, launch_tags, tags
 ):
     requests = []
 
@@ -611,7 +611,7 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
         "ControllerServiceClientSync",
         lambda **_kwargs: SimpleNamespace(launch_job=submit, close=lambda: None),
     )
-    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=description, tracking=tracking))
+    batch = prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=description, tags=launch_tags))
     assert batch.description == description
     with IrisClient.remote("http://controller.invalid") as client:
         launch_module.launch_group(batch, client)
@@ -622,9 +622,9 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
 
 
 @pytest.mark.parametrize(
-    ("flags", "tracking"),
+    ("flags", "tags"),
     [
-        (["--description", "Made-up sweep note."], TrackingOptions()),
+        (["--description", "Made-up sweep note."], JobTags()),
         (
             [
                 "--description",
@@ -634,22 +634,30 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
                 "--tracking-gh-issue",
                 "Marin-Community/marin#7",
             ],
-            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7),
+            JobTags(category="ci-testing", gh_issue=_ISSUE_7),
         ),
     ],
     ids=["description-only", "tracking-flags"],
 )
-def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tracking):
+def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
     result = CliRunner().invoke(cli, [*_command(tmp_path), *flags])
 
     assert result.exit_code == 0, result.output
     (batch,) = submitted_batches
-    assert (batch.description, batch.tracking) == ("Made-up sweep note.", tracking)
+    assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
 
 
-def test_a_description_iris_cannot_store_is_refused_before_planning(tmp_path):
-    with pytest.raises(ValueError, match="an Iris job description takes at most 1000"):
-        prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description="x" * 1001))
+def test_an_over_long_description_flag_is_a_usage_error_naming_the_flag(tmp_path, submitted_batches):
+    result = CliRunner().invoke(cli, [*_command(tmp_path), "--description", "x" * 1001])
+
+    assert result.exit_code == 2
+    assert "Invalid value for '--description': 1001 characters; the limit is 1000" in result.output
+    assert submitted_batches == []
+
+
+def test_planning_keeps_a_note_longer_than_an_iris_description(tmp_path):
+    note = "x" * 1001
+    assert prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=note)).description == note
 
 
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])

@@ -38,6 +38,7 @@ from evalrecords.records import (
 )
 from evalrecords.rollout_results import score_curated_record
 from fray.client import JobHandle
+from fray.types import JobTags
 from iris.client.client import Job, iris_ctx
 from iris.rpc.proto_display import job_state_friendly
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -52,7 +53,6 @@ from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.serving_config import inference_config_for_model
 from marin.execution.step_runner import StepRunner, check_cache
 from marin.execution.step_spec import StepSpec
-from marin.experiment.tracking import TrackingOptions
 from marin.inference.backend import OPENAI_API_SUFFIX
 from marin.inference.config import RemoteInferenceConfig
 from marin.inference.iris import (
@@ -264,8 +264,8 @@ class EvaluationBatch:
     secret_env: Mapping[str, SecretSpec] = field(default_factory=dict)
     egress_allow: tuple[str, ...] = ()
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
-    tracking: TrackingOptions = field(default_factory=TrackingOptions)
-    """The orchestrator job's Iris tags, which its child jobs inherit; ``description`` is that job's description."""
+    tags: JobTags | None = None
+    """The orchestrator job's Iris tags, which its child jobs inherit. Its description is ``description``."""
     source_model_config: ModelConfigRef | None = None
     rl_attempt: RLAttemptRef | None = None
 

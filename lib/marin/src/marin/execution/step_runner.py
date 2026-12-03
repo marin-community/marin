@@ -24,7 +24,7 @@ from typing import Any
 from fray.client import JobHandle, JobStatus
 from fray.current_client import _current_client_var, current_client, set_current_client
 from fray.local_backend import LocalJobHandle
-from fray.types import Entrypoint, JobRequest, ResourceConfig, create_environment
+from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, create_environment
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.factory import url_to_fs
 from rigging.filesystem.step_status import STATUS_DEP_FAILED, STATUS_FAILED, STATUS_SUCCESS
@@ -481,7 +481,7 @@ def _submit_iris_job(
     env_vars: dict[str, str] | None = None,
     pip_dependency_groups: list[str] | None = None,
     pip_packages: list[str] | None = None,
-    tracking_category: str | None = None,
+    tags: JobTags | None = None,
 ) -> None:
     """Submit ``raw_fn(output_path)`` as a Fray job and block until completion.
 
@@ -508,7 +508,7 @@ def _submit_iris_job(
             pip_packages=pip_packages,
             env_vars=env_vars,
         ),
-        tracking_category=tracking_category,
+        tags=tags,
     )
     handle = current_client().submit(request)
     handle.wait(raise_on_failure=True)
@@ -530,7 +530,7 @@ def _run_iris_job(step: StepSpec, output_path: str) -> None:
         output_path,
         raw_fn,
         step.resources,
-        tracking_category=remote_fn.tracking_category if remote_fn is not None else None,
+        tags=remote_fn.tags if remote_fn is not None else None,
     )
 
 
@@ -539,7 +539,7 @@ def _run_remote_step(step: StepSpec, output_path: str) -> None:
 
     Carries the wrapper's ``env_vars``, ``pip_dependency_groups``, and
     ``pip_packages`` through to the submitted job's environment, and its
-    ``tracking_category`` to the job.
+    ``tags`` to the job.
     """
     assert isinstance(step.fn, RemoteCallable)
     _submit_iris_job(
@@ -550,5 +550,5 @@ def _run_remote_step(step: StepSpec, output_path: str) -> None:
         env_vars=step.fn.env_vars,
         pip_dependency_groups=step.fn.pip_dependency_groups,
         pip_packages=step.fn.pip_packages,
-        tracking_category=step.fn.tracking_category,
+        tags=step.fn.tags,
     )

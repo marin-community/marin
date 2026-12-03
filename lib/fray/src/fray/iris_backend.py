@@ -41,9 +41,7 @@ from iris.cluster.platforms.k8s.coreweave_topology import COSCHEDULE_LEAFGROUP, 
 from iris.cluster.types import (
     CoschedulingConfig,
     EnvironmentSpec,
-    JobCategory,
     ResourceSpec,
-    gh_issue_url,
     tpu_device,
 )
 from iris.cluster.types import Entrypoint as IrisEntrypoint
@@ -74,6 +72,7 @@ from fray.types import (
     GpuConfig,
     JobRequest,
     JobStatus,
+    JobTags,
     ResourceConfig,
     TpuConfig,
 )
@@ -166,20 +165,14 @@ def convert_constraints(resources: ResourceConfig) -> list[Constraint]:
     return constraints
 
 
-def convert_job_tags(tracking_category: str | None, tracking_gh_issue: str | None) -> job_pb2.JobTags | None:
-    """Iris job tags for a Fray tracking category and GitHub issue; None when neither is set.
+def convert_job_tags(tags: JobTags | None) -> job_pb2.JobTags | None:
+    """Iris job tags for Fray's; None when no tag is set.
 
-    The issue may be a URL or ``<owner>/<repo>#<n>``; it becomes the lowercase issue URL, the one
-    form Iris stores. A bad category or issue raises ValueError.
+    Both are passed as given: ``IrisClient.submit`` checks them and sends the issue as its lowercase URL.
     """
-    if tracking_category is None and tracking_gh_issue is None:
+    if tags is None or (tags.category is None and tags.gh_issue is None):
         return None
-    if tracking_category is not None and tracking_category not in JobCategory:
-        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {', '.join(JobCategory)}")
-    return job_pb2.JobTags(
-        category=tracking_category,
-        gh_issue=gh_issue_url(tracking_gh_issue) if tracking_gh_issue is not None else None,
-    )
+    return job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue)
 
 
 def convert_container_profile(resources: ResourceConfig) -> int:
@@ -732,7 +725,7 @@ class FrayIrisClient:
                 priority_band=request.priority,
                 timeout=request.timeout,
                 termination_grace=request.termination_grace,
-                tags=convert_job_tags(request.tracking_category, request.tracking_gh_issue),
+                tags=convert_job_tags(request.tags),
                 description=request.description,
             )
         except IrisJobAlreadyExists as e:
@@ -854,7 +847,7 @@ class FrayIrisClient:
             task_image=resources.image,
             container_profile=convert_container_profile(resources),
             priority_band=actor_config.priority,
-            tags=convert_job_tags(actor_config.tracking_category, None),
+            tags=convert_job_tags(actor_config.tags),
             **retry_kwargs,
         )
 

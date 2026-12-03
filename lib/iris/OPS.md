@@ -148,6 +148,9 @@ and, when the job is for a GitHub issue,
 are in `.agents/skills/use-iris/references/job-tags.md`. On a child job, each
 tag it leaves unset comes from the parent; a description is the job's own and is not inherited.
 The tags go to Finelog `iris.controller_db__job_config.tags` and the description to its `description` column.
+Tags and the description are fixed at submit. To change them, submit the job
+again under a new name, or under the same name once it has finished: that
+replaces the finished job, while `iris job run` refuses to resubmit a running one.
 Put the command's own arguments after `--`: without it, an argument named like
 an iris option (`--memory`, `--tracking-category`, ...) is taken by iris.
 

@@ -15,7 +15,7 @@ import subprocess
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from urllib.parse import urlsplit
@@ -37,12 +37,12 @@ from evalrecords.records import (
     scoring_settings,
 )
 from fray.current_client import current_client
-from fray.types import ResourceConfig
+from fray.types import JobTags, ResourceConfig
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
 from iris.client.client import IrisClient
 from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
-from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
+from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import DatasetEvaluator
 from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
@@ -71,10 +71,8 @@ from marin.evaluation.runner import (
 )
 from marin.evaluation.serving_config import resolved_serve_config
 from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, JUDGE_API_KEY
-from marin.evaluation.tracking import check_description, evaluation_job_tags
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
-from marin.experiment.tracking import TrackingOptions
 from marin.inference.iris import RemoteInferenceSession
 from marin.inference.types import InferenceBackendState
 from marin.rollouts.evaluation import EVALUATION_EXECUTION_REVISION
@@ -192,8 +190,8 @@ class LaunchSpec:
     retry_unscored_harbor_trials: bool = False
     version: str | None = None
     description: str | None = None
-    tracking: TrackingOptions = field(default_factory=TrackingOptions)
-    """The launch's ``--tracking-*`` tags for the orchestrator job; ``description`` is that job's description."""
+    tags: JobTags | None = None
+    """The launch's ``--tracking-*`` tags for the orchestrator job, whose description is ``description``."""
     resume_results_path: str | None = None
     cache_key: str | None = None
     """Reuse evaluation records for this key and the same resolved configuration."""
@@ -414,8 +412,6 @@ def build_evaluation_batch(
     user: str,
 ) -> EvaluationBatch:
     """Resolve experiment names into one configurable evaluation batch."""
-    # The description becomes the orchestrator job's; refuse one Iris cannot hold before planning.
-    check_description(spec.description)
     if spec.run_id is not None:
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", spec.run_id) is None:
             raise ValueError("--run-id must contain only letters, digits, dots, underscores, and hyphens")
@@ -593,7 +589,7 @@ def build_evaluation_batch(
         user=user,
         version=spec.version,
         description=spec.description,
-        tracking=spec.tracking,
+        tags=spec.tags,
         rl_attempt=spec.rl_attempt,
         records_prefix=records_prefix,
         model=model,
@@ -789,7 +785,10 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         egress_allow=batch.egress_allow,
         max_retries_failure=0,
         priority_band=batch.priority_band,
-        tags=evaluation_job_tags(batch.tracking),
+        tags=job_pb2.JobTags(
+            category=(batch.tags.category if batch.tags else None) or JobCategory.EVALUATION,
+            gh_issue=batch.tags.gh_issue if batch.tags else None,
+        ),
         description=batch.description,
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)

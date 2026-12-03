@@ -16,8 +16,9 @@ from pathlib import Path
 
 import click
 from evalrecords.records import RECORD_FILE, TaskEvidence, TaskMachineBackend, read_record
+from fray.types import JobTags
 from iris.cli.connect import open_iris_client
-from iris.cli.tracking import tracking_options
+from iris.cli.tracking import check_description_length, tracking_options
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
@@ -25,7 +26,6 @@ from marin.evaluation.harbor.runner import canonical_served_name
 from marin.evaluation.hardware import Platform, default_platform
 from marin.evaluation.model_config import ModelConfig, load_model_config
 from marin.evaluation.runner import EvaluationBatch, print_record, wait_and_report
-from marin.experiment.tracking import TrackingOptions
 from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
@@ -266,6 +266,7 @@ def cli() -> None:
 @click.option(
     "--description",
     default=None,
+    callback=check_description_length,
     help=(
         "Free-text note on why this launch was run, kept in the evaluation records and as the "
         f"orchestrator job's description; up to {MAX_JOB_DESCRIPTION_CHARS} characters. Copied to "
@@ -383,7 +384,7 @@ def launch(
         retry_unscored_harbor_trials=retry_unscored_harbor_trials,
         version=version,
         description=description,
-        tracking=TrackingOptions(tracking_category, tracking_gh_issue),
+        tags=JobTags(category=tracking_category, gh_issue=tracking_gh_issue),
         resume_results_path=resume_results_path,
         run_id=run_id,
         policy_finalization=load_policy_finalization(policy_finalization_config) if policy_finalization_config else None,
