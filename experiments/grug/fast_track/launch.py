@@ -20,6 +20,8 @@ from enum import StrEnum
 import click
 import jmp
 from fray.cluster import ResourceConfig
+from iris.cli.tracking import tracking_options
+from iris.cluster.types import JobCategory
 from levanter.callbacks.profiler import ProfilerConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
@@ -468,9 +470,15 @@ def build_h100_ladder_run(
 _WANDB_PROJECT = "marin_moe"
 
 
-def _submit_to_cluster(run_id: str, target_cluster: str | None, priority: str) -> None:
+def _submit_to_cluster(
+    run_id: str, target_cluster: str | None, priority: str, tracking_category: str, tracking_gh_issue: str | None
+) -> None:
     """Re-exec this launcher as an Iris H100 job: wrap the same launcher args in ``iris job run ... --
-    python -m ...launch <args> --run``. Replaces the old ``irun`` shell wrapper. Never returns."""
+    python -m ...launch <args> --run``. Replaces the old ``irun`` shell wrapper. Never returns.
+
+    The job is tagged ``tracking_category`` and, when given, ``tracking_gh_issue``; the training job it
+    dispatches inherits the issue.
+    """
     launch_args = [a for a in sys.argv[1:] if a != "--submit"]
     if "--run" not in launch_args:
         launch_args.append("--run")
@@ -478,6 +486,7 @@ def _submit_to_cluster(run_id: str, target_cluster: str | None, priority: str) -
     if not wandb_key:
         raise click.ClickException("WANDB_API_KEY must be set in the environment to submit a cluster run.")
     placement_args = ["--target-cluster", target_cluster] if target_cluster else ["--reserve", "H100"]
+    issue_args = ["--tracking-gh-issue", tracking_gh_issue] if tracking_gh_issue else []
     cmd = [
         "uv",
         "run",
@@ -493,6 +502,9 @@ def _submit_to_cluster(run_id: str, target_cluster: str | None, priority: str) -
         priority,
         "--job-name",
         f"{run_id}-coord",
+        "--tracking-category",
+        tracking_category,
+        *issue_args,
         "-e",
         "WANDB_API_KEY",
         wandb_key,
@@ -577,6 +589,7 @@ def _submit_to_cluster(run_id: str, target_cluster: str | None, priority: str) -
     default=None,
     help="Pin the submitted job to this Iris cluster. Omit to let Iris select an H100 cluster.",
 )
+@tracking_options
 @build_options
 def main(
     run_id: str,
@@ -600,7 +613,16 @@ def main(
         raise click.UsageError("--mix-cache and --mix-share go together")
     mix = TrainMix(mix_cache, mix_share) if mix_cache is not None and mix_share is not None else None
     if submit:
-        _submit_to_cluster(run_id, target_cluster, priority)  # re-execs iris; never returns
+        # build_options keeps the --tracking-* values to itself, so read them from the click context.
+        tags = click.get_current_context().params
+        # Re-execs iris; never returns.
+        _submit_to_cluster(
+            run_id,
+            target_cluster,
+            priority,
+            tags["tracking_category"] or JobCategory.PRE_TRAINING.value,
+            tags["tracking_gh_issue"],
+        )
     return build_h100_ladder_run(
         run_id=run_id,
         size=size,

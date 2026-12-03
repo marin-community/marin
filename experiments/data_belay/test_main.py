@@ -6,6 +6,7 @@ import shlex
 import click
 import pytest
 from click.testing import CliRunner
+from iris.cli import job as iris_job
 
 from experiments.data_belay.__main__ import RUNS_ROOT, cli, reference_commands, require_dilution_references
 from experiments.data_belay.results import DILUTION_REFERENCE_SOURCES
@@ -44,3 +45,13 @@ def test_report_refuses_a_share_without_dilution_references():
 @pytest.mark.parametrize(("candidate", "share"), [("fineweb-sample-10bt-p20-cb6b5a", 0.2), ("control", 0.0)])
 def test_report_judges_a_share_with_references_and_the_control_which_gives_up_no_share(candidate, share):
     require_dilution_references(candidate, share, "d512")
+
+
+def test_the_score_command_is_an_iris_job_tagged_evaluation():
+    printed = CliRunner().invoke(cli, ["score", "--rung", "d512", "dbelay-main-d512-control-s0"])
+    assert printed.exit_code == 0, printed.output
+    command = shlex.split(printed.output)
+
+    params = iris_job.run.make_context("run", command[command.index("job") + 2 :]).params
+
+    assert params["tracking_category"] == "evaluation"

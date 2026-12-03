@@ -15,6 +15,7 @@ import click
 from finestore.rl.licenses import LicenseVerdict
 from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
 from iris.cluster.config import load_config
+from iris.cluster.types import JobCategory
 from levanter.tokenizers import load_tokenizer
 from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
@@ -85,13 +86,13 @@ def train_command(rung: str, run_id: str, flags: list[str], seed: int) -> list[s
     ]
 
 
-def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str]) -> list[str]:
-    """Iris command that runs ``python -m <module_args>`` on CLUSTER, passing on ``HF_TOKEN``."""
+def _iris_job(job_name: str, resources: tuple[str, ...], module_args: list[str], category: JobCategory) -> list[str]:
+    """Iris command that runs ``python -m <module_args>`` on CLUSTER, tagged ``category``, passing on ``HF_TOKEN``."""
     env = ["-e", "HF_TOKEN", os.environ["HF_TOKEN"]] if os.environ.get("HF_TOKEN") else []
     return [
         *("uv", "run", "iris", "--cluster", "marin", "job", "run", "--no-wait", "--enable-extra-resources"),
         *("--target-cluster", CLUSTER, "--priority", BAND, *resources),
-        *("--job-name", job_name, *env),
+        *("--job-name", job_name, "--tracking-category", category.value, *env),
         *("--", "python", "-m", *module_args),
     ]
 
@@ -105,7 +106,10 @@ def _submit_cpu_job(job_name: str, cpu: int, memory: str) -> None:
     """Re-run this command, without ``--submit``, as an Iris CPU job. Never returns."""
     args = [a for a in sys.argv[1:] if a != "--submit"]
     cmd = _iris_job(
-        job_name, ("--cpu", str(cpu), "--memory", memory, "--disk", "32GB"), ["experiments.data_belay", *args]
+        job_name,
+        ("--cpu", str(cpu), "--memory", memory, "--disk", "32GB"),
+        ["experiments.data_belay", *args],
+        JobCategory.DATA_PROCESSING,
     )
     click.echo(f"submitting: {_shown(cmd)}", err=True)
     os.execvp(cmd[0], cmd)
@@ -329,7 +333,7 @@ def score(rung: str, submit: bool, run_ids: tuple[str, ...]) -> None:
         *("experiments.data_belay.accuracy", "--rung", rung),
         *("--runs-root", runs_root, "--choice-root", _choice_root(), *run_ids),
     ]
-    cmd = _iris_job(f"data-belay-score-{run_ids[0]}", SCORE_RESOURCES, module_args)
+    cmd = _iris_job(f"data-belay-score-{run_ids[0]}", SCORE_RESOURCES, module_args, JobCategory.EVALUATION)
     if not submit:
         click.echo(_shown(cmd))
         return
