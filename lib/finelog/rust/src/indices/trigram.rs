@@ -665,13 +665,15 @@ pub fn needle_trigrams(needle: &str) -> Option<Vec<[u8; 3]>> {
     Some(distinct_trigrams(needle.as_bytes()))
 }
 
-/// Distinct 3-byte windows of `bytes`.
+/// Distinct 3-byte windows of `bytes`, sorted.
+///
+/// Sized for a query literal: a sort and dedup over its few windows. Indexing a
+/// span's text uses the 2 MiB [`TrigramSet`] instead.
 fn distinct_trigrams(bytes: &[u8]) -> Vec<[u8; 3]> {
-    let mut set = TrigramSet::default();
-    for t in trigram_windows(bytes) {
-        set.insert(t);
-    }
-    set.into_vec()
+    let mut trigrams: Vec<[u8; 3]> = trigram_windows(bytes).collect();
+    trigrams.sort_unstable();
+    trigrams.dedup();
+    trigrams
 }
 
 /// Iterator over the sliding 3-byte windows of `bytes`.
@@ -944,6 +946,25 @@ mod tests {
         let mut want = inputs.to_vec();
         want.sort();
         assert_eq!(got, want, "every inserted trigram must round-trip exactly");
+    }
+
+    #[test]
+    fn distinct_trigrams_matches_the_bitset_set() {
+        for literal in [
+            "abc",
+            "aaaaaa",
+            "abcabcabc",
+            "TPU héllo wörld",
+            "Bootstrap completed for TPU v6e-4",
+        ] {
+            let mut set = TrigramSet::default();
+            for t in trigram_windows(literal.as_bytes()) {
+                set.insert(t);
+            }
+            let mut want = set.into_vec();
+            want.sort_unstable();
+            assert_eq!(distinct_trigrams(literal.as_bytes()), want, "{literal}");
+        }
     }
 
     #[test]
