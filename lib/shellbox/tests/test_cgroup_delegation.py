@@ -4,7 +4,6 @@
 """Delegation target selection and limit readback tests against a fake cgroup v2 filesystem."""
 
 import errno
-import logging
 import shutil
 from pathlib import Path, PosixPath
 
@@ -166,16 +165,16 @@ def test_container_scope_moves_the_worker_into_a_leaf_and_can_enforce_limits(tmp
     assert _child_groups(scope.parent) == ["cri-containerd.scope"]
 
 
-def test_scope_without_a_memory_controller_still_contains_the_worker(tmp_path, monkeypatch, caplog):
+def test_scope_without_a_memory_controller_still_contains_the_worker(tmp_path, monkeypatch):
     """When the runtime withholds memory from the scope, discovery keeps the scope for containment only."""
     root = _cgroup_fs(tmp_path, monkeypatch)
     scope = _group(root, f"{POD_SLICE}/cri-containerd.scope", controllers="cpu pids", procs="1234")
     monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
 
-    with caplog.at_level(logging.WARNING, logger=cgroup_module.__name__):
-        assert delegated_cgroup_parent() == scope
-        cgroup = LocalCgroupPool(scope, max_idle=0).acquire(cpus=1, memory_mb=1024)
-    assert "Cannot apply local memory limit" in caplog.text
+    assert delegated_cgroup_parent() == scope
+    cgroup = LocalCgroupPool(scope, max_idle=0).acquire(cpus=1, memory_mb=1024)
+    assert cgroup_limits_applied(cgroup.path, cpus=1, memory_mb=None)
+    assert not cgroup_limits_applied(cgroup.path, cpus=None, memory_mb=1024)
     assert cgroup.close_if_empty()
     assert (scope / "worker" / "cgroup.procs").read_text().split() == ["1234"]
     assert "memory" not in (scope / "cgroup.subtree_control").read_text().split()

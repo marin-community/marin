@@ -6,6 +6,7 @@
 from dataclasses import dataclass, field
 from enum import Flag, StrEnum, auto
 from pathlib import Path, PurePosixPath
+from types import MappingProxyType
 from typing import ClassVar, Protocol, runtime_checkable
 
 from shellbox.image import DockerfileSource, PreparedImage, RegistryImage
@@ -72,7 +73,9 @@ LINUX_PROCESS_CAPABILITIES = (
     | MachineCapability.GIT_REPOSITORY
 )
 
-_TASK_CAPABILITIES = {bit.name.lower(): bit for bit in LINUX_PROCESS_CAPABILITIES | SHELL_SIMULATOR_CAPABILITIES}
+_TASK_CAPABILITIES = MappingProxyType(
+    {bit.name.lower(): bit for bit in LINUX_PROCESS_CAPABILITIES | SHELL_SIMULATOR_CAPABILITIES}
+)
 
 
 class ExitReason(StrEnum):

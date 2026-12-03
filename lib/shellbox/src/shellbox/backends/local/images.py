@@ -11,6 +11,8 @@ from pathlib import Path, PurePosixPath
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
 
+ROOT_IMAGE_USERS = ("0", "0:0")
+
 
 @dataclass(frozen=True)
 class PreparedLocalImage:
@@ -35,7 +37,7 @@ def prepare_local_image(image: PreparedImage, directory: Path, *, umoci: Path) -
     config = prepared_image_config(image)
     validate_image_platform(config)
     process = config.get("config") or {}
-    if process.get("User") not in (None, "", "0", "0:0"):
+    if process.get("User") not in (None, "", *ROOT_IMAGE_USERS):
         raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
     environment = {}
     for entry in process.get("Env") or ():

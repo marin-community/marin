@@ -37,7 +37,7 @@ from shellbox.backends.local.cgroup import (
     check_cgroup_parent,
     delegated_cgroup_parent,
 )
-from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
+from shellbox.backends.local.images import ROOT_IMAGE_USERS, PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
 from shellbox.image import PreparedImage, RegistryImage, UnsupportedImagePlatform, process_image_cache
@@ -815,7 +815,7 @@ class LocalMachine:
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, "0", "0:0"):
+            if command.user not in (None, *ROOT_IMAGE_USERS):
                 raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             account = None
         else:
@@ -1150,14 +1150,14 @@ def matches_local_environment(spec: MachineSpec) -> bool:
             if isinstance(source, HostImage | PackageSpec):
                 _command_account(user)
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
-            elif user in ("0", "0:0"):
+            elif user in ROOT_IMAGE_USERS:
                 capabilities = capabilities | MachineCapability.CUSTOM_USER
         return matches_execution_requirements(
             spec,
             capabilities=capabilities,
             image_reference=reference,
         )
-    except (UnsupportedMachineSpec, OSError):
+    except UnsupportedMachineSpec:
         return False
 
 

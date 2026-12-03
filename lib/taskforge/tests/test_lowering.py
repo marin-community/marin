@@ -86,6 +86,7 @@ def test_grader_image_precheck_respects_available_host_factories(image: str | No
         assert image in str(raised.value) and GRADER_BASE_IMAGE in str(raised.value)
     else:
         lowered = lower_with_settings(task, settings, factories)
+        assert lowered.verifier_machine is not None
         assert lowered.task.grader.placement.environment.docker_image == image
 
 
@@ -140,6 +141,8 @@ def test_source_images_admit_only_the_source_tasks_own_images(
             lower_with_settings(task, settings, factories)
         return
     lowered = lower_with_settings(task, settings, factories)
+    assert lowered.task_machine is not None
+    assert lowered.verifier_machine is not None
     assert lowered.task.environment_requirements.docker_image == task_image
     assert lowered.task.grader.placement.environment.docker_image == grader_image
 

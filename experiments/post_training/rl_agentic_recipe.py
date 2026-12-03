@@ -25,11 +25,12 @@ NO_IMAGE_SANDBOX = "no-image-sandbox"
 _BATCH_MIX = BatchMix({"agentic": Fraction(1, 2), "nonagentic": Fraction(1, 2)})
 _DAYTONA_RL_KEY = "DAYTONA_RL_API_KEY"
 _TRAINING_MACHINE_SLOTS = 256
+_DAYTONA_FIRST = ("shellsim", "daytona", "docker", "local")
 
 _AGENTIC_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "factory_order": ["shellsim", "daytona", "docker", "local"],
+            "factory_order": list(_DAYTONA_FIRST),
             "daytona": {"api_key_env": _DAYTONA_RL_KEY},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             "agent_harnesses": {
@@ -105,7 +106,7 @@ _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
             # Linux task machines and image graders are training work, so they use the RL organization.
-            "factory_order": ["shellsim", "daytona", "docker", "local"],
+            "factory_order": list(_DAYTONA_FIRST),
             "daytona": {"api_key_env": _DAYTONA_RL_KEY, "ttl_minutes": 60},
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},

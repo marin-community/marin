@@ -302,7 +302,7 @@ class ShellboxEnv(_RecordedEnv):
 
 @dataclass(frozen=True, slots=True)
 class ShellboxEnvFactory(EnvFactory):
-    """Allocate from the deployment context using RolloutEngine's setup and cleanup lifecycle."""
+    """Open a task environment with its resources and setup commands applied."""
 
     machines: ShellboxContext
     runtime: MachineRuntimeSpec
