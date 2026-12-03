@@ -197,6 +197,10 @@
                     }
                   ]
                 }
+              },
+              {
+                "id": "decimals",
+                "value": 2
               }
             ]
           },
@@ -232,7 +236,11 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
@@ -244,19 +252,23 @@
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
           {
             "matcher": {
               "id": "byName",
-              "options": "generated tok per chip-hour"
+              "options": "gen tok/chip-hour"
             },
             "properties": [
               {
                 "id": "unit",
-                "value": "short"
+                "value": "locale"
               }
             ]
           },
@@ -345,6 +357,30 @@
                 }
               }
             ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "generated tok/s"
+            },
+            "properties": [
+              {
+                "id": "decimals",
+                "value": 3
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "job"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 230
+              }
+            ]
           }
         ]
       },
@@ -397,18 +433,18 @@
               "type": "number"
             },
             {
-              "selector": "failed_requests",
-              "text": "aborted/errored",
-              "type": "number"
-            },
-            {
-              "selector": "prompt_tokens",
-              "text": "prompt tokens",
-              "type": "number"
-            },
-            {
               "selector": "generation_tokens",
               "text": "generated tokens",
+              "type": "number"
+            },
+            {
+              "selector": "generation_tokens_per_chip_hour",
+              "text": "gen tok/chip-hour",
+              "type": "number"
+            },
+            {
+              "selector": "busy_percent",
+              "text": "busy %",
               "type": "number"
             },
             {
@@ -417,13 +453,13 @@
               "type": "number"
             },
             {
-              "selector": "generation_tokens_per_chip_hour",
-              "text": "generated tok per chip-hour",
+              "selector": "prompt_tokens",
+              "text": "prompt tokens",
               "type": "number"
             },
             {
-              "selector": "busy_percent",
-              "text": "busy %",
+              "selector": "failed_requests",
+              "text": "aborted/errored",
               "type": "number"
             },
             {
@@ -454,7 +490,33 @@
           ]
         }
       ],
-      "maxDataPoints": 360
+      "maxDataPoints": 360,
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "job": 0,
+              "accelerator": 1,
+              "chips": 2,
+              "held h": 3,
+              "observed h": 4,
+              "requests": 5,
+              "generated tokens": 6,
+              "gen tok/chip-hour": 7,
+              "busy %": 8,
+              "generated tok/s": 9,
+              "prompt tokens": 10,
+              "aborted/errored": 11,
+              "mean running": 12,
+              "peak waiting": 13,
+              "peak KV cache %": 14,
+              "prefix hit %": 15,
+              "sample age": 16
+            }
+          }
+        }
+      ]
     },
     {
       "id": 3,
@@ -481,7 +543,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
@@ -533,7 +596,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
@@ -585,7 +649,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
@@ -638,7 +703,8 @@
             "showPoints": "never",
             "spanNulls": false
           },
-          "max": 100
+          "max": 100,
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
@@ -690,7 +756,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
@@ -742,7 +809,8 @@
             "fillOpacity": 0,
             "showPoints": "never",
             "spanNulls": false
-          }
+          },
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
@@ -795,7 +863,8 @@
             "showPoints": "never",
             "spanNulls": false
           },
-          "max": 100
+          "max": 100,
+          "displayName": "${__field.labels.series}"
         },
         "overrides": []
       },
