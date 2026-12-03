@@ -13,6 +13,7 @@ Routes, grouped by source (cluster is a path segment where it applies):
 
     GET /finelog/{cluster}/query?sql=&from=&to=  finelog SQL (window macros, cached per bucket)
     GET /finelog/{cluster}/v1/node/overview       bounded shared Node Details dataset
+    GET /finelog/marin/v1/fleet/allocated         fleet accelerator chip-hours allocated (14-day cap)
     GET /finelog/{cluster}/v1/training/overview   bounded shared Training dataset
     GET /finelog/{cluster}/v1/runs/overview       bounded shared multi-run dataset
     GET /finelog/{cluster}/v1/rl/overview         bounded shared RL core/engine dataset
@@ -107,6 +108,7 @@ from config import (
     BRIDGE_PORT,
     CLUSTERS,
     DEFAULT_OPERATOR_BEHAVIOR,
+    FINELOG_HUB_CLUSTER,
     FINELOG_SLOW_THRESHOLD_MS,
     GITHUB_REPO,
     HERO_OPERATOR_BEHAVIOR,
@@ -122,6 +124,7 @@ from errors import FinelogUnavailableError, UpstreamError
 from finelog.errors import QueryResultTooLargeError, QueryTimeoutError, StatsError
 from finelog_health import FinelogHealth
 from finelog_source import FinelogSource, MetricSource
+from fleet_allocated_observability import fleet_allocated_dataset
 from github_app import GithubAppAuth
 from github_source import GithubSource
 from hero_health import (
@@ -270,7 +273,6 @@ _DATASET_CONCURRENCY = 2
 _DATASET_WINDOW_BUCKET_MS = 15_000
 _DATASET_LIVE_WINDOW_TOLERANCE_MS = 60_000
 _FINELOG_FILTER_TOKEN = "finelog"
-_FINELOG_HUB_CLUSTER = "marin"
 
 
 def workload_overview(pending_rows: list[dict], crashloop_rows: list[dict]) -> list[dict]:
@@ -723,9 +725,11 @@ def create_app(
         request: Request,
         name: str,
         build: Callable[[Mapping[str, str], int, int], DashboardDataset],
+        cluster: str | None = None,
     ) -> JSONResponse:
+        """Serve ``build``'s dataset from ``cluster``, or from the cluster the path names."""
         try:
-            target = _target_for(request.path_params["cluster"], finelog_sources)
+            target = _target_for(cluster or request.path_params["cluster"], finelog_sources)
             params = request.query_params
             view = params.get("view")
             start_ms = round(_require_time(params, "from").timestamp() * 1000)
@@ -760,6 +764,22 @@ def create_app(
                 end_ms,
                 int(_require(params, "bucket_ms")),
             ),
+        )
+
+    def fleet_allocated(request: Request) -> JSONResponse:
+        # The scan reads the rows other clusters forward to the hub, and names the hub's own
+        # empty-cluster rows after it, so only the hub serves it.
+        return dashboard_dataset_response(
+            request,
+            "fleet allocated",
+            lambda params, start_ms, end_ms: fleet_allocated_dataset(
+                _csv_values(params, "clusters"),
+                _csv_values(params, "generations"),
+                start_ms,
+                end_ms,
+                int(_require(params, "bucket_ms")),
+            ),
+            cluster=FINELOG_HUB_CLUSTER,
         )
 
     def zephyr_overview(request: Request) -> JSONResponse:
@@ -1050,10 +1070,10 @@ def create_app(
             return JSONResponse({"error": f"{err}; narrow the time range"}, status_code=400)
 
     def fleet_health_rows() -> list[FinelogHealth]:
-        _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+        _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
         return finelog_health_cache.get_or_compute(
             "fleet_health",
-            lambda: [finelog_sources[_FINELOG_HUB_CLUSTER].health(), *k8s_fleet.finelog_health()],
+            lambda: [finelog_sources[FINELOG_HUB_CLUSTER].health(), *k8s_fleet.finelog_health()],
         )
 
     def finelog_fleet_health(_: Request) -> JSONResponse:
@@ -1069,10 +1089,10 @@ def create_app(
             return JSONResponse({"error": str(err)}, status_code=400)
 
     def relay_status_rows():
-        _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+        _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
         return finelog_health_cache.get_or_compute(
             "relay_status",
-            lambda: finelog_sources[_FINELOG_HUB_CLUSTER].relay_status(),
+            lambda: finelog_sources[FINELOG_HUB_CLUSTER].relay_status(),
         )
 
     def finelog_relay_status(_: Request) -> JSONResponse:
@@ -1171,7 +1191,7 @@ def create_app(
         """Serve one finelog-backed alert projection under the hub's cache and error contract."""
         now = datetime.now(UTC)
         try:
-            target = _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+            target = _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
             key = (name, _bucket(now, config.cache_ttl))
             return JSONResponse(finelog_cache.get_or_compute(key, lambda: project(target, now)))
         except FinelogUnavailableError as err:
@@ -1183,10 +1203,10 @@ def create_app(
             return JSONResponse({"error": f"{err}; reduce the alert query lookback"}, status_code=400)
 
     def hub_table_segments() -> tuple[TableStorageStats, ...]:
-        _target_for(_FINELOG_HUB_CLUSTER, finelog_sources)
+        _target_for(FINELOG_HUB_CLUSTER, finelog_sources)
         return finelog_health_cache.get_or_compute(
             "table_segments",
-            lambda: finelog_sources[_FINELOG_HUB_CLUSTER].table_segments(),
+            lambda: finelog_sources[FINELOG_HUB_CLUSTER].table_segments(),
         )
 
     def finelog_table_segments(_: Request) -> JSONResponse:
@@ -1196,7 +1216,7 @@ def create_app(
         return finelog_alert_endpoint(
             "table_segments",
             lambda target, _: segment_backlog_alert_rows(target.name, hub_table_segments()),
-            lambda _: segment_backlog_unavailable_rows(_FINELOG_HUB_CLUSTER),
+            lambda _: segment_backlog_unavailable_rows(FINELOG_HUB_CLUSTER),
         )
 
     def finelog_alerts_training_stalls(_: Request) -> JSONResponse:
@@ -1320,6 +1340,11 @@ def create_app(
 
     def iris_peers(request: Request) -> JSONResponse:
         return iris_endpoint(request, "peers", lambda s: s.peers())
+
+    def iris_preemptible_capacity(request: Request) -> JSONResponse:
+        return iris_endpoint(
+            request, "preemptible_capacity", lambda s: [asdict(row) for row in s.peer_preemptible_capacity()]
+        )
 
     def iris_query(request: Request) -> JSONResponse:
         # Ad-hoc SELECT: not cached (arbitrary SQL) and not used by any committed panel.
@@ -1520,6 +1545,7 @@ def create_app(
             Route("/finelog/{cluster}/query", finelog_queries.query),
             Route("/finelog/{cluster}/alerts/query", finelog_queries.alert_query),
             Route("/finelog/{cluster}/v1/node/overview", node_overview),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/v1/fleet/allocated", fleet_allocated),
             Route("/finelog/{cluster}/v1/accelerator/overview", accelerator_overview),
             Route("/finelog/{cluster}/v1/jobs/overview", jobs_overview),
             Route("/finelog/{cluster}/v1/rl/overview", rl_overview),
@@ -1531,24 +1557,25 @@ def create_app(
             Route("/finelog/{cluster}/v1/vllm/overview", vllm_overview),
             Route("/finelog/{cluster}/v1/zephyr/overview", zephyr_overview),
             Route("/finelog/{cluster}/v1/rl/producers", rl_producers),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/fleet_health", finelog_fleet_health),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/relay_status", finelog_relay_status),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/table_segments", finelog_table_segments),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/fleet_health", finelog_alerts_fleet_health),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/relay_status", finelog_alerts_relay_status),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/table_segments", finelog_alerts_table_segments),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_stalls", finelog_alerts_training_stalls),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/loss_spikes", finelog_alerts_loss_spikes),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_telemetry", finelog_alerts_training_telemetry),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_optimizer", finelog_alerts_training_optimizer),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/training_health", finelog_alerts_training_health),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/zephyr_stalls", finelog_alerts_zephyr_stalls),
-            Route(f"/finelog/{_FINELOG_HUB_CLUSTER}/alerts/b200_utilization", finelog_alerts_b200_utilization),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/fleet_health", finelog_fleet_health),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/relay_status", finelog_relay_status),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/table_segments", finelog_table_segments),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/fleet_health", finelog_alerts_fleet_health),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/relay_status", finelog_alerts_relay_status),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/table_segments", finelog_alerts_table_segments),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_stalls", finelog_alerts_training_stalls),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/loss_spikes", finelog_alerts_loss_spikes),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_telemetry", finelog_alerts_training_telemetry),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_optimizer", finelog_alerts_training_optimizer),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/training_health", finelog_alerts_training_health),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/zephyr_stalls", finelog_alerts_zephyr_stalls),
+            Route(f"/finelog/{FINELOG_HUB_CLUSTER}/alerts/b200_utilization", finelog_alerts_b200_utilization),
             Route("/iris/{cluster}/job_counts", iris_job_counts),
             Route("/iris/{cluster}/jobs", iris_jobs),
             Route("/iris/{cluster}/workers", iris_workers),
             Route("/iris/{cluster}/health", iris_health),
             Route("/iris/{cluster}/peers", iris_peers),
+            Route("/iris/{cluster}/alerts/preemptible_capacity", iris_preemptible_capacity),
             Route("/iris/{cluster}/query", iris_query),
             Route("/k8s/control_plane", k8s_control_plane),
             Route("/k8s/crashloops", k8s_crashloops),

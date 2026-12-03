@@ -22,7 +22,9 @@ from conftest import bridge_config, healthy_k8s_routes, k8s_api, make_k8s_source
 from dashboard_stitch import stitch_all
 from errors import FinelogUnavailableError
 from finelog_health import FinelogHealth, FinelogRole
+from fleet_allocated_observability import GENERATIONS, fleet_allocated_dataset
 from github_source import GithubSource
+from iris_source import PeerPreemptibleCapacity
 from k8s_source import K8sFleet
 from relay_health import RelaySenderStatus
 from segment_backlog import TableStorageStats, table_segment_rows
@@ -142,6 +144,7 @@ def test_alert_rules_define_nodata_and_error_behavior():
     # Most alert endpoints return explicit zeros when healthy.
     for rule in _rules():
         no_data_ok = rule["uid"].startswith("coreweave-storage-") or rule["uid"] in {
+            "iris-preemptible-capacity-high",
             "node-runtime-filesystem-full",
             CHECKPOINT_ALERT_UID,
         }
@@ -168,6 +171,19 @@ class _FakeIris:
                 "last_contact_age_seconds": 3,
                 "value": 0,
             }
+        ]
+
+    def peer_preemptible_capacity(self) -> list[PeerPreemptibleCapacity]:
+        return [
+            PeerPreemptibleCapacity(
+                cluster="cw-a",
+                chip_type="gb200",
+                idle=1,
+                batch=2,
+                scavenger=1,
+                total=8,
+                alert_capacity_percent=50.0,
+            )
         ]
 
 
@@ -1374,3 +1390,46 @@ def test_training_moe_health_queries_show_routing_signals():
     assert query("token_drops") == [(at, 0.04, 0.03, 0.02, 0.07)]
     assert query("router_health") == [(at, 5.93, 390.0, -380.0, 25.0, -31.0, 5.92, 400.0, -400.0)]
     assert query("parameter_norms") == [(at, 4800.0, 200.0)]
+
+
+UTILIZATION = DASHBOARDS / "utilization.json"
+FLEET_ALLOCATED_URL = "/v1/fleet/allocated"
+
+
+def _route_targets(dashboard: dict, url: str) -> list[tuple[dict, dict[str, str]]]:
+    """Each panel addressing ``url``, with its target's query parameters."""
+    return [
+        (panel, {param["key"]: param["value"] for param in target["url_options"]["params"]})
+        for panel in _all_panels(dashboard)
+        for target in panel.get("targets") or []
+        if target.get("url") == url
+    ]
+
+
+def test_fleet_utilization_uses_allocated_route_without_auto_refresh():
+    dashboard = json.loads(UTILIZATION.read_text())
+
+    assert dashboard.get("refresh", "") == ""
+    assert not [v for v in dashboard["templating"]["list"] if v.get("type") == "query"]
+    finelog_urls = {
+        target.get("url")
+        for panel in _all_panels(dashboard)
+        for target in panel.get("targets") or []
+        if str((target.get("datasource") or panel.get("datasource") or {}).get("uid", "")).startswith("finelog-")
+    }
+    assert finelog_urls == {FLEET_ALLOCATED_URL}
+
+
+def test_fleet_utilization_panels_show_every_cluster_and_chip_type():
+    views = fleet_allocated_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
+    targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_ALLOCATED_URL)
+    configured = {cluster.name for cluster in CLUSTERS} | {cluster.name for cluster in K8S_CLUSTERS}
+
+    assert targets
+    for panel, params in targets:
+        assert params["from"] == "${__from}" and params["to"] == "${__to}", panel["title"]
+        assert params["view"] in views, panel["title"]
+        # No dropdowns: every panel draws one row per cluster and chip type the bridge knows.
+        assert set(params["clusters"].split(",")) == configured, panel["title"]
+        assert params["generations"].split(",") == list(GENERATIONS), panel["title"]
+        assert params["bucket_ms"] == "${__interval_ms}" and panel.get("maxDataPoints"), panel["title"]
