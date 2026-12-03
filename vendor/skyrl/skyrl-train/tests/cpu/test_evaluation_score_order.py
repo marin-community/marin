@@ -189,7 +189,7 @@ async def test_evaluation_collector_keeps_task_id_and_scoring_metadata(tmp_path,
     config.trainer.export_path = str(tmp_path)
     config.trainer.dump_eval_results = redact_fields is not None
     config.trainer.dump_grader_report = True
-    config.generator.trajectory_retention.redact_fields = redact_fields or []
+    config.trainer.eval_trace_redact_fields = redact_fields or []
     config.generator.eval_n_samples_per_prompt = 1
     OmegaConf.update(config, "runtime", {"attempt_id": "eval-attempt", "model": "test-policy"}, force_add=True)
     task = text_task("validation-task")

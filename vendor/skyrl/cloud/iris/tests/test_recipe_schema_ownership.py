@@ -67,7 +67,6 @@ def test_ownership_sentinels_distinguish_launch_writers_context_writers_and_auth
         "grader_report_dir": "/launch/exports/grader_reports/attempt-1",
         "resume_checkpoint_count": 4,
         "seed": 41,
-        "trajectory_root": "/launch/trajectories",
         "export_hf_artifact": True,
     }
     monkeypatch.setattr(task_runtime.tempfile, "tempdir", str(tmp_path))

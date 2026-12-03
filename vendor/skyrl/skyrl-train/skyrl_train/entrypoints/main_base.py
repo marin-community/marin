@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
-from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
+from finestore.rl.run_records import AttemptRecord, RolloutMetadata, run_records_root, write_attempt
 from skyrl_gym.task_factories import EpisodeFactory
 
 from ray.util.placement_group import placement_group, PlacementGroup
@@ -542,6 +542,9 @@ class BasePPOExp:
                 max_generate_length=cfg.generator.sampling_params.max_generate_length,
                 max_input_length=cfg.generator.max_input_length,
                 generator_config=cfg.generator,
+                records_uri=run_records_root(str(cfg.trainer.export_path)),
+                attempt_id=str(cfg.runtime.attempt_id),
+                dump_preference_pairs=cfg.trainer.dump_preference_pairs,
             )
         return self.get_task_runner(cfg, inference_engine_client)
 

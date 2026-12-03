@@ -427,14 +427,13 @@ def _persist_evaluation(
     )
     traces = None
     if cfg.trainer.dump_eval_results:
-        retention = cfg.generator.get("trajectory_retention") or {}
         traces = _iter_evaluation_traces(
             rollouts,
             tokenizer,
             attempt_id=attempt_id,
             step=step,
             evaluation=evaluation,
-            redact_fields=retention.get("redact_fields", ()),
+            redact_fields=cfg.trainer.get("eval_trace_redact_fields", ()),
         )
     write_evaluations(str(cfg.trainer.export_path), rows, traces=traces)
 

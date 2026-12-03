@@ -110,8 +110,11 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     evaluation_config = OmegaConf.create(
         {
             "runtime": {"attempt_id": "attempt"},
-            "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
-            "generator": {"trajectory_retention": {"redact_fields": redact_fields}},
+            "trainer": {
+                "export_path": str(tmp_path),
+                "dump_eval_results": True,
+                "eval_trace_redact_fields": redact_fields,
+            },
         }
     )
     _persist_evaluation(evaluation_config, 0, tokenizer, rollouts, val_set_name=None)

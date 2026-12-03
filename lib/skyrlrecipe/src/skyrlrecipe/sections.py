@@ -593,6 +593,8 @@ class Trainer(Section):
     tracker_commit_each_step: bool = field(True)
     dump_data_batch: bool = field(False)
     dump_eval_results: bool = field(True)
+    eval_trace_redact_fields: tuple[str, ...] = field([])
+    dump_preference_pairs: bool = field(True)
     dump_grader_report: bool = field(False)
     log_level: str = field("INFO")
     rope_scaling: OpenMap | None = field(None)
@@ -722,36 +724,6 @@ class TrajectoryRewardShaping(Section):
     reasoning_span: ReasoningSpan = Field(default_factory=ReasoningSpan)
 
 
-class TrajectoryRetention(Section):
-    enabled: bool = field(True)
-    run_id: str = field("${oc.env:SKYRL_RUN_ID,${trainer.run_name}}")
-    "The initiator names the run so retained trajectories and telemetry share an identity."
-    phases: tuple[Literal["train", "eval"], ...] = field(["train"])
-    sample_count_per_step: int = field(1)
-    sample_fraction: int | float = field(0.0)
-    eval_sample_fraction: Annotated[int | float, Field(ge=0, le=1)] | None = field(None)
-    "null uses sample_fraction for evaluation as well."
-    always_retain_failures: bool = field(True)
-    always_retain_non_terminating: bool = field(True)
-    always_retain_loops: bool = field(True)
-    accepted_stop_reasons: tuple[str, ...] = unset_field()
-    reward_below: int | float | None = field(None)
-    reward_above: int | float | None = field(None)
-    max_bytes_per_step: int | None = field(838860800)
-    "Set either bound to null to make that dimension unlimited."
-    max_bytes_per_run: int | None = field(26843545600)
-    required: bool = field(False)
-    publish_timeout_seconds: int = field(120)
-    shutdown_timeout_seconds: int = field(30)
-    redact_fields: tuple[str, ...] = field([])
-    model_path: str = unset_field()
-    model_source_identity: str = unset_field()
-    model_checkpoint_step: NonNegativeInt | None = field(None)
-    "Evaluation-only runs have no optimizer step; retain the bound checkpoint provenance."
-    resume_path: str = unset_field()
-    inference_backend: Literal["vllm"] = unset_field()
-
-
 class Generator(Section):
     model_loading: Literal["stream", "stage_local"] = field("stream")
     "stage_local copies immutable model weights before Ray starts on each node"
@@ -829,8 +801,6 @@ class Generator(Section):
     eval_sampling_params: EvalSamplingParams = Field(default_factory=EvalSamplingParams)
     eval_n_samples_per_prompt: int = field(1)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
-    trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
-    "Sampled export for static preference pairs."
     apply_overlong_filtering: bool = field(False)
     rope_scaling: OpenMap = unset_field()
     rope_theta: int | float = unset_field()

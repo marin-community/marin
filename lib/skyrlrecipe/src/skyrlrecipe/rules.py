@@ -27,14 +27,6 @@ class RLEntrypoint(StrEnum):
     TASKCOMPENDIUM = "taskcompendium"
 
 
-def sampled_trajectory_storage_requested(config: Mapping[str, Any]) -> bool:
-    """Identify runs that keep static pairs in the sampled trajectory sink."""
-    match config:
-        case {"entrypoint": RLEntrypoint.GENERATE, "trainer": {"evaluation_runner": "task"}}:
-            return False
-    return static_preference_pairs_requested(config)
-
-
 # Source: skyrl_train/inference_engines/ray_wrapped_inference_engine.py
 SKYRL_INTERNAL_ENGINE_KWARGS = frozenset(
     {

@@ -62,7 +62,6 @@ def config():
                 "trainer.train_batch_size=4",
                 "trainer.policy_mini_batch_size=4",
                 "generator.n_samples_per_prompt=1",
-                "generator.trajectory_retention.enabled=false",
             ],
         )
 
