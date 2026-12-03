@@ -196,6 +196,21 @@ def test_reference_naming_the_class_only_in_a_comment_is_kept(recipe, task_name,
     assert isinstance(result, TaskSpec | NormalizedTask)
 
 
+def test_tasktrove_reference_naming_integral_above_its_answer_section_is_kept(tmp_path):
+    entry = reasoning_gym.create_dataset("simple_integration", size=1, seed=42)[0]
+    entry["answer"] = f"I evaluated the Integral term by term.\n\n## Answer\n{entry['answer']}"
+    task = converted_task(RECIPES["tasktrove-reasoning-gym"], tasktrove_archive(entry=entry))
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for resource in task.resources.verifier:
+        (tests / resource.path).write_bytes(resource_bytes(resource))
+    workspace = tmp_path / "app"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text(entry["answer"])
+    verdict = grade(verifyit_spec(task.grader), tests, workspace)
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 1.0)
+
+
 def test_generator_transport_keeps_symbolic_integers_exact():
     dataset = reasoning_gym.create_dataset("codeio", size=1000, seed=59)
     entry = dataset[676]

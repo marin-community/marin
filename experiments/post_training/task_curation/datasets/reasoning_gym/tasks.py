@@ -11,8 +11,8 @@ Python values, and rows whose entry a fresh dataset does not reproduce are rejec
 wrong answer that earns full reward is also rejected.
 ``tasktrove-reasoning-gym`` uses ``ReasoningGymSpec`` to preserve fractional reward where applicable.
 Both run with the grader packages (``GRADER_PACKAGES``), including Marin's repairs to five pinned scorers.
-Both also reject a row whose reference answer the repaired scorer would score 0, such as an ``Integral``
-the generator left unevaluated.
+Both also reject a row whose reference names a class that the repaired scorer scores 0, such as an
+``Integral`` the generator left unevaluated.
 """
 
 import json
@@ -57,6 +57,7 @@ from taskcompendium.pipeline.models import (
     Reply,
 )
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
+from verifyit.modes.extract import extract_markdown_answer
 from verifyit.modes.reasoning_gym_scorers import PYTHON_COMMENT, TASK_SOLVING_CLASSES
 from verifyit.spec import DEFAULT_OUTPUT, ReasoningGymSpec
 
@@ -344,7 +345,11 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         dataset == "propositional_logic" and data.get("answer") is None
     ):
         return source_defect("invalid_entry", "Entry answer must be a string")
-    if rejection := _task_solving_reference_defect(dataset, data.get("answer")):
+    reference = data.get("answer")
+    if reference is not None:
+        # The grader scores only the last Markdown answer section of a reply that has one.
+        reference = extract_markdown_answer(reference) or reference
+    if rejection := _task_solving_reference_defect(dataset, reference):
         return rejection
     package = verifyit_package(
         ReasoningGymSpec(dataset=dataset),
