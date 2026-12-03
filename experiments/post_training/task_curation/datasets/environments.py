@@ -131,12 +131,11 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 """The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
-CURRICULUM_EASY_PYTEST_TASKS = (
-    # curriculum-easy (TaskTrove:DCAgent__exp_rpt_curriculum-easy) hidden tests import these at
-    # collection or run time; v1's shared lock lacked them, so the grader raised InvalidTask.
-    # Pins resolve to releases before the build's EXCLUDE_NEWER; the lock's hashes cover both
-    # linux platforms (verified aarch64 + x86_64 resolve to identical pins), so one lock serves
-    # the GB200 workers and x86 sandboxes.
+CURRICULUM_EASY_TEST_IMPORTS = (
+    # curriculum-easy (TaskTrove:DCAgent__exp_rpt_curriculum-easy) hidden tests import these
+    # packages at collection or run time. Pins resolve to releases before the build's
+    # EXCLUDE_NEWER; the lock's hashes cover both linux platforms (verified aarch64 + x86_64
+    # resolve to identical pins), so one lock serves the GB200 workers and x86 sandboxes.
     "boto3==1.43.108",
     "pyarrow==26.0.0",
     "pytest-asyncio==1.4.0",
@@ -145,7 +144,7 @@ CURRICULUM_EASY_PYTEST_TASKS = (
     "torch==2.14.1",
     "vcrpy==8.3.0",
 )
-"""The packages curriculum-easy v2 tests import that the grader lock lacked. Tasks whose imports
+"""The packages curriculum-easy tests import that the grader lock lacked. Tasks whose imports
 stay outside this set drop instead: 0151 spacy+medspacy (a source-only C chain on top of an
 already-dropped task's only spacy import), 0276 rasterio+rio-cogeo (never approved), 0111
 pscript (an F3 drop regardless)."""
@@ -154,7 +153,7 @@ CURRICULUM_EASY_GRADER_PACKAGES = replace(
     GRADER_PACKAGES,
     requirements=(
         *GRADER_PACKAGES.requirements,
-        *CURRICULUM_EASY_PYTEST_TASKS,
+        *CURRICULUM_EASY_TEST_IMPORTS,
     ),
 )
 """The grader packages for the curriculum-easy v2 release: the catalog's packages plus the
