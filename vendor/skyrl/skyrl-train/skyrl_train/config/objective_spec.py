@@ -20,11 +20,8 @@ from skyrl_train.config.ftpo import validate_ftpo
 from skyrl_train.dynamic_sampling import DynamicSamplingType
 from skyrl_train.config.reasoning_span_penalty import charges_reasoning_span_tokens
 
-from marinskyrl.runtime_options import (
-    PREFERENCE_PAIR_ENV_CLASS,
-    AdvantageEstimator,
-    PolicyLossType,
-)
+from marinskyrl.runtime_options import AdvantageEstimator, PolicyLossType
+from skyrlrecipe.rules import PREFERENCE_PAIR_ENV_CLASS
 
 
 class KLEstimator(StrEnum):
