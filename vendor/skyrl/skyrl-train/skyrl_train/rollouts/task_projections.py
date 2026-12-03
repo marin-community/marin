@@ -29,7 +29,6 @@ from skyrl_train.dataset.tasks import TASKCOMPENDIUM_ENVIRONMENT
 from skyrl_train.distillation import INVALID_TOPK_INDEX
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.metric_names import GENERATE_OUTCOME_METRIC_PREFIX, TASK_ROLLOUT_METRIC_PREFIX, TASK_TIMING_KEYS
-from skyrl_train.trajectory_runners.trajectory_reward_shaping import shaping_groups
 from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
@@ -207,6 +206,20 @@ def _timeout_failure(rollout: TrainingRollout, graded: bool) -> ErrorIdentity | 
     return ErrorIdentity(exception_type=AGENT_TIMEOUT_ERROR, category=ErrorCategory.AGENT)
 
 
+def with_timeout_failure(rollout: TrainingRollout) -> TrainingRollout:
+    """Attach the synthetic timeout identity to the record itself.
+
+    The identity must exist before any projection splits the rollout, so
+    step-wise training sees the same failure on every turn and the failure
+    channels (``ERROR_IDENTITIES_KEY``, rollout-failure metrics) report it.
+    """
+    if rollout.failure is not None:
+        return rollout
+    graded = rollout.grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
+    failure = _timeout_failure(rollout, graded)
+    return rollout if failure is None else replace(rollout, failure=failure)
+
+
 def _training_decision(
     rollout: TrainingRollout,
     error_handling: ErrorHandlingConfig,
@@ -234,16 +247,14 @@ def _training_decision(
         )
     reward = _rollout_rewards(rollout)
     error_treatment = None
-    # A failed wall-clock timeout is re-classified through error_handling under
-    # its Harbor-era identity so existing mask_exceptions/zero_exceptions
-    # configurations govern it without a new knob.
-    failure = rollout.failure or _timeout_failure(rollout, graded)
+    # A failed wall-clock timeout was already given its AgentTimeoutError
+    # identity by ``with_timeout_failure`` before the step split, so every
+    # projected sample classifies through error_handling like a real failure.
+    failure = rollout.failure
     if failure is not None:
-        treatment, missing_logprobs = _failure_policy(replace(rollout, failure=failure), error_handling, logprobs_required)
+        treatment, missing_logprobs = _failure_policy(rollout, error_handling, logprobs_required)
         disposition = TrainingDisposition(
-            loss_eligible=rollout_loss_eligible(
-                replace(rollout, failure=failure), error_handling, logprobs_required=logprobs_required
-            ),
+            loss_eligible=rollout_loss_eligible(rollout, error_handling, logprobs_required=logprobs_required),
             baseline_eligible=not treatment_excludes_from_baseline(treatment, verifier_available=graded)
             and missing_logprobs is None,
             reason="Rollout execution failed",
@@ -276,6 +287,7 @@ class WholeTaskProjection:
     error_handling: ErrorHandlingConfig = DEFAULT_ERROR_HANDLING_CONFIG
 
     def project(self, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> TrajectoryBatch:
+        rollouts = [with_timeout_failure(rollout) for rollout in rollouts]
         required = logprobs_requested(request, self.runner_config)
         decisions = [
             _training_decision(rollout, self.error_handling, logprobs_required=required) for rollout in rollouts
@@ -313,6 +325,7 @@ class StepTaskProjection:
         trajectory_ids = request.trajectory_ids
         if trajectory_ids is None:
             raise ValueError("Per-turn training samples require trajectory_ids")
+        rollouts = [with_timeout_failure(rollout) for rollout in rollouts]
         required = logprobs_requested(request, self.runner_config)
         samples = []
         decisions = []
@@ -586,6 +599,34 @@ def _attach_reasoning_violations(
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
 
 
+def _prompt_groups(
+    excluded: Sequence[bool],
+    batch: TrajectoryBatch,
+    rollouts: Sequence[TrainingRollout],
+    request: TaskRequestBatch,
+) -> list[list[bool]]:
+    """Group the final batch rows of each trajectory under the prompt that requested it.
+
+    A GRPO group holds every sample drawn from one prompt, so the mask
+    audit needs per-prompt groups of final rows, not per-trajectory step
+    groups. Prompts come from ``trajectory_ids`` when the request carries
+    them and from ``task_id`` otherwise, where one task's repeats form its
+    group.
+    """
+    final_steps = batch.get("is_last_step") or [True] * len(excluded)
+    ids = batch.get("trajectory_ids") or request.trajectory_ids
+    prompts = (
+        [id.instance_id for id in ids]
+        if ids is not None
+        else [rollout.task_id for rollout in rollouts]
+    )
+    groups: dict[str, list[bool]] = {}
+    for masked, last, prompt in zip(excluded, final_steps, prompts, strict=True):
+        if last:
+            groups.setdefault(prompt, []).append(masked)
+    return [flags for _, flags in sorted(groups.items())]
+
+
 def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> None:
     """Count task evidence and preserve environment-specific metrics."""
     metrics = batch.get("rollout_metrics") or {}
@@ -593,6 +634,11 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
     metrics.update(
         {f"{GENERATE_OUTCOME_METRIC_PREFIX}{outcome.value}": float(outcomes[outcome]) for outcome in Outcome}
     )
+    # Timeouts masked by error_handling carry the synthetic AgentTimeoutError
+    # identity on the record (see ``with_timeout_failure``), so they count as
+    # rollout failures here. That is deliberate: a wall-clock deadline that
+    # failed grading is a generation failure even when its tokens are excluded
+    # from the training baseline.
     metrics[f"{GENERATE_OUTCOME_METRIC_PREFIX}rollout_failure"] = float(
         sum(rollout.failure is not None for rollout in rollouts)
     )
@@ -630,10 +676,7 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         sum(masked_timeouts) / sum(timeouts) if any(timeouts) else 0.0
     )
     metrics[f"{TASK_ROLLOUT_METRIC_PREFIX}fully_masked_groups"] = float(
-        sum(
-            all(excluded[index] for index in group)
-            for group in shaping_groups(batch.get("is_last_step"), len(excluded))
-        )
+        sum(all(group) for group in _prompt_groups(excluded, batch, rollouts, request))
     )
     batch["rollout_metrics"] = metrics
     environments = [row.metadata.metric_class for row in request.rows]

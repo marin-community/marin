@@ -3,6 +3,7 @@
 
 """Engine timeout producers and training exports persist task retry identity."""
 
+from collections.abc import Sequence
 from dataclasses import replace
 
 import pytest
@@ -11,16 +12,20 @@ from omegaconf import OmegaConf
 from rigging.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from rolloutengine.models import GradedRolloutInterrupted, ModelTurn, Rollout, RolloutOperation
 from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
-from skyrl_train.rollouts.task_projections import WholeTaskProjection
-<<<<<<< HEAD
+from skyrl_train.rollouts.task_projections import StepTaskProjection, WholeTaskProjection
 from skyrl_train.rollouts.task_worker import _failed_rollout, _interruption_identity
 from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, TrainingTransition
 from skyrl_train.task_error_handling import ErrorHandlingConfig
->>>>>>> e999e5f723 (Classify failed wall-clock timeouts through error_handling again)
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
 from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
-from skyrl_train.trajectory_runners.types import BatchFields, TaskRequestBatch
+from skyrl_train.trajectory_runners.types import (
+    ERROR_IDENTITIES_KEY,
+    BatchFields,
+    TaskRequestBatch,
+    TrajectoryBatch,
+    TrajectoryID,
+)
 from skyrl_train.task_inputs import TrajectoryMetadata
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 
@@ -141,7 +146,6 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})
 
 
-<<<<<<< HEAD
 def test_failed_rollout_truncates_incomplete_advance_turn():
     prompt = {"role": "user", "content": "Solve."}
     reply1 = {"role": "assistant", "content": "Step 1."}
@@ -207,6 +211,38 @@ def _project_decision(rollout: TrainingRollout, handling: ErrorHandlingConfig):
     return projection.project([rollout], request)
 
 
+def _masked_timeout_group_test_batch(
+    rollouts: Sequence[TrainingRollout], instance_ids: Sequence[str]
+) -> TrajectoryBatch:
+    """Project whole-task rollouts whose prompt groups share ``instance_ids``."""
+    config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
+    projection = WholeTaskProjection(
+        config,
+        EvidenceTokenizer(),
+        error_handling=ErrorHandlingConfig(
+            enable_error_classification=True, mask_exceptions=frozenset({"AgentTimeoutError"})
+        ),
+    )
+    rows = tuple(task_input(lowered_task(text_task(f"task-{name}"))) for name in instance_ids)
+    ids = tuple(TrajectoryID(name, 0) for name in instance_ids)
+    return projection.project(rollouts, TaskRequestBatch(rows=rows, trajectory_ids=ids))
+
+
+def test_fully_masked_groups_count_prompt_groups_not_rows():
+    # Two prompts, two samples each: one prompt loses both rows to masking,
+    # the other keeps one trainable row because its timeout passed grading.
+    rollouts = [
+        _timeout_rollout("total_turn_timeout", 0.0),
+        _timeout_rollout("total_turn_timeout", 0.0),
+        _timeout_rollout("total_turn_timeout", 0.0),
+        _timeout_rollout("total_turn_timeout", 1.0),
+    ]
+    batch = _masked_timeout_group_test_batch(rollouts, ("lost", "lost", "kept", "kept"))
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/task_rollout/masked_timeout_fraction"] == 0.75
+    assert metrics["generate/task_rollout/fully_masked_groups"] == 1.0
+
+
 def test_failed_wall_clock_timeout_defaults_to_zero_reward():
     batch = _project_decision(
         _timeout_rollout("total_turn_timeout", 0.0), ErrorHandlingConfig(enable_error_classification=True)
@@ -246,3 +282,65 @@ def test_repeat_stall_timeout_classification_unchanged():
     assert "error_treatments" not in batch or batch.get("error_treatments") == [None]
     assert batch["exclude_from_baseline"] == [False]
     assert batch["loss_masks"] == [[1, 1]]
+
+
+def _multi_turn_timeout_rollout() -> TrainingRollout:
+    """A two-turn rollout whose wall-clock deadline expired with a failed grade."""
+    turns = [
+        ModelTurn(
+            message={"role": "assistant", "content": "first"},
+            prompt_token_ids=(1,),
+            response_token_ids=(2,),
+            logprobs=None,
+            stop_reason="stop",
+        ),
+        ModelTurn(
+            message={"role": "assistant", "content": "second"},
+            prompt_token_ids=(1, 2),
+            response_token_ids=(3,),
+            logprobs=None,
+            stop_reason="length",
+        ),
+    ]
+    steps = tuple(
+        TrainingStep(
+            turn,
+            TrainingTransition(done=index == len(turns) - 1, **(data[index] or {})),
+            response_end=index,
+            message_index=index * 2 + 1,
+        )
+        for index, turn in enumerate(turns)
+    )
+    return TrainingRollout(
+        task_id="fixture",
+        messages=(),
+        prompt_token_ids=(1,),
+        response_token_ids=(2, 3),
+        loss_mask=(1, 1),
+        logprobs=None,
+        grade=GradeResult(Outcome.GRADED, 0.0),
+        stop_reason="total_turn_timeout",
+        steps=steps,
+    )
+
+
+def test_step_projection_masks_every_turn_of_a_failed_timeout():
+    config = OmegaConf.create({"sampling_params": {"logprobs": None}, "apply_overlong_filtering": False})
+    projection = StepTaskProjection(
+        config,
+        EvidenceTokenizer(),
+        error_handling=ErrorHandlingConfig(
+            enable_error_classification=True, mask_exceptions=frozenset({"AgentTimeoutError"})
+        ),
+    )
+    rows = (task_input(lowered_task(text_task("fixture"))),)
+    request = TaskRequestBatch(rows=rows, trajectory_ids=(TrajectoryID("fixture", 0),))
+    batch = projection.project([_multi_turn_timeout_rollout()], request)
+    # Both turns of the timeout are masked, not only the turn the deadline hit.
+    assert batch["error_treatments"] == ["mask", "mask"]
+    assert batch["loss_masks"] == [[0], [0]]
+    assert batch["exclude_from_baseline"] == [True, True]
+    assert [failure.exception_type for failure in batch[ERROR_IDENTITIES_KEY]] == ["AgentTimeoutError"] * 2
+    metrics = batch["rollout_metrics"]
+    assert metrics["generate/outcome/rollout_failure"] == 1.0
+    assert metrics["generate/task_rollout/fully_masked_groups"] == 1.0

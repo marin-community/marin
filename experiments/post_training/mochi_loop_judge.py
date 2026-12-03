@@ -12,6 +12,7 @@ marin-logbooks issue #105 for the design record.
 
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 
 from experiments.post_training import rl
@@ -199,7 +200,7 @@ _JUDGE_PATCH = RecipePatch(
 # the .715/.744 treatment, which had no timeout masking.
 _TIMEOUT_MASK = RecipePatch(
     generator=sections.Generator(
-        error_handling=sections.ErrorHandling(mask_exceptions=("AgentTimeoutError",)),
+        error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
     ),
 )
 
