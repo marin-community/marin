@@ -39,7 +39,8 @@ Only the final assistant turn is new. Rows carry `supervised_message_index`, `lo
 
 - `pool.py`: local, read-only sampler from the pinned V10.2 release catalog (length-prefiltered random rows).
 - `screen_pool.py`: drops pool rows (all buckets) that the decontamination guard vetoes, before packing.
-- `sft_rows.py`: final-assistant-only prebuilt rendering (`input_ids`, `loss_weights`).
+- `sft_rows.py`: final-assistant-only prebuilt rendering (`input_ids`, `loss_weights`), V10.2 row layout.
+- `build_cache.py`: kept rows to a Levanter document cache plus receipt; drops rows whose history trips the V10.3 IF filter.
 - `worker.py`: generation and checks. `job.py`: resumable entry (per-item `xb` writes, `DONE.json`).
 - `transport.py`: downloads and hash-verifies the base packet (tokenizer, decontamination index) and the trace packet.
 - `pack.py`, `submit.py`: packet assembly; plan, preflight, staging and one-time submit behind receipts.

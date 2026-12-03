@@ -297,12 +297,14 @@ def test_final_turn_only_loss_through_cache_builder_masks(tok, guard):
     marin_tok = load_tokenizer(str(BASE / "tokenizer"))
     (ref,) = ChatProcessor(marin_tok)([dict(messages=row["messages"], chat_template_kwargs=row["chat_template_kwargs"])])
     ref_ids, mask = np.asarray(ref["input_ids"]), np.asarray(ref["assistant_masks"])
-    assert ref_ids.tolist() == ids[:-1].tolist()  # same render; the prebuilt row appends document EOS
+    assert ref_ids.tolist() == ids[:-2].tolist()  # same render; the prebuilt row appends the V10.2 document tail
+    assert [tok.convert_ids_to_tokens(int(t)) for t in ids[-3:]] == ["<|eot_id|>", "\u0120", "<|end_of_text|>"]
+    assert ids[-2] == 220 and weights[-3:].tolist() == [1.0, 1.0, 0.0]  # as every V10.2 row checked
     runs = np.flatnonzero(np.diff(np.concatenate([[0], mask, [0]])) != 0).reshape(-1, 2)
     assert len(runs) == sum(m["role"] == "assistant" for m in row["messages"]) > 1  # default path trains them all
     start, stop = runs[-1]
     expected = np.zeros(len(ids), dtype=np.float32)
-    expected[start - 1:stop] = 1.0  # weight at i trains token i+1: final reply tokens and the EOS after its EOT
+    expected[start - 1:stop + 1] = 1.0  # weight at i trains token i+1: final reply, then space and EOS after EOT
     assert weights.tolist() == expected.tolist()
     for a, b in runs[:-1]:
         assert not weights[max(0, a - 1):b].any()  # earlier assistant turns get zero loss
