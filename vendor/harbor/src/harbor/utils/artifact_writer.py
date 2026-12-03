@@ -672,9 +672,11 @@ async def write_required(
     render: Callable[[], str],
     *,
     description: str,
+    writer: ArtifactWriter | None = None,
 ) -> None:
     """Render and persist a required artifact without blocking the event loop."""
-    writer = get_artifact_writer()
+    if writer is None:
+        writer = get_artifact_writer()
     future = await writer.submit_required(destination, render, description=description)
     await writer.await_write(future)
 

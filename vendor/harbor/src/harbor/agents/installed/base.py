@@ -36,13 +36,7 @@ class CommandFailureEvidence:
 def _redact_diagnostic_text(
     text: str | None, *, protected_values: frozenset[str]
 ) -> str:
-    """Redact known secrets and token-prefixed secrets from command output.
-
-    Deliberately skips the entropy heuristic: pip resolver paths and wheel
-    URLs — the bulk of install-failure evidence — look key-like to it. The
-    prefixed-secret patterns still cover leaked ``sk-``, ``hf_``, AKIA, JWT
-    and PEM tokens.
-    """
+    """Redact protected values and prefixed secrets in command diagnostics."""
     value = text or ""
     for secret in protected_values:
         if secret:
@@ -65,11 +59,7 @@ def _render_failure_evidence(
     stderr: str | None,
     redact: Callable[[str], str],
 ) -> str:
-    """Serialize command-failure evidence, redacting on the writer thread.
-
-    Redaction of the full captured output happens here, inside the artifact
-    writer's render callable, so the trial event loop never pays for it.
-    """
+    """Redact and serialize full command output on the artifact writer thread."""
     evidence = CommandFailureEvidence(
         return_code=return_code,
         command=command,
@@ -471,17 +461,8 @@ class BaseInstalledAgent(BaseAgent, ABC):
         result: ExecResult,
         redact_diagnostic: Callable[[str | None], str],
     ) -> None:
-        """Raise the error for a command that exited non-zero.
-
-        Publishes the redacted failure evidence first (any publication
-        failure is chained beneath the command's own exit error, which
-        trial runners match on), then classifies the exit as a signal
-        kill or an ordinary non-zero exit.
-        """
+        """Publish redacted evidence and chain write failures under the command error."""
         redacted_command = redact_diagnostic(command)
-        # Bounded tails keep the exception cheap; the full output is
-        # redacted inside the writer thread (see _render_failure_evidence)
-        # and only the tails are redacted here for the message.
         redacted_tail = redact_diagnostic(_command_output_tail(result.stdout))
         redacted_err_tail = redact_diagnostic(_command_output_tail(result.stderr))
         failure_path = self.logs_dir / "command-failures" / f"{uuid4().hex}.json"
@@ -509,11 +490,7 @@ class BaseInstalledAgent(BaseAgent, ABC):
                 "stderr": self._truncate_output(redacted_err_tail),
             },
         )
-        # Report the evidence path relative to the agent logs directory:
-        # multi-step trials move everything under agent/ into the step's
-        # agent directory after the step, so an absolute path (or one
-        # including the agent/ prefix) no longer exists by the time
-        # someone reads the exception.
+        # Multi-step trials move the agent logs into the step directory.
         failure_relpath = failure_path.relative_to(self.logs_dir).as_posix()
         message = (
             f"Command failed (exit {result.return_code}): {redacted_command}\n"

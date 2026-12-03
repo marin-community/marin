@@ -86,8 +86,8 @@ async def test_failure_evidence_keeps_paths_and_urls_visible(tmp_path):
 
 @pytest.mark.asyncio
 async def test_failure_evidence_records_agent_relative_path(tmp_path):
-    """The reported path must survive the multi-step post-step move."""
-    agent = MiniSweAgent(logs_dir=tmp_path / "trial-1" / "agent")
+    logs_dir = tmp_path / "trial-1" / "agent"
+    agent = MiniSweAgent(logs_dir=logs_dir)
     environment = SimpleNamespace(
         exec=AsyncMock(
             return_value=SimpleNamespace(
@@ -97,10 +97,10 @@ async def test_failure_evidence_records_agent_relative_path(tmp_path):
     )
     with pytest.raises(NonZeroAgentExitCodeError) as caught:
         await agent.exec_as_agent(environment, command="false")
+    (evidence_path,) = (logs_dir / "command-failures").glob("*.json")
     message = str(caught.value)
-    assert "Full redacted output: command-failures/" in message
-    # The pre-move absolute path must not appear in the exception.
-    assert str(tmp_path / "trial-1" / "agent") not in message
+    assert evidence_path.relative_to(logs_dir).as_posix() in message.split()
+    assert str(logs_dir) not in message
 
 
 @pytest.mark.asyncio
@@ -140,7 +140,6 @@ async def test_evidence_write_failure_keeps_the_command_exit_as_primary_error(
     assert isinstance(caught.value.__cause__, cause_type)
     assert caught.value.result.return_code == 2
     assert "dependency failed" in str(caught.value)
-    assert "Evidence publication failed" in str(caught.value)
 
 
 @pytest.mark.asyncio

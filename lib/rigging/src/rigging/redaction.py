@@ -182,13 +182,9 @@ def redact_string(value: str) -> str:
 
 
 def redact_prefixed_secrets(value: str) -> str:
-    """Strip prefixed secrets only; skip the entropy heuristic.
+    """Apply prefix-based redaction to diagnostics and safe identifier values.
 
-    The entropy heuristic produces false positives on long legitimate
-    identifiers — job paths, hostnames, package URLs — so callers that
-    need those intact (values under safe identifier keys, command
-    diagnostics) use this instead of :func:`redact_string`. Prefixed
-    secrets (``sk-``, ``hf_``, AKIA, JWTs, PEM blocks) are still caught.
+    The entropy heuristic can mistake long paths, hostnames, or URLs for secrets.
     """
     return PREFIXED_SECRET_RE.sub(REDACTED_VALUE, value)
 
