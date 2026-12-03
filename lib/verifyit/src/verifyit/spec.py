@@ -408,6 +408,12 @@ so medium requests the effort an unset request gets
 (https://huggingface.co/zai-org/GLM-5.3/blob/main/chat_template.jinja).
 """
 
+GLM_LONG_REASONING_JUDGE_SAMPLING = dataclasses.replace(GLM_JUDGE_SAMPLING, temperature=1.0)
+"""GLM-5.3 judging of long proofs and derivations, sampled at temperature 1.
+
+Greedy GLM-5.3 can reason without end on these and exhaust the completion budget.
+"""
+
 JUDGE_MODEL_SAMPLING: dict[str, JudgeSamplingParams] = {
     "gpt-oss-120b": GPT_OSS_120B_JUDGE_SAMPLING,
     "gpt-4o-mini": GPT_4O_MINI_JUDGE_SAMPLING,
