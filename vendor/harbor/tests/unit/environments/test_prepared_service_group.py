@@ -14,12 +14,11 @@ import httpx
 from harbor.host_capabilities import HostCapabilities
 from harbor.environments.local import LocalEnvironment
 from harbor.environments import model_relay
-from tests.unit.environments.transport import ProcessMachine, available_port
+from tests.unit.environments.transport import LocalTaskFactory, ProcessMachine, available_port
 from harbor.models.task.config import EnvironmentConfig, MCPServerConfig
 from harbor.models.trial.paths import TrialPaths
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import Backend
-from shellbox.task import MachineFactory, Task, TaskSpec
+from shellbox.task import Task, TaskSpec
 
 _RUNTIME = """
 import json, os, sys, urllib.request
@@ -46,21 +45,10 @@ ThreadingHTTPServer(('127.0.0.1',int(sys.argv[1])),Handler).serve_forever()
 """
 
 
-class ProcessTaskFactory(MachineFactory):
+class ServiceGroupFactory(LocalTaskFactory):
     def __init__(self, root: Path, port: int):
         self.root, self.port = root, port
         self.closed = False
-
-    backend = Backend.LOCAL
-
-    def matches(self, spec):
-        return True
-
-    async def create(self, spec):
-        raise AssertionError("Expected the multi-container task path")
-
-    def matches_task(self, spec: TaskSpec) -> bool:
-        return True
 
     async def create_task(self, spec: TaskSpec) -> Task:
         actor = ProcessMachine(self.root / "actor", spec.primary_container.machine)
@@ -158,7 +146,7 @@ def test_tau3_runtime_model_relay_and_verifier_state_handoff(tmp_path, monkeypat
             transport=httpx.MockTransport(provider), **kwargs
         ),
     )
-    factory = ProcessTaskFactory(tmp_path, runtime_port)
+    factory = ServiceGroupFactory(tmp_path, runtime_port)
     monkeypatch.setattr(
         "shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory
     )

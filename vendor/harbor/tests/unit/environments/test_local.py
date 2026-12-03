@@ -22,7 +22,6 @@ from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import TrialPaths
 from shellbox.image import ImageCache
 from shellbox.machine import (
-    Backend,
     Command,
     ExitReason,
     MachineStartupRefused,
@@ -30,30 +29,8 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
-from shellbox.task import MachineFactory, ReadinessProbe, Task
-from tests.unit.environments.transport import ProcessMachine, available_port
-
-
-class ProcessTaskFactory(MachineFactory):
-    """Substitute the sandbox process boundary while retaining task lifecycle."""
-
-    def __init__(self, root: Path):
-        self.root = root
-
-    backend = Backend.LOCAL
-
-    def matches(self, spec):
-        return True
-
-    async def create(self, spec):
-        raise AssertionError("Expected the multi-container task path")
-
-    def matches_task(self, spec):
-        return True
-
-    async def create_task(self, spec):
-        machine = ProcessMachine(self.root, spec.primary_container.machine)
-        return Task({spec.primary: machine}, spec, machine.close)
+from shellbox.task import ReadinessProbe, Task
+from tests.unit.environments.transport import ProcessMachine, ProcessTaskFactory, available_port
 
 
 @pytest.mark.parametrize("workdir_source", ["task", "compose", "image"])

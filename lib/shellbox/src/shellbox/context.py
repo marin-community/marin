@@ -19,7 +19,7 @@ from shellbox.machine import (
     MachineStartupRefused,
     UnsupportedMachineSpec,
 )
-from shellbox.process_session import await_cleanup, finish_owned, own_cleanup
+from shellbox.process_session import ClosableResource, await_cleanup, finish_owned, own_cleanup
 from shellbox.task import MachineFactory, Task, TaskSpec
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ class ShellboxContext:
 
     def __init__(self, factories: Iterable[MachineFactory] = (), *, cleanup_timeout: float | None = None):
         self._factories = tuple(factories)
-        self._leases: set[_Lease[Any, Any]] = set()
+        self._leases: set[ClosableResource] = set()
         self._closing = False
         self._cleanup_timeout = cleanup_timeout
 

@@ -28,7 +28,7 @@ FP32 LM heads).
 
 The Marin CLI uses SkyRL's `cpu` extra. Include `local` in
 `environment.task_sessions.factory_order` to enable the local task backend.
-The backend probes Linux bubblewrap before task admission.
+The backend probes Linux bubblewrap during sandbox startup.
 The launcher forwards `iris.container_profile` to the coordinator and trainer;
 local execution requires a successful sandbox capability check.
 

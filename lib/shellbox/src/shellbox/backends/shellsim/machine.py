@@ -59,6 +59,7 @@ DEFAULT_CPU_LIMIT = 10_000_000_000
 DEFAULT_DISK_LIMIT = 512 * 1024 * 1024
 DEFAULT_OUTPUT_LIMIT = 128 * 1024 * 1024
 DEFAULT_MEMORY_MB = 2048
+SHELLSIM_EXTRA_REQUIRED = "ShellSim requires the shellbox shellsim extra"
 SIMULATOR_PANIC_EXIT_CODE = 1
 INTERRUPT_GRACE = 5.0
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
@@ -384,7 +385,7 @@ class ShellSimMachineFactory(MachineFactory):
     @cached_property
     def context(self) -> shellsim.Context:
         if shellsim is None:
-            raise MachineStartupRefused("ShellSim requires the shellbox shellsim extra")
+            raise MachineStartupRefused(SHELLSIM_EXTRA_REQUIRED)
         if self._context is not None:
             return self._context
         return shellsim.Context(
@@ -394,7 +395,7 @@ class ShellSimMachineFactory(MachineFactory):
 
     def _check_spec(self, spec: MachineSpec) -> PackageSpec:
         if shellsim is None:
-            raise UnsupportedMachineSpec("ShellSim requires the shellbox shellsim extra")
+            raise UnsupportedMachineSpec(SHELLSIM_EXTRA_REQUIRED)
         if spec.cpus is not None or spec.gpus:
             raise UnsupportedMachineSpec("ShellSim does not provide host CPU or GPU allocations")
         if not isinstance(spec.source, PackageSpec):

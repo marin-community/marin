@@ -339,22 +339,7 @@ class DockerMachineFactory(MachineFactory):
         )
 
     async def create(self, spec: MachineSpec) -> DockerMachine:
-        source = self._check_spec(spec)
-        image = source
-        pull = "never"
-        if isinstance(source, RegistryImage):
-            pull = "missing"
-            image = DockerImage(source.reference)
-        elif isinstance(source, DockerfileSource | DockerBuildContext):
-            with stage_image(source) as staged:
-                assert isinstance(staged, DockerfileSource)
-                built = await _docker_startup(
-                    "build", "--quiet", "--platform", IMAGE_PLATFORM, "-f", str(staged.dockerfile), str(staged.context)
-                )
-            if built.exit_code:
-                raise MachineOperationFailed(built.stderr.decode(errors="replace"))
-            image = DockerImage(built.stdout.decode().strip())
-        assert isinstance(image, DockerImage)
+        image, pull = await _image_for_start(self._check_spec(spec))
         name = f"harbor-machine-{uuid.uuid4().hex}"
         args = [
             "run",
@@ -381,7 +366,7 @@ class DockerMachineFactory(MachineFactory):
             args.extend(("--runtime", self.runtime))
         for key, value in spec.env.items():
             args.extend(("-e", f"{key}={value}"))
-        args.extend(("--entrypoint", "/bin/sh", image.reference, "-c", "while :; do sleep 3600; done"))
+        args.extend(("--entrypoint", "/bin/sh", image, "-c", "while :; do sleep 3600; done"))
         try:
             result = await _docker_startup(*args)
             if result.exit_code:
@@ -418,6 +403,23 @@ class DockerMachineFactory(MachineFactory):
                 error.add_note(f"Docker cleanup failed ({type(cleanup_error).__name__})")
             raise
         return DockerMachine(name, spec)
+
+
+async def _image_for_start(
+    source: DockerImage | RegistryImage | DockerfileSource | DockerBuildContext,
+) -> tuple[str, str]:
+    if isinstance(source, RegistryImage):
+        return source.reference, "missing"
+    if isinstance(source, DockerImage):
+        return source.reference, "never"
+    with stage_image(source) as staged:
+        assert isinstance(staged, DockerfileSource)
+        built = await _docker_startup(
+            "build", "--quiet", "--platform", IMAGE_PLATFORM, "-f", str(staged.dockerfile), str(staged.context)
+        )
+    if built.exit_code:
+        raise MachineOperationFailed(built.stderr.decode(errors="replace"))
+    return built.stdout.decode().strip(), "never"
 
 
 async def _docker_startup(*args: str) -> DockerCommandResult:

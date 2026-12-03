@@ -26,9 +26,7 @@ from harbor.models.trial.config import (
 from harbor.models.trial.result import TrialResult
 from harbor.job import Job
 from harbor.trial.trial import Trial
-from shellbox.machine import Backend
-from shellbox.task import MachineFactory, Task
-from tests.unit.environments.transport import ProcessMachine, available_port
+from tests.unit.environments.transport import ProcessTaskFactory, available_port
 
 
 class PartialAnswerAgent(BaseAgent):
@@ -117,27 +115,6 @@ def allow_trial_agents(monkeypatch):
         )
     }
     monkeypatch.setattr(AgentFactory, "_AGENT_MAP", agents)
-
-
-class ProcessTaskFactory(MachineFactory):
-    backend = Backend.LOCAL
-
-    def matches(self, spec):
-        return True
-
-    async def create(self, spec):
-        raise AssertionError("Expected the multi-container task path")
-
-    def matches_task(self, spec):
-        return True
-
-    async def create_task(self, spec):
-        machine = ProcessMachine(self.root, spec.primary_container.machine)
-        self.machine = machine
-        return Task({spec.primary: machine}, spec, machine.close)
-
-    def __init__(self, root: Path):
-        self.root = root
 
 
 def trial_config(

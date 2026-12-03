@@ -285,27 +285,53 @@ async def test_queued_grades_wait_outside_the_verifier_deadline() -> None:
 
 
 async def test_slow_verifier_cleanup_preserves_the_verifier_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    attempt_timeout, verifier_timeout = 601.0, 602.0
+    deadlines: dict[float, asyncio.Timeout] = {}
+    timeout = asyncio.timeout
+    run = CountedMachine.run
     close = CountedMachine.close
 
-    async def slow_close(machine: CountedMachine) -> None:
-        await asyncio.sleep(3.1)
+    def track_timeout(delay: float | None) -> asyncio.Timeout:
+        deadline = timeout(delay)
+        if delay in (attempt_timeout, verifier_timeout):
+            assert delay is not None
+            deadlines[delay] = deadline
+        return deadline
+
+    def expire(deadline: float) -> None:
+        deadlines[deadline].reschedule(asyncio.get_running_loop().time())
+
+    async def interrupted_grade(machine: CountedMachine, command: Command) -> Result:
+        if command.argv == ("python3", "/tests/grade.py"):
+            expire(verifier_timeout)
+            await asyncio.Event().wait()
+        return await run(machine, command)
+
+    async def close_during_attempt_deadline(machine: CountedMachine) -> None:
+        try:
+            expire(attempt_timeout)
+        except RuntimeError:
+            # Asyncio rejects rescheduling once the engine has left the attempt scope.
+            pass
+        scheduled = asyncio.Event()
+        asyncio.get_running_loop().call_soon(scheduled.set)
+        await scheduled.wait()
         await close(machine)
 
-    monkeypatch.setattr(CountedMachine, "close", slow_close)
+    monkeypatch.setattr(asyncio, "timeout", track_timeout)
+    monkeypatch.setattr(CountedMachine, "run", interrupted_grade)
+    monkeypatch.setattr(CountedMachine, "close", close_during_attempt_deadline)
     factory = CountedFactory()
-    pool, resource = setup(factory)
+    pool, _ = setup(factory)
     spec = event().spec
-    limits = spec.limits.model_copy(update={"attempt_timeout": 3, "verifier_timeout": 2})
+    limits = spec.limits.model_copy(update={"attempt_timeout": attempt_timeout, "verifier_timeout": verifier_timeout})
     spec = spec.model_copy(update={"limits": limits})
     try:
-        assert (await resource.grade(event())).reward == 1
-        (machine,) = factory.machines
-        machine.grader_delay = 10
         with pytest.raises(GradedRolloutInterrupted) as interrupted:
             await pool.rollouts.run_task(spec, twelve)
         assert interrupted.value.operation is RolloutOperation.GRADE
         assert interrupted.value.grade.failure is GradingFailure.TIMEOUT
-        assert machine.closed
+        assert factory.machines[0].closed
     finally:
         await pool.close()
 

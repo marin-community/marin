@@ -249,7 +249,7 @@ def matches_execution_requirements(
     capabilities: MachineCapability,
     image_reference: str | None = None,
 ) -> bool:
-    """Match the capability mask, network and image origin."""
+    """Match the required capabilities and image. A network capability needs allowed egress."""
     required = spec.capabilities
     if spec.required_command_user is not None:
         required |= MachineCapability.CUSTOM_USER

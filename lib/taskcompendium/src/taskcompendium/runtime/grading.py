@@ -475,7 +475,7 @@ def _grader_machine_grading(
 
 
 def required_verifier_capabilities(grader: ScriptGrader | VerifyitGrader) -> MachineCapability:
-    """A script judge uses a guest relay so its real credential stays on the host."""
+    """Require Python and persistent processes for the script judge's guest relay."""
     if isinstance(grader, ScriptGrader) and grader.judge is not None:
         return MachineCapability.PYTHON | MachineCapability.PERSISTENT_PROCESS
     return MachineCapability.NONE
@@ -513,13 +513,46 @@ def _grading_files(
     return files
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Verifier:
     """One staged grade, ready to run on a machine that meets its request."""
 
     request: MachineSpec
     startup_deadline: float | None
-    grade: Callable[[Machine], Awaitable[GradeResult]]
+    _grading: _SandboxGrading
+    _attempt: GradingAttempt
+    _environment: EnvironmentRequirements
+    _archive: Path
+    _submission: Path
+    _judge_connection: JudgeConnection | None
+    _setup_started: float
+
+    async def grade(self, machine: Machine) -> GradeResult:
+        """Install the staged inputs, run the grader, and read its verdict."""
+        grader = self._grading.grader
+        judge = grader.judge if isinstance(grader, ScriptGrader) else None
+        connection = self._judge_connection
+        relay = nullcontext()
+        if judge is not None and connection is not None:
+            relay = _relay_script_judge(machine, connection, judge.request_timeout)
+            connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
+        env = _grading_env(self._grading, self._attempt, connection)
+        try:
+            async with relay:
+                setup_seconds = time.monotonic() - self._setup_started
+                result = await _grade_on(
+                    machine,
+                    self._archive,
+                    self._submission,
+                    self._environment,
+                    self._grading,
+                    env,
+                    preparation_timeout=self.request.startup_timeout,
+                    user=setup_user(self.request),
+                )
+        except _StepFailed as failure:
+            return failure.result
+        return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
 
 
 async def grade_in_sandbox(
@@ -533,7 +566,7 @@ async def grade_in_sandbox(
     judge_connection: JudgeConnection | None = None,
     verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
 ) -> GradeResult:
-    """Grade with a ``GraderMachine`` placement: a verifyit or script grader in a fresh machine.
+    """Run a verifyit or script grader with a ``GraderMachine`` placement.
 
     ``task_machine`` is the agent's machine for collecting inputs and copying artifacts.
     A supplied ``verify`` runs the staged grade with its own machine lifetime.
@@ -716,7 +749,7 @@ async def _grade_staged(
     judge_connection: JudgeConnection | None,
     verify: Callable[[Verifier], Awaitable[GradeResult]] | None,
 ) -> GradeResult:
-    """Stage the submissions with the task's other grader inputs in a fresh machine and grade them there."""
+    """Collect the submission and build the archives for sandbox grading."""
     placement = grading.placement
     assert isinstance(placement, GraderMachine)
     files = _grading_files(task, attempt, grading, submissions)
@@ -756,37 +789,23 @@ async def _grade_staged(
             if placement.environment.working_directory is None and grading.workspace is not None:
                 request = replace(request, workdir=grading.workspace)
 
-            async def grade(machine: Machine) -> GradeResult:
-                judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
-                connection = judge_connection
-                relay = nullcontext()
-                if judge is not None and connection is not None:
-                    relay = _relay_script_judge(machine, connection, judge.request_timeout)
-                    connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
-                env = _grading_env(grading, attempt, connection)
-                try:
-                    async with relay:
-                        setup_seconds = time.monotonic() - setup_started
-                        result = await _grade_on(
-                            machine,
-                            archive_path,
-                            submission_archive,
-                            placement.environment,
-                            grading,
-                            env,
-                            preparation_timeout=request.startup_timeout,
-                            user=setup_user(request),
-                        )
-                except _StepFailed as failure:
-                    return failure.result
-                return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
-
+            verifier = Verifier(
+                request,
+                startup.when(),
+                grading,
+                attempt,
+                placement.environment,
+                archive_path,
+                submission_archive,
+                judge_connection,
+                setup_started,
+            )
             if verify is not None:
-                return await verify(Verifier(request, startup.when(), grade))
+                return await verify(verifier)
             async with AsyncExitStack() as lifetime:
-                async with asyncio.timeout_at(startup.when()):
+                async with asyncio.timeout_at(verifier.startup_deadline):
                     machine = await lifetime.enter_async_context(machines.allocate_machine(request))
-                return await grade(machine)
+                return await verifier.grade(machine)
     except _StepFailed as failure:
         return failure.result
     except SubmissionFailure as error:

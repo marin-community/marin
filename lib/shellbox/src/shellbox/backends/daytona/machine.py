@@ -81,6 +81,7 @@ logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
 ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
+UNSUPPORTED_USER_GROUP = "Daytona does not support execution users with an explicit group"
 COUNT_PREFIX = "SHELLBOX_COUNT="
 EXIT_PREFIX = "SHELLBOX_EXIT="
 GONE_MARKER = "SHELLBOX_GONE"
@@ -320,7 +321,7 @@ class DaytonaMachine(ProcessMachine):
         if user is None or user in ROOT_COMMAND_USERS:
             return argv
         if ":" in user:
-            raise UnsupportedMachineSpec("Daytona does not support execution users with an explicit group")
+            raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
         if user.isdecimal():
             account = await self._control(f"getent passwd {shlex.quote(user)}")
             if account.exit_code or not account.result.strip():
@@ -800,7 +801,7 @@ class DaytonaMachineFactory(MachineFactory):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
         user = spec.required_command_user
         if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
-            raise UnsupportedMachineSpec("Daytona does not support execution users with an explicit group")
+            raise UnsupportedMachineSpec(UNSUPPORTED_USER_GROUP)
         if self.network_policy is not None:
             self.network_policy.parameters()
         return source
