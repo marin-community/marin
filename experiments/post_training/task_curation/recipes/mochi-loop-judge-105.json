@@ -1,0 +1,111 @@
+{
+  "admitted_graders": [
+    "in_process",
+    "package",
+    "image",
+    "remote_judge"
+  ],
+  "exclusions": [],
+  "family_limits": {
+    "calibforge": 53,
+    "curriculum_easy": 53,
+    "math_tir": 53,
+    "reasoning_gym": 53,
+    "terminal_pivot": 49
+  },
+  "heldout": [],
+  "name": "mochi-loop-judge-105",
+  "released": [
+    {
+      "agentic": true,
+      "family": "math_tir",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 5591,
+      "sha256": "ee212e454450b024ffa11b6bff359fb43ac6e3cc0fb4990983d11e98171c0e86",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1@932028430a8a3c8319858a4d0ca313b0da33c7fd/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "conversion",
+          "image_repin"
+        ],
+        "sha256": "80e37726c46834aad4c430c4ad21fed498ef55e9fb64619e5ef41df901b1a372",
+        "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1@932028430a8a3c8319858a4d0ca313b0da33c7fd/manifest.json"
+      },
+      "version": "2026.12.02.1"
+    },
+    {
+      "agentic": true,
+      "family": "reasoning_gym",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 2088,
+      "sha256": "4fc228648f7fe75584e8901677e38e15f4b707f97a3762827ca4e10511c3ed36",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1@9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "plan",
+          "lexical"
+        ],
+        "sha256": "84a3c8b8749e9e70a5e3acda650f51660d1c19263925809e49a868790d9d6ce8",
+        "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1@9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61/manifest.json"
+      },
+      "version": "2026.12.02.1"
+    },
+    {
+      "agentic": true,
+      "family": "terminal_pivot",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 28828,
+      "sha256": "924e706ac55a94d76e479a55a2483de3508b756f91181e1ed7c0f321e797cb12",
+      "uri": "hf://datasets/open-athena/atlas-terminal-pivot-v2-20261202@c5ffb1864569af80886a8feefedbfd5c6d761020/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "results",
+          "e2e_check"
+        ],
+        "sha256": "d73a4c8e68b08948257d528e9e74e422b83e51a3621119c2d8b198981523f51a",
+        "uri": "hf://datasets/open-athena/atlas-terminal-pivot-v2-20261202@c5ffb1864569af80886a8feefedbfd5c6d761020/judge-calibration.json"
+      },
+      "version": "2026.12.02.1"
+    },
+    {
+      "agentic": true,
+      "family": "curriculum_easy",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 480,
+      "sha256": "f8a35c3b33a23c2e7f92d57128c98cd3658437c4bac957004c57c481aa69e932",
+      "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2@f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "plan",
+          "lexical"
+        ],
+        "sha256": "4f54f5df10f20b2894ea40a9e3f6f9dd651fc4f9b7078e6a7623e200cbb77a4f",
+        "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2@f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc/manifest.json"
+      },
+      "version": "2026.12.02.2"
+    },
+    {
+      "agentic": true,
+      "family": "calibforge",
+      "format": "lowered",
+      "license": "Apache-2.0",
+      "rows": 1357,
+      "sha256": "c4739df78af61381aba4b5c0e68b545aeb5518fa01a6fc46309a038f14375362",
+      "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261202@f21b133aacca4ef2758364a9e3de0e187e03bcbd/tasks.parquet",
+      "validation_receipt": {
+        "checks": [],
+        "sha256": "a7258b2a564833c00b7281399043147a42465b2875571692f3b5c1efaf250959",
+        "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261202@f21b133aacca4ef2758364a9e3de0e187e03bcbd/README.md"
+      },
+      "version": "2026.12.02.3"
+    }
+  ],
+  "seed": 20261203,
+  "sources": {},
+  "validation_per_family": 1,
+  "version": "2026.12.03.1"
+}
