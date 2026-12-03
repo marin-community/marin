@@ -7,7 +7,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from shellbox.machine import (
     Command,
@@ -146,6 +146,7 @@ class Task:
         await asyncio.shield(self._closing)
 
 
+@runtime_checkable
 class TaskFactory(MachineFactory, Protocol):
     """A factory accepting singleton and multi-container task descriptions."""
 

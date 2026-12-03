@@ -15,7 +15,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
-from shellbox.machine import PackageSpec
+from shellbox.machine import CommandSemantics, PackageSpec
 from verifyit.spec import Constraint
 from zephyr.context import ZephyrContext
 
@@ -24,7 +24,7 @@ from taskcompendium.evaluation.spec import EvaluationProtocol, Metrics, Operatio
 from taskcompendium.importers.evalchemy.instructions import convert_instructions, instruction_item
 from taskcompendium.importers.evalchemy.scorers.instruction_spec import InstructionProfile, InstructionSpec
 from taskcompendium.importers.evalchemy.scorers.instructions import grade_source_instructions
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, TextMessage
+from taskcompendium.models import EnvironmentRequirements, TextMessage
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import IntendedUse, SourceRecipe

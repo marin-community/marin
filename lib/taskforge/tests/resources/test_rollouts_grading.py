@@ -18,6 +18,7 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits, rollout_spec
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
     ExecSetupFailed,
@@ -56,7 +57,6 @@ from taskforge.model.controls import Candidate
 from taskforge.resources.env import ShellboxEnvFactory, WriteFile
 from taskforge.resources.grading import GradeCandidate, GradingResource, candidate_turns, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, interruption, run_rollout
-from taskforge.resources.sandbox.factories import shellsim_factory
 from taskforge.stages.author import install_env
 
 
@@ -242,9 +242,11 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
         environment_requirements=requirements(image=None),
         output_paths=("/workspace/answer.py",),
     )
-    resource = GradingResource(rollout_engine({"shellsim": shellsim_factory()}, command_timeout=None), "test")
+    resource = GradingResource(
+        rollout_engine(ShellboxContext((ShellSimMachineFactory(),)), command_timeout=None), "test"
+    )
     ctx = Context(log=EventLog())
-    env = await ShellboxEnvFactory(ShellboxContext((shellsim_factory(),)), machine_runtime(), 5, ctx.emit).create(
+    env = await ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, ctx.emit).create(
         requirements(image=None)
     )
     try:
@@ -255,7 +257,7 @@ print(int(staged.exists() and staged.read_text() == 'print(12)' and not Path('/w
         await ctx.emit(WriteFile(PurePosixPath("/workspace/answer.py"), b"print(12)"))
         await ctx.emit(WriteFile(PurePosixPath("/elsewhere/answer.py"), b"print(12)"))
         settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-        tool = GradeTool("/workspace/task.json", {"shellsim": shellsim_factory()}, settings)
+        tool = GradeTool("/workspace/task.json", ShellboxContext((ShellSimMachineFactory(),)), settings)
         result = await tool(ctx, {"reply": "12", "files": [path]})
         await ctx.drain()
     finally:

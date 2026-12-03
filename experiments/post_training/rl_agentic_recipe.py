@@ -112,9 +112,9 @@ _SHELL_TOOL_RECIPE = RecipePatch(
                 "session": {"max_turns": TOOL_TURNS},
                 "task_machine": {
                     "memory_mb": 2048,
-                    "storage_mb": 10240,
                     "network": "allow",
                 },
+                "linux_task_resources": {"cpus": 1, "storage_mb": 10240},
             },
         }
     ),

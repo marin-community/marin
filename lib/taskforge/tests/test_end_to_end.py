@@ -19,9 +19,10 @@ from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
 from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements
 
 from taskforge import checkpoint, driver
 from taskforge.config import TaskforgeConfig
@@ -119,7 +120,7 @@ def resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
         GradingResource(CandidateEngine(), "grader"),
         Clock(lambda: 1),
         Ids(lambda: "workpiece"),
-        {},
+        ShellboxContext(),
         FakeWeb({}, {}),
     )
 
@@ -127,7 +128,7 @@ def resources(envs: EnvFactory, responses: Sequence[Completion]) -> Resources:
 def config(arm: str) -> TaskforgeConfig:
     root = Path(__file__).parents[1] / "src/taskforge/policy/defaults"
     policy = load_policy(root).overlaid({"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1})
-    return build_config(policy, arm, {})
+    return build_config(policy, arm, ShellboxContext())
 
 
 @pytest.mark.parametrize("arm", ("S", "T"))
@@ -361,7 +362,7 @@ async def test_driver_persists_programming_failure_then_reraises(
     async def broken_runtime(
         policy: Policy, arm: str, _source: EndpointSource, _key: str
     ) -> AsyncIterator[tuple[TaskforgeConfig, Resources]]:
-        yield build_config(policy, arm, {}), resources(Envs(), ())
+        yield build_config(policy, arm, ShellboxContext()), resources(Envs(), ())
 
     monkeypatch.setattr(driver, "runtime", broken_runtime)
     args = driver_args

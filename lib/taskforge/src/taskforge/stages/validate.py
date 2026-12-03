@@ -245,7 +245,7 @@ async def validate(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, 
     settings = lowering_settings(config.policy)
     task = submission.task
     try:
-        spec = lower_with_settings(task, settings, resources.factories).model_copy(update={"trace": TraceMode.MESSAGES})
+        spec = lower_with_settings(task, settings, resources.machines).model_copy(update={"trace": TraceMode.MESSAGES})
     except (ValueError, NotImplementedError) as error:
         return Validated(
             ValidationResult(

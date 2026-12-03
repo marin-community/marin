@@ -16,8 +16,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
-from functools import cached_property, partial
-from importlib.util import find_spec
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -39,15 +38,18 @@ from marin.inference.openai_batch import OpenAIBatchClient
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Backend,
+    CommandSemantics,
     MachineCapability,
-    MachineFactory,
+    MachineSpec,
     NetworkPolicy,
+    UnsupportedMachineSpec,
 )
 from shellbox.requirements import machine_spec
-from taskcompendium.models import DEFAULT_WORKSPACE, CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements
 from taskcompendium.pipeline.controls import GradingMachines, controls_identity
 from taskcompendium.pipeline.fingerprints import callable_identity, recipe_code_identity
 from taskcompendium.pipeline.inputs import ConversionContext, FileParts, SourceFileOverride, SourceFiles, SourceFormat
@@ -74,8 +76,7 @@ from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, Sour
 from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from taskcompendium.runtime.environment import Sandbox, local_grader_identity
-from taskcompendium.runtime.local import LOCK_FILE, local_factory
+from taskcompendium.runtime.local import LOCK_FILE
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
 from zephyr.dataset import Dataset
@@ -353,60 +354,29 @@ class CurationRecipe:
 class CampaignMachines:
     """Configure the deployment that runs curation controls."""
 
-    image_factory: MachineFactory | None = None
+    deployment: ShellboxConfig = field(default_factory=lambda: ShellboxConfig(order=(Backend.SHELLSIM, Backend.LOCAL)))
     image_cpus: int = IMAGE_MACHINE_CPUS
-    simulator_catalog: str | None = None
-
-    @cached_property
-    def _simulator_factory(self) -> MachineFactory | None:
-        if find_spec("shellsim") is None:
-            return None
-        import shellsim  # noqa: PLC0415
-        from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
-
-        return ShellSimMachineFactory(
-            context=shellsim.Context(
-                pypi_catalog=self.simulator_catalog,
-                trusted_precompiled=self.simulator_catalog in (None, shellsim.DEFAULT_PYPI_CATALOG),
-            )
-        )
 
     def identity(self) -> dict[str, Any]:
-        factory = self.image_factory
-        return {
-            "image": (
-                {
-                    "backend": factory.backend.value,
-                    "factory": f"{type(factory).__module__}.{type(factory).__qualname__}",
-                    "cpus": self.image_cpus,
-                }
-                if factory is not None
-                else None
-            ),
-            "local": local_grader_identity(),
-            "simulator": {
-                "backend": Backend.SHELLSIM.value,
-                "factory": "shellbox.backends.shellsim.machine.ShellSimMachineFactory",
-                "catalog": self.simulator_catalog,
-            },
-            "network": NetworkPolicy.DENY.value,
-        }
+        return {"deployment": self.deployment.model_dump(mode="json"), "image_cpus": self.image_cpus}
 
-    @cached_property
-    def _factories(self) -> tuple[MachineFactory, ...]:
-        return tuple(
-            factory for factory in (self._simulator_factory, self.image_factory, local_factory()) if factory is not None
-        )
+    def context(self) -> ShellboxContext:
+        return self.deployment.context()
 
-    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
+    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
+        if environment.network is NetworkPolicy.ALLOW:
+            raise UnsupportedMachineSpec("Curation controls run with network access denied")
         spec = machine_spec(environment, package_workspace=DEFAULT_WORKSPACE)
         simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
         if simulated and environment.working_directory is None:
             spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)
         image = environment.docker_image is not None or environment.docker_build is not None
         cpus = self.image_cpus if image else None
-        context = ShellboxContext(self._factories)
-        return Sandbox(context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))
+        return replace(
+            spec,
+            cpus=spec.cpus if spec.cpus is not None else cpus,
+            memory_mb=spec.memory_mb if spec.memory_mb is not None else memory_mb if image or simulated else None,
+        )
 
 
 def _reviewer(

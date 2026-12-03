@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Validate selected machines and prepare their required software without acquiring them."""
+"""Resolve host variables and lock files used by task environments."""
 
 import hashlib
 import re
@@ -9,10 +9,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from typing import NamedTuple
 
-from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
-    Backend,
     HostImage,
     MachineSpec,
     UnsupportedMachineSpec,
@@ -35,11 +33,6 @@ def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | N
         image = "build:sha256:" + canonical_sha256(requirements.docker_build.model_dump(mode="json"))
     setup = " ".join(hashlib.sha256(command.encode()).hexdigest() for command in requirements.setup_commands)
     return image, setup or None
-
-
-def setup_user(backend: Backend) -> str | None:
-    """Use the host user for local writable roots and root for image-owned directories."""
-    return None if backend == Backend.LOCAL else "0"
 
 
 def host_variables(environment: Mapping[str, str]) -> frozenset[str]:
@@ -72,16 +65,12 @@ class Sandbox(NamedTuple):
     spec: MachineSpec
 
 
-def local_grader_identity() -> dict[str, str]:
-    return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
-
-
-def prepare_machine_spec(
+def resolve_host_environment(
     requirements: EnvironmentRequirements,
     spec: MachineSpec,
     host_environment: Mapping[str, str],
 ) -> MachineSpec:
-    """Bind required software, working directory and variables to a selected machine.
+    """Resolve host variables and build the task's locked Python environment when required.
 
     Lock preparation performs I/O. Async callers run it off-thread under their startup deadline.
     Resource installation, setup commands, machine creation and cleanup remain with the caller.

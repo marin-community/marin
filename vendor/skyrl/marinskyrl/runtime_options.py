@@ -4,6 +4,23 @@ from collections.abc import Mapping
 from enum import StrEnum
 from typing import Any
 
+from shellbox.deployment import ShellboxConfig
+
+
+def shellbox_configs(settings: Mapping[str, Any]) -> tuple[ShellboxConfig, ShellboxConfig]:
+    """Use the same deployment order for both phases of task rollout."""
+    order = tuple(settings.get("factory_order", ()))
+    training = {name: settings[name] for name in order if name in settings}
+    overrides = settings.get("evaluation_backend_options") or {}
+    evaluation = training | {
+        name: None if options is None else {**(training.get(name) or {}), **options}
+        for name, options in overrides.items()
+    }
+    return (
+        ShellboxConfig.model_validate({"order": order, "options": training}),
+        ShellboxConfig.model_validate({"order": order, "options": evaluation}),
+    )
+
 
 class BatchBuilder(StrEnum):
     DRIVER = "driver"

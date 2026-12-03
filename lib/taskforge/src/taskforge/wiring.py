@@ -10,7 +10,6 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from types import MappingProxyType
 from typing import override
 
 import httpx
@@ -20,11 +19,12 @@ from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn
-from shellbox.backends.iris.machine import IrisMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import MachineFactory
+from shellbox.deployment import ShellboxConfig
+from shellbox.image import TaskResource
+from shellbox.machine import Backend
 from taskcompendium.grading_result import GradeResult
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements
 
 from taskforge.arms import transitions
 from taskforge.config import TaskforgeConfig
@@ -38,6 +38,7 @@ from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, G
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
 from taskforge.llm.wire import model_turn
 from taskforge.lowering import (
+    SANDBOX_SCHEDULING_TIMEOUT,
     InvalidTaskSpec,
     LoweringSettings,
     host_requirements,
@@ -60,10 +61,6 @@ from taskforge.resources.inference import CompletionBackend, GlmInference, Infer
 from taskforge.resources.judge import JudgeEngine
 from taskforge.resources.provider import WaitingBackend
 from taskforge.resources.rollouts import RolloutResource, SolverRollout, run_rollout
-from taskforge.resources.sandbox.factories import (
-    SANDBOX_SCHEDULING_TIMEOUT,
-    shellsim_factory,
-)
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
@@ -140,11 +137,8 @@ def install(ctx: Context, resources: Resources) -> None:
 
 @dataclass(frozen=True, slots=True)
 class Environments(EnvFactory):
-    factories: Mapping[str, MachineFactory]
+    machines: ShellboxContext
     settings: LoweringSettings
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
 
     @override
     async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env:
@@ -153,9 +147,7 @@ class Environments(EnvFactory):
         cleanup = self.settings.limits.cleanup_timeout
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
-        return await ShellboxEnvFactory(ShellboxContext(self.factories.values()), runtime, cleanup, logging.info).create(
-            requirements, resources
-        )
+        return await ShellboxEnvFactory(self.machines, runtime, cleanup, logging.info).create(requirements, resources)
 
 
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:
@@ -165,11 +157,11 @@ async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: M
 
 
 def build_resources(
-    policy: Policy, clients: Mapping[str, CompletionBackend], factories: Mapping[str, MachineFactory], web: WebClient
+    policy: Policy, clients: Mapping[str, CompletionBackend], machines: ShellboxContext, web: WebClient
 ) -> Resources:
     settings = lowering_settings(policy)
     command_timeout = policy.setting("solver.command_timeout", float)
-    base_engine = rollout_engine(factories, command_timeout=command_timeout)
+    base_engine = rollout_engine(machines, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
@@ -189,7 +181,7 @@ def build_resources(
         for role, client in clients.items()
     }
     return Resources(
-        Environments(factories, settings),
+        Environments(machines, settings),
         inference["author"],
         RolloutResource(
             verifiers.rollouts,
@@ -199,20 +191,18 @@ def build_resources(
         GradingResource(verifiers.grades, execution, base_engine),
         Clock(),
         Ids(),
-        factories,
+        machines,
         web,
         inference,
         verifiers,
     )
 
 
-def submit_gate(
-    submission: Submission, *, settings: LoweringSettings, factories: Mapping[str, MachineFactory]
-) -> tuple[str, ...]:
+def submit_gate(submission: Submission, *, settings: LoweringSettings, machines: ShellboxContext) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
     try:
-        lower_with_settings(submission.task, settings, factories)
+        lower_with_settings(submission.task, settings, machines)
     except InvalidTaskSpec as error:
         return (str(error),)
     except (ValueError, NotImplementedError) as error:
@@ -225,10 +215,10 @@ def prompt_limit(policy: Policy, role: str = "author") -> int:
     return policy.setting(f"{role}.context_tokens", int)
 
 
-def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactory]) -> TaskforgeConfig:
+def build_config(policy: Policy, arm: str, machines: ShellboxContext) -> TaskforgeConfig:
     settings = lowering_settings(policy)
     sampling = policy_sampling(policy)
-    gate = partial(submit_gate, settings=settings, factories=factories)
+    gate = partial(submit_gate, settings=settings, machines=machines)
     author = AgenticHarness(
         prompt_limit(policy),
         sampling,
@@ -251,7 +241,7 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
             task_path=task_path,
             controls_path=controls_path,
             policy=policy,
-            factories=factories,
+            machines=machines,
             settings=settings,
             gate=gate,
         )
@@ -263,7 +253,7 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
         }
     tools.update(
         {
-            name: adversary_tools(task_path=task_path, policy=policy, factories=factories, settings=settings)
+            name: adversary_tools(task_path=task_path, policy=policy, machines=machines, settings=settings)
             for name in adversaries
         }
     )
@@ -327,11 +317,13 @@ async def runtime(
     controller = os.environ.get("IRIS_CONTROLLER_URL") or (job.controller_address if job else None)
     if not controller:
         raise ValueError("Iris sandboxes require a controller URL or an Iris job context")
-    container = IrisMachineFactory(controller_url=controller, scheduling_timeout=SANDBOX_SCHEDULING_TIMEOUT)
-    factories: dict[str, MachineFactory] = {
-        container.backend.value: container,
-        "shellsim": shellsim_factory(output_budget_mb=policy.setting("sandbox.output_budget_mb", int)),
-    }
+    deployment = ShellboxConfig(
+        order=(Backend.IRIS, Backend.SHELLSIM),
+        options={
+            Backend.IRIS: {"controller_url": controller, "scheduling_timeout": SANDBOX_SCHEDULING_TIMEOUT},
+            Backend.SHELLSIM: {"output": policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024},
+        },
+    )
     headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
@@ -358,4 +350,5 @@ async def runtime(
         http = await owned.enter_async_context(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )
-        yield build_config(policy, arm, factories), build_resources(policy, clients, factories, ParallelWeb(http))
+        machines = await owned.enter_async_context(deployment.context())
+        yield build_config(policy, arm, machines), build_resources(policy, clients, machines, ParallelWeb(http))

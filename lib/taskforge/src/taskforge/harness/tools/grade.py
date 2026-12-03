@@ -1,13 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from types import MappingProxyType
 from typing import override
 
-from shellbox.machine import MachineFactory
+from shellbox.context import ShellboxContext
 from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource
 
@@ -53,14 +51,11 @@ async def read_candidate(ctx: Context, args: CandidateArgs, task: TaskSpec) -> C
 @dataclass(frozen=True, slots=True)
 class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
-    factories: Mapping[str, MachineFactory]
+    machines: ShellboxContext
     settings: LoweringSettings
     name = "grade"
     description = "Grade a candidate reply and workspace files against the current task draft."
     args_type = CandidateArgs
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
 
     @override
     async def run(self, ctx: Context, args: CandidateArgs) -> ToolResult:
@@ -71,7 +66,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         except (ValueError, *FILE_ERRORS) as error:
             return ToolResult(f"Cannot grade draft: {error}")
         try:
-            spec = lower_with_settings(task, self.settings, self.factories)
+            spec = lower_with_settings(task, self.settings, self.machines)
         except InvalidTaskSpec as error:
             return ToolResult(f"Cannot grade draft: {error}")
         except (ValueError, NotImplementedError) as error:

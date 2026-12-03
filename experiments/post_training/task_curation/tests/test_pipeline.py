@@ -18,11 +18,11 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.backends.iris.machine import IrisMachineFactory
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, CommandSemantics
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
-    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     TaskSpec,
@@ -139,7 +139,14 @@ def test_review_settings_enter_identity_only_with_a_rubric(config):
 
 
 def test_image_factory_enters_identity_only_with_controls(config):
-    iris = replace(config, machines=CampaignMachines(IrisMachineFactory(controller_url="http://controller.invalid")))
+    iris = replace(
+        config,
+        machines=CampaignMachines(
+            ShellboxConfig(
+                order=(Backend.IRIS,), options={Backend.IRIS: {"controller_url": "http://controller.invalid"}}
+            )
+        ),
+    )
     assert step_name(math500(), iris) != step_name(math500(), config)
     unchecked = replace(math500(), controls=None)
     assert step_name(unchecked, iris) == step_name(unchecked, config)

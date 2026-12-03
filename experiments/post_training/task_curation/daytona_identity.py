@@ -23,10 +23,11 @@ from pathlib import Path
 
 from harbor.environments.daytona import machine_spec
 from harbor_config.models.task.config import EnvironmentConfig
-from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.daytona.snapshot import snapshot_request_for_spec
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.image import DockerfileSource, RegistryImage
-from shellbox.machine import HostImage, MachineSpec, NetworkPolicy, UnsupportedMachineSpec
+from shellbox.machine import Backend, HostImage, MachineSpec, NetworkPolicy, UnsupportedMachineSpec
 from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import EnvironmentRequirements, grader_environment
 
@@ -138,7 +139,7 @@ def count_lowered_spec_identities(tasks: Iterable[tuple[str, LoweredSpec]]) -> S
     sizes: Counter[str] = Counter()
     failures: list[tuple[str, str]] = []
     execution_failures: list[tuple[str, str]] = []
-    factory = DaytonaMachineFactory()
+    machines = ShellboxConfig(order=(Backend.DAYTONA,), options={Backend.DAYTONA: {}}).context()
     for task_id, spec in tasks:
         grader = spec.task.grader
         # Only a grader that runs in a fresh machine declares one; the other kinds borrow none.
@@ -149,7 +150,7 @@ def count_lowered_spec_identities(tasks: Iterable[tuple[str, LoweredSpec]]) -> S
         mapping_errors: list[str] = []
         execution_errors: list[str] = []
         for role, declared, shape in slots:
-            measured = _declared_identity(role, declared, shape, factory)
+            measured = _declared_identity(role, declared, shape, machines)
             if measured.name is not None:
                 sizes[measured.name] += 1
             if measured.mapping_error is not None:
@@ -223,7 +224,7 @@ def _declared_identity(
     role: str,
     declared: EnvironmentRequirements | None,
     shape: MachineShape | None,
-    factory: DaytonaMachineFactory,
+    machines: ShellboxContext,
 ) -> _DeclaredIdentity:
     """Measure one declared agent or grader machine through the production identity."""
     if declared is None or shape is None:
@@ -243,12 +244,13 @@ def _declared_identity(
             return _DeclaredIdentity(mapping_error=f"{role}: {error}", execution_error=f"{role}: {error}")
         try:
             request = apply_machine_requirements(declared, machine)
+            machines.check(request)
         except UnsupportedMachineSpec as error:
             # An execution refusal still reports the identity: snapshot counts measure
             # what the cohort would provision, whether or not Daytona would run it.
             execution_error = f"{role}: {error}"
         else:
-            execution_error = None if factory.matches(request) else f"{role}: No matching Daytona machine"
+            execution_error = None
         if not isinstance(machine.source, RegistryImage | DockerfileSource):
             return _DeclaredIdentity(execution_error=execution_error)
         try:

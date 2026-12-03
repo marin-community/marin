@@ -28,9 +28,9 @@ from uuid import uuid4
 
 from shellbox.context import MachineLease
 from shellbox.http_service import forward_http_posts
-from shellbox.machine import Backend, Command, ExitReason, Machine, Result
+from shellbox.machine import Command, ExitReason, Machine, ProcessMachine, Result
 from shellbox.requirements import apply_machine_requirements
-from shellbox.users import with_user
+from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
@@ -67,9 +67,8 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import (
     Sandbox,
-    prepare_machine_spec,
     resolve_env_vars,
-    setup_user,
+    resolve_host_environment,
 )
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
@@ -696,7 +695,7 @@ async def _verifier_lease(
 ) -> AsyncIterator[MachineLease]:
     async with AsyncExitStack() as lifetime:
         async with asyncio.timeout(machines.spec.startup_timeout):
-            request = await asyncio.to_thread(prepare_machine_spec, environment, machines.spec, host_environment)
+            request = await asyncio.to_thread(resolve_host_environment, environment, machines.spec, host_environment)
             if environment.working_directory is None and workspace is not None:
                 request = replace(request, workdir=workspace)
             lease = machines.context.allocate_machine(request)
@@ -757,7 +756,7 @@ async def _grade_staged(
                 judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
                 connection = judge_connection
                 relay = nullcontext()
-                if judge is not None and connection is not None and lease.backend is Backend.DAYTONA:
+                if judge is not None and connection is not None and isinstance(lease.machine, ProcessMachine):
                     relay = _relay_script_judge(lease.machine, connection, judge.request_timeout)
                     connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
                 env = _grading_env(grading, attempt, connection)
@@ -771,9 +770,12 @@ async def _grade_staged(
                         grading,
                         env,
                         preparation_timeout=lease.spec.startup_timeout,
-                        user=setup_user(lease.backend),
+                        user=setup_user(lease.spec),
                     )
-            return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
+            return replace(
+                result,
+                verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds,
+            )
     except _StepFailed as failure:
         return failure.result
     except SubmissionFailure as error:

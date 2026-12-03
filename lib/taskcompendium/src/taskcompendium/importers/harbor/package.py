@@ -17,7 +17,9 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field
-from shellbox.machine import NetworkPolicy
+from shellbox.image import TaskResource
+from shellbox.machine import CommandSemantics, NetworkPolicy
+from shellbox.requirements import ReadinessRequirement
 
 from taskcompendium.evaluation.spec import EpisodeInputs
 from taskcompendium.importers.harbor.compose import (
@@ -28,7 +30,6 @@ from taskcompendium.importers.harbor.compose import (
     sidecar_source,
 )
 from taskcompendium.importers.harbor.config import (
-    ROOT_USERS,
     ArtifactConfig,
     EnvironmentConfig,
     HarborTaskConfig,
@@ -55,7 +56,6 @@ from taskcompendium.models import (
     AgentMachine,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     FileReward,
@@ -64,13 +64,11 @@ from taskcompendium.models import (
     GraderPlacement,
     MissingArtifactPolicy,
     PlainText,
-    ReadinessRequirement,
     ResourceGroups,
     RewardFile,
     RewardFileFormat,
     ScriptGrader,
     Source,
-    TaskResource,
     TaskSpec,
     TextMessage,
     VerifierArtifact,
@@ -278,7 +276,11 @@ def _agent_environment(
         docker_build=main.docker_build,
         working_directory=environment.workdir or compose_workdir or main.workdir,
         setup_commands=(LOG_DIRECTORIES,) + ((environment.setup.command,) if environment.setup else ()),
-        execution_user=None if config.agent.user in ROOT_USERS else str(config.agent.user),
+        execution_user=None if config.agent.user is None else str(config.agent.user),
+        network=NetworkPolicy.ALLOW if _agent_internet(config, sources) else NetworkPolicy.DENY,
+        cpus=environment.cpus,
+        memory_mb=environment.memory_mb,
+        storage_mb=environment.storage_mb,
         environment_variables={**environment.env, **compose_environment, **config.agent.env},
         tool_providers=mcp_providers(environment.mcp_servers, services),
         services=services,
@@ -298,6 +300,10 @@ def _verifier_environment(config: HarborTaskConfig, directory: Path, pin: Pin) -
         docker_image=lowered.docker_image,
         docker_build=lowered.docker_build,
         working_directory=environment.workdir or lowered.workdir,
+        network=NetworkPolicy.ALLOW if config.verifier_internet else NetworkPolicy.DENY,
+        cpus=environment.cpus,
+        memory_mb=environment.memory_mb,
+        storage_mb=environment.storage_mb,
         # The grading machine is the verifier's own, so its variables carry the verifier's env.
         environment_variables={**environment.env, **config.verifier.env},
     )

@@ -17,6 +17,9 @@ import pytest
 from fray.types import ResourceConfig
 from pydantic import JsonValue
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.image import DockerBuildContext
+from shellbox.machine import CommandSemantics
+from shellbox.requirements import ServiceRequirement
 from verifyit.spec import Constraint, ExactSpec
 
 from taskcompendium.convert.answers import ifeval_task
@@ -24,10 +27,8 @@ from taskcompendium.grader import verifyit_package
 from taskcompendium.grading import grade_answer
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     GraderMachine,
     GradingAttempt,
@@ -35,7 +36,6 @@ from taskcompendium.models import (
     PlainText,
     ResourceGroups,
     ScriptGrader,
-    ServiceRequirement,
     Source,
     TaskSpec,
     TextMessage,

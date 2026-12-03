@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
 
 import httpx
 import openai
@@ -60,7 +59,16 @@ from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend, CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
+from shellbox.context import ShellboxContext
+from shellbox.machine import (
+    Backend,
+    CommandOutputLost,
+    CommandSemantics,
+    MachineDiskFull,
+    MachineSpec,
+    NetworkPolicy,
+    PackageSpec,
+)
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -88,7 +96,6 @@ from taskcompendium.evaluation.spec import (
     TrialPolicy,
 )
 from taskcompendium.models import (
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     ExitCodeReward,
@@ -213,10 +220,8 @@ def published_corpora(tmp_path):
 
 async def run_evaluation(datasets, output, config, model, *, factory=None, **kwargs):
     config = config.model_copy(update={"machine_backends": () if factory is None else (Backend.SHELLSIM,)})
-    if factory is None:
-        return await evaluation.run_evaluation(datasets, output, config, model, **kwargs)
-    with patch("shellbox.backends.shellsim.machine.ShellSimMachineFactory", return_value=factory):
-        return await evaluation.run_evaluation(datasets, output, config, model, **kwargs)
+    machines = ShellboxContext(() if factory is None else (factory,))
+    return await evaluation.run_evaluation(datasets, output, config, model, machines=machines, **kwargs)
 
 
 @pytest.fixture

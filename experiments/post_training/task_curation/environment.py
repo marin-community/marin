@@ -10,7 +10,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
 from shellbox.backends.local.machine import SYSTEM_DIRECTORIES
-from taskcompendium.models import DOCKER_IMAGE_PATTERN
+from shellbox.requirements import DOCKER_IMAGE_PATTERN
 
 PINNED_IMAGE = re.compile(DOCKER_IMAGE_PATTERN)
 REQUIREMENT_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,-]+\])?"

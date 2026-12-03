@@ -18,6 +18,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     DockerImage,
     ExitReason,
     MachineSpec,
@@ -26,7 +27,6 @@ from shellbox.machine import (
 )
 from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import (
-    CommandSemantics,
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
@@ -47,7 +47,6 @@ from taskcompendium.pipeline.transforms import normalize_row
 from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import resource_bytes
-from taskcompendium.runtime.shell import ShellFactory
 from verifyit.spec import StdioSpec
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
@@ -201,10 +200,13 @@ class ControlMachines:
     def identity(self) -> dict:
         return {"backend": "fixture"}
 
-    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
+    def context(self) -> ShellboxContext:
+        return ShellboxContext((self.factory,))
+
+    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
         assert environment.docker_image is not None
         spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        return Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))
+        return apply_machine_requirements(environment, spec)
 
 
 def without_oracle(task: TaskSpec) -> TaskSpec:
@@ -286,15 +288,6 @@ def simulator_task(task: TaskSpec) -> TaskSpec:
     requirements["docker_image"] = None
     requirements["command_semantics"] = "shell_simulator"
     return TaskSpec.model_validate_json(json.dumps(data))
-
-
-@pytest.mark.asyncio
-async def test_agent_machine_rejects_incompatible_command_semantics_before_start(executable_task):
-    machines = GradingMachines()
-    factory = ShellFactory(Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))), {}, 1, 1024)
-    with pytest.raises(UnsupportedMachineSpec):
-        await factory.create(simulator_task(executable_task))
-    assert not machines.machines
 
 
 def test_grader_controls_reject_simulation_of_linux_processes_before_start(executable_task):

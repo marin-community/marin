@@ -12,7 +12,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import tomli_w
 from rolloutengine.models import TaskRolloutSpec
-from taskcompendium.models import TaskResource, TaskSpec
+from shellbox.image import TaskResource
+from taskcompendium.models import TaskSpec
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 
 from experiments.evaluation.judge_config import JudgeConfig

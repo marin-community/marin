@@ -13,7 +13,6 @@ from iris.client.client import IrisClient, Job
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.task_worker import (
-    DAYTONA_API_KEY,
     DEFAULT_MAX_ATTEMPTS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
@@ -23,7 +22,6 @@ from marin.evaluation.task_worker import (
     execute_with_retries,
     execution_config,
     run_worker,
-    worker_egress,
     worker_setup_script,
 )
 from marin.rollouts.evaluation import EvaluationRunConfig
@@ -31,8 +29,7 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from rigging.timing import Duration
-from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.machine import Backend
+from shellbox.deployment import DAYTONA_API_KEY
 from verifyit.modes.grade_judge import JudgeConnection
 
 DEFAULT_CLUSTER = "cw-us-east-02a"
@@ -64,7 +61,7 @@ def submit_evaluation(
         name=name,
         resources=resources,
         environment=EnvironmentSpec(setup_scripts=(worker_setup_script(config),), secrets=secrets),
-        egress_allow=worker_egress(config),
+        egress_allow=config.deployment.egress(),
         container_profile=job_pb2.CONTAINER_PROFILE_PRIVILEGED,
         timeout=Duration.from_seconds(timeout),
         max_retries_failure=0,
@@ -121,11 +118,10 @@ def main() -> None:
     base_url = arguments.endpoint_file.read_text().strip() if arguments.endpoint_file else arguments.endpoint
     datasets = tuple(arguments.dataset)
     api_key = require_secret(arguments.api_key_env)
-    daytona = None
-    if Backend.DAYTONA in execution_config(config).machine_backends:
-        daytona = DaytonaConnection(api_key=require_secret(arguments.daytona_api_key_env))
-        # Reject an incomplete account before any worker starts.
-        daytona.client_factory()
+    credential_names = {DAYTONA_API_KEY: arguments.daytona_api_key_env}
+    machine_secrets = {
+        name: require_secret(credential_names.get(name, name)) for name in config.deployment.credentials()
+    }
     if arguments.local:
         judge = (
             JudgeConnection(arguments.judge_endpoint, require_secret(arguments.judge_api_key_env))
@@ -142,16 +138,14 @@ def main() -> None:
             base_url,
             api_key,
             judge,
-            daytona=daytona,
+            read_machine_secret=machine_secrets.__getitem__,
             max_attempts=arguments.max_attempts,
             responses_from=arguments.responses_from,
         )
         return
     secrets = {SOLVER_ENDPOINT: base_url, SOLVER_API_KEY: api_key}
     secrets.update({name: require_secret(name) for name in config.task_secrets})
-    if daytona is not None:
-        assert daytona.api_key is not None
-        secrets[DAYTONA_API_KEY] = daytona.api_key
+    secrets.update(machine_secrets)
     if arguments.judge_endpoint:
         secrets[JUDGE_ENDPOINT] = arguments.judge_endpoint
         secrets[JUDGE_API_KEY] = require_secret(arguments.judge_api_key_env)

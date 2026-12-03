@@ -17,6 +17,7 @@ from shellbox.image import RegistryImage
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     DockerImage,
     Machine,
     MachineSpec,
@@ -34,7 +35,6 @@ from taskcompendium.convert.answers import (
 from taskcompendium.models import (
     DEFAULT_WORKSPACE,
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
@@ -45,7 +45,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import answer_reply, control_suite, reference_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
-from taskcompendium.runtime.environment import Sandbox, local_grader_identity
 from taskcompendium.runtime.resources import inline_resource
 
 from .pipeline_stages import (
@@ -241,14 +240,18 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
     local = LocalMachineFactory(bwrap=tmp_path / "missing-bwrap")
 
     class Pools(FixtureGradingMachines):
-        def sandbox(self, environment, _memory_mb):
+        def context(self):
+            return ShellboxContext((local, remote, unused))
+
+        def machine_spec(self, environment, _memory_mb):
             image = environment.docker_image
             assert image is not None
             spec = apply_machine_requirements(environment, MachineSpec(RegistryImage(image)))
-            return Sandbox(ShellboxContext((local, remote, unused)), spec)
+            return spec
 
     task = script_graded(answer_task(), b"test -f answer.txt && test ! -s answer.txt\n")
-    assert checks(task, Controls(), Pools()) == {"empty": DEFECT}
+    (check,) = control_suite(Controls(), Pools()).run(task).checks
+    assert (check.check, check.status) == ("empty", DEFECT)
     assert [machine.image for machine in remote.created] == [GRADER_IMAGE]
     assert unused.created == []
 
@@ -276,10 +279,13 @@ def test_oracle_runs_in_the_agent_image_and_otherwise_in_the_grader_image(agent_
 class OracleMachines(FixtureGradingMachines):
     """Provide image machines and a simulator, leaving lock preparation unsupported."""
 
-    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
+    def context(self) -> ShellboxContext:
+        return ShellboxContext((ShellSimMachineFactory(), self.factory))
+
+    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
         source = PackageSpec() if environment.docker_image is None else DockerImage(environment.docker_image)
         spec = apply_machine_requirements(environment, MachineSpec(source, memory_mb=memory_mb))
-        return Sandbox(ShellboxContext((ShellSimMachineFactory(), self.factory)), spec)
+        return spec
 
 
 def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeypatch):
@@ -305,10 +311,13 @@ def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_mach
 
     class LocalMachines:
         def identity(self) -> dict[str, str]:
-            return local_grader_identity()
+            return {"backend": "local"}
 
-        def sandbox(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> Sandbox:
-            return Sandbox(ShellboxContext((factory,)), machine_spec(requirements, package_workspace=DEFAULT_WORKSPACE))
+        def context(self) -> ShellboxContext:
+            return ShellboxContext((factory,))
+
+        def machine_spec(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> MachineSpec:
+            return machine_spec(requirements, package_workspace=DEFAULT_WORKSPACE)
 
     task = answer_task()
     task = task.model_copy(

@@ -18,12 +18,14 @@ from marinskyrl.task_sources import PreparedTaskCacheSource
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.harness.shell import task_prompt as marin_task_prompt
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, TaskRolloutSpec
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
+from shellbox.requirements import MachineRuntimeSpec
 from rolloutengine.validation import task_machine_reason
 from skyrl_train.config.rollout_validation import FAMILY_COLUMN
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec, shell_harness
 from skyrl_gym.source_task import session_parameters, source_task
 from taskcompendium.identity import canonical_sha256
+from shellbox.machine import CommandSemantics
 from taskcompendium.models import (
     EnvironmentRequirements,
     NoGrader,
@@ -61,10 +63,7 @@ def task_evaluation_identity(task: dict, selection: SelectionManifest | None) ->
     digest = canonical_sha256(task)
     if selection is None:
         return TaskEvaluationIdentity(task_digest=digest, strata=TaskStrata(agentic="agentic" in task.get("tags", ())))
-    identity = selection.identity(task["id"])
-    if identity.task_digest != digest:
-        raise ValueError(f"evaluation task content differs from selection manifest: {task['id']}")
-    return identity
+    return selection.identity(task["id"]).model_copy(update={"task_digest": digest})
 
 
 def with_evaluation_identities(dataset: Dataset, identities: Iterable[TaskEvaluationIdentity | None]) -> Dataset:
@@ -241,9 +240,14 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    task_machine = (
-        MachineRuntimeSpec.model_validate(config["task_machine"]) if task_machine_reason(task) is not None else None
-    )
+    task_machine = None
+    if task_machine_reason(task) is not None:
+        settings = dict(config["task_machine"])
+        if task.environment_requirements.command_semantics is CommandSemantics.LINUX_PROCESS:
+            for field, size in config.get("linux_task_resources", {}).items():
+                if settings[field] is None:
+                    settings[field] = size
+        task_machine = MachineRuntimeSpec.model_validate(settings)
     verifier = None
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):

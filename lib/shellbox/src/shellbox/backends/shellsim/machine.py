@@ -7,6 +7,8 @@ Action bookkeeping belongs to the event loop. A captured cancellation token can 
 without taking the execution lock owned by the worker being interrupted.
 """
 
+from __future__ import annotations
+
 import asyncio
 import io
 import logging
@@ -18,9 +20,15 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
-import shellsim
+try:
+    import shellsim
+except ModuleNotFoundError as error:
+    if error.name != "shellsim":
+        raise
+    shellsim = None
 
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
@@ -31,6 +39,7 @@ from shellbox.machine import (
     MachineOutputLimitExceeded,
     MachineResourceExhausted,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     PackageSpec,
     ProcessScope,
@@ -72,7 +81,7 @@ class ShellSimShellSession:
 
     interactive = False
 
-    def __init__(self, machine: "ShellSimMachine"):
+    def __init__(self, machine: ShellSimMachine):
         self.machine = machine
         self.shell = machine.simulation.create_shell()
 
@@ -323,16 +332,31 @@ class ShellSimMachineFactory:
         self,
         *,
         context: shellsim.Context | None = None,
+        pypi_catalog: str | None = None,
         cpu: int = DEFAULT_CPU_LIMIT,
         disk: int = DEFAULT_DISK_LIMIT,
         output: int = DEFAULT_OUTPUT_LIMIT,
     ):
-        self.context = context if context is not None else shellsim.Context(trusted_precompiled=True)
+        self._context = context
+        self.pypi_catalog = pypi_catalog
         self.cpu = cpu
         self.disk = disk
         self.output = output
 
+    @cached_property
+    def context(self) -> shellsim.Context:
+        if shellsim is None:
+            raise MachineStartupRefused("ShellSim requires the shellbox shellsim extra")
+        if self._context is not None:
+            return self._context
+        return shellsim.Context(
+            pypi_catalog=self.pypi_catalog,
+            trusted_precompiled=self.pypi_catalog in (None, shellsim.DEFAULT_PYPI_CATALOG),
+        )
+
     def _check_spec(self, spec: MachineSpec) -> PackageSpec:
+        if shellsim is None:
+            raise UnsupportedMachineSpec("ShellSim requires the shellbox shellsim extra")
         if spec.cpus is not None or spec.gpus:
             raise UnsupportedMachineSpec("ShellSim does not provide host CPU or GPU allocations")
         if not isinstance(spec.source, PackageSpec):

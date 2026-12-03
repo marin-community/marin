@@ -24,6 +24,7 @@ import pytest
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
 from shellbox.backends.local.machine import matches_local_environment
 from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import (
     Backend,
     DockerImage,
@@ -36,7 +37,6 @@ from taskcompendium.models import (
     ConversationTrace,
     EnvironmentRequirements,
     GradingAttempt,
-    TaskResource,
     TaskSpec,
     grader_environment,
 )
@@ -86,11 +86,19 @@ class LocalGraderMachines:
             DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
         )
 
-    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
-        factory, spec = self.machine(environment, memory_mb)
+    def context(self) -> ShellboxContext:
+        return ShellboxContext(
+            (
+                LocalGraderFactory(Backend.LOCAL, self.image),
+                LocalGraderFactory(Backend.DOCKER, self.image),
+            )
+        )
+
+    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
+        _, spec = self.machine(environment, memory_mb)
         if environment.package_spec is not None:
             spec = replace(spec, source=environment.package_spec)
-        return Sandbox(ShellboxContext((factory,)), apply_machine_requirements(environment, spec))
+        return apply_machine_requirements(environment, spec)
 
 
 def local_grader_machines(image: str = LOCAL_GRADER_IMAGE) -> LocalGraderMachines:
@@ -114,7 +122,9 @@ def grade(
         attempt = GradingAttempt(trace, dict(submission.files))
     environment = grader_environment(task.grader)
     assert environment is not None
-    return asyncio.run(sandbox_grade(task, attempt, machines.sandbox(environment, memory_mb)))
+    return asyncio.run(
+        sandbox_grade(task, attempt, Sandbox(machines.context(), machines.machine_spec(environment, memory_mb)))
+    )
 
 
 def with_verifier_file(task: TaskSpec, replacement: TaskResource) -> TaskSpec:

@@ -16,16 +16,16 @@ from pathlib import Path
 import httpx
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.image import DockerBuildContext
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     DockerImage,
     ExitReason,
     HostImage,
     MachineSpec,
-    PackageSpec,
     Result,
     UnsupportedMachineSpec,
 )
@@ -49,16 +49,13 @@ from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
     AnswerType,
     AssistantToolCalls,
-    CommandSemantics,
     ConversationInput,
     ConversationToolCall,
     ConversationTrace,
-    DockerBuildContext,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,
     FinalAction,
-    FunctionCall,
     FunctionDefinition,
     GraderMachine,
     GradingAttempt,
@@ -82,7 +79,6 @@ from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import (
     CONTROL_PATH,
     OUTPUT_PATH,
-    ShellFactory,
     upload_resources,
 )
 from taskcompendium.runtime.task_grading import grade_task
@@ -254,18 +250,6 @@ def test_resource_upload_preserves_nested_bytes_executable_modes_and_last_write(
             await machine.close()
 
     asyncio.run(scenario())
-
-
-def test_actor_build_rejects_a_machine_not_built_from_its_dockerfile(shell_task):
-    requirements = shell_task.environment_requirements.model_copy(
-        update={"docker_build": DockerBuildContext(files=(inline_resource("Dockerfile", b"FROM mutable:latest"),))}
-    )
-    task = shell_task.model_copy(update={"environment_requirements": requirements})
-    machines = FileMachines()
-    factory = ShellFactory(Sandbox(ShellboxContext((machines,)), GRADER_MACHINE), {}, 10, 1024)
-    with pytest.raises(UnsupportedMachineSpec):
-        asyncio.run(factory.create(task))
-    assert machines.machines == []
 
 
 @pytest.mark.parametrize("entrypoint", ["grade", "empty"])
@@ -789,37 +773,6 @@ def test_no_grader_task_is_unavailable_without_a_grading_machine(shell_task):
 
 
 @pytest.mark.asyncio
-async def test_shell_uploads_public_files_without_oracle_and_captures_submission(shell_task):
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": EnvironmentRequirements(
-                command_semantics=CommandSemantics.SHELL_SIMULATOR, capabilities=("shell", "filesystem")
-            )
-        }
-    )
-    factory = ShellFactory(
-        Sandbox(ShellboxContext((ShellSimMachineFactory(),)), MachineSpec(PackageSpec())), {}, 1, 1024
-    )
-    env = await factory.create(task)
-    try:
-        public = await env.machine.run(Command(("cat", "/workspace/people.csv")))
-        assert b"person-0-0" in public.stdout
-        oracle = await env.machine.run(Command(("test", "-e", CONTROL_PATH)))
-        assert oracle.exit_code == 1
-        assert (await env.evidence()).files == {}
-        written = await env.step(FunctionCall(name="shell", arguments={"command": f"echo person-0-0 > {OUTPUT_PATH}"}))
-        assert json.loads(written)["exit_code"] == 0
-        assert (await env.evidence()).files[OUTPUT_PATH] == b"person-0-0\n"
-    finally:
-        await env.close()
-    fresh = await factory.create(task)
-    try:
-        assert (await fresh.evidence()).files == {}
-    finally:
-        await fresh.close()
-
-
-@pytest.mark.asyncio
 async def test_grader_setup_uses_prepared_cwd_before_explicit_grader_command(shell_task, tmp_path):
     grader = ScriptGrader(
         argv=("sh", "-c", 'test -f ../setup/prepared.csv && test "${PWD##*/}" = grading'),
@@ -867,79 +820,6 @@ async def test_local_script_grader_stages_inputs_and_runs_setup_as_host_user(she
     )
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result.error
-
-
-@pytest.mark.asyncio
-async def test_local_shell_setup_preserves_host_user_and_task_directory(shell_task, local_machine_environment):
-    requirements, machine_factory = local_machine_environment
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": requirements.model_copy(
-                update={
-                    "packages_lock": None,
-                    "package_spec": PackageSpec(tools=("sh",)),
-                    "capabilities": ("shell", "filesystem"),
-                    "working_directory": "/task",
-                    "setup_commands": ("cp /workspace/people.csv prepared.csv",),
-                }
-            )
-        }
-    )
-    task = TaskSpec.model_validate_json(task.model_dump_json())
-    factory = ShellFactory(Sandbox(ShellboxContext((machine_factory,)), MachineSpec(HostImage())), {}, 10, 1024)
-    environment = await factory.create(task)
-    try:
-        result = json.loads(
-            await environment.step(
-                FunctionCall(name="shell", arguments={"command": "pwd; head -n 1 prepared.csv; id -u"})
-            )
-        )
-        assert result["exit_code"] == 0
-        assert result["stdout"] == f"/task\nname,team\n{os.geteuid()}\n"
-    finally:
-        await environment.close()
-
-
-@pytest.mark.asyncio
-async def test_shell_commands_use_required_directory_and_variables(shell_task, monkeypatch):
-    monkeypatch.setenv("TASKCOMPENDIUM_TEST_SETTING", "required")
-    task = shell_task.model_copy(
-        update={
-            "environment_requirements": shell_task.environment_requirements.model_copy(
-                update={
-                    "docker_image": None,
-                    "command_semantics": CommandSemantics.SHELL_SIMULATOR,
-                    "package_spec": PackageSpec(),
-                    "working_directory": "/task",
-                    "setup_commands": ("cp /workspace/people.csv prepared.csv",),
-                    "environment_variables": {"SETTING": "${TASKCOMPENDIUM_TEST_SETTING}"},
-                }
-            )
-        }
-    )
-    task = TaskSpec.model_validate_json(task.model_dump_json())
-    factory = ShellFactory(
-        Sandbox(
-            ShellboxContext((ShellSimMachineFactory(),)),
-            MachineSpec(PackageSpec(), workdir="/incoming", env={"SETTING": "incoming", "RETAINED": "kept"}),
-        ),
-        {},
-        1,
-        1024,
-    )
-    environment = await factory.create(task)
-    try:
-        result = json.loads(
-            await environment.step(
-                FunctionCall(
-                    name="shell", arguments={"command": 'pwd; echo "$SETTING:$RETAINED"; head -n 1 prepared.csv'}
-                )
-            )
-        )
-        assert result["exit_code"] == 0
-        assert result["stdout"] == "/task\nrequired:kept\nname,team\n"
-    finally:
-        await environment.close()
 
 
 def test_nemo_import_accepts_untyped_source_messages_and_checks_actions():

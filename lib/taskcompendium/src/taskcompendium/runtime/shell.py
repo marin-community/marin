@@ -3,40 +3,28 @@
 
 """Bind shell tasks to Shellbox machines without exposing private resources."""
 
-import asyncio
-import hashlib
 import json
-import os
 import uuid
 from collections.abc import Sequence
-from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+from shellbox.image import TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
     Machine,
 )
-from shellbox.requirements import apply_machine_requirements
-from shellbox.users import with_user
 
 from taskcompendium.models import (
     ANSWER_CALL_NAME,
-    DEFAULT_WORKSPACE,
     AnswerCall,
     FunctionCall,
     FunctionDefinition,
-    TaskResource,
     TaskSpec,
-    validate_output_paths,
 )
-from taskcompendium.runtime.environment import Sandbox, prepare_machine_spec, setup_user
-from taskcompendium.runtime.models import RuntimeEvidence
-from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.staging import resource_files, write_archive
 
 OUTPUT_PATH = "/output/command_capture.txt"
@@ -160,7 +148,7 @@ async def upload_resources(
     with TemporaryDirectory() as directory:
         for resource in resources:
             if resource.mtime_ns is not None:
-                raise ValueError("Shell factory cannot mount resource timestamps")
+                raise ValueError("Oracle resources do not support mounting file timestamps")
         archive = Path(directory) / "resources.tar"
         target = f"/tmp/taskcompendium-resources-{uuid.uuid4().hex}.tar"
         # Batch resources into one upload to avoid a machine RPC for every file.
@@ -171,107 +159,3 @@ async def upload_resources(
             result = await machine.run(Command(arguments, cwd="/", timeout=timeout, user=user))
             if result.exit_code != 0:
                 raise RuntimeError(f"Could not stage task resources: {result.stderr.decode(errors='replace')}")
-
-
-@dataclass
-class ShellEnvironment:
-    machine: Machine
-    output_paths: tuple[str, ...]
-    command_timeout: float
-    output_limit_bytes: int
-    workdir: str = DEFAULT_WORKSPACE
-    shell_tool: BoundShellTool | None = None
-    lifetime: AsyncExitStack = field(default_factory=AsyncExitStack)
-
-    @property
-    def tools(self) -> tuple[FunctionDefinition, ...]:
-        return () if self.shell_tool is None else (self.shell_tool.definition,)
-
-    async def step(self, call: FunctionCall) -> str:
-        if self.shell_tool is None:
-            return json.dumps({"error": "No shell tool is available"})
-        return await run_shell_call(
-            self.machine,
-            call,
-            self.shell_tool,
-            timeout=self.command_timeout,
-            output_limit_bytes=self.output_limit_bytes,
-            cwd=self.workdir,
-        )
-
-    async def evidence(self) -> RuntimeEvidence:
-        files = await captured_output_files(
-            self.machine, self.output_paths, timeout=self.command_timeout, limit_bytes=self.output_limit_bytes
-        )
-        return RuntimeEvidence(files, "{}")
-
-    async def close(self) -> None:
-        await self.lifetime.aclose()
-
-
-@dataclass(frozen=True)
-class ShellFactory:
-    sandbox: Sandbox
-    backend_identity: dict
-    command_timeout: float
-    output_limit_bytes: int
-    mounted_roles: tuple[Literal["worker", "oracle"], ...] = ("worker",)
-    shell_tool: ShellToolConfig = field(default_factory=ShellToolConfig)
-
-    @property
-    def identity(self) -> dict:
-        return {
-            **self.backend_identity,
-            "backends": tuple(factory.backend.value for factory in self.sandbox.context.factories),
-            "workdir": self.sandbox.spec.workdir,
-            "network": self.sandbox.spec.network.value,
-            "memory_mb": self.sandbox.spec.memory_mb,
-            "env_sha256": hashlib.sha256(json.dumps(self.sandbox.spec.env, sort_keys=True).encode()).hexdigest(),
-            "command_timeout": self.command_timeout,
-            "output_limit_bytes": self.output_limit_bytes,
-            "mounted_roles": self.mounted_roles,
-            "shell_tool": self.shell_tool.model_dump(),
-        }
-
-    async def create(self, task: TaskSpec) -> ShellEnvironment:
-        tool = resolve_shell_tool(task, self.shell_tool)
-        validate_output_paths(task.output_paths)
-        requirements = task.environment_requirements
-        if requirements.tool_providers or any(
-            tool is None or definition.name != tool.definition.name for definition in task.interaction_tools
-        ):
-            raise ValueError("Shell factory cannot satisfy these environment requirements")
-
-        request = apply_machine_requirements(requirements, self.sandbox.spec)
-        async with AsyncExitStack() as lifetime:
-            async with asyncio.timeout(request.startup_timeout):
-                prepared = await asyncio.to_thread(prepare_machine_spec, requirements, request, dict(os.environ))
-                lease = self.sandbox.context.allocate_machine(prepared)
-                machine = await lifetime.enter_async_context(lease)
-            user = setup_user(lease.backend)
-            initialized = await machine.run(
-                Command(("mkdir", "-p", prepared.workdir, "/output"), timeout=self.command_timeout)
-            )
-            if initialized.exit_code != 0:
-                raise RuntimeError("Could not initialize shell workspace")
-            roles = {
-                "worker": task.resources.worker,
-                "oracle": task.resources.oracle,
-            }
-            resources = list(task.resources.all)
-            for role in self.mounted_roles:
-                resources.extend(roles[role])
-            await upload_resources(machine, resources, self.command_timeout, user=user)
-            for setup in requirements.setup_commands:
-                result = await machine.run(Command(("sh", "-c", setup), timeout=self.command_timeout, user=user))
-                if result.exit_code != 0:
-                    raise RuntimeError("Shell environment setup failed")
-            return ShellEnvironment(
-                with_user(machine, requirements.execution_user),
-                task.output_paths,
-                self.command_timeout,
-                self.output_limit_bytes,
-                prepared.workdir,
-                tool,
-                lifetime.pop_all(),
-            )

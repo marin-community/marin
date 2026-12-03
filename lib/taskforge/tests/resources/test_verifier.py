@@ -11,6 +11,8 @@ import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
 from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
@@ -38,7 +40,6 @@ from taskforge.lowering import (
 from taskforge.model.controls import Candidate, RewardBand
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.rollouts import RolloutResource, SolverRollout
-from taskforge.resources.sandbox.factories import shellsim_factory
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.stages.validate import claim_result
 
@@ -100,7 +101,7 @@ class CountedFactory(MachineFactory):
     backend = Backend.SHELLSIM
 
     def __init__(self, *, die: bool = False, failure: RuntimeError | None = None, grader_delay: float = 0) -> None:
-        self.factory = shellsim_factory()
+        self.factory = ShellSimMachineFactory()
         self.machines: list[CountedMachine] = []
         self.die = die
         self.failure, self.grader_delay = failure, grader_delay
@@ -119,7 +120,7 @@ class CountedFactory(MachineFactory):
 
 
 def setup(factory: CountedFactory) -> tuple[RoundVerifier, GradingResource]:
-    engine = rollout_engine({"shellsim": factory}, command_timeout=1)
+    engine = rollout_engine(ShellboxContext((factory,)), command_timeout=1)
     holder = RoundVerifier(engine, 5)
     return holder, GradingResource(holder.grades, "test", engine)
 
@@ -154,7 +155,7 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
     spec = lower_with_settings(
         task,
         LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()),
-        {"shellsim": shellsim_factory()},
+        ShellboxContext((ShellSimMachineFactory(),)),
     )
     return GradeCandidate(spec.model_copy(update={"trace": TraceMode.MESSAGES}), Candidate("12"))
 
@@ -328,7 +329,7 @@ print(int(clean and valid and rootfile.exists() == expected and (not expected or
 
 
 async def test_backend_without_reset_is_recreated(monkeypatch: pytest.MonkeyPatch) -> None:
-    factory = shellsim_factory()
+    factory = ShellSimMachineFactory()
     created: list[Machine] = []
     create = factory.create
 
@@ -338,7 +339,7 @@ async def test_backend_without_reset_is_recreated(monkeypatch: pytest.MonkeyPatc
         return machine
 
     monkeypatch.setattr(factory, "create", record)
-    engine = rollout_engine({"shellsim": factory}, command_timeout=1)
+    engine = rollout_engine(ShellboxContext((factory,)), command_timeout=1)
     holder = RoundVerifier(engine, 5)
     resource = GradingResource(holder.grades, "test")
     try:

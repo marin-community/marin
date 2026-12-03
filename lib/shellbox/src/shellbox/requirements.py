@@ -96,6 +96,11 @@ class MachineRequirements(BaseModel):
     docker_build: DockerBuildContext | None = None
     working_directory: str | None = None
     execution_user: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    network: NetworkPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
+    cpus: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    memory_mb: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    storage_mb: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    gpus: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     environment_variables: dict[str, str] = Field(default_factory=dict)
     packages_lock: str | None = Field(default=None, min_length=1)
     package_spec: PackageSpec | None = None
@@ -157,9 +162,16 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
     if requirements.command_semantics is None:
         raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
+    if requirements.network is NetworkPolicy.ALLOW and spec.network is NetworkPolicy.DENY:
+        raise UnsupportedMachineSpec("The task requires network access and this request denies it")
     return replace(
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
+        network=spec.network if requirements.network is None else requirements.network,
+        cpus=spec.cpus if requirements.cpus is None else requirements.cpus,
+        memory_mb=spec.memory_mb if requirements.memory_mb is None else requirements.memory_mb,
+        storage_mb=spec.storage_mb if requirements.storage_mb is None else requirements.storage_mb,
+        gpus=spec.gpus if requirements.gpus is None else requirements.gpus,
         required_command_user=requirements.execution_user,
         capabilities=spec.capabilities
         | MachineCapability.from_names((*requirements.capabilities, requirements.command_semantics.value)),
@@ -189,10 +201,12 @@ def machine_spec(
     workdir = requirements.working_directory
     if workdir is None:
         workdir = "" if isinstance(source, RegistryImage | DockerBuildContext) else package_workspace
-    spec = apply_machine_requirements(requirements, MachineSpec(source=source, workdir=workdir))
-    if runtime is not None:
-        spec = replace(
-            spec,
+    if runtime is None:
+        spec = MachineSpec(source=source, workdir=workdir, network=requirements.network or NetworkPolicy.DENY)
+    else:
+        spec = MachineSpec(
+            source=source,
+            workdir=workdir,
             network=runtime.network,
             memory_mb=runtime.memory_mb,
             cpus=runtime.cpus,
@@ -200,4 +214,4 @@ def machine_spec(
             gpus=runtime.gpus,
             startup_timeout=runtime.startup_timeout,
         )
-    return spec
+    return apply_machine_requirements(requirements, spec)

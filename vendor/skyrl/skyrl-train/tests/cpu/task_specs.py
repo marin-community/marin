@@ -8,12 +8,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from finestore.rl.strata import MembershipState, SelectionDefinition, SelectionTaskRow
 from finestore.schema import arrow_schema
-from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec
+from shellbox.requirements import MachineRuntimeSpec
+from rolloutengine.models import TaskRolloutSpec
 from skyrl_gym.rollout_specs import is_shell_harness, rollout_spec
 from shellbox.machine import NetworkPolicy
 from taskcompendium.models import (
     AnswerType,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     NoGrader,
@@ -22,6 +22,7 @@ from taskcompendium.models import (
     TaskSpec,
     TextMessage,
 )
+from shellbox.machine import CommandSemantics
 from taskcompendium.identity import canonical_sha256
 from skyrl_train.task_inputs import TaskInput, TrajectoryMetadata
 

@@ -18,6 +18,7 @@ from shellbox.machine import (
     DockerImage,
     ExitReason,
     MachineCapability,
+    MachineOperationFailed,
     MachineSpec,
     MachineStartupRefused,
     NetworkPolicy,
@@ -192,7 +193,7 @@ class DockerMachine:
                     or not value.isdigit()
                     or int(value) <= 1
                 ):
-                    raise RuntimeError("Docker exec did not supply a process-group ID")
+                    raise MachineOperationFailed("Docker exec did not supply a process-group ID")
                 group = int(value)
                 return session
             except BaseException:
@@ -224,7 +225,7 @@ class DockerMachine:
         except (TimeoutError, asyncio.CancelledError) as interruption:
             try:
                 if not process_group.done():
-                    raise RuntimeError("Docker exec did not supply a process-group ID")
+                    raise MachineOperationFailed("Docker exec did not supply a process-group ID")
                 await self._interrupt(process_group.result(), command.user)
             except Exception:
                 logger.exception("Cannot stop the Docker command process group")
@@ -272,34 +273,34 @@ class DockerMachine:
                 if probe.exit_code == PROCESS_GROUP_ABSENT_EXIT_CODE:
                     return
                 if probe.exit_code != 0 or result.exit_code != 0:
-                    raise RuntimeError(probe.stderr.decode(errors="replace"))
+                    raise MachineOperationFailed(probe.stderr.decode(errors="replace"))
                 await asyncio.sleep(PROCESS_GROUP_PROBE_INTERVAL)
 
     async def upload(self, source: Path, target: str) -> None:
         parent = str(PurePosixPath(target).parent)
         result = await docker("exec", "--user", "0", self.name, "mkdir", "-p", parent)
         if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+            raise MachineOperationFailed(result.stderr.decode(errors="replace"))
         copy_source = f"{source}/." if source.is_dir() else str(source)
         if source.is_dir():
             result = await docker("exec", "--user", "0", self.name, "mkdir", "-p", target)
             if result.exit_code:
-                raise RuntimeError(result.stderr.decode(errors="replace"))
+                raise MachineOperationFailed(result.stderr.decode(errors="replace"))
         result = await docker("cp", copy_source, f"{self.name}:{target}")
         if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+            raise MachineOperationFailed(result.stderr.decode(errors="replace"))
         if source.is_dir():
             mode = stat.S_IMODE(source.stat().st_mode)
             result = await docker("exec", "--user", "0", self.name, "chmod", f"{mode:o}", target)
             if result.exit_code:
-                raise RuntimeError(result.stderr.decode(errors="replace"))
+                raise MachineOperationFailed(result.stderr.decode(errors="replace"))
 
     async def download(self, source: str, target: Path) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         copy_source = f"{source}/." if target.is_dir() else source
         result = await docker("cp", f"{self.name}:{copy_source}", str(target))
         if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+            raise MachineOperationFailed(result.stderr.decode(errors="replace"))
 
     async def close(self) -> None:
         if self._closed:
@@ -307,7 +308,7 @@ class DockerMachine:
         self._closed = True
         result = await docker("rm", "-f", self.name, timeout=INTERRUPT_TIMEOUT)
         if result.exit_code:
-            raise RuntimeError(result.stderr.decode(errors="replace"))
+            raise MachineOperationFailed(result.stderr.decode(errors="replace"))
 
 
 class DockerMachineFactory:
@@ -349,7 +350,7 @@ class DockerMachineFactory:
                     "build", "--quiet", "--platform", IMAGE_PLATFORM, "-f", str(staged.dockerfile), str(staged.context)
                 )
             if built.exit_code:
-                raise RuntimeError(built.stderr.decode(errors="replace"))
+                raise MachineOperationFailed(built.stderr.decode(errors="replace"))
             image = DockerImage(built.stdout.decode().strip())
         assert isinstance(image, DockerImage)
         name = f"harbor-machine-{uuid.uuid4().hex}"
@@ -387,7 +388,7 @@ class DockerMachineFactory:
                     "--storage-opt is supported only" in detail or "storage-opt is not supported" in detail
                 ):
                     raise MachineStartupRefused(detail)
-                raise RuntimeError(detail)
+                raise MachineOperationFailed(detail)
             prepared = await docker("exec", name, "/bin/sh", "-c", "command -v setsid")
             if prepared.exit_code:
                 raise UnsupportedMachineSpec("Docker task images require setsid for command cancellation")
@@ -395,7 +396,7 @@ class DockerMachineFactory:
             if spec.workdir:
                 created = await docker("exec", "--user", "0", name, "mkdir", "-p", spec.workdir)
                 if created.exit_code:
-                    raise RuntimeError(
+                    raise MachineOperationFailed(
                         f"Cannot create workdir {spec.workdir}: {created.stderr.decode(errors='replace')}"
                     )
         except MachineStartupRefused:
@@ -407,7 +408,9 @@ class DockerMachineFactory:
                     raise OSError("Docker did not confirm container removal")
             except OSError as cleanup_error:
                 if isinstance(error, UnsupportedMachineSpec):
-                    raise RuntimeError("Docker refused the request but did not confirm cleanup") from cleanup_error
+                    raise MachineOperationFailed(
+                        "Docker refused the request but did not confirm cleanup"
+                    ) from cleanup_error
                 error.add_note(f"Docker cleanup failed ({type(cleanup_error).__name__})")
             raise
         return DockerMachine(name, spec)

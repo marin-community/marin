@@ -12,20 +12,20 @@ from tempfile import TemporaryDirectory
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
 from shellbox.context import MachineLease, ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import (
     Command,
     ExitReason,
     Machine,
     Result,
 )
-from shellbox.requirements import machine_spec
+from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from shellbox.users import with_user
-from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
-from taskcompendium.runtime.environment import prepare_machine_spec
+from taskcompendium.models import EnvironmentRequirements, TaskSpec
+from taskcompendium.runtime.environment import resolve_host_environment
 from taskcompendium.runtime.resources import resource_bytes
 
 from rolloutengine.cleanup import _Cleanup, _CleanupError
-from rolloutengine.models import MachineRuntimeSpec
 
 SETUP_OUTPUT_CHARS = 2000
 """How much of a failed setup command's stdout and stderr the error keeps, from the end."""
@@ -52,14 +52,15 @@ async def _acquire_machine(
     machine_cleanup = cleanup
     if runtime.cleanup_timeout is not None:
         machine_cleanup = _Cleanup(runtime.cleanup_timeout, cleanup.errors)
+    operation = "machine_close"
     async with AsyncExitStack() as allocation:
         try:
             await allocation.enter_async_context(lease)
         except (TimeoutError, asyncio.CancelledError):
             if lease.cleanup_pending:
-                cleanup.errors.append(_CleanupError("machine_close", "CleanupPending"))
+                cleanup.errors.append(_CleanupError(operation, "CleanupPending"))
             raise
-        owned.push_async_callback(machine_cleanup.run, "machine_close", allocation.pop_all().aclose)
+        owned.push_async_callback(machine_cleanup.run, operation, allocation.pop_all().aclose)
     return lease
 
 
@@ -112,7 +113,7 @@ async def _prepare_machine(
 
     async with asyncio.timeout(runtime.startup_timeout):
         spec = machine_spec(requirements, runtime)
-        spec = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
+        spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, dict(os.environ))
 
         lease = await _acquire_machine(runtime, machines.allocate_machine(spec), cleanup, owned)
         machine = with_user(lease.machine, user)

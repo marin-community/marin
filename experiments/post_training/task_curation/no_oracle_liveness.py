@@ -20,8 +20,6 @@ Run it with the RL Daytona credential installed::
         --output /path/to/liveness.jsonl \
         --sample-per-base 20
 
-Snapshot names are written beside each result for cleanup; this repository has
-no code path that deletes Daytona snapshots (see ``.agents/ops/daytona.md``).
 """
 
 import argparse
@@ -30,15 +28,14 @@ import json
 import logging
 import random
 from collections import defaultdict
-from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 from enum import StrEnum
-from importlib.util import find_spec
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.context import MachineLease, ShellboxContext
+from rigging.secrets import get_secret
+from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, NetworkPolicy
 from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -128,34 +125,18 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
         return LivenessResult(
             task.id, base, LivenessOutcome.INFRA_ERROR, None, None, "", "CPU qualification cannot provision GPUs"
         )
-    snapshot = ""
-
-    async def enter(lease: MachineLease) -> MachineLease:
-        nonlocal snapshot
-        machine = await lifetime.enter_async_context(lease)
-        if lease.backend is Backend.DAYTONA:
-            from shellbox.backends.daytona.machine import DaytonaMachine  # noqa: PLC0415
-
-            assert isinstance(machine, DaytonaMachine)
-            snapshot = machine.snapshot_name or ""
-        return lease
-
     try:
-        async with AsyncExitStack() as lifetime:
-            declared = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
-            request = replace(
-                declared,
-                network=NetworkPolicy.ALLOW,
-                cpus=shape.cpus,
-                memory_mb=shape.memory_mb,
-                storage_mb=shape.storage_mb,
-                startup_timeout=VERIFIER_TIMEOUT,
-            )
-            result = await grade_empty_in_sandbox(
-                task, Sandbox(machines, request), timeout=VERIFIER_TIMEOUT, verifier=enter
-            )
+        request = replace(
+            machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR),
+            network=NetworkPolicy.ALLOW,
+            cpus=shape.cpus,
+            memory_mb=shape.memory_mb,
+            storage_mb=shape.storage_mb,
+            startup_timeout=VERIFIER_TIMEOUT,
+        )
+        result = await grade_empty_in_sandbox(task, Sandbox(machines, request), timeout=VERIFIER_TIMEOUT)
     except TimeoutError as error:
-        return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, snapshot, str(error))
+        return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, "", str(error))
     except Exception as error:
         logger.exception("liveness grading failed for %s", task.id)
         return LivenessResult(
@@ -164,19 +145,10 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
             LivenessOutcome.INFRA_ERROR,
             None,
             None,
-            snapshot,
+            "",
             f"{type(error).__name__}: {error}"[:DETAIL_LIMIT],
         )
-    return classify_result(task.id, base, snapshot, result)
-
-
-def _liveness_context(cgroup_parent: Path | None) -> ShellboxContext:
-    local = LocalMachineFactory(cgroup_parent=cgroup_parent)
-    if find_spec("daytona") is None:
-        return ShellboxContext((local,))
-    from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415
-
-    return ShellboxContext((local, DaytonaMachineFactory()))
+    return classify_result(task.id, base, "", result)
 
 
 def classify_result(task_id: str, base: str, snapshot: str, result: GradeResult) -> LivenessResult:
@@ -204,13 +176,17 @@ async def run(
     output: Path,
     cgroup_parent: Path | None = None,
 ) -> None:
-    machines = _liveness_context(cgroup_parent)
-    with output.open("a") as handle:
-        for index, task_id in enumerate(task_ids, start=1):
-            result = await run_one(specs[task_id], bases.get(task_id, UNKNOWN_BASE), machines)
-            handle.write(json.dumps(asdict(result)) + "\n")
-            handle.flush()
-            print(f"[{index}/{len(task_ids)}] {task_id}: {result.outcome}", flush=True)
+    options: dict[Backend, dict] = {Backend.LOCAL: {"cgroup_parent": cgroup_parent}}
+    if get_secret("DAYTONA_RL_API_KEY"):
+        options[Backend.DAYTONA] = {"api_key_env": "DAYTONA_RL_API_KEY"}
+    deployment = ShellboxConfig(order=tuple(options), options=options)
+    async with deployment.context() as machines:
+        with output.open("a") as handle:
+            for index, task_id in enumerate(task_ids, start=1):
+                result = await run_one(specs[task_id], bases.get(task_id, UNKNOWN_BASE), machines)
+                handle.write(json.dumps(asdict(result)) + "\n")
+                handle.flush()
+                print(f"[{index}/{len(task_ids)}] {task_id}: {result.outcome}", flush=True)
 
 
 def main() -> None:

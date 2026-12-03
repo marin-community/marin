@@ -4,12 +4,12 @@
 """Reject a spec that no harness can run, before an attempt acquires resources."""
 
 from shellbox.context import ShellboxContext
+from shellbox.machine import CommandSemantics
 from shellbox.requirements import machine_spec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     AgentMachine,
     AnswerType,
-    CommandSemantics,
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,

@@ -1,12 +1,7 @@
 """Credential selection for task backends and remote graders."""
 
 import pytest
-from marinskyrl.task_machine_factories import task_machine_deployments, task_machine_factories
 from omegaconf import OmegaConf
-from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
-from shellbox.machine import Backend
-from skyrlrecipe.declared import DAYTONA_EVAL_BACKEND
 
 import cloud.iris.iris_backend as launcher
 
@@ -24,46 +19,6 @@ def test_unlisted_daytona_needs_no_credentials(monkeypatch):
     )
 
     assert launcher.config_task_environment(config) == {}
-    assert tuple(task_machine_factories(sessions)) == (Backend.SHELLSIM,)
-
-
-def test_evaluation_provisioning_can_share_training_credentials(monkeypatch):
-    monkeypatch.setenv("DAYTONA_RL_API_KEY", "shared-test-key")
-    monkeypatch.setattr(DaytonaConnection, "client_factory", lambda connection: lambda: connection)
-    sessions = OmegaConf.create(
-        {
-            "factory_order": ["daytona"],
-            "daytona": {
-                "api_key_env": "DAYTONA_RL_API_KEY",
-                "ttl_minutes": 360,
-                "image_build": "snapshot",
-                "eval_image_build": "declarative",
-            }
-        }
-    )
-
-    factories = task_machine_factories(sessions)
-
-    training, evaluation = factories[Backend.DAYTONA], factories[DAYTONA_EVAL_BACKEND]
-    assert isinstance(training, DaytonaMachineFactory) and isinstance(evaluation, DaytonaMachineFactory)
-    assert (training.image_build, evaluation.image_build) == (DaytonaImageBuild.SNAPSHOT, DaytonaImageBuild.DECLARATIVE)
-    assert evaluation.client_factory().api_key == "shared-test-key"
-
-
-def test_configured_daytona_evaluation_takes_priority_over_docker(monkeypatch):
-    monkeypatch.setenv("TRAINING_KEY", "training-test-key")
-    monkeypatch.setenv("EVALUATION_KEY", "evaluation-test-key")
-    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/docker")
-    sessions = OmegaConf.create(
-        {
-            "factory_order": ["docker", "daytona"],
-            "daytona": {"api_key_env": "TRAINING_KEY", "eval_api_key_env": "EVALUATION_KEY", "ttl_minutes": 90},
-        }
-    )
-
-    training, evaluation = task_machine_deployments(task_machine_factories(sessions))
-    assert tuple(training) == (Backend.DOCKER, Backend.DAYTONA)
-    assert tuple(evaluation) == (DAYTONA_EVAL_BACKEND, Backend.DOCKER)
 
 
 @pytest.mark.parametrize("export", [False, True])
@@ -75,7 +30,11 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
                 "entrypoint": launcher.CHECKPOINT_EXPORT_ENTRYPOINT if export else "train",
                 "task_env": {"SETTING": 1},
             },
-            "skyrl": {"environment": {"task_sessions": {backend: {"api_key_env": "JUDGE_TEST_KEY"}}}},
+            "skyrl": {
+                "environment": {
+                    "task_sessions": {"factory_order": ["daytona"], backend: {"api_key_env": "JUDGE_TEST_KEY"}}
+                }
+            },
         }
     )
     serialized = OmegaConf.to_yaml(config)
@@ -101,7 +60,9 @@ def test_task_rollouts_forward_separate_training_and_evaluation_credentials(monk
             "skyrl": {
                 "environment": {
                     "task_sessions": {
-                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "eval_api_key_env": "EVAL_ORG_KEY"}
+                        "factory_order": ["daytona"],
+                        "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+                        "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_ORG_KEY"}},
                     }
                 },
             },

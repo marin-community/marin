@@ -34,9 +34,10 @@ from marin.evaluation.runner import (
     SubmittedEvaluationBatch,
     _record,
 )
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, EPISODE_HARNESS_REVISIONS
+from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
 from marin.inference.iris import RemoteInferenceStartupError
+from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
 from taskcompendium.evaluation.spec import PiAgent
 
 import experiments.evaluation.launch as launch_module

@@ -512,25 +512,25 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
     assert budget is not None
     if CHECKPOINT_REPLY_TOKENS >= budget.effective_serving_window_tokens:
         raise click.BadParameter("Checkpoint reply tokens must leave room for input in the serving window")
-    daytona = {
-        "eval_api_key_env": DAYTONA_EVAL_API_KEY_ENV,
-        "eval_ttl_minutes": CHECKPOINT_DAYTONA_TTL,
-        "eval_image_build": "declarative",
-    }
-    if get_path(config.to_skyrl(), "environment.task_sessions.daytona.api_key_env") is MISSING:
-        daytona.update(api_key_env=DAYTONA_EVAL_API_KEY_ENV, ttl_minutes=CHECKPOINT_DAYTONA_TTL)
     retry = get_path(config.to_skyrl(), "environment.task_sessions.retry")
     if retry is MISSING:
         retry = {"max_retries": CHECKPOINT_RETRY_BUDGET}
-    return RecipePatch(
-        environment=sections.Environment(
-            task_sessions={
-                "daytona": daytona,
-                "retry": retry,
-                "agent_harnesses": {TERMINUS_HARNESS: dict(CHECKPOINT_HARNESS_OPTIONS)},
-            }
-        )
-    )
+    evaluation_daytona = {
+        "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
+        "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
+        "image_build": "declarative",
+    }
+    task_sessions = {
+        "evaluation_backend_options": {"daytona": evaluation_daytona},
+        "retry": retry,
+        "agent_harnesses": {TERMINUS_HARNESS: dict(CHECKPOINT_HARNESS_OPTIONS)},
+    }
+    if get_path(config.to_skyrl(), "environment.task_sessions.daytona.api_key_env") is MISSING:
+        task_sessions["daytona"] = {
+            "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
+            "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
+        }
+    return RecipePatch(environment=sections.Environment(task_sessions=task_sessions))
 
 
 def run_spec(

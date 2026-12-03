@@ -14,8 +14,9 @@ from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
-from rolloutengine.models import TASK_ROLLOUT_COLUMN, MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import TASK_ROLLOUT_COLUMN, RolloutLimits, TaskRolloutSpec
 from shellbox.machine import NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from skyrlrecipe.declared import EvaluationProfile
 from skyrlrecipe.sampling import EvalSamplingParams
 from taskcompendium.importers.harbor.config import EnvironmentConfig, read_task_config

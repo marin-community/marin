@@ -18,6 +18,7 @@ from tests.unit.environments.transport import ProcessMachine, available_port
 from harbor.models.task.config import EnvironmentConfig, MCPServerConfig
 from harbor.models.trial.paths import TrialPaths
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.machine import Backend
 from shellbox.task import Task, TaskSpec
 
 _RUNTIME = """
@@ -49,6 +50,14 @@ class ProcessTaskFactory:
     def __init__(self, root: Path, port: int):
         self.root, self.port = root, port
         self.closed = False
+
+    backend = Backend.LOCAL
+
+    def matches(self, spec):
+        return True
+
+    async def create(self, spec):
+        raise AssertionError("Expected the multi-container task path")
 
     async def create_task(self, spec: TaskSpec) -> Task:
         actor = ProcessMachine(self.root / "actor", spec.primary_container.machine)
@@ -148,7 +157,7 @@ def test_tau3_runtime_model_relay_and_verifier_state_handoff(tmp_path, monkeypat
     )
     factory = ProcessTaskFactory(tmp_path, runtime_port)
     monkeypatch.setattr(
-        "harbor.environments.local.LocalMachineFactory", lambda **kwargs: factory
+        "shellbox.deployment.LocalMachineFactory", lambda **kwargs: factory
     )
 
     async def check() -> None:

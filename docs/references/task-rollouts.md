@@ -77,6 +77,7 @@ Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.
 SkyRL sets that order with `environment.task_sessions.factory_order`.
+Evaluation can override backend options while keeping the deployment order.
 The launch supplies resource, network, and timeout settings under `task_machine` and
 `verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
 `image_verifier_resources`. The prepared cache carries the task requirements,
@@ -88,21 +89,19 @@ runtime field. The current worker context determines where they run.
 supported requirements and the machines that engine grading needs: task resources,
 and a `file` or `workspace_state` answer that the engine grades, need a task machine. It rejects a graded
 `state` task, because the engine does not capture state. Then it calls the harness's own `check(task, limits)`.
-Preflight and allocation both walk the context and ask each backend to check the same
-`MachineSpec`. The request carries a `MachineCapability` bitmask, software, network
-policy, and resource sizes. Setting `execution_user` requires `MachineCapability.CUSTOM_USER`
-and supplies the username separately.
+Preflight and allocation use the same backend matching rules for the request's software,
+`MachineCapability` bitmask, network policy, and resource sizes. Allocation also resolves
+host environment variables and any package lock. Setting `execution_user` requires
+`MachineCapability.CUSTOM_USER` and supplies the username separately.
 
 Factories return a boolean match. Shellbox advances when a matching factory refuses startup. Once a machine starts,
 task setup and grading run there. A task that requires network access declares the
 `network` capability and needs a launch that permits it.
 
 An environment with `docker_image` uses that prebuilt image. The reference must contain a SHA-256 digest.
-An environment with `docker_build` is built online: RolloutEngine writes the build context to a temporary
-directory and gives the backend a `shellbox.image.DockerfileSource`, which the backend builds when it creates the
-machine. The directory exists only while the spec is checked and the machine is created. Docker, Daytona and QEMU
-build Dockerfiles; Daytona also rejects a Dockerfile with `ADD` when it checks the spec. A backend that cannot build,
-such as Local or ShellSim, rejects the spec with `UnsupportedMachineSpec` before any machine starts. Like a
+An environment with `docker_build` keeps its inline files in the request. Docker, Daytona, and QEMU stage
+the files when building the image during startup. Daytona checks the inline Dockerfile for `ADD` during
+preflight. Shellbox skips factories that cannot build the requested image. Like a
 registry image, a built image starts in its own `WORKDIR` unless the environment names a working directory.
 `FROM` images and downloads during the build are as reproducible as the Dockerfile makes them.
 An environment with `packages_lock` and no image requires a `LocalMachineFactory`.
@@ -140,8 +139,7 @@ token, including the terminator.
 
 SkyRL sets `environment.task_sessions.daytona.image_build` to `snapshot` or
 `declarative`. The evaluation deployment can use a separate Daytona
-build mode through `eval_image_build`. It uses the training credential unless
-`eval_api_key_env` is set. Declarative builds create no persistent snapshot and
+build mode through `evaluation_backend_options`. The override can name a different credential. Declarative builds create no persistent snapshot and
 require an account that permits them.
 
 ## Harnesses
@@ -507,7 +505,7 @@ A task can declare a provider's tool in `interaction_tools` to fix its definitio
 For tasks that declare only the shell capability, the harness supplies the interface.
 Pass `shell_tool=ShellToolConfig(name="terminal", command_parameter="cmd")` to `ShellHarness`
 to advertise `terminal(cmd)`. Import `ShellToolConfig` from `taskcompendium.runtime.shell`;
-curation's `ShellFactory` accepts the same option. An explicit task binding takes precedence.
+An explicit task binding takes precedence.
 Collisions with final-answer tools are rejected before machine acquisition.
 
 ```mermaid
@@ -927,12 +925,12 @@ One engine serves every attempt; each run passes its model:
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
-from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 
+deployment = ShellboxConfig(order=(Backend.DOCKER, Backend.SHELLSIM))
 engine = RolloutEngine(
-    ShellboxContext((DockerMachineFactory(), ShellSimMachineFactory())),
+    deployment.context(),
     {"shellbox": ShellHarness(command_timeout=30)},
 )
 

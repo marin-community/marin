@@ -14,12 +14,11 @@ import pyarrow.parquet as pq
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, DockerImage, Machine, MachineFactory, MachineSpec, PackageSpec
+from shellbox.machine import Backend, CommandSemantics, DockerImage, Machine, MachineFactory, MachineSpec, PackageSpec
 from shellbox.requirements import apply_machine_requirements
 
 from taskcompendium.convert.answers import numeric_answer_task, source_defect
 from taskcompendium.models import (
-    CommandSemantics,
     EnvironmentRequirements,
     ExitCodeReward,
     GraderMachine,
@@ -47,7 +46,6 @@ from taskcompendium.pipeline.stages import (
     filter_source,
     prepare_source,
 )
-from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.resources import inline_resource
 
 
@@ -229,7 +227,10 @@ class FixtureGradingMachines:
     def identity(self) -> dict[str, Any]:
         return {"backend": "fixture", "network": "deny"}
 
-    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
+    def context(self) -> ShellboxContext:
+        return ShellboxContext((self.factory,))
+
+    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
         assert environment.docker_image is not None
         spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        return Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))
+        return apply_machine_requirements(environment, spec)

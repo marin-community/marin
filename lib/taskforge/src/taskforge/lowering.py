@@ -10,19 +10,21 @@ from dataclasses import dataclass, replace
 
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
-from rolloutengine.models import MachineRuntimeSpec, RolloutLimits, TaskRolloutSpec
+from rolloutengine.models import RolloutLimits, TaskRolloutSpec
 from rolloutengine.validation import task_machine_reason
 from shellbox.context import ShellboxContext
-from shellbox.machine import MachineFactory, NetworkPolicy, PackageSpec
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, CommandSemantics, NetworkPolicy, PackageSpec
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
-    CommandSemantics,
     EnvironmentRequirements,
     Grader,
     GraderMachine,
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
+    grader_environment,
+    grades_with_judge,
     judge_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -33,15 +35,18 @@ from verifyit.modes.grade_judge import JudgeConnection
 
 from taskforge.model.controls import Candidate
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_IMAGES, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy
-from taskforge.resources.sandbox.factories import (
-    DEFAULT_WORKDIR,
-    SANDBOX_SCHEDULING_TIMEOUT,
-    grading_environment,
-)
 
+SANDBOX_SCHEDULING_TIMEOUT = 1800
 SHELL_CAPABILITY = "shell"
 TOOL_HARNESS = "tools"
 """The harness every Taskforge spec selects: a shell tool on the task machine, or a plain conversation without one."""
+
+
+def grading_environment(task: TaskSpec) -> EnvironmentRequirements | None:
+    grader = task.grader
+    if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
+        return None
+    return grader_environment(grader)
 
 
 class InvalidTaskSpec(ValueError):
@@ -62,13 +67,6 @@ def check_authored(task: TaskSpec) -> None:
             require_submission_compatibility(task)
     except (ValueError, InvalidTask) as error:
         raise InvalidTaskSpec(str(error)) from error
-    for environment in (task.environment_requirements, grading_environment(task)):
-        if (
-            environment is not None
-            and environment.command_semantics is CommandSemantics.LINUX_PROCESS
-            and environment.docker_image is None
-        ):
-            raise InvalidTaskSpec("Linux process requirements need a container image on Iris")
     if SHELL_CAPABILITY not in task.environment_requirements.capabilities and (reason := task_machine_reason(task)):
         raise InvalidTaskSpec(reason)
 
@@ -98,7 +96,7 @@ def requirements(
     image: str | None,
     packages: Sequence[str] = (),
     setup: Sequence[str] = (),
-    workdir: str = DEFAULT_WORKDIR,
+    workdir: str = DEFAULT_MACHINE_WORKDIR,
     env: Mapping[str, str] | None = None,
 ) -> EnvironmentRequirements:
     """Declare an author, adversary or task environment."""
@@ -135,15 +133,13 @@ def verifier_timeout(grader: Grader) -> float:
     return SANDBOX_SCHEDULING_TIMEOUT + grader.timeout if isinstance(grader, ScriptGrader) else IN_PROCESS_GRADER_TIMEOUT
 
 
-def rollout_engine(factories: Mapping[str, MachineFactory], *, command_timeout: float | None) -> RolloutEngine:
-    """A ``RolloutEngine`` on ``factories`` with RolloutEngine's shell harness registered as ``TOOL_HARNESS``.
+def rollout_engine(machines: ShellboxContext, *, command_timeout: float | None) -> RolloutEngine:
+    """Register RolloutEngine's shell harness as ``TOOL_HARNESS`` for the deployment.
 
     ``command_timeout`` bounds each shell command of a turn; ``None`` leaves it to the turn deadlines.
     ``RolloutEngine.check`` requires it to be shorter than a spec's ``tool_turn_timeout`` when both are set.
     """
-    return RolloutEngine(
-        ShellboxContext(factories.values()), {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)}
-    )
+    return RolloutEngine(machines, {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)})
 
 
 def lower(
@@ -152,10 +148,10 @@ def lower(
     task_machine: MachineSettings | None,
     verifier_machine: MachineSettings | None,
     limits: RolloutLimits,
-    factories: Mapping[str, MachineFactory],
+    machines: ShellboxContext,
     judge_connection: JudgeConnection | None = None,
 ) -> TaskRolloutSpec:
-    """The ``TaskRolloutSpec`` that runs ``task`` on ``factories`` under ``TOOL_HARNESS``.
+    """The ``TaskRolloutSpec`` that runs ``task`` under ``TOOL_HARNESS``.
 
     Supply a task machine exactly when the task offers shell tools, and a verifier machine exactly
     when its grader uses a separate machine. Backend selection and software requirements are bound
@@ -183,15 +179,12 @@ def lower(
         ),
         limits=limits,
     )
-    rollout_engine(factories, command_timeout=None).check(spec)
+    rollout_engine(machines, command_timeout=None).check(spec)
     return spec
 
 
 def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
-    """The ``MachineRuntimeSpec`` of a machine with ``requirements``.
-
-    Pass requirements already resolved for the available factories with ``host_requirements``.
-    """
+    """Bind Taskforge's run limits to the task's execution requirements."""
     return MachineRuntimeSpec(
         network=settings.network,
         cpus=None if requirements.command_semantics is CommandSemantics.SHELL_SIMULATOR else settings.limits.cpus,
@@ -206,7 +199,7 @@ def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirem
 def host_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
     """Normalize the working directory without changing the requested software."""
     if requirements.command_semantics is not None and not requirements.working_directory:
-        return requirements.model_copy(update={"working_directory": DEFAULT_WORKDIR})
+        return requirements.model_copy(update={"working_directory": DEFAULT_MACHINE_WORKDIR})
     return requirements
 
 
@@ -300,9 +293,7 @@ def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
         raise InvalidTaskSpec(f"task image must be {' or '.join(admitted)}, or null for ShellSim; got {image}")
 
 
-def lower_with_settings(
-    task: TaskSpec, settings: LoweringSettings, factories: Mapping[str, MachineFactory]
-) -> TaskRolloutSpec:
+def lower_with_settings(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext) -> TaskRolloutSpec:
     """Lower with shared budgets and only the machines the task requires."""
     check_authored(task)
     judge = judge_spec(task.grader)
@@ -330,7 +321,7 @@ def lower_with_settings(
         task_machine=settings.task_machine if SHELL_CAPABILITY in task.environment_requirements.capabilities else None,
         verifier_machine=settings.verifier_machine if grading_environment(task) is not None else None,
         limits=limits,
-        factories=factories,
+        machines=machines,
         judge_connection=connection,
     )
 

@@ -5,7 +5,7 @@
 
 import base64
 
-from taskcompendium.models import InlineFile, TaskResource
+from shellbox.image import InlineFile, TaskResource
 
 
 def inline_resource(path: str, data: bytes) -> TaskResource:

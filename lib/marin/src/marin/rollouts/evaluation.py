@@ -19,7 +19,6 @@ from evalrecords.records import (
     JudgeIdentity,
     TaskEvidence,
     TaskEvidenceSetting,
-    TaskImageBuild,
     scoring_settings,
 )
 from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
@@ -40,7 +39,7 @@ from finestore.schema import arrow_schema
 from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
-from rigging.task_errors import ErrorIdentity
+from rigging.task_errors import ErrorIdentity, RetryDisposition
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
@@ -50,7 +49,6 @@ from rolloutengine.harness.exact_chat import EXACT_CHAT_HARNESS, ExactChatHarnes
 from rolloutengine.likelihood import InvalidLikelihoodRequest, LikelihoodScorer, LikelihoodTransportError
 from rolloutengine.models import (
     GradedRolloutInterrupted,
-    MachineRuntimeSpec,
     Model,
     ModelRequest,
     ModelResponseError,
@@ -63,18 +61,17 @@ from rolloutengine.models import (
     TraceMode,
 )
 from rolloutengine.validation import task_machine_reason
-from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     Backend,
     CommandOutputLost,
     MachineDiskFull,
-    MachineFactory,
+    MachineOperationFailed,
     MachineTerminated,
     NetworkPolicy,
 )
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
@@ -201,14 +198,9 @@ class EvaluationRunConfig(RunModel):
     limits: RolloutLimits
     source_limit: int | None = Field(default=None, gt=0)
     seed: int | None = None
-    machine_backends: tuple[Backend, ...] = (Backend.LOCAL,)
-    """The evaluation worker's factories in deployment order."""
+    deployment: ShellboxConfig = ShellboxConfig(order=(Backend.LOCAL,))
     task_machine: MachineRuntimeSpec | None = None
     """Default resources for task machines."""
-    image_build: TaskImageBuild = Field(
-        default=TaskImageBuild.SNAPSHOT, exclude_if=lambda value: value is TaskImageBuild.SNAPSHOT
-    )
-    """How Daytona task machines get their images."""
     verifier_machine: MachineRuntimeSpec | None = None
     judge: JudgeIdentity | None = None
     agent_extra_body: dict[str, Any] = Field(default_factory=dict)
@@ -862,7 +854,17 @@ async def _score_rollout(
         elif (
             cause is not None
             and error.operation is not RolloutOperation.START
-            and (_permanent_api_error(cause) or not isinstance(cause, RETRYABLE_ERRORS))
+            and (
+                _permanent_api_error(cause)
+                or (
+                    not isinstance(cause, RETRYABLE_ERRORS)
+                    and not (
+                        isinstance(cause, MachineOperationFailed)
+                        and cause.failure is not None
+                        and cause.failure.retry_disposition is RetryDisposition.TRANSIENT
+                    )
+                )
+            )
         ):
             permanent_error = cause
     if agent_broke_machine:
@@ -951,7 +953,7 @@ async def run_evaluation(
     config: EvaluationRunConfig,
     model: Model,
     *,
-    daytona: DaytonaConnection | None = None,
+    machines: ShellboxContext,
     harnesses: Mapping[str, HarnessFactory] = NO_HARNESSES,
     tokenizer: EvaluationTokenizer | None = None,
     judge_connection: JudgeConnection | None = None,
@@ -970,29 +972,6 @@ async def run_evaluation(
 
     For ``reuse_from``, see "Regrade stored model responses" in ``docs/references/evaluation-tasks.md``.
     """
-    factories: list[MachineFactory] = []
-    for backend in dict.fromkeys(config.machine_backends):
-        match backend:
-            case Backend.LOCAL:
-                factories.append(LocalMachineFactory())
-            case Backend.DOCKER:
-                factories.append(DockerMachineFactory())
-            case Backend.SHELLSIM:
-                from shellbox.backends.shellsim.machine import ShellSimMachineFactory  # noqa: PLC0415
-
-                factories.append(ShellSimMachineFactory())
-            case Backend.DAYTONA:
-                if daytona is None:
-                    raise ValueError("Daytona machines require an explicit Daytona connection")
-                from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory  # noqa: PLC0415
-
-                factories.append(
-                    DaytonaMachineFactory(
-                        client_factory=daytona.client_factory(), image_build=DaytonaImageBuild(config.image_build)
-                    )
-                )
-            case _:
-                raise ValueError(f"Evaluation workers have no factory for {backend!r}")
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
@@ -1198,7 +1177,7 @@ async def run_evaluation(
                 )
                 failures += outcome is Outcome.INFRA_ERROR
 
-        async with ShellboxContext(factories) as machines, asyncio.TaskGroup() as group:
+        async with machines, asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())

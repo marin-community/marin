@@ -15,10 +15,12 @@ import pytest
 from lib.taskforge.tests.resources.iris_fakes import LocalController, local_iris_machine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.machine import CommandSemantics
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource, resource_bytes
 from verifyit.spec import NumericSpec
 
@@ -66,7 +68,6 @@ from taskforge.resources.env import (
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.inference import FakeInference
 from taskforge.resources.rollouts import Engine
-from taskforge.resources.sandbox.factories import shellsim_factory
 from taskforge.resources.web import FakeWeb, ParallelWeb, WebFetch, WebSearch, fetch, search
 from taskforge.stages.author import install_env
 
@@ -172,10 +173,10 @@ async def test_grade_uses_current_draft_and_report_snapshots_candidate_files() -
     ctx = Context(log=EventLog())
     environment(ctx)
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-    grading = GradingResource(rollout_engine({}, command_timeout=1), "fixture")
+    grading = GradingResource(rollout_engine(ShellboxContext(), command_timeout=1), "fixture")
     ctx.resource(grading, grading.fingerprint)
     ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(grading,))
-    tool = GradeTool("/workspace/task.json", {}, settings)
+    tool = GradeTool("/workspace/task.json", ShellboxContext(), settings)
     await ctx.emit(RunCommand("task", 30))
     first = await tool(ctx, {"reply": "12"})
     changed = arithmetic_task(grader=verifyit_package(NumericSpec("7", tolerance_abs=0, tolerance_rel=0)).grader)
@@ -279,7 +280,9 @@ async def test_grade_reports_a_missing_draft_but_propagates_grading_infrastructu
     grading = GradingResource(Unreachable(), "fixture")
     ctx.resource(grading, grading.fingerprint)
     ctx.handle(GradeCandidate, partial(grade, notify=ctx.emit), uses=(grading,))
-    tool = GradeTool("/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()))
+    tool = GradeTool(
+        "/workspace/task.json", ShellboxContext(), LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
+    )
     missing = await tool(ctx, {"reply": "12"})
     assert isinstance(missing, ToolResult) and "/workspace/task.json" in missing.content
     await ctx.emit(RunCommand("task", 30))
@@ -299,7 +302,9 @@ async def test_grading_machine_exhaustion_is_grade_tool_feedback_and_the_session
     ctx.handle(GradeCandidate, output_limited)
     tools = {
         "grade": GradeTool(
-            "/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
+            "/workspace/task.json",
+            ShellboxContext(),
+            LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()),
         ),
         "shell": ShellTool(30, 120),
         "finish": FinishTool(),
@@ -327,7 +332,9 @@ async def test_grade_holds_when_the_host_cannot_lower_a_valid_draft() -> None:
         }
     )
     await ctx.emit(WriteFile(PurePosixPath("/workspace/task.json"), container.model_dump_json().encode()))
-    tool = GradeTool("/workspace/task.json", {}, LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()))
+    tool = GradeTool(
+        "/workspace/task.json", ShellboxContext(), LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
+    )
     with pytest.raises(Hold):
         await tool(ctx, {"reply": "12"})
     await ctx.drain()
@@ -394,7 +401,7 @@ async def test_candidate_files_without_task_machine_return_feedback(name: str) -
     await ctx.emit(WriteFile(PurePosixPath("/workspace/answer"), b"12"))
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
     tools: dict[str, Tool[object]] = {
-        "grade": GradeTool("/workspace/task.json", {}, settings),
+        "grade": GradeTool("/workspace/task.json", ShellboxContext(), settings),
         "submit": SubmitTool(accept, "/workspace/task.json", "/workspace/controls.json"),
         "validate": ValidateTool(accept, "/workspace/task.json", "/workspace/controls.json"),
     }
@@ -483,7 +490,7 @@ async def test_malformed_grader_checks_return_feedback_and_corrected_checks_are_
 
     ctx.handle(GradeCandidate, invalid_checks)
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-    tool = GradeTool("/workspace/task.json", {}, settings)
+    tool = GradeTool("/workspace/task.json", ShellboxContext(), settings)
     result = await tool(ctx, {"reply": "12"})
     assert isinstance(result, ToolResult) and "checks must be a list of" in result.content
     assert "name" in result.content and "passed" in result.content and "weight" in result.content
@@ -560,7 +567,7 @@ async def test_file_tool_infrastructure_failures_are_not_author_feedback(
 async def test_reading_a_shellsim_symlink_loop_is_tool_feedback() -> None:
     ctx = Context(log=EventLog())
     requirements = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR)
-    env = await ShellboxEnvFactory(ShellboxContext((shellsim_factory(),)), machine_runtime(), 5, ctx.emit).create(
+    env = await ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, ctx.emit).create(
         requirements
     )
     install_env(ctx, env)

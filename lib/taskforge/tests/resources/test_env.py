@@ -25,10 +25,12 @@ from rigging.timing import ExponentialBackoff
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.iris import machine as iris_backend
 from shellbox.backends.iris.machine import IrisMachine
+from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Command,
     CommandOutcomeUnknown,
+    CommandSemantics,
     ExecSetupFailed,
     ExitReason,
     GuestHelperFailed,
@@ -43,7 +45,7 @@ from shellbox.machine import (
     Result,
 )
 from shellsim import SimulationError
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource
 
 from taskforge.effects.events import Event, Note, Retrying
@@ -65,7 +67,6 @@ from taskforge.resources.env import (
     write_file,
     write_files,
 )
-from taskforge.resources.sandbox.factories import shellsim_factory
 
 COMMAND = "printf changed > /workspace/output; printf hello; printf err >&2; exit 7"
 OUTPUT = PurePosixPath("/workspace/output")
@@ -139,7 +140,7 @@ async def create_env(request: pytest.FixtureRequest) -> AsyncIterator[Callable[[
                 env = ShellboxEnv(machine, "test-image", Notes(), owned)
             case _:
                 try:
-                    factory = shellsim_factory()
+                    factory = ShellSimMachineFactory()
                 except ImportError:
                     pytest.skip("Optional sandbox dependency is not installed")
                 semantics = CommandSemantics.SHELL_SIMULATOR
@@ -283,7 +284,7 @@ async def test_machine_startup_expected_failure_is_transient(
         yield MemoryMachine()
 
     monkeypatch.setattr(env_module, "prepare_machine", failed_start)
-    factory = ShellboxEnvFactory(ShellboxContext((shellsim_factory(),)), machine_runtime(), 5, Notes())
+    factory = ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, Notes())
     with pytest.raises(Transient) as caught:
         await factory.create(EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR))
     assert caught.value.__cause__ is failure
@@ -297,7 +298,7 @@ async def test_setup_reads_installed_resources_and_a_failing_setup_is_the_tasks(
         working_directory="/workspace",
         setup_commands=("sh setup.sh",),
     )
-    factory = ShellboxEnvFactory(ShellboxContext((shellsim_factory(),)), machine_runtime(), 5, Notes())
+    factory = ShellboxEnvFactory(ShellboxContext((ShellSimMachineFactory(),)), machine_runtime(), 5, Notes())
     if not installed:
         with pytest.raises(EnvironmentSetupFailed, match=r"setup\.sh"):
             await factory.create(requirements)

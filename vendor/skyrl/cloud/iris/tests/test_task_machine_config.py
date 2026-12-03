@@ -6,8 +6,8 @@ import pytest
 import yaml
 from omegaconf import OmegaConf
 from shellbox.backends.local.machine import SandboxUnavailable
-from shellbox.machine import Backend, HostImage, MachineSpec
-from marinskyrl.task_machine_factories import task_machine_factories
+from shellbox.machine import HostImage, MachineSpec, MachineStartupRefused, UnsupportedMachineSpec
+from skyrl_train.rollouts.task_worker import machine_contexts
 from skyrl_gym.rollout_specs import shell_harness
 from skyrl_train.dataset.tasks import source_row_task
 
@@ -31,18 +31,19 @@ async def test_explicit_empty_local_settings_reach_the_host_capability_check(mon
     # A host without the supported local sandbox must reject admission. A dropped
     # empty mapping previously silently omitted this backend instead.
     monkeypatch.setattr("shellbox.backends.local.machine.sys.platform", "darwin")
-    factories = task_machine_factories(config.environment.task_sessions)
-    with pytest.raises(SandboxUnavailable):
-        await factories[Backend.LOCAL].create(MachineSpec(HostImage()))
+    machines, _ = machine_contexts(config.environment.task_sessions)
+    with pytest.raises(MachineStartupRefused) as refused:
+        async with machines.allocate_machine(MachineSpec(HostImage())):
+            pytest.fail("The host does not support Local")
+    assert isinstance(refused.value.__cause__, SandboxUnavailable)
 
 
 @pytest.mark.parametrize("settings", [{}, {"local": None}])
-def test_omitted_or_null_local_settings_keep_the_backend_disabled(monkeypatch, settings):
+def test_omitted_or_null_local_settings_keep_the_backend_disabled(settings):
     config = composed_config(settings)
-    monkeypatch.setattr("marinskyrl.task_machine_factories.shutil.which", lambda name: None)
-    factories = task_machine_factories(config.environment.task_sessions)
-    assert Backend.LOCAL not in factories
-    assert "shellsim" in factories
+    machines, _ = machine_contexts(config.environment.task_sessions)
+    with pytest.raises(UnsupportedMachineSpec):
+        machines.check(MachineSpec(HostImage()))
 
 
 @pytest.mark.parametrize(

@@ -21,10 +21,11 @@ from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpResponse, serve_http
-from shellbox.image import DockerfileSource, stage_image
+from shellbox.image import DockerBuildContext, DockerfileSource, stage_image
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     DockerImage,
     ExitReason,
     Machine,
@@ -41,9 +42,7 @@ from taskcompendium.models import (
     AnswerCall,
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     ConversationInput,
-    DockerBuildContext,
     EnvironmentRequirements,
     ExitCodeReward,
     FileReward,

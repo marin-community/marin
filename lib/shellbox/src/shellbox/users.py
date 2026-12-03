@@ -6,7 +6,7 @@
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from shellbox.machine import Command, Machine, ProcessMachine, ProcessSession, Result
+from shellbox.machine import Command, HostImage, Machine, MachineSpec, ProcessMachine, ProcessSession, Result
 
 
 @dataclass(frozen=True)
@@ -36,6 +36,11 @@ class _UserProcessMachine(_UserMachine):
 
     async def open_process(self, command: Command) -> ProcessSession:
         return await self.machine.open_process(self._command(command))
+
+
+def setup_user(spec: MachineSpec) -> str | None:
+    """Use the host user for host-mounted roots and root for image-owned directories."""
+    return None if isinstance(spec.source, HostImage) else "0"
 
 
 def with_user(machine: Machine, user: str | None) -> Machine:

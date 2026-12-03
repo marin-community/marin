@@ -9,6 +9,8 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import ClassVar, Protocol, runtime_checkable
 
+from rigging.task_errors import ErrorIdentity
+
 from shellbox.image import DockerBuildContext, DockerfileSource, PreparedImage, RegistryImage
 
 DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
@@ -23,6 +25,7 @@ class NetworkPolicy(StrEnum):
 class Backend(StrEnum):
     DOCKER = "docker"
     GVISOR = "gvisor"
+    IRIS = "iris"
     QEMU = "qemu"
     SHELLSIM = "shellsim"
     DAYTONA = "daytona"
@@ -249,6 +252,14 @@ def matches_execution_requirements(
         and (MachineCapability.NETWORK not in required or spec.network == NetworkPolicy.ALLOW)
         and (spec.required_image is None or spec.required_image == image_reference)
     )
+
+
+class MachineOperationFailed(RuntimeError):
+    """A backend could not complete a machine operation."""
+
+    def __init__(self, message: str, *, failure: ErrorIdentity | None = None):
+        super().__init__(message)
+        self.failure = failure
 
 
 class MachineTerminated(RuntimeError):

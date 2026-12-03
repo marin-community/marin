@@ -19,10 +19,11 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.machine import Command, HostImage, Mount, NetworkPolicy
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend, Command, CommandSemantics, HostImage, Mount, NetworkPolicy
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.inputs import SourceFormat
-from taskcompendium.runtime.environment import prepare_machine_spec
+from taskcompendium.runtime.environment import resolve_host_environment
 from taskcompendium.runtime.local import LocalRuntime, local_runtime
 from zephyr.readers import load_parquet
 
@@ -142,8 +143,7 @@ def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_thei
     machines = CampaignMachines()
     requirements = environment_requirements(environment, artifact)
 
-    sandbox = machines.sandbox(requirements, 2048)
-    spec = prepare_machine_spec(requirements, sandbox.spec, {})
+    spec = resolve_host_environment(requirements, machines.machine_spec(requirements, 2048), {})
     runtime = local_runtime(artifact.lock_url)
     request.addfinalizer(lambda: shutil.rmtree(runtime.root, ignore_errors=True))
     assert runtime.root.is_dir()
@@ -361,12 +361,17 @@ def test_recipe_cli_requires_model_settings_only_when_review_is_chosen(tmp_path,
 
 
 def test_shell_only_campaign_does_not_load_ports_catalog(tmp_path):
-    machines = CampaignMachines(simulator_catalog=(tmp_path / "absent-catalog.json").as_uri())
+    machines = CampaignMachines(
+        ShellboxConfig(
+            order=(Backend.SHELLSIM,),
+            options={Backend.SHELLSIM: {"pypi_catalog": (tmp_path / "absent-catalog.json").as_uri()}},
+        )
+    )
     requirements = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR)
 
     async def check():
-        sandbox = machines.sandbox(requirements, 2048)
-        async with sandbox.context, sandbox.context.allocate_machine(sandbox.spec) as machine:
+        spec = machines.machine_spec(requirements, 2048)
+        async with machines.context() as context, context.allocate_machine(spec) as machine:
             result = await machine.run(Command(("sh", "-c", "echo hello > answer; cat answer")))
             assert (result.exit_code, result.stdout) == (0, b"hello\n")
 

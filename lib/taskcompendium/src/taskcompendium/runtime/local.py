@@ -32,7 +32,7 @@ from shellbox.backends.local.python_environment import (
     PythonEnvironment,
     build_python_environment,
 )
-from shellbox.machine import MachineFactory, Mount
+from shellbox.machine import Mount
 
 # Compiled extension modules are host-platform artifacts of optimized wheels. Staging ships the
 # pure-Python sources, so the runtime identity, image, and exports stay platform-neutral.
@@ -247,11 +247,3 @@ def local_runtime(lock_url: str) -> LocalRuntime:
     stored = lock.parent / ENVIRONMENT_MANIFEST
     manifest = load_manifest(stored.read_text()) if stored.exists() else EnvironmentManifest()
     return LocalRuntime(lock_url, hashlib.sha256(lock.read_bytes()).hexdigest(), manifest)
-
-
-@cache
-def local_factory() -> MachineFactory:
-    """Return the shared bubblewrap machine factory."""
-    from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
-
-    return LocalMachineFactory()

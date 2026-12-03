@@ -41,7 +41,7 @@ from daytona import (
 from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
-from shellbox.backends.daytona.errors import DAYTONA_DELETE_OPERATION, daytona_error_identity
+from shellbox.backends.daytona.errors import DAYTONA_DELETE_OPERATION, daytona_error_identity, machine_errors
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.snapshot import (
     daytona_image,
@@ -78,6 +78,7 @@ DEFAULT_OUTPUT_COLLECTION_TIMEOUT = 60
 logger = logging.getLogger(__name__)
 CONTROL_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"
 CONTROL_CWD = "/"
+ROOT_COMMAND_USERS = frozenset({"root", "0", "0:0"})
 COUNT_PREFIX = "SHELLBOX_COUNT="
 EXIT_PREFIX = "SHELLBOX_EXIT="
 GONE_MARKER = "SHELLBOX_GONE"
@@ -275,13 +276,11 @@ class DaytonaMachine:
         resources: AsyncExitStack,
         *,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
-        snapshot_name: str | None = None,
     ):
         self.sandbox = sandbox
         self.spec = spec
         self.resources = resources
         self.output_collection_timeout = output_collection_timeout
-        self.snapshot_name = snapshot_name
         self._closed = False
         # Why the machine closed itself, after which its sandbox is in an unknown state.
         self._lost: BaseException | None = None
@@ -301,7 +300,7 @@ class DaytonaMachine:
 
     async def _close_after(self, failure: BaseException) -> None:
         self._lost = self._lost or failure
-        await self.close()
+        await self._close_owned()
 
     async def _control(self, script: str):
         """Run a root command that is safe to run twice, repeating a request that failed in transit."""
@@ -316,9 +315,10 @@ class DaytonaMachine:
         self._user_switch_checked = True
 
     async def _user_argv(self, argv: tuple[str, ...], user: str | None) -> tuple[str, ...]:
-        if user in (None, "root", "0"):
+        if user is None or user in ROOT_COMMAND_USERS:
             return argv
-        assert user is not None
+        if ":" in user:
+            raise UnsupportedMachineSpec("Daytona does not support execution users with an explicit group")
         if user.isdecimal():
             account = await self._control(f"getent passwd {shlex.quote(user)}")
             if account.exit_code or not account.result.strip():
@@ -327,6 +327,7 @@ class DaytonaMachine:
         await self._require_user_switch()
         return ("su", "-s", "/bin/sh", "-m", user, "--session-command", shlex.join(argv))
 
+    @machine_errors("open_process")
     async def open_process(self, command: Command) -> DaytonaProcessSession:
         """Attach persistent binary pipes through one provider session and log stream."""
         self._require_open()
@@ -511,6 +512,7 @@ class DaytonaMachine:
     async def open_process_scope(self) -> ProcessScope:
         raise UnsupportedMachineSpec("Daytona does not provide confirmed scoped descendant teardown")
 
+    @machine_errors("run")
     async def run(self, command: Command) -> Result:
         self._require_open()
         if not command.argv:
@@ -657,6 +659,7 @@ class DaytonaMachine:
                     primary_error.add_note(f"Daytona command cleanup failed: {error}")
                     await self._close_preserving_failure(primary_error)
 
+    @machine_errors("upload")
     async def upload(self, source: Path, target: str) -> None:
         self._require_open()
         # Each transfer rewrites its target, so a transfer that lost its connection starts over.
@@ -692,6 +695,7 @@ class DaytonaMachine:
         if result.exit_code:
             raise RuntimeError(f"Failed to upload {source}: {result.result}")
 
+    @machine_errors("download")
     async def download(self, source: str, target: Path) -> None:
         self._require_open()
         async with self._provider_failures():
@@ -724,7 +728,11 @@ class DaytonaMachine:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
+    @machine_errors(DAYTONA_DELETE_OPERATION)
     async def close(self) -> None:
+        await self._close_owned()
+
+    async def _close_owned(self) -> None:
         if self._closing is None:
             self._closed = True
             self._closing = own_cleanup(self._close())
@@ -788,6 +796,9 @@ class DaytonaMachineFactory:
         source = spec.source
         if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
+        user = spec.required_command_user
+        if user is not None and user not in ROOT_COMMAND_USERS and ":" in user:
+            raise UnsupportedMachineSpec("Daytona does not support execution users with an explicit group")
         if self.network_policy is not None:
             self.network_policy.parameters()
         return source
@@ -831,6 +842,7 @@ class DaytonaMachineFactory:
             async with _open_client(client_factory) as client, asyncio.timeout(timeout):
                 return await ensure_snapshot(client, request)
 
+    @machine_errors("create")
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
         network = (
             {"network_block_all": spec.network is NetworkPolicy.DENY}
@@ -892,9 +904,8 @@ class DaytonaMachineFactory:
                 effective_spec,
                 lifetime,
                 output_collection_timeout=self.output_collection_timeout,
-                snapshot_name=snapshot_name,
             )
-            if spec.required_command_user not in (None, "root", "0"):
+            if spec.required_command_user is not None and spec.required_command_user not in ROOT_COMMAND_USERS:
                 await machine._require_user_switch()
             machine.resources = lifetime.pop_all()
             return machine

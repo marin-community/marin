@@ -16,10 +16,11 @@ from typing import Protocol, override
 from uuid import uuid4
 
 from rolloutengine.machines import MachineSetupError, prepare_machine
-from rolloutengine.models import MachineRuntimeSpec
 from shellbox.backends.iris.machine import IrisMachine, never_connected
 from shellbox.context import ShellboxContext
+from shellbox.image import TaskResource
 from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
     Command,
     CommandOutcomeUnknown,
     ExecSetupFailed,
@@ -32,8 +33,9 @@ from shellbox.machine import (
     MachineResourceExhausted,
     MachineTerminated,
 )
+from shellbox.requirements import MachineRuntimeSpec
 from shellsim import SimulationError
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.staging import StagedFile, write_archive
 
 from taskforge.effects.events import Event, Fingerprint, ReplayPolicy, digest
@@ -46,7 +48,6 @@ from taskforge.effects.issues import (
     describe_exception,
 )
 from taskforge.resources.execution import Notify, retry_effect
-from taskforge.resources.sandbox.factories import DEFAULT_WORKDIR
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +165,7 @@ class ShellboxEnv(_RecordedEnv):
     """An owned Shellbox machine; nonzero command exits remain ordinary results."""
 
     def __init__(
-        self, machine: Machine, image: str, notify: Notify, owned: AsyncExitStack, workdir: str = DEFAULT_WORKDIR
+        self, machine: Machine, image: str, notify: Notify, owned: AsyncExitStack, workdir: str = DEFAULT_MACHINE_WORKDIR
     ) -> None:
         self.machine, self.owned = machine, owned
         self.workdir = PurePosixPath(workdir)
@@ -327,7 +328,7 @@ class ShellboxEnvFactory(EnvFactory):
         except MachineSetupError as error:
             raise EnvironmentSetupFailed(str(error)) from error
         image = digest((requirements, self.runtime))
-        return ShellboxEnv(machine, image, self.notify, owned, requirements.working_directory or DEFAULT_WORKDIR)
+        return ShellboxEnv(machine, image, self.notify, owned, requirements.working_directory or DEFAULT_MACHINE_WORKDIR)
 
 
 @dataclass(frozen=True, slots=True)

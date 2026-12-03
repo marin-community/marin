@@ -12,10 +12,10 @@ import pytest
 from evalrecords.records import PromptFormat
 from finestore.rl.curation import CurationCatalog
 from fray.local_backend import LocalClient
-from shellbox.machine import PackageSpec
+from shellbox.machine import CommandSemantics, PackageSpec
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import select_cases
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
 from taskcompendium.pipeline.inputs import SourceFiles, SourceFormat
 from zephyr.context import ZephyrContext

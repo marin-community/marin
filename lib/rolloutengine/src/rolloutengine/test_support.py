@@ -14,6 +14,7 @@ import httpx
 import openai
 from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
     AnswerType,
@@ -32,7 +33,6 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.models import (
     GradedRollout,
-    MachineRuntimeSpec,
     Model,
     ModelRequest,
     ModelTurn,

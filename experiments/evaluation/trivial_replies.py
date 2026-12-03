@@ -20,13 +20,13 @@ from functools import partial
 from evalrecords.rollout_results import benchmark_scores
 from finestore.reader import ReadView
 from levanter.compat.hf_checkpoints import load_tokenizer
-from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execution_config
+from marin.evaluation.task_worker import DEFAULT_MAX_ATTEMPTS, execution_config, worker_machines
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, run_evaluation
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import retry_with_backoff
 from rolloutengine.models import ModelRequest, ModelTurn
-from shellbox.machine import Backend
+from shellbox.deployment import ShellboxConfig
 
 # Bump when a reply's text changes so a resumed archive cannot mix grades of different replies.
 REPLY_REVISION = "2026.11.18.1"
@@ -92,7 +92,7 @@ def reply_config(config: EvaluationRunConfig, reply: TrivialReply) -> Evaluation
     model = config.model.model_copy(
         update={"name": f"trivial-reply/{reply}", "revision": REPLY_REVISION, "serving": {"backend": "constant-reply"}}
     )
-    return config.model_copy(update={"model": model, "judge": None, "machine_backends": (Backend.LOCAL,)})
+    return config.model_copy(update={"model": model, "judge": None, "deployment": ShellboxConfig()})
 
 
 def evaluate_reply(datasets: tuple[str, ...], output: str, config: EvaluationRunConfig, reply: TrivialReply) -> None:
@@ -110,6 +110,7 @@ def evaluate_reply(datasets: tuple[str, ...], output: str, config: EvaluationRun
             output,
             config,
             model,
+            machines=worker_machines(config, {}),
             completion_model=model,
             tokenizer=tokenizer,
         )

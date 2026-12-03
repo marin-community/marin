@@ -214,8 +214,8 @@ def test_in_process_graded_runs_without_bubblewrap(
     recovery_endpoint.failures_remaining = 0
 
     monkeypatch.setattr(
-        "marin.rollouts.evaluation.LocalMachineFactory",
-        lambda: LocalMachineFactory(bwrap=tmp_path / "missing-bwrap"),
+        "shellbox.deployment.LocalMachineFactory",
+        lambda cgroup_parent=None: LocalMachineFactory(bwrap=tmp_path / "missing-bwrap", cgroup_parent=cgroup_parent),
     )
     output = str(tmp_path / "results")
     execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)

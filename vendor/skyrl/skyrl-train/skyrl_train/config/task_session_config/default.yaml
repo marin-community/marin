@@ -3,9 +3,10 @@ factory_order: [shellsim, docker, daytona, local]
 local: null # Explicitly enable with {} on Linux hosts with working bubblewrap.
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
-# Set api_key_env and ttl_minutes for Daytona tasks. Evaluation can set eval_api_key_env,
-# eval_ttl_minutes, and eval_image_build to use separate credentials and provisioning.
+# Set api_key_env, ttl_minutes, and image_build for Daytona tasks. Evaluation can override
+# backend options under evaluation_backend_options to use separate credentials and provisioning.
 daytona: null
+evaluation_backend_options: {}
 
 retry: {} # Shared RetrySettings: no retries unless a launch sets max_retries.
 
@@ -46,6 +47,7 @@ task_spec:
     network: deny
     startup_timeout: 600
     cleanup_timeout: 60
+  linux_task_resources: {} # Fill unset task limits for tasks requiring Linux processes.
   verifier_machine:
     cpus: null
     memory_mb: null

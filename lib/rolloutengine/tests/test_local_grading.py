@@ -10,18 +10,11 @@ from pathlib import Path
 
 import pytest
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
-from shellbox.machine import Backend, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineFactory, MachineSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
-from taskcompendium.models import (
-    CommandSemantics,
-    EnvironmentRequirements,
-    GraderMachine,
-    ResourceGroups,
-    ScriptGrader,
-    Source,
-)
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ResourceGroups, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource

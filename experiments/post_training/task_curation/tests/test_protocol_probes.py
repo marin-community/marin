@@ -14,9 +14,9 @@ from rolloutengine.test_support import (
     tool_observations,
 )
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import Backend
+from shellbox.machine import Backend, CommandSemantics
 from taskcompendium.fetch import FETCH_ACTION_INTERFACE
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements
+from taskcompendium.models import EnvironmentRequirements
 
 from experiments.post_training.task_curation.datasets.protocol_probes import (
     NONCE_FILE,

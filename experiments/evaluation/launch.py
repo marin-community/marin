@@ -44,7 +44,7 @@ from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.rpc import job_pb2
-from marin.evaluation.dataset_evaluator import DatasetEvaluator
+from marin.evaluation.dataset_evaluator import DatasetEvaluator, evaluation_deployment
 from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
 from marin.evaluation.harbor.dataset import validate_harbor_dataset_source
 from marin.evaluation.harbor.driver_config import (
@@ -70,7 +70,7 @@ from marin.evaluation.runner import (
     run_evaluation_steps,
 )
 from marin.evaluation.serving_config import resolved_serve_config
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS, JUDGE_API_KEY
+from marin.evaluation.task_worker import JUDGE_API_KEY
 from marin.execution.step_runner import StepRunner
 from marin.execution.step_spec import StepSpec
 from marin.inference.config import uses_native_vllm_group
@@ -330,9 +330,10 @@ def _resolve_definitions(
                 if source.config is not None
                 for host in download_hosts(source.config.recipe)
             )
-            if settings.task_machine is not None and settings.task_machine.backend is TaskMachineBackend.DAYTONA:
-                secret_env[DAYTONA_API_KEY] = DAYTONA_SECRET_ENV[DAYTONA_API_KEY]
-                egress_allow = (*egress_allow, *DAYTONA_EGRESS)
+            deployment = evaluation_deployment(settings.task_machine)
+            for name in deployment.credentials():
+                secret_env[name] = DAYTONA_SECRET_ENV.get(name, (f"env:{name}",))
+            egress_allow += deployment.egress()
             resolved.append(
                 (
                     name,

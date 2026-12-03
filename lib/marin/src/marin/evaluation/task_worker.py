@@ -5,7 +5,7 @@
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from types import MappingProxyType
 
 from iris.cluster.setup_scripts import default_setup_script
@@ -23,9 +23,9 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from rolloutengine.models import MachineRuntimeSpec
-from shellbox.backends.daytona.connection import DaytonaConnection
-from shellbox.machine import Backend, NetworkPolicy
+from shellbox.context import ShellboxContext
+from shellbox.machine import NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
 from transformers import PreTrainedTokenizerBase
 from verifyit.modes.grade_judge import JudgeConnection
@@ -46,9 +46,6 @@ SOLVER_ENDPOINT = "EVALUATION_SOLVER_ENDPOINT"
 SOLVER_API_KEY = "EVALUATION_SOLVER_API_KEY"
 JUDGE_ENDPOINT = "EVALUATION_JUDGE_ENDPOINT"
 JUDGE_API_KEY = "EVALUATION_JUDGE_API_KEY"
-DAYTONA_API_KEY = "DAYTONA_API_KEY"
-"""The worker secret holding the Daytona eval-org key; launchers resolve it from ``DAYTONA_EVAL_API_KEY``."""
-DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
 MODEL_REQUEST_RETRIES = 8
 """Retries of a model request that fails with a rate limit, server error or lost connection.
 
@@ -138,13 +135,11 @@ def execution_config(config: EvaluationRunConfig) -> EvaluationRunConfig:
 
 
 def worker_setup_script(config: EvaluationRunConfig) -> str:
-    """Install the worker environment, with the Daytona SDK when the run selects Daytona machines."""
-    extras = ("daytona",) if Backend.DAYTONA in config.machine_backends else ()
-    return default_setup_script(packages=("marin-core",), extras=extras, python_version=WORKER_PYTHON)
-
-
-def worker_egress(config: EvaluationRunConfig) -> tuple[str, ...]:
-    return DAYTONA_EGRESS if Backend.DAYTONA in config.machine_backends else ()
+    return default_setup_script(
+        packages=("marin-core", "marin-shellbox"),
+        extras=config.deployment.extras(),
+        python_version=WORKER_PYTHON,
+    )
 
 
 def model_client(endpoint: str, api_key: str, timeout: float | None) -> AsyncOpenAI:
@@ -173,8 +168,8 @@ async def execute(
     endpoint: str,
     api_key: str,
     judge_connection: JudgeConnection | None,
-    daytona: DaytonaConnection | None = None,
     *,
+    machines: ShellboxContext | None = None,
     responses_from: str | None = None,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
@@ -198,7 +193,7 @@ async def execute(
             ChatModel(client, config.model.name, max_tokens=None),
             completion_model=CompletionModel(client, config.model.name),
             likelihood=VllmLikelihood(client, config.model.name, tokenizer, config.model.context_window, prefix, bos),
-            daytona=daytona,
+            machines=machines if machines is not None else config.deployment.context(),
             harnesses=episode_harnesses(config, client),
             tokenizer=tokenizer,
             judge_connection=judge_connection,
@@ -214,7 +209,7 @@ def execute_with_retries(
     api_key: str,
     judge_connection: JudgeConnection | None,
     *,
-    daytona: DaytonaConnection | None = None,
+    read_machine_secret: Callable[[str], str] = require_secret,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
 ) -> None:
@@ -224,7 +219,14 @@ def execute_with_retries(
     retry_with_backoff(
         lambda: asyncio.run(
             execute(
-                datasets, output, config, endpoint, api_key, judge_connection, daytona, responses_from=responses_from
+                datasets,
+                output,
+                config,
+                endpoint,
+                api_key,
+                judge_connection,
+                machines=config.deployment.context(read_machine_secret),
+                responses_from=responses_from,
             )
         ),
         retryable=lambda error: isinstance(error, EvaluationInfrastructureError),
@@ -247,11 +249,6 @@ def run_worker(
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     judge_endpoint = get_secret(JUDGE_ENDPOINT)
     judge = JudgeConnection(judge_endpoint, require_secret(JUDGE_API_KEY)) if judge_endpoint else None
-    daytona = (
-        DaytonaConnection(api_key=require_secret(DAYTONA_API_KEY))
-        if Backend.DAYTONA in config.machine_backends
-        else None
-    )
     execute_with_retries(
         datasets,
         output,
@@ -259,7 +256,6 @@ def run_worker(
         require_secret(SOLVER_ENDPOINT),
         require_secret(SOLVER_API_KEY),
         judge,
-        daytona=daytona,
         max_attempts=max_attempts,
         responses_from=responses_from,
     )

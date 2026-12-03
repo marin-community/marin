@@ -15,8 +15,8 @@ from finestore.rl.strata import SelectionDefinition, SelectionParent, SelectionT
 from marin.execution.lazy import OUT, ArtifactStep, apply
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import copy
-from rolloutengine.models import MachineRuntimeSpec
 from shellbox.machine import NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.harbor.package import JobSettings, PackageTests, lower_package
 from taskcompendium.models import AgentMachine, FileReward, NoGrader, ScriptGrader, TaskSpec

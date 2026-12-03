@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 import pytest
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, Rollout, RolloutStep, Transition
 from rolloutengine.test_support import arithmetic_task
+from shellbox.context import ShellboxContext
 from taskcompendium.grading_result import GradeResult, Outcome
 
 from taskforge.effects.events import Event, Resolved, ScopeEntered, ScopeExited, StageCompleted
@@ -56,7 +57,7 @@ async def test_report_reads_parts_counts_usage_once_and_uses_decision_time(
     )
     conversation = ConversationRecord((), (), (), (), None, (RolloutStep(turn, Transition(True), 0, ()),))
     result = GradedRollout(Rollout("r", (conversation,), "stop"), GradeResult(Outcome.GRADED, 1.0))
-    spec = lower_with_settings(arithmetic_task(), lowering_settings(load_policy(DEFAULTS_DIR)), {})
+    spec = lower_with_settings(arithmetic_task(), lowering_settings(load_policy(DEFAULTS_DIR)), ShellboxContext())
     events: list[tuple[float, Event[object]]] = [
         (-2, ScopeEntered("judge")),  # An interrupted previous process left this scope open.
         (-1, ScopeEntered("workpiece")),

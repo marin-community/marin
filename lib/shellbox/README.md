@@ -21,19 +21,26 @@ The base wheel contains the machine API and guest source. The [vendored Harbor p
 ## Machine API
 
 `shellbox.requirements.MachineRequirements` describes the software, capabilities,
-and execution user a task requires. `machine_spec` combines those requirements
-with run settings. The worker passes its ordered factories to `ShellboxContext`.
-`context.check(spec)` checks the request without starting a machine. Allocation
-tries the matching factories in order and advances after a startup refusal.
+execution user, and resource constraints a task requires. `machine_spec` combines
+the task's requirements with run settings. The worker builds a `ShellboxContext`
+from its `ShellboxConfig`. `context.check(spec)` checks the request without
+reading provider credentials or starting a machine. Allocation tries the
+matching factories in order and advances after a startup refusal.
 
 ```python
-async with ShellboxContext(factories) as context:
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
+
+deployment = ShellboxConfig(order=(Backend.DOCKER, Backend.LOCAL))
+async with deployment.context() as context:
+    context.check(spec)
     async with context.allocate_machine(spec) as machine:
         await machine.run(command)
 ```
 
 Exiting the lease closes the machine. If startup finishes after cancellation,
 Shellbox closes that machine too. Closing the context drains outstanding leases.
+Use `context.allocate_task(spec)` for multiple containers that share a lifetime.
 
 Local selects a bubblewrap executable by starting the requested sandbox. The
 factory tries the bundled binary first and can fall back to the binary on
@@ -80,15 +87,14 @@ expired jobs about once a minute. An expired, killed or preempted machine raises
 `MachineTerminated`; uncertain command failures are not replayed.
 
 ```python
-from shellbox.backends.daytona.machine import DaytonaMachineFactory
+from shellbox.deployment import ShellboxConfig
 from shellbox.image import RegistryImage
-from shellbox.machine import Command, MachineSpec
+from shellbox.machine import Backend, Command, MachineSpec
 
-machine = await DaytonaMachineFactory().create(MachineSpec(source=RegistryImage("ubuntu:24.04")))
-try:
+deployment = ShellboxConfig(order=(Backend.DAYTONA,), options={Backend.DAYTONA: {}})
+spec = MachineSpec(source=RegistryImage("ubuntu:24.04"))
+async with deployment.context() as machines, machines.allocate_machine(spec) as machine:
     result = await machine.run(Command(("/bin/sh", "-c", "printf hello")))
-finally:
-    await machine.close()
 ```
 
 ### Daytona snapshots
@@ -462,7 +468,7 @@ finally:
 - `/bin/sh` enters the working directory and starts the program, so a missing program exits with status 127, as in the container backends. Command output goes to private temporary files, subject to the 1 GiB file-size limit; returned bytes are truncated to `output_limit_bytes` and report truncation flags.
 - Commands have no capabilities and run with `no_new_privs`, so setuid programs cannot raise their privileges. They have no core files and files of at most 1 GiB. Command deadlines reclaim the command cgroup when delegated, or close the namespace otherwise; no inherited CPU-time limit later kills a background service started by a successful command. `RLIMIT_NPROC` counts all of a user's tasks on the host, so the backend limits the command's user to the host's task count when the command starts plus 256; the kernel does not apply it to root.
 - The factory discovers a writable cgroup v2 delegation inside the worker's unit or container scope. Use `cgroup_parent` to override discovery. When the worker occupies the scope directly, discovery moves it into a child group so the scope can enable controllers. The guest sees no writable cgroup filesystem.
-- Set `MachineCapability.RETAINED_COMMAND_CANCELLATION` in `MachineSpec.capabilities` to require delegation before allocation. Machine close kills remaining processes and removes their child groups.
+- Set `MachineCapability.RETAINED_COMMAND_CANCELLATION` in `MachineSpec.capabilities` to require delegation at startup. Machine close kills remaining processes and removes their child groups.
 - Reuse one `LocalMachineFactory` per worker. The factory keeps up to `max_idle_cgroups` empty machine groups online and resets their limits before reuse. This reduces deleted memory cgroups pinned by cached file pages. Set `max_idle_cgroups=0` for a per-trial factory that should remove every group at close.
 - `MachineSpec.cpus` and `memory_mb` request aggregate limits across every process in a machine. The backend enables each requested controller separately and disables swapping when memory is limited. Unavailable controllers or failed limit writes produce warnings and execution continues. Process containment and cleanup still must succeed. Disk quotas and GPU allocation remain unsupported.
 - `Command.user` keeps the process's user when it is omitted or names that user. Another user requires a root process; the command then runs with that account's UID and primary group, no supplementary groups and no capabilities. A user without a host account raises `UnsupportedMachineSpec`.

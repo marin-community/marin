@@ -12,7 +12,8 @@ from shellbox.machine import DockerImage, MachineSpec
 
 
 @pytest.mark.asyncio
-async def test_context_drains_a_machine_that_finishes_starting_after_cancellation():
+@pytest.mark.parametrize("fails", [False, True], ids=["started", "startup_failed"])
+async def test_context_drains_a_machine_start_that_finishes_after_cancellation(fails):
     started = asyncio.Event()
     finish_start = asyncio.Event()
     close_count = 0
@@ -26,6 +27,8 @@ async def test_context_drains_a_machine_that_finishes_starting_after_cancellatio
         async def create(self, spec: MachineSpec) -> LateMachine:
             started.set()
             await finish_start.wait()
+            if fails:
+                raise RuntimeError("Provider could not start a machine")
             return LateMachine("fixture", spec)
 
     context = ShellboxContext((Factory(),))
@@ -46,4 +49,4 @@ async def test_context_drains_a_machine_that_finishes_starting_after_cancellatio
         finally:
             finish_start.set()
 
-    assert close_count == 1
+    assert close_count == (0 if fails else 1)

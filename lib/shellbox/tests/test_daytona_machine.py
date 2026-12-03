@@ -79,6 +79,7 @@ from shellbox.machine import (
     DockerImage,
     ExitReason,
     MachineDiskFull,
+    MachineOperationFailed,
     MachineSpec,
     MachineTerminated,
     MachineUnavailable,
@@ -471,10 +472,11 @@ def test_daytona_failed_setup_cancels_activity_renewal(lifecycle_client, monkeyp
 
         lifecycle_client.sandbox.process.exec = failed_setup
         monkeypatch.setattr("shellbox.backends.daytona.machine.sleep", wait)
-        with pytest.raises(DaytonaError):
+        with pytest.raises(MachineOperationFailed) as failed:
             await DaytonaMachineFactory(lambda: lifecycle_client).create(
                 MachineSpec(source=RegistryImage("fixture:latest"))
             )
+        assert failed.value.failure is not None and failed.value.failure.provider_status_code == 500
         assert stopped.is_set()
         assert lifecycle_client.deleted and lifecycle_client.closed
         assert lifecycle_client.params.labels == {"owner": "shellbox"}
@@ -1208,7 +1210,7 @@ def _sdk_error(error: Exception) -> DaytonaError:
         (_sdk_error(_bad_gateway()), SandboxState.STARTED, ConnectionError),
         (DaytonaValidationError("Is the Sandbox started?"), SandboxState.STOPPED, MachineTerminated),
         (DaytonaValidationError("Is the Sandbox started?"), None, MachineTerminated),
-        (DaytonaValidationError("Invalid request", status_code=400), SandboxState.STARTED, DaytonaValidationError),
+        (DaytonaValidationError("Invalid request", status_code=400), SandboxState.STARTED, MachineOperationFailed),
         (DaytonaValidationError("Invalid request", status_code=400), "unreachable", ConnectionError),
     ],
     ids=["lost-connection", "timed-out", "bad-gateway", "stopped", "destroyed", "started", "probe-unreachable"],
@@ -1637,6 +1639,24 @@ def test_daytona_rejects_nonroot_execution_without_session_preserving_su(tmp_pat
             assert not (tmp_path / "candidate-ran").exists()
             following = await machine.run(Command(("printf", "still-ready")))
             assert (following.exit_code, following.stdout) == (0, b"still-ready")
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.requires_host_setsid
+def test_daytona_accepts_numeric_root_and_declines_other_explicit_groups(tmp_path):
+    async def scenario():
+        factory = DaytonaMachineFactory(LocalDaytona)
+        source = RegistryImage("ubuntu:24.04")
+        assert not factory.matches(MachineSpec(source, required_command_user="123:456"))
+        request = MachineSpec(source, workdir=str(tmp_path), required_command_user="0:0")
+        assert factory.matches(request)
+        machine = await factory.create(request)
+        try:
+            result = await machine.run(Command(("printf", "ready"), user="0:0"))
+            assert (result.exit_code, result.stdout) == (0, b"ready")
         finally:
             await machine.close()
 

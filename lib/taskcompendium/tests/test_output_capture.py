@@ -13,23 +13,18 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
+    CommandSemantics,
     DockerImage,
     MachineSpec,
 )
 from verifyit.spec import StdioSpec
 
 from taskcompendium.convert.tasks import workspace_task
-from taskcompendium.models import (
-    CommandSemantics,
-    EnvironmentRequirements,
-    GradingAttempt,
-    Source,
-)
+from taskcompendium.models import EnvironmentRequirements, GradingAttempt, Source
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
-from taskcompendium.runtime.shell import ShellFactory
 
 from .test_runtime import EXITED, FileMachine, FileMachines, finished
 
@@ -106,13 +101,9 @@ async def test_recursive_submission_stages_only_declared_files(executable_task):
 
 @pytest.mark.parametrize("root", ["/tests", "/logs", "/solution", "/"])
 @pytest.mark.asyncio
-async def test_private_capture_root_rejected_before_acquisition_and_staging(executable_task, root):
+async def test_private_capture_root_rejected_before_grader_acquisition(executable_task, root):
     task = executable_task.model_copy(update={"output_paths": (root,)})
     machines = FileMachines()
-    with pytest.raises(ValueError, match="private"):
-        await ShellFactory(Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))), {}, 1, 1024).create(
-            task
-        )
     with pytest.raises(ValueError, match="private"):
         await grade_in_sandbox(
             task,

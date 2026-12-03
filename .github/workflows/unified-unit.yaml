@@ -390,8 +390,7 @@ jobs:
           cache-dependency-glob: "vendor/harbor/uv.lock"
       - name: Require local namespace support
         run: |
-          uv run --isolated --project vendor/harbor --frozen --extra runtime python -c \
-            'from shellbox.backends.local.machine import LocalMachineFactory; LocalMachineFactory()'
+          uv run --isolated --project vendor/harbor --frozen --extra runtime python infra/ci/check_shellbox_local.py
       - name: Check Harbor lock and offline runtime
         run: uv run --no-project infra/ci/run_harbor_tests.py
 
@@ -414,8 +413,7 @@ jobs:
         run: uv sync --package marin-taskcompendium --package marin-shellbox --extra iris --extra shellsim --group test --frozen
       - name: Require local namespace support
         run: |
-          uv run --no-sync --package marin-shellbox --frozen python -c \
-            'from shellbox.backends.local.machine import LocalMachineFactory; LocalMachineFactory()'
+          uv run --no-sync --package marin-shellbox --frozen python infra/ci/check_shellbox_local.py
       - name: Test Shellbox
         run: uv run --no-sync --package marin-shellbox --frozen --group test pytest -c lib/taskcompendium/pyproject.toml lib/shellbox/tests -q
 

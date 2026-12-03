@@ -19,8 +19,8 @@ from marin.evaluation.harbor.driver_config import HarborDatasetKind, ValidatedHa
 from marin.evaluation.harbor.runner import HarborExecutor
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import EvalExecutor
-from marin.evaluation.task_worker import DAYTONA_API_KEY, DAYTONA_EGRESS
 from rigging.secrets import SecretSpec
+from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
 
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.curated import requires_judge

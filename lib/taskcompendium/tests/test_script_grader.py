@@ -22,6 +22,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import (
     Backend,
     Command,
+    CommandSemantics,
     ExitReason,
     Machine,
     MachineSpec,
@@ -38,7 +39,6 @@ from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome, 
 from taskcompendium.models import (
     AnswerType,
     ArtifactKind,
-    CommandSemantics,
     ConversationInput,
     ConversationTrace,
     EnvironmentRequirements,

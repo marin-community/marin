@@ -188,9 +188,9 @@ assuming a path beneath its output directory. `endpoint.txt` contains the
 OpenAI-compatible base URL. Supply its credential in
 `OPENAI_API_KEY`, or select another variable with `--api-key-env`. Repeat
 `--dataset` for mixed-corpus runs; `source_limit` applies separately to each
-corpus before trial expansion. Library callers install `marin-core`, set the
-factory order in `EvaluationRunConfig.machine_backends`, and supply a Daytona
-connection when the deployment includes Daytona.
+corpus before trial expansion. Set the Shellbox worker's order and backend
+options in `EvaluationRunConfig.deployment`. Library callers pass an open
+Shellbox context to the evaluation runtime.
 
 Concurrency defaults to 64 attempts across generation and grading. The explicit
 run `max_tokens` is further bounded by the protocol and available context. A null
@@ -210,15 +210,15 @@ reasoning. The option is recorded in the run descriptor; changing it requires a
 new result root.
 
 Agent episodes require a `task_machine` in the run configuration. Its resources
-are defaults for items that set none. The worker's `machine_backends` configure
+are defaults for items that set none. The worker's `deployment` configures
 the Shellbox deployment used by both agents and verifiers.
 The episode's limits replace the run's turn, token, model, agent, verifier, and attempt
 limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
-root. The worker supports `local`, `docker`, and `daytona` deployments. Daytona uses the eval
+root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments. Daytona uses the eval
 account: the CLI reads its key from `DAYTONA_EVAL_API_KEY` (or `--daytona-api-key-env`),
 then passes the key to the Iris worker as `DAYTONA_API_KEY`
-and installs `marin-core`'s `daytona` extra. Harness names resolve through
+and installs the Shellbox `daytona` extra. Harness names resolve through
 `marin.evaluation.task_worker.episode_harnesses`; library callers pass their own
 `harnesses` mapping to `run_evaluation`.
 

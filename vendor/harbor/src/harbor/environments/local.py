@@ -33,10 +33,11 @@ from harbor.environments.resource_policies import validate_local_resources
 from harbor.models.environment_type import EnvironmentType
 from harbor.models.trial.config import ResourceMode
 from harbor.models.trial.paths import EnvironmentPaths
-from shellbox.backends.local.machine import LocalMachine, LocalMachineFactory
+from shellbox.backends.local.machine import LocalMachine
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from shellbox.machine import Command, MachineCapability
 from shellbox.process_session import (
-    acquire_owned,
     await_cleanup,
     finish_owned,
     own_cleanup,
@@ -86,15 +87,20 @@ class LocalEnvironment(BaseEnvironment):
         self.candidate_model_endpoint = candidate_model_endpoint
         self.candidate_model_name = candidate_model_name
         super().__init__(*args, **kwargs)
-        self.factory = LocalMachineFactory(
-            bwrap=Path(bwrap) if bwrap is not None else None,
-            umoci=Path(umoci),
-            image_cache=Path(image_cache) if image_cache is not None else None,
-            authfile=Path(registry_authfile) if registry_authfile is not None else None,
-            policy=Path(signature_policy) if signature_policy is not None else None,
-            cgroup_parent=self.cgroup_parent,
-            max_idle_cgroups=0,
-            ttl=ttl,
+        self.deployment = ShellboxConfig(
+            order=(Backend.LOCAL,),
+            options={
+                Backend.LOCAL: {
+                    "bwrap": Path(bwrap) if bwrap is not None else None,
+                    "umoci": Path(umoci),
+                    "image_cache": Path(image_cache) if image_cache is not None else None,
+                    "authfile": Path(registry_authfile) if registry_authfile is not None else None,
+                    "policy": Path(signature_policy) if signature_policy is not None else None,
+                    "cgroup_parent": self.cgroup_parent,
+                    "max_idle_cgroups": 0,
+                    "ttl": ttl,
+                }
+            },
         )
 
     @staticmethod
@@ -183,9 +189,10 @@ class LocalEnvironment(BaseEnvironment):
         )
         self._judge = judge
         self._stopping = None
-        execution = await acquire_owned(
-            asyncio.create_task(self.factory.create_task(task_spec))
-        )
+        async with AsyncExitStack() as startup:
+            machines = await startup.enter_async_context(self.deployment.context())
+            execution = await startup.enter_async_context(machines.allocate_task(task_spec))
+            self._relay = startup.pop_all()
         self.execution = execution
         self.machine = cast(LocalMachine, execution.primary)
         try:
@@ -241,11 +248,8 @@ class LocalEnvironment(BaseEnvironment):
                 primary.__traceback__ if primary is not None else None,
             )
         finally:
-            execution = self.execution
             self.execution = self.machine = None
             self._service_log_paths = ()
-            if execution is not None:
-                await execution.close()
 
     async def collect_runtime_logs(self) -> None:
         if self.execution is None or self.machine is None:

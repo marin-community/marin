@@ -11,10 +11,10 @@ import subprocess
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachineFactory
-from shellbox.machine import Backend, ExitReason, Result
+from shellbox.machine import Backend, CommandSemantics, ExitReason, Result
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.swe import SWEInstance, swe_task
-from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source, TaskSpec, TextMessage
+from taskcompendium.models import EnvironmentRequirements, Source, TaskSpec, TextMessage
 
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION
 from rolloutengine.test_support import ReplayModel, engine, machine_runtime, rollout_spec

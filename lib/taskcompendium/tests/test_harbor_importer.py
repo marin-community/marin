@@ -8,8 +8,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from shellbox.machine import MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
-from shellbox.requirements import apply_machine_requirements
+from shellbox.machine import CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
+from shellbox.requirements import EndpointRequirement, ReadinessRequirement, apply_machine_requirements
 
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
@@ -24,11 +24,8 @@ from taskcompendium.importers.harbor.package import (
 from taskcompendium.models import (
     AgentMachine,
     AnswerType,
-    CommandSemantics,
-    EndpointRequirement,
     EnvironmentRequirements,
     GraderMachine,
-    ReadinessRequirement,
     ScriptGrader,
     Source,
     TaskSpec,

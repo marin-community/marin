@@ -24,7 +24,6 @@ from skyrl_train.task_inputs import TaskInput, task_messages
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.models import (
     GraderMachine,
-    CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
     ResourceGroups,
@@ -32,6 +31,7 @@ from taskcompendium.models import (
     Source,
     TextMessage,
 )
+from shellbox.machine import CommandSemantics
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, text_task
@@ -80,7 +80,7 @@ def test_a_machine_is_requested_only_for_rows_that_need_one(tmp_path: Path):
         validate_spec(spec, ShellboxContext((ShellSimMachineFactory(),)))
 
 
-def test_mixed_dataset_uses_the_rollout_workers_factory_registry(tmp_path: Path):
+def test_mixed_dataset_leaves_placement_to_the_worker_deployment(tmp_path: Path):
     simulated = text_task("simulated-task", source="mixed").model_copy(
         update={"environment_requirements": SHELL_ENVIRONMENT}
     )
@@ -88,8 +88,10 @@ def test_mixed_dataset_uses_the_rollout_workers_factory_registry(tmp_path: Path)
         update={"environment_requirements": NATIVE_ENVIRONMENT}
     )
     reply = text_task("reply-task", source="mixed")
-    inputs = _load(tmp_path, (simulated, linux, reply))
+    inputs = _load(tmp_path, (simulated, linux, reply), linux_task_resources={"cpus": 1, "storage_mb": 10240})
     loaded = [item.spec for item in inputs]
+    assert loaded[0].task_machine.cpus is None and loaded[0].task_machine.storage_mb is None
+    assert (loaded[1].task_machine.cpus, loaded[1].task_machine.storage_mb) == (1, 10240)
     validate_spec(loaded[0], ShellboxContext((ShellSimMachineFactory(),)))
     validate_spec(loaded[1], ShellboxContext((FACTORIES["daytona"],)))
     validate_spec(loaded[1], ShellboxContext((DockerMachineFactory(),)))
