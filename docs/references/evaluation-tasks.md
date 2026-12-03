@@ -216,8 +216,8 @@ The episode's limits replace the run's turn, token, model, agent, verifier, and 
 limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
 root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments.
-For Daytona evaluations, set `deployment.options.daytona.api_key_env` to the
-credential name. Curated runs use `DAYTONA_EVAL_API_KEY`. The launcher forwards
+Daytona requires `deployment.options.daytona.api_key_env` in the run config.
+Curated runs use `DAYTONA_EVAL_API_KEY`. The launcher forwards
 credentials declared by the deployment and installs its Shellbox extras. The
 Daytona factory reads the credential when it opens a provider connection.
 Harness names resolve through

@@ -25,11 +25,8 @@ def composed_config(settings: dict):
 
 
 @pytest.mark.asyncio
-async def test_explicit_empty_local_settings_reach_the_host_capability_check(monkeypatch):
-    config = composed_config({"local": {}})
-    assert OmegaConf.to_container(config.environment.task_sessions.local) == {}
-    # A host without the supported local sandbox must reject admission. A dropped
-    # empty mapping previously silently omitted this backend instead.
+async def test_listed_local_backend_reaches_the_host_capability_check(monkeypatch):
+    config = composed_config({"factory_order": ["local"]})
     monkeypatch.setattr("shellbox.backends.local.machine.sys.platform", "darwin")
     machines, _ = machine_contexts(config.environment.task_sessions)
     with pytest.raises(MachineStartupRefused) as refused:
@@ -38,9 +35,8 @@ async def test_explicit_empty_local_settings_reach_the_host_capability_check(mon
     assert isinstance(refused.value.__cause__, SandboxUnavailable)
 
 
-@pytest.mark.parametrize("settings", [{}, {"local": None}])
-def test_omitted_or_null_local_settings_keep_the_backend_disabled(settings):
-    config = composed_config(settings)
+def test_local_options_alone_cannot_enable_the_backend():
+    config = composed_config({"local": {"image_mode": "host_only"}})
     machines, _ = machine_contexts(config.environment.task_sessions)
     with pytest.raises(UnsupportedMachineSpec):
         machines.check(MachineSpec(HostImage()))

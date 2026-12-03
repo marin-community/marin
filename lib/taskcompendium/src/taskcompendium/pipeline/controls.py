@@ -5,13 +5,14 @@
 
 import asyncio
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import AsyncExitStack, nullcontext
 from dataclasses import replace
 from functools import partial
 from typing import Any
 
 from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     Command,
@@ -125,10 +126,8 @@ def controls_identity(controls: Controls) -> dict[str, Any]:
 
 def control_suite(
     controls: Controls,
-    open_machines: Callable[[], ShellboxContext] | None,
+    deployment: ShellboxConfig | None,
     judge_connection: JudgeConnection | None = None,
-    *,
-    deployment_parameters: Mapping[str, Any] | None = None,
 ) -> CheckSuite:
     """Check each sampled task with a declared positive or negative submission, falling back to empty."""
     return CheckSuite(
@@ -136,11 +135,16 @@ def control_suite(
         revision=CONTROLS_REVISION,
         parameters=controls_identity(controls),
         runtime_parameters={
-            **(deployment_parameters or {}),
+            **({"deployment": deployment.model_dump(mode="json")} if deployment is not None else {}),
             **({"judge_base_url": judge_connection.base_url} if judge_connection is not None else {}),
         },
         reuse_trials=judge_connection is None,
-        run=partial(_control_trial, controls=controls, open_machines=open_machines, judge_connection=judge_connection),
+        run=partial(
+            _control_trial,
+            controls=controls,
+            open_machines=None if deployment is None else deployment.context,
+            judge_connection=judge_connection,
+        ),
     )
 
 
@@ -161,6 +165,7 @@ def run_controls(
     machines: ShellboxContext | None,
     judge_connection: JudgeConnection | None = None,
 ) -> VerificationReport:
+    """Run one control trial and close the context when sandbox grading uses it."""
     return _control_trial(
         task,
         controls=controls,

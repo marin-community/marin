@@ -345,4 +345,7 @@ async def runtime(
             httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
         )
         machines = await owned.enter_async_context(deployment.context())
-        yield build_config(policy, arm, machines), build_resources(policy, clients, machines, ParallelWeb(http))
+        resources = build_resources(policy, clients, machines, ParallelWeb(http))
+        if resources.verifiers is not None:
+            owned.push_async_callback(resources.verifiers.shutdown)
+        yield build_config(policy, arm, machines), resources

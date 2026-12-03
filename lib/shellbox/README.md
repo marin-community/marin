@@ -96,7 +96,10 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.image import RegistryImage
 from shellbox.machine import Backend, Command, MachineSpec
 
-deployment = ShellboxConfig(order=(Backend.DAYTONA,), options={Backend.DAYTONA: {}})
+deployment = ShellboxConfig(
+    order=(Backend.DAYTONA,),
+    options={Backend.DAYTONA: {"api_key_env": "DAYTONA_API_KEY"}},
+)
 spec = MachineSpec(source=RegistryImage("ubuntu:24.04"))
 async with deployment.context() as machines, machines.allocate_machine(spec) as machine:
     result = await machine.run(Command(("/bin/sh", "-c", "printf hello")))

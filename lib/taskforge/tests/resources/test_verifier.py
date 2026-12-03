@@ -9,7 +9,15 @@ from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.rollout_fakes import FakeEngine
-from rolloutengine.models import GradedRollout, ModelRequest, ModelTurn, Rollout, TraceMode
+from rolloutengine.models import (
+    GradedRollout,
+    GradedRolloutInterrupted,
+    ModelRequest,
+    ModelTurn,
+    Rollout,
+    RolloutOperation,
+    TraceMode,
+)
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
@@ -22,7 +30,7 @@ from shellbox.machine import (
     Result,
 )
 from shellbox.task import MachineFactory
-from taskcompendium.grading_result import GradeResult, Outcome
+from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
 
@@ -274,6 +282,52 @@ async def test_queued_grades_wait_outside_the_verifier_deadline() -> None:
         assert [result.reward for result in results] == [1, 1, 1, 1]
     finally:
         await pool.close()
+
+
+async def test_slow_verifier_cleanup_preserves_the_verifier_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    close = CountedMachine.close
+
+    async def slow_close(machine: CountedMachine) -> None:
+        await asyncio.sleep(3.1)
+        await close(machine)
+
+    monkeypatch.setattr(CountedMachine, "close", slow_close)
+    factory = CountedFactory()
+    pool, resource = setup(factory)
+    spec = event().spec
+    limits = spec.limits.model_copy(update={"attempt_timeout": 3, "verifier_timeout": 2})
+    spec = spec.model_copy(update={"limits": limits})
+    try:
+        assert (await resource.grade(event())).reward == 1
+        (machine,) = factory.machines
+        machine.grader_delay = 10
+        with pytest.raises(GradedRolloutInterrupted) as interrupted:
+            await pool.rollouts.run_task(spec, twelve)
+        assert interrupted.value.operation is RolloutOperation.GRADE
+        assert interrupted.value.grade.failure is GradingFailure.TIMEOUT
+        assert machine.closed
+    finally:
+        await pool.close()
+
+
+async def test_worker_shutdown_drains_a_close_after_round_cleanup_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    close = CountedMachine.close
+    finish = asyncio.Event()
+
+    async def slow_close(machine: CountedMachine) -> None:
+        await finish.wait()
+        await close(machine)
+
+    monkeypatch.setattr(CountedMachine, "close", slow_close)
+    factory = CountedFactory()
+    pool, resource = setup(factory)
+    pool.cleanup_timeout = 0.01
+    assert (await resource.grade(event())).reward == 1
+    await pool.close()
+    asyncio.get_running_loop().call_later(0.05, finish.set)
+    async with asyncio.timeout(3):
+        await pool.shutdown()
+    assert factory.machines[0].closed
 
 
 async def test_fresh_adversary_result_overrides_shared_confirmation() -> None:

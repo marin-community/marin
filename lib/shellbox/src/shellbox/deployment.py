@@ -30,13 +30,20 @@ DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
 class _DaytonaOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    api_key_env: str = DAYTONA_API_KEY
+    api_key_env: str | None = None
     ttl_minutes: int | None = None
     image_build: str = "snapshot"
     client_factory: Callable[[], object] | None = None
     create_timeout: float | None = None
     output_collection_timeout: float | None = None
     network_policy: dict[str, str] | None = None
+
+    def credential(self) -> str | None:
+        if "client_factory" in self.model_fields_set:
+            return None
+        if not self.api_key_env:
+            raise ValueError("A Daytona deployment requires an explicit api_key_env")
+        return self.api_key_env
 
 
 class _LocalOptions(BaseModel):
@@ -128,12 +135,13 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
     )
 
     settings = _DaytonaOptions.model_validate(options)
+    credential = settings.credential()
 
     @cache
-    def connect() -> Callable[[], object]:
-        return DaytonaConnection(api_key=read(settings.api_key_env)).client_factory()
+    def connect(key_env: str) -> Callable[[], object]:
+        return DaytonaConnection(api_key=read(key_env)).client_factory()
 
-    client_factory = settings.client_factory if "client_factory" in settings.model_fields_set else lambda: connect()()
+    client_factory = settings.client_factory if credential is None else lambda: connect(credential)()
     return DaytonaMachineFactory(
         client_factory=cast(Callable[[], AsyncDaytona] | None, client_factory),
         image_build=DaytonaImageBuild(settings.image_build),
@@ -146,8 +154,8 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
 
 
 def _daytona_secrets(options: Mapping[str, object]) -> tuple[str, ...]:
-    settings = _DaytonaOptions.model_validate(options)
-    return () if "client_factory" in settings.model_fields_set else (settings.api_key_env,)
+    credential = _DaytonaOptions.model_validate(options).credential()
+    return () if credential is None else (credential,)
 
 
 @dataclass(frozen=True)

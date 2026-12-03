@@ -64,7 +64,7 @@ SAMPLED_TRAJECTORIES = sections.TrajectoryRetention(
 
 
 RL_TRAINING_BASE = RecipePatch(
-    environment=sections.Environment(task_sessions={"local": {}}),
+    environment=sections.Environment(task_sessions={"factory_order": ["shellsim", "docker", "local"]}),
     data=sections.Data(kind="parquet", shuffle=True),
     trainer=sections.Trainer(
         strategy="megatron",

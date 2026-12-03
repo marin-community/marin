@@ -623,18 +623,12 @@ def _verify(run: _SourceRun) -> tuple[dict[str, Any], StoragePath]:
     if run.recipe.controls is None:
         return _skipped_verification(filtered, NO_CONTROLS_REASON), filtered
     verified = run.scratch("verified")
-    deployment = run.config.deployment
     with run.telemetry.phase("verification") as phase:
         verification = verify_source(
             str(filtered),
             str(verified),
             run.config.verification_policy,
-            control_suite(
-                run.recipe.controls,
-                None if deployment is None else deployment.context,
-                run.config.judge_connection,
-                deployment_parameters=None if deployment is None else {"deployment": deployment.model_dump(mode="json")},
-            ),
+            control_suite(run.recipe.controls, run.config.deployment, run.config.judge_connection),
             run.config.execution.max_workers,
             run.config.execution.worker_resources,
             context=run.context,
