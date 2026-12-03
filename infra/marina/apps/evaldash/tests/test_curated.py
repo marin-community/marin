@@ -58,7 +58,6 @@ from taskcompendium.evaluation.spec import (
     LikelihoodMetric,
     Metric,
     MetricKind,
-    Metrics,
     Sampling,
     SummaryKind,
     TrialAggregation,
@@ -326,7 +325,7 @@ def test_raw_ingestion_and_browser_choose_terminal_trials_without_counting_retri
     assert score_curated_record(raw_run).canonical_metrics["colors"]["accuracy"] == 0.5
 
 
-def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces(raw_run, tmp_path):
+def test_a_best_of_trials_run_indexes_its_headline_and_browses_each_attempt(raw_run, tmp_path):
     protocol = EvaluationProtocol(
         benchmark="colors",
         version="1",
@@ -335,16 +334,13 @@ def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces
         trials=TrialPolicy(count=2, seed=None),
         metrics=(
             Metric(
-                name="pass_at_2",
+                name="accuracy",
                 kind=MetricKind.BINARY,
                 higher_is_better=True,
-                trial_aggregation=TrialAggregation.PASS_AT_K,
-                of="accuracy",
-                k=2,
+                trial_aggregation=TrialAggregation.MAX,
             ),
-            Metrics.ACCURACY,
         ),
-        primary_metric="pass_at_2",
+        primary_metric="accuracy",
         summary=SummaryKind.MEAN,
     )
     write_observations(
@@ -362,21 +358,26 @@ def test_a_pass_at_k_run_indexes_its_headline_and_browses_the_samples_it_reduces
     store = MemoryRecordStore()
     assert asyncio.run(Ingestor(store, (str(tmp_path),), 1).run_once()) == ()
     imported = EvalRunRecord.model_validate(store.get_record("run"))
-    assert imported.metrics["colors"]["pass_at_2"] == 0.5
+    assert imported.metrics["colors"]["accuracy"] == 0.5
 
     metric = sample_metric(imported, "colors")
-    assert metric is not None and metric.name == "accuracy"
+    assert metric is not None
     page = fetch_samples(
         imported.results_path,
         "colors",
         offset=0,
         limit=10,
-        correct="correct",
+        correct="all",
         primary_metric_name=metric.source_name,
         primary_metric_kind=metric.kind,
     )
     assert page.error is None and page.primary_metric == "accuracy"
-    assert [row.doc_id for row in page.rows] == ["1"]
+    assert sorted((row.doc_id, row.metrics["accuracy"]) for row in page.rows) == [
+        ("0", 0.0),
+        ("0", 0.0),
+        ("1", 0.0),
+        ("1", 1.0),
+    ]
 
 
 @pytest.mark.parametrize(

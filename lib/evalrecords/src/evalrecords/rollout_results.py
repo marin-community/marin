@@ -96,8 +96,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
     for name, entries in groups.items():
         datasets = {entry["dataset"] for entry, _ in entries}
         rows = [row for row in attempts.values() if row["dataset"] in datasets]
-        protocol = entries[0][1]
-        attempt_metric = protocol.attempt_metric
+        primary = next(metric for metric in entries[0][1].metrics if metric.name == entries[0][1].primary_metric)
         errors = defaultdict(int)
         scored, correct = 0, 0
         for attempt in rows:
@@ -106,7 +105,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
                 continue
             sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
             observed = dict(sample["metrics"] or {})
-            value = observed.get(attempt_metric.name, (sample["grading"] or {}).get("score"))
+            value = observed.get(primary.name, (sample["grading"] or {}).get("score"))
             if value is None:
                 errors["ungraded"] += 1
                 continue
@@ -118,7 +117,7 @@ def evaluation_coverage(reader: ReadView) -> dict[str, TaskCoverage]:
             n_benchmark=sum(entry["manifest"]["rows"] * protocol.trials.count for entry, protocol in entries),
             n_attempted=attempted,
             n_scored=scored,
-            n_correct=correct if attempt_metric.kind == "binary" else None,
+            n_correct=correct if primary.kind == "binary" else None,
             errors={name: count for name, count in errors.items() if count},
         )
     return coverage
@@ -142,13 +141,13 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
-def _pass_at_k(observations: list[tuple[str, float, float]], k: int) -> list[tuple[str, float, float]]:
-    """One observation per item whose k trials all scored, passing when any of them passes."""
+def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> list[tuple[str, float, float]]:
+    """One observation per item whose trials all scored, at its best trial's value."""
     items: dict[str, tuple[float, float, int]] = {}
     for source, value, weight in observations:
-        passed, first_weight, trials = items.get(source, (0.0, weight, 0))
-        items[source] = (max(passed, value), first_weight, trials + 1)
-    return [(source, value, weight) for source, (value, weight, trials) in items.items() if trials == k]
+        best, first_weight, scored = items.get(source, (value, weight, 0))
+        items[source] = (max(best, value), first_weight, scored + 1)
+    return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
 
 
 def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
@@ -187,11 +186,11 @@ def _benchmark_summary(
             continue
         sample = samples[(f"{attempt['dataset']}/{attempt['trial']}/{attempt['retry']}", attempt["task_id"])]
         observed = dict(sample["metrics"] or {})
-        if protocol.attempt_metric.name not in observed:
+        if protocol.primary_metric not in observed:
             score = (sample["grading"] or {}).get("score")
             if score is None:
                 continue
-            observed[protocol.attempt_metric.name] = score
+            observed[protocol.primary_metric] = score
         weights = {}
         if protocol.summary is SummaryKind.WEIGHTED_MEAN:
             grade = json.loads(sample["grading"]["detail"])
@@ -216,14 +215,11 @@ def _benchmark_summary(
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
     for metric in protocol.metrics:
-        if metric.trial_aggregation is not TrialAggregation.PASS_AT_K:
+        if metric.trial_aggregation is not TrialAggregation.MAX:
             continue
-        assert metric.k is not None
-        if metric.of in values:
-            values[metric.name] = _pass_at_k(values[metric.of], metric.k)
-        for group_metrics in group_values.values():
-            if metric.of in group_metrics:
-                group_metrics[metric.name] = _pass_at_k(group_metrics[metric.of], metric.k)
+        for metrics in (values, *group_values.values()):
+            if metric.name in metrics:
+                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])
@@ -265,8 +261,6 @@ def _task_ref(name: str, protocol: EvaluationProtocol, manifests: list[dict], co
                     kind=MetricKind(metric.kind),
                     higher_is_better=metric.higher_is_better,
                     trial_aggregation=metric.trial_aggregation,
-                    of=metric.of,
-                    k=metric.k,
                 )
                 for metric in protocol.metrics
             ),

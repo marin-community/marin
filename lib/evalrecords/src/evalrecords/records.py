@@ -78,10 +78,6 @@ class BenchmarkMetricRef(BaseModel):
     trial_aggregation: TrialAggregation = Field(
         default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
     )
-    of: str | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The per-sample metric a ``PASS_AT_K`` metric aggregates over an item's trials; samples carry that one."""
-    k: int | None = Field(default=None, exclude_if=lambda value: value is None)
-    """The trials a ``PASS_AT_K`` metric needs per item."""
 
 
 class BenchmarkSourceRef(TypedDict):
@@ -123,7 +119,6 @@ class BenchmarkMetadataRef(BaseModel):
     schema_version: Literal[1]
     task: str
     primary_metric: str
-    """The benchmark's headline metric, reduced over items; ``attempt_metric`` is the one each attempt is scored on."""
     metric_kind: MetricKind
     metrics: tuple[BenchmarkMetricRef, ...]
     n_benchmark: int | None = Field(ge=0)
@@ -147,13 +142,6 @@ class BenchmarkMetadataRef(BaseModel):
         if self.n_benchmark is not None and self.n_attempted is not None and self.n_attempted > self.n_benchmark:
             raise ValueError("n_attempted cannot exceed n_benchmark")
         return self
-
-    @property
-    def attempt_metric(self) -> BenchmarkMetricRef:
-        """The metric graders score on each attempt and samples carry, as ``EvaluationProtocol.attempt_metric``."""
-        metrics = {metric.name: metric for metric in self.metrics}
-        primary = metrics[self.primary_metric]
-        return metrics[primary.of] if primary.of is not None else primary
 
 
 class ModelResourceConfig(BaseModel):

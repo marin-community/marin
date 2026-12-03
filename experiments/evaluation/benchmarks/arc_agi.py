@@ -7,15 +7,14 @@ The population is the 167 test inputs of the 120 tasks in ``data/evaluation`` of
 (Apache-2.0) at f3283f727488ad98fe575ea6a5ac981e4a188e49, read from that commit's archive. The prompt and
 grid extraction follow ARC Prize's arc-agi-benchmarking runner (MIT) at
 78f2d3eacb86587d1438ab14f08fb56811eb1f1c, with the served model's sampling defaults. Each test input is
-weighted by one over its task's test-input count. The primary ``pass_at_2`` is ARC Prize's headline: a test
-input passes if either attempt is correct. ``accuracy`` is the task-averaged pass@1 over the two attempts.
+weighted by one over its task's test-input count. ``accuracy`` takes the best of a test input's two attempts,
+so it is ARC Prize's headline pass@2: a test input passes if either attempt is correct.
 """
 
 from taskcompendium.evaluation.spec import (
     EvaluationProtocol,
     Metric,
     MetricKind,
-    Metrics,
     OperationKind,
     Sampling,
     SummaryKind,
@@ -36,14 +35,6 @@ ARC_AGI_2_URL = f"https://codeload.github.com/arcprize/ARC-AGI-2/tar.gz/{ARC_AGI
 ARC_AGI_2_SHA256 = "179681bc01d55810ee0e90d2717ef04b8d130496541c4853479a8d6fffa4b975"
 ARC_AGI_2_ATTEMPTS = 2
 VERSION = "2026.11.19"
-PASS_AT_2 = Metric(
-    name="pass_at_2",
-    kind=MetricKind.BINARY,
-    higher_is_better=True,
-    trial_aggregation=TrialAggregation.PASS_AT_K,
-    of="accuracy",
-    k=ARC_AGI_2_ATTEMPTS,
-)
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
@@ -60,8 +51,15 @@ def benchmarks() -> list[EvaluationBenchmark]:
             chat_template_kwargs={},
         ),
         trials=TrialPolicy(count=ARC_AGI_2_ATTEMPTS, seed=None),
-        metrics=(PASS_AT_2, Metrics.ACCURACY),
-        primary_metric=PASS_AT_2.name,
+        metrics=(
+            Metric(
+                name="accuracy",
+                kind=MetricKind.BINARY,
+                higher_is_better=True,
+                trial_aggregation=TrialAggregation.MAX,
+            ),
+        ),
+        primary_metric="accuracy",
         summary=SummaryKind.WEIGHTED_MEAN,
     )
     source = evaluation_source(
