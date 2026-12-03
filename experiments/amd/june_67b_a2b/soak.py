@@ -131,13 +131,18 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             zero1=True,
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
+            save_checkpoints=not args.benchmark,
         ),
-        eval=GrugEvalConfig(
-            eval_batch_size=args.eval_batch_size,
-            steps_per_eval=args.eval_every,
-            max_eval_batches=args.max_eval_batches,
-            eval_current=True,
-            eval_ema=False,
+        eval=(
+            None
+            if args.benchmark
+            else GrugEvalConfig(
+                eval_batch_size=args.eval_batch_size,
+                steps_per_eval=args.eval_every,
+                max_eval_batches=args.max_eval_batches,
+                eval_current=True,
+                eval_ema=False,
+            )
         ),
     )
 
@@ -158,6 +163,7 @@ def main() -> None:
     parser.add_argument("--eval-batch-size", type=int, default=64)
     parser.add_argument("--max-eval-batches", type=int, default=4)
     parser.add_argument("--log-dir", default="logs")
+    parser.add_argument("--benchmark", action="store_true", help="No checkpoint saves and no evals, for step timing.")
     args = parser.parse_args()
 
     configure_logging(logging.INFO)
