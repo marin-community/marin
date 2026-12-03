@@ -792,37 +792,44 @@ def _publish_selection(directory: Path, output_path: str, task_files: tuple[str,
     (destination / SUMMARY_FILENAME).write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n")
 
 
-def _publish_training_holdout(
-    selection: str, output: str, holdout: TrainingHoldout, parent_identity: str, selection_name: str
-) -> None:
-    source = StoragePath(selection)
-    parent = json.loads((source / SUMMARY_FILENAME).read_text())
+def _sample_training_holdout(train: StoragePath, holdout: TrainingHoldout) -> tuple[int, list[dict[str, Any]]]:
+    """Return the training population and its seeded holdout rows, keyed on task id so row order is irrelevant."""
     population, validation = seeded_sample(
-        _parquet_rows(source / TRAIN_FILENAME, *TASK_SCHEMA.names),
+        _parquet_rows(train, *TASK_SCHEMA.names),
         size=holdout.count,
         key=lambda row: seeded_order(json.loads(row[TASK_SPEC_COLUMN])["id"], holdout.seed),
     )
     if population <= holdout.count:
         raise ValueError("The curriculum must contain more prompts than the holdout")
+    return population, validation
+
+
+def _rows_outside_holdout(train: StoragePath, validation: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+    """Yield training rows that share no task or prompt identity with a held-out row."""
     heldout_keys = {
         key for row in validation for key in _panel_keys(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])).exclusion
     }
-    training_families: Counter[str] = Counter()
-    validation_families = Counter(row["family"] for row in validation)
-
-    def training_rows():
-        for row in _parquet_rows(source / TRAIN_FILENAME, *TASK_SCHEMA.names):
-            task = TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])
-            if not heldout_keys.isdisjoint(_panel_keys(task).exclusion):
-                continue
-            training_families[row["family"]] += 1
+    for row in _parquet_rows(train, *TASK_SCHEMA.names):
+        if heldout_keys.isdisjoint(_panel_keys(TaskSpec.model_validate_json(row[TASK_SPEC_COLUMN])).exclusion):
             yield row
 
+
+def _publish_training_holdout(
+    selection: str, output: str, holdout: TrainingHoldout, parent_identity: str, selection_name: str
+) -> None:
+    source = StoragePath(selection)
+    parent = json.loads((source / SUMMARY_FILENAME).read_text())
+    population, validation = _sample_training_holdout(source / TRAIN_FILENAME, holdout)
     with TemporaryDirectory(prefix="curriculum-holdout-") as temporary:
         directory = Path(temporary)
-        write_parquet_file(training_rows(), str(directory / TRAIN_FILENAME), schema=TASK_SCHEMA)
+        write_parquet_file(
+            _rows_outside_holdout(source / TRAIN_FILENAME, validation),
+            str(directory / TRAIN_FILENAME),
+            schema=TASK_SCHEMA,
+        )
         for filename in (VALIDATION_FILENAME, FULL_VALIDATION_FILENAME):
             write_parquet_file(iter(validation), str(directory / filename), schema=TASK_SCHEMA)
+        training_families = Counter(row["family"] for row in _parquet_rows(StoragePath(str(directory / TRAIN_FILENAME)), "family"))
 
         def manifest_rows():
             for filename in (TRAIN_FILENAME, VALIDATION_FILENAME):
@@ -852,7 +859,7 @@ def _publish_training_holdout(
             "training_family_counts": dict(training_families),
             "validation_rows": len(validation),
             "full_validation_rows": len(validation),
-            "validation_family_counts": dict(validation_families),
+            "validation_family_counts": dict(Counter(row["family"] for row in validation)),
             "validation_task_ids": [json.loads(row[TASK_SPEC_COLUMN])["id"] for row in validation],
         }
         _publish_selection(directory, output, (TRAIN_FILENAME, VALIDATION_FILENAME, FULL_VALIDATION_FILENAME), summary)

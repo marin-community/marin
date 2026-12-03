@@ -283,10 +283,12 @@ def build_experiment(
     spec = recipe.run_spec(
         preset, name="rl-config", tasks=tasks, init=init, resume=resume, settings=settings, model_name=table.model
     )
+    # A training holdout is the evaluated selection; the spec carries the derived step.
+    evaluated = selection if preset.training_holdout is None else spec.validation_data[0].deps()[0]
     evaluation_inputs = [
         (evaluation.name, source.name, source.version)
         for evaluation in preset.evaluations
-        for source in (recipe.evaluation_source(evaluation, selection, default, preset.held_out_tasks),)
+        for source in (recipe.evaluation_source(evaluation, evaluated, default, preset.held_out_tasks),)
     ]
     changes = {
         "tasks": (selection.name, selection.version),

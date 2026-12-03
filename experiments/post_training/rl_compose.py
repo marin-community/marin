@@ -598,12 +598,12 @@ def run_spec(
     profiles = {}
     expected_tasks = 0
     for index, evaluation in enumerate(chosen):
+        evaluation_tasks = evaluation_source(
+            evaluation, selection if holdout is None else training_selection, default, preset.held_out_tasks
+        )
+        # A holdout publishes at run time from the training rows refused above; its summary does not exist yet.
         if holdout is None:
-            evaluation_tasks = evaluation_source(evaluation, selection, default, preset.held_out_tasks)
             _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
-        else:
-            # The holdout publishes at run time from the training rows refused above.
-            evaluation_tasks = training_selection
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
