@@ -49,7 +49,7 @@ from taskforge.lowering import (
 from taskforge.model.content_hash import digest
 from taskforge.model.review import BandOutcome, BandRules, Budget
 from taskforge.model.workpiece import Submission
-from taskforge.policy import Policy, load_policy, resolution_lines
+from taskforge.policy import GRADER_BASE_IMAGE, Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock, Now, now
@@ -65,6 +65,7 @@ from taskforge.resources.sandbox.factories import (
     shellsim_factory,
 )
 from taskforge.resources.sandbox.metered import MachineMeter, metered
+from taskforge.resources.sandbox.pool import EnvMachinePool
 from taskforge.resources.verifier import RoundVerifier
 from taskforge.resources.web import ParallelWeb, UnavailableWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
@@ -128,6 +129,8 @@ def install(ctx: Context, resources: Resources) -> None:
         resources.verifiers.notify = ctx.emit
     if resources.meter is not None:
         resources.meter.notify = ctx.emit
+    if resources.env_pool is not None:
+        resources.env_pool.notify = ctx.emit
     for event, execute, resource in (
         (InferenceRequest, partial(complete, notify=ctx.emit), resources.inference_for("author")),
         (SolverRollout, partial(run_rollout, notify=ctx.emit), rollouts),
@@ -145,6 +148,7 @@ def install(ctx: Context, resources: Resources) -> None:
 class Environments(EnvFactory):
     factories: Mapping[str, MachineFactory]
     settings: LoweringSettings
+    pool: EnvMachinePool | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
@@ -157,6 +161,8 @@ class Environments(EnvFactory):
         cleanup = self.settings.limits.cleanup_timeout
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
+        if self.pool is not None and self.pool.is_poolable(requirements, runtime, resources):
+            return await self.pool.acquire(factory, runtime, requirements)
         return await ShellboxEnvFactory(factory, runtime, cleanup, logging.info).create(requirements, resources)
 
 
@@ -173,6 +179,7 @@ def build_resources(
     command_timeout = policy.setting("solver.command_timeout", float)
     base_engine = rollout_engine(factories, command_timeout=command_timeout)
     verifiers = RoundVerifier(base_engine, settings.limits.cleanup_timeout)
+    env_pool = EnvMachinePool(settings.limits.cleanup_timeout, frozenset({GRADER_BASE_IMAGE}))
     execution = digest((settings, command_timeout))
     provider = {key: value for key, value in policy.entries.items() if key.startswith("provider.")}
     sampling = policy_sampling(policy)
@@ -191,7 +198,7 @@ def build_resources(
         for role, client in clients.items()
     }
     return Resources(
-        Environments(factories, settings),
+        Environments(factories, settings, env_pool),
         inference["author"],
         RolloutResource(
             verifiers.rollouts,
@@ -205,6 +212,7 @@ def build_resources(
         web,
         inference,
         verifiers,
+        env_pool=env_pool,
     )
 
 
@@ -371,4 +379,5 @@ async def runtime(
         else:
             web = UnavailableWeb()
         resources = replace(build_resources(policy, clients, factories, web), meter=meter)
+        owned.push_async_callback(resources.close)
         yield build_config(policy, arm, factories), resources

@@ -153,7 +153,7 @@ SIMULATION_ERRNOS = {
 }
 
 
-def _machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
+def machine_issue(error: RuntimeError) -> Hold | Restart | Transient:
     if isinstance(error, MachineOutputLimitExceeded):
         return OutputBudgetExhausted("output budget exhausted")
     if isinstance(error, MachineTerminated):
@@ -170,6 +170,7 @@ class ShellboxEnv(_RecordedEnv):
     ) -> None:
         self.machine, self.owned = machine, owned
         self.workdir = PurePosixPath(workdir)
+        self.poisoned = False
         super().__init__(image, notify)
 
     @asynccontextmanager
@@ -178,15 +179,19 @@ class ShellboxEnv(_RecordedEnv):
         try:
             yield
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
-            raise _machine_issue(error) from error
+            self.poisoned = True
+            raise machine_issue(error) from error
         except CommandOutcomeUnknown as error:
             # Retrying in place could run the command twice; a stage replay issues it once on a fresh machine.
             # That is safe only for roles without network: one that can mutate an external service needs a
             # durable command identity, or a hold on an unknown outcome.
+            self.poisoned = True
             raise Restart(f"command outcome unknown: {error}") from error
         except GuestHelperFailed as error:
+            self.poisoned = True
             raise Hold(f"environment helper failed: {describe_exception(error)}") from error
         except (TimeoutError, ConnectionError) as error:
+            self.poisoned = True
             raise Transient("Environment operation did not resolve") from error
         except GuestPathError as error:
             # Report the guest's errno against the path the caller asked for.
@@ -323,7 +328,7 @@ class ShellboxEnvFactory(EnvFactory):
                 )
             )
         except (MachineTerminated, ExecSetupFailed, MachineCancelled) as error:
-            raise _machine_issue(error) from error
+            raise machine_issue(error) from error
         except (TimeoutError, ConnectionError) as error:
             raise Transient("Environment startup did not resolve") from error
         except MachineSetupError as error:
