@@ -57,8 +57,9 @@ stored from it it is the plain `category` or `gh_issue`. The description is not
 a tag and is `description` everywhere.
 
 The flags are declared once, in `iris.cli.tracking` (`tracking_options` for the
-two tags, `description_option` for `--description`); `iris job run` and the
-launchers that submit jobs all use them.
+two tags, `description_option` for `--description`). `iris job run` uses them,
+and a launcher that submits Iris jobs adds them to its command instead of
+declaring its own.
 
 ## Description
 

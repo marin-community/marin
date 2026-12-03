@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The options that tag and describe a job: ``iris job run`` and every launcher that submits jobs take these."""
+"""The click options that tag and describe a job, declared once for ``iris job run`` and launchers that submit jobs."""
 
 from collections.abc import Callable
 from typing import Any, TypeVar
