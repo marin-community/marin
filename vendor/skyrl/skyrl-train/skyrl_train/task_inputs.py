@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import Any
 
+from finestore.rl.rollouts import TaskInputRow
 from finestore.rl.strata import TaskEvaluationIdentity
 
 from rolloutengine.harness.assistant_prefix import ASSISTANT_PREFIX_HARNESS, assistant_prefix_prompt
@@ -33,6 +34,7 @@ class TaskInput:
     spec: TaskRolloutSpec
     metadata: TrajectoryMetadata
     group_grader: GroupGraderSpec | None = None
+    input_row: TaskInputRow | None = None
 
 
 @dataclass(frozen=True)
