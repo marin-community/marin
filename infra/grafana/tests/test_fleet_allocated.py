@@ -139,17 +139,16 @@ def _get(client: TestClient, view: str, **params) -> list[dict]:
     return response.json()
 
 
-def test_fleet_allocated_counts_chip_hours_from_attempts_by_generation_and_reports_tasks_of_unknown_chips_apart():
+def test_fleet_allocated_counts_chips_from_attempts_and_leaves_out_tasks_of_unknown_chips():
     client, queries = recording_hub_client(_database())
     with client:
-        by_generation = _get(client, "by_generation")
-        unknown = _get(client, "unknown")
+        rows = _get(client, "by_user", generations="v5p,H100,other")
 
-    allocated = {row["generation"]: row["chips_allocated"] for row in by_generation}
-    # Allocated through the one 10-minute bucket: two hosts x 4 chips, 8 H100s, and one chip of an unmapped type.
-    assert allocated == pytest.approx({"v5p": 8, "H100": 8, "other": 1})
-    # The pre-lookback job for 10 minutes and the configless job for 4, as tasks: their chips are not known.
-    assert [row["tasks"] for row in unknown] == pytest.approx([1.4])
+    # Allocated through the one 10-minute bucket: two hosts x 4 chips, 8 H100s, and one chip of an unmapped
+    # type. The pre-lookback job and the configless job are left out: their chips are not known.
+    assert {row["user_id"]: row["chips_allocated"] for row in rows} == pytest.approx(
+        {"user-a": 8, "user-b": 8, "user-c": 1}
+    )
     assert len(queries) == 1
 
 
@@ -158,11 +157,11 @@ def test_fleet_allocated_filters_generations_locally_on_one_hub_scan():
     with client:
         h100_bands = _get(client, "by_band", generations="H100")
         tpu_bands = _get(client, "by_band", generations="v5p")
-        totals = _get(client, "user_totals", generations="H100,v5p")
+        h100_users = _get(client, "by_user", generations="H100")
 
     assert {row["band"] for row in h100_bands} == {"interactive"}
     assert {row["band"] for row in tpu_bands} == {"production"}
-    assert [(row["user_id"], row["generation"]) for row in totals] == [("user-a", "v5p"), ("user-b", "H100")]
+    assert {row["user_id"] for row in h100_users} == {"user-b"}
     assert len(queries) == 1
 
 
@@ -211,7 +210,7 @@ def test_fleet_allocated_time_series_drop_part_covered_buckets_and_one_ending_ne
     with client:
         rows = _get(
             client,
-            "by_generation",
+            "by_band",
             generations="H100",
             **{"from": START + MINUTE, "to": START + end_minute * MINUTE},
             bucket_ms=2 * MINUTE,
@@ -222,18 +221,15 @@ def test_fleet_allocated_time_series_drop_part_covered_buckets_and_one_ending_ne
     assert {row["chips_allocated"] for row in rows} == {8}
 
 
-def test_fleet_allocated_reports_an_accelerator_job_configured_with_zero_chips_apart():
+def test_fleet_allocated_leaves_out_an_accelerator_job_configured_with_zero_chips():
     database = _database()
     _job(database, GPU_CLUSTER, "/user-i/tpu", "user-i", "PRIORITY_BAND_BATCH", "tpu", "v5p-8", 0, START - DAY)
     _attempt(database, GPU_CLUSTER, "/user-i/tpu/0", START - DAY)
     client, _ = recording_hub_client(database)
     with client:
-        totals = _get(client, "user_totals", generations="v5p")
-        unknown = _get(client, "unknown")
+        users = {row["user_id"] for row in _get(client, "by_user", generations="v5p")}
 
-    assert "user-i" not in {row["user_id"] for row in totals}
-    # The base fixture's 1.4 tasks, and this job's one task for the whole bucket.
-    assert [row["tasks"] for row in unknown] == pytest.approx([2.4])
+    assert users == {"user-a"}
 
 
 def test_fleet_allocated_gives_each_submission_of_a_job_name_its_own_chips():
@@ -244,13 +240,13 @@ def test_fleet_allocated_gives_each_submission_of_a_job_name_its_own_chips():
     _attempt(database, GPU_CLUSTER, "/user-j/gpu/0", START - DAY, minutes=6, started_ms=START + 4 * MINUTE)
     client, _ = recording_hub_client(database)
     with client:
-        totals = _get(client, "user_totals", generations="H100")
+        rows = _get(client, "by_user", generations="H100")
 
-    # 8 chips for the first submission's 4 minutes, 2 for the second's 6.
-    assert {row["user_id"]: row["chip_hours"] for row in totals}["user-j"] == pytest.approx((8 * 4 + 2 * 6) / 60)
+    # 8 chips for the first submission's 4 minutes, 2 for the second's 6, over the 10-minute bucket.
+    assert {row["user_id"]: row["chips_allocated"] for row in rows}["user-j"] == pytest.approx((8 * 4 + 2 * 6) / 10)
 
 
-def test_fleet_allocated_counts_an_unfinished_attempt_only_while_it_still_samples_and_reports_the_rest():
+def test_fleet_allocated_counts_an_unfinished_attempt_only_while_it_still_samples():
     database = _database()
     submitted = START - DAY
     end = PARAMS["to"]
@@ -268,11 +264,9 @@ def test_fleet_allocated_counts_an_unfinished_attempt_only_while_it_still_sample
     _sample(database, GPU_CLUSTER, "/user-m/gpu/0", end - MINUTE)
     client, _ = recording_hub_client(database)
     with client:
-        totals = {row["user_id"]: row["chip_hours"] for row in _get(client, "user_totals", generations="H100,v5p")}
-        unsampled = _get(client, "unsampled")
+        chips = {row["user_id"]: row["chips_allocated"] for row in _get(client, "by_user", generations="H100,v5p")}
 
-    # The hub stores the state as its name; the range is 12 minutes long.
-    assert totals["user-k"] == pytest.approx(4 * 12 / 60)
-    assert "user-l" not in totals and "user-m" not in totals
-    # The dead "running" attempt is shown apart, for its cluster, through the one whole bucket.
-    assert [(row["cluster"], row["tasks"]) for row in unsampled] == [(GPU_CLUSTER, pytest.approx(1))]
+    # The hub stores the state as its name. The dead "running" attempt and the one that ended unrecorded
+    # are left out.
+    assert chips["user-k"] == pytest.approx(4)
+    assert "user-l" not in chips and "user-m" not in chips

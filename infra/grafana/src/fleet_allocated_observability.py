@@ -8,19 +8,19 @@ from its ``started_at`` to its ``finished_at``. An unfinished attempt counts thr
 range if it wrote an ``iris.task`` usage sample within ``FLEET_ALLOCATED_LIVE_SAMPLE_MS`` before the
 range end. A worker that dies can leave an attempt without a finish time. Unfinished attempts without
 a recent sample are excluded from chip totals for the entire range, including during gaps in cluster
-sample forwarding. They are reported separately by cluster.
+sample forwarding.
 Each attempt's newest row within ``FLEET_ALLOCATED_LOOKBACK_MS`` of the range counts, so an attempt
 unchanged for longer than that before the range is missed. The hub returns the attempts clipped to the range, grouped by
 their attributes and interval, and the bridge spreads them over the buckets.
 
 A job's chips, type, band and owner come from its newest ``job_config`` and ``jobs`` rows of the
-attempt's own submission within the same lookback. Attempts whose chips are not known are reported
-apart as tasks: a job with no config row in that lookback (it may be a CPU job), or an accelerator
+attempt's own submission within the same lookback. Attempts whose chips are not known are left
+out: a job with no config row in that lookback (it may be a CPU job), or an accelerator
 job whose config stores 0 chips per task.
 
 Time series keep only buckets the range covers whole, and drop a newest bucket that ends within
 ``FLEET_ALLOCATED_FORWARDING_LAG_MS`` of the range end, so a part-covered bucket or attempts not yet
-forwarded to the hub do not read as a drop in use; the per-user totals cover the whole range. A
+forwarded to the hub do not read as a drop in use. A
 cluster further behind on forwarding attempt rows still reads wrong at the right edge.
 
 The scan reads every attempt, config and job row of the lookback, so the range is capped at
@@ -157,7 +157,7 @@ clipped AS (
 )
 SELECT a."cluster", c.job_id IS NULL OR COALESCE(c.accelerators_per_task, 0) = 0 AS unknown_chips,
        a.unsampled, c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
-       SUM(COALESCE(c.accelerators_per_task, 0)) AS chips, COUNT(*) AS tasks
+       SUM(COALESCE(c.accelerators_per_task, 0)) AS chips
 FROM clipped a LEFT JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
 WHERE a.started < a.ended
   AND (c.job_id IS NULL OR c.accelerators_per_task > 0 OR c.accelerator_kind IN ({sql_values((GPU_KIND, TPU_KIND))}))
@@ -166,7 +166,7 @@ GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
 
 
 def _allocated_table_sql(start_ms: int, end_ms: int, bucket_ms: int) -> str:
-    """Local SQL: the ``allocated`` table, each interval's chip-hours and task-hours split over the buckets."""
+    """Local SQL: the ``allocated`` table, each interval's chip-hours split over the buckets."""
     first = start_ms // bucket_ms * bucket_ms
     overlap_hours = (
         f"(epoch_ms(least(i.ended, b.bucket + INTERVAL '{bucket_ms} milliseconds')) - "
@@ -176,7 +176,7 @@ def _allocated_table_sql(start_ms: int, end_ms: int, bucket_ms: int) -> str:
 CREATE TABLE allocated AS
 SELECT b.bucket, i."cluster", i.unknown_chips, i.unsampled, i.accelerator_kind, i.accelerator_type,
        i.priority_band, i.user_id,
-       SUM(i.chips * {overlap_hours}) AS chip_hours, SUM(i.tasks * {overlap_hours}) AS task_hours
+       SUM(i.chips * {overlap_hours}) AS chip_hours
 FROM intervals i
 JOIN (SELECT range AS bucket FROM range(epoch_ms({first}), epoch_ms({end_ms}), INTERVAL '{bucket_ms} milliseconds')) b
   ON i.started < b.bucket + INTERVAL '{bucket_ms} milliseconds' AND i.ended > b.bucket
@@ -191,7 +191,7 @@ def fleet_allocated_dataset(
     end_ms: int,
     requested_bucket_ms: int,
 ) -> DashboardDataset:
-    """Build the fleet's allocated chip-hours source and its band, user and unknown views."""
+    """Build the fleet's allocated chip-hours source and its band and user views."""
     _validate_scope(clusters, generations)
     bucket_ms = bounded_bucket_ms(
         start_ms,
@@ -230,28 +230,10 @@ FROM allocated WHERE NOT unknown_chips AND NOT unsampled"""
                 f"SELECT bucket, band, {chips_allocated} AS chips_allocated FROM ({selected}) WHERE {whole} "
                 "GROUP BY 1, 2 ORDER BY 1, 2"
             ),
-            "by_generation": (
-                f"SELECT bucket, generation, {chips_allocated} AS chips_allocated FROM ({selected}) WHERE {whole} "
-                "GROUP BY 1, 2 ORDER BY 1, 2"
-            ),
             "by_user": (
                 f"""
 SELECT bucket, user_id, {chips_allocated} AS chips_allocated
 FROM ({_with_top_users(selected)}) WHERE {whole} GROUP BY 1, 2 ORDER BY 1, 2"""
-            ),
-            "user_totals": (
-                f"""
-SELECT user_id, generation, band, sum(chip_hours) AS chip_hours
-FROM ({selected}) GROUP BY 1, 2, 3 ORDER BY chip_hours DESC, 1, 2, 3"""
-            ),
-            "unknown": (
-                f"SELECT bucket, sum(task_hours) / {bucket_ms / _MS_PER_HOUR} AS tasks FROM allocated "
-                f"WHERE unknown_chips AND NOT unsampled AND {whole} GROUP BY 1 ORDER BY 1"
-            ),
-            # Every type: a stall shows as one cluster's whole set of running attempts.
-            "unsampled": (
-                f'SELECT bucket, "cluster", sum(task_hours) / {bucket_ms / _MS_PER_HOUR} AS tasks FROM allocated '
-                f"WHERE unsampled AND {whole} GROUP BY 1, 2 ORDER BY 1, 2"
             ),
         },
         max_result_rows=FLEET_ALLOCATED_MAX_RESULT_ROWS,

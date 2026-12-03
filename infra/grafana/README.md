@@ -436,16 +436,16 @@ Power is attributed to a run by joining the node agent's `node_name` to the
 `(idle / unattributed)`, which is the number worth driving down.
 
 `utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
-band, by user and by chip type, and chip-hours per user. Allocated means chips of running Iris task
+band and by user, per chip type. Allocated means chips of running Iris task
 attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Every panel
 reads `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
 from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
 range if an unfinished attempt wrote an `iris.task` usage sample in the preceding 10 minutes.
 A worker that dies can leave an attempt with no finish time. Unfinished attempts without a recent
 sample are excluded from chip totals for the entire range, including during gaps in cluster sample
-forwarding. They appear by cluster in "Running attempts with no recent usage sample." Each attempt's newest
+forwarding. Each attempt's newest
 row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
-unchanged for longer than that is missed. Tasks whose chips are not known are shown apart as tasks:
+unchanged for longer than that is missed. Tasks whose chips are not known are left out:
 a job without a config row, or an accelerator job whose config stores 0 chips per task. Time series
 drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
 end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
