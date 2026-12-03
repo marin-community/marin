@@ -35,6 +35,7 @@ from levanter.data.text.datasets import LmDataConfig
 from levanter.eval_harness import LmEvalHarnessConfig
 from levanter.field_dtype_overrides import hf_load_dtype
 from levanter.models.llama import LlamaConfig
+from levanter.models.loss import next_token_loss_weight
 from levanter.models.lm_model import LmConfig, LmExample, LmHeadModel, split_activations
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
@@ -181,8 +182,10 @@ def _load_lm_model_from_configured_source(
     return model
 
 
-def _loss_weight_total(example: LmExample) -> jax.Array:
-    return hax.sum(example.loss_weight).scalar()
+def _loss_weight_total(position_axis: str, example: LmExample) -> jax.Array:
+    """Total weight of the next-token loss, matching the loss's own last-position mask."""
+    Pos = example.loss_weight.resolve_axis(position_axis)
+    return hax.sum(next_token_loss_weight(Pos, example.loss_weight)).scalar()
 
 
 def main(config: TrainLmConfig):
@@ -257,7 +260,11 @@ def main(config: TrainLmConfig):
             config.trainer,
             optimizer,
             loss_function,
-            microbatch_weight_fn=_loss_weight_total if config.token_weighted_accumulation else None,
+            microbatch_weight_fn=(
+                functools.partial(_loss_weight_total, config.model.max_Pos.name)
+                if config.token_weighted_accumulation
+                else None
+            ),
         ) as trainer,
         TrainingDashboard(config, trainer.request_checkpoint, config.trainer.id or "unknown"),
     ):

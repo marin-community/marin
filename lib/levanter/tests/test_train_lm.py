@@ -115,6 +115,35 @@ def test_train_lm_fp8():
         _assert_training_recorded(tmpdir)
 
 
+def test_train_lm_token_weighted_accumulation():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
+        config = train_lm.TrainLmConfig(
+            data=data_config,
+            model=train_lm.LlamaConfig(
+                num_layers=2,
+                num_heads=2,
+                num_kv_heads=2,
+                max_seq_len=64,
+                hidden_dim=32,
+                attn_backend=None,  # use default for platform
+            ),
+            trainer=train_lm.TrainerConfig(
+                num_train_steps=2,
+                train_batch_size=2 * len(jax.devices()),
+                per_device_parallelism=1,
+                max_eval_batches=1,
+                tracker=JsonFileTrackerConfig(output_path=tmpdir),
+                checkpointer=CheckpointerConfig(base_path=os.path.join(tmpdir, "checkpoints")),
+                require_accelerator=False,
+                distributed=DistributedConfig(initialize_jax_distributed=False),
+            ),
+            token_weighted_accumulation=True,
+        )
+        train_lm.main(config)
+        _assert_training_recorded(tmpdir)
+
+
 def test_train_lm_with_lora_adapter():
     with tempfile.TemporaryDirectory() as tmpdir:
         data_config, _ = tiny_corpus.construct_small_data_cache(tmpdir)
