@@ -4,7 +4,6 @@
 """One structured model judgment per evidence packet, with cached transport and traces."""
 
 import json
-import time
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -32,7 +31,7 @@ from taskcompendium.pipeline.query_cache import cached_request_output
 from taskcompendium.pipeline.review import (
     DEFAULT_RETRY_BACKOFF_SECONDS,
     DEFAULT_REVIEW_RETRY_MAX_TOKENS,
-    MAX_RETRY_BACKOFF_SECONDS,
+    sleep_retry_backoff,
 )
 from taskcompendium.pipeline.review_requests import RequestOutput, TypedBatchRecord, typed_batch_records
 
@@ -231,9 +230,8 @@ def _grade_shard(
     for attempt in range(1, model.max_attempts + 1):
         if not pending:
             break
-        if attempt > 1 and model.retry_backoff_seconds > 0:
-            # Exponential backoff before retrying; rate-limited endpoints reject immediate re-bursts.
-            time.sleep(min(model.retry_backoff_seconds * 2 ** (attempt - 2), MAX_RETRY_BACKOFF_SECONDS))
+        if attempt > 1:
+            sleep_retry_backoff(model.retry_backoff_seconds, attempt - 1)
         # Scoped per attempt: a repaired-but-rejected response never outlives the record that
         # produced it, so a later clean answer cannot inherit the coercion mark.
         coerced: set[str] = set()

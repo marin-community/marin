@@ -7,22 +7,26 @@ Each row's reference answer selects its contract at conversion (marin#12792): a 
 reference grades its option letter, a word reference grades normalized exact text, several
 independent values grade a JSON list, and every other mathematical reference grades through
 the verifyit math comparator with the answer boxed. References a stock grader cannot carry —
-proof requests, piecewise ``cases`` answers, and references the math parser rejects — drop
-with their counts recorded by rejection reason, replacing the custom extraction grader whose
-four iterations still mis-scored audited answers (marin#12386, marin#12702).
+proof requests, piecewise ``cases`` answers, choice references without a usable option list,
+and references the math parser rejects — drop with their counts recorded by rejection reason.
 """
 
 import re
 from typing import Any
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import answer_task, math_type, source_defect, unsupported
+from taskcompendium.convert.answers import (
+    answer_task,
+    math_answer_task,
+    source_defect,
+    unsupported,
+)
 from taskcompendium.models import AnswerType, Boxed, JsonValueAnswer, TaskSpec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
-from verifyit.modes.grade_math import grade_math_candidate, math_reference_choice
-from verifyit.spec import ExactSpec, MathSpec, McqExtraction, McqSpec, StructuredExactSpec
+from verifyit.modes.grade_math import math_reference_choice
+from verifyit.spec import ExactSpec, McqExtraction, McqSpec, StructuredExactSpec
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -33,7 +37,8 @@ SCORER_REVISION = "eda12fe22dd83aca59ec46a67147240dc483f62b"
 
 PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
 QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\\ qed\b")
-# A piecewise key names at least two branches; `cases` environments and if/else text qualify.
+# A piecewise key states its value per branch: a `cases` environment, or branch text with
+# if/else markers.
 PIECEWISE = re.compile(r"\\begin\{cases\}|\\text\{\s*(?:if|else)\b|\b(?:if|else)\b.*\b(?:if|else)\b")
 # Name text only: letters with periods, apostrophes, and hyphens, but no digits or math.
 # A formatted choice reference (`\textbf{(D)}~182`, `(D) 182`) never matches, so checking
@@ -44,9 +49,7 @@ WORD_LETTERS = re.compile(r"[A-Za-z]")
 # `$306,\!956.63`) stays inside one member.
 SEVERAL_VALUES = re.compile(r"\s+(?:and|or)\s+")
 AMC_OPTION = re.compile(
-    r"\\textbf\{\(([A-J])\)\s*(\\?\s*\}?)"
-    r"((?:(?!\\textbf\{).)+?)"
-    r"(?=\\textbf\{\(|$)",
+    r"\\textbf\{\(([A-J])\)\s*(\\?\s*\}?)" r"((?:(?!\\textbf\{).)+?)" r"(?=\\textbf\{\(|$)",
     re.DOTALL,
 )
 
@@ -73,7 +76,7 @@ def _plain_option(value: str) -> str:
 
 
 def _options(problem: str) -> dict[str, str]:
-    """The problem's labeled multiple-choice options, in letter order."""
+    """The problem's labeled multiple-choice options, keyed by letter."""
     return {match.group(1): _plain_option(match.group(3)) for match in AMC_OPTION.finditer(problem)}
 
 
@@ -176,17 +179,9 @@ def _several_task(
     )
 
 
-def _math_task(
-    row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]
-) -> TaskSpec | ImportRejection:
-    """Grade a mathematical reference through the verifyit math comparator, boxed by contract."""
-    spec = MathSpec(expected=reference, math_type=math_type(reference))
-    try:
-        # Anchored grading validates the reference value before it inspects the reply.
-        grade_math_candidate(spec, "")
-    except Exception as error:  # noqa: BLE001 - math-verify surfaces parser failures of many types
-        return source_defect("unparseable_reference", f"The reference answer has no comparator: {error}")
-    return answer_task(row, prompt=prompt, spec=spec, answer_format=Boxed(), evidence=evidence)
+def _math_task(row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]) -> TaskSpec | ImportRejection:
+    """Grade a mathematical reference through the shared math converter, boxed by contract."""
+    return math_answer_task(row, prompt=prompt, answer=reference, answer_format=Boxed(), evidence=evidence)
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:

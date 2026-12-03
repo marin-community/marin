@@ -62,14 +62,10 @@ def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
     assert "boxed" in result.detail
 
 
-def test_stated_format_passes_by_construction():
-    result = answer_contract_check(task_with("Put your answer inside \\boxed{}.", StatedFormat()))
-    assert result.status is CheckStatus.PASS
-
-
 @pytest.mark.parametrize(
     ("prompt", "answer_format", "status"),
     [
+        ("Put your answer inside \\boxed{}.", StatedFormat(), CheckStatus.PASS),
         ("Put your answer inside \\boxed{}.", Boxed(), CheckStatus.PASS),
         ("Put your answer inside \\boxed{}.", PlainText(), CheckStatus.FAIL),
         ("Answer as a JSON object.", JsonAnswer(), CheckStatus.PASS),
