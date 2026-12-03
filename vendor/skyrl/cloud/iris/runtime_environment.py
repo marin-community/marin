@@ -44,13 +44,20 @@ def task_setup_command(profile: RuntimeProfile) -> str:
     return shlex.join(("bash", f"{MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh", profile.value))
 
 
+LOCAL_SANDBOX_TOOLS = ("bwrap", "skopeo", "umoci")
+
+
 def local_sandbox_preflight_script() -> str:
-    """Require the pinned image's LOCAL toolchain before starting Ray workers."""
-    return """set -eu
-for tool in bwrap skopeo umoci; do
-  command -v "$tool" >/dev/null || {
+    """Return the setup script that gates Ray startup on the LOCAL toolchain.
+
+    The check itself runs when Iris executes this script as a job setup step,
+    before the driver command.
+    """
+    return f"""set -eu
+for tool in {' '.join(LOCAL_SANDBOX_TOOLS)}; do
+  command -v "$tool" >/dev/null || {{
     echo "LOCAL sandbox toolchain is incomplete: missing $tool in the task image" >&2
     exit 1
-  }
+  }}
 done
 """

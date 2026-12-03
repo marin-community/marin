@@ -19,7 +19,11 @@ from cloud.iris.export_hf_checkpoint import ExportJobSpec, checkpoint_export_lau
 from cloud.iris.launch_config import load_launch_config
 from cloud.iris.rl_config_translation import RL_CONFIG_PAYLOAD_ENV, RL_CONFIG_TASK_DIR
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
-from cloud.iris.runtime_environment import CHECKPOINT_EXPORT_ENTRYPOINT, MARINSKYRL_TASK_ROOT
+from cloud.iris.runtime_environment import (
+    CHECKPOINT_EXPORT_ENTRYPOINT,
+    MARINSKYRL_TASK_ROOT,
+    local_sandbox_preflight_script,
+)
 from skyrl_train.hf_export_schema import HFExportRequest
 
 
@@ -35,6 +39,7 @@ from skyrl_train.hf_export_schema import HFExportRequest
         ("cw-us-east-08a", "marin.yaml", None, "console", "skyrl_train.entrypoints.main_base", 1000, (15,), "local"),
     ],
 )
+@pytest.mark.parametrize("local_task_sessions", [None, {}])
 def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     tmp_path,
     monkeypatch,
@@ -47,6 +52,7 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     preemption_retries,
     groups,
     spill_backend,
+    local_task_sessions,
 ):
     requests = []
     monkeypatch.setenv("HF_TEST_KEY", "test-extra-credential")
@@ -89,6 +95,8 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     document["skyrl"]["trainer"].update(train_batch_size=16, policy_mini_batch_size=16)
     document["skyrl"]["generator"]["num_inference_engines"] = 16
     document["skyrl"]["trainer"]["placement"].update(policy_num_nodes=2, ref_num_nodes=2)
+    if local_task_sessions is not None:
+        document["skyrl"]["environment"] = {"task_sessions": {"local": local_task_sessions}}
     if groups:
         document["iris"]["role_topology"] = "nvlink.domain"
         document["iris"]["allocation"].update(num_nodes=sum(groups), gpus_per_node=4, gpu_variant="GB200")
@@ -165,9 +173,10 @@ def test_nested_launch_uses_parent_controller_and_execution_cluster_defaults(
     payload = base64.b64decode(request.environment.env_vars[RL_CONFIG_PAYLOAD_ENV])
     digest = hashlib.sha256(payload).hexdigest()[:16]
     expected_profile = "megatron-export" if entrypoint == CHECKPOINT_EXPORT_ENTRYPOINT else "megatron"
-    assert request.environment.setup_scripts == [
-        f"bash {MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh {expected_profile}"
-    ]
+    expected_setup = [f"bash {MARINSKYRL_TASK_ROOT}/cloud/iris/setup_task_runtime.sh {expected_profile}"]
+    if local_task_sessions is not None and entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
+        expected_setup.append(local_sandbox_preflight_script())
+    assert request.environment.setup_scripts == expected_setup
     assert request.entrypoint.run_command.argv == [
         "bash",
         f"{MARINSKYRL_TASK_ROOT}/cloud/iris/node_entrypoint.sh",
