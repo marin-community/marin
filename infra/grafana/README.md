@@ -451,10 +451,12 @@ a job without a config row, or an accelerator job whose config stores 0 chips pe
 drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
 end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
 forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 14 days, and the dashboard opens on 6
-hours with auto-refresh off. The chip-type dropdown offers the route's generations (a GPU type, or
-a TPU slice's generation). Each cluster and chip type is its own row with its own scale, so chips of
-different types are never added together. The user chart names the nineteen users with the most
-chip-hours across the selection, each in a colour it keeps on every row, and groups the rest.
+hours with auto-refresh off. The dashboard has no cluster or chip-type dropdown: both charts always
+show every configured cluster and every chip type the route knows (a GPU type, or a TPU slice's
+generation), so they keep the same rows and height. Each cluster and chip type is its own row with its
+own scale, so chips of different types are never added together. The user chart names the nineteen
+users with the most chip-hours across all rows, each in a colour it keeps on every row, and groups
+the rest.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`

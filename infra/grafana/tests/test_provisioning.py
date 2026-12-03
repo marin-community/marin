@@ -1390,24 +1390,16 @@ def test_fleet_utilization_uses_allocated_route_without_auto_refresh():
     assert finelog_urls == {FLEET_ALLOCATED_URL}
 
 
-def test_fleet_utilization_panels_pass_range_and_chip_types():
+def test_fleet_utilization_panels_show_every_cluster_and_chip_type():
     views = fleet_allocated_dataset(("marin",), GENERATIONS, 0, 60_000, 60_000).views
     targets = _route_targets(json.loads(UTILIZATION.read_text()), FLEET_ALLOCATED_URL)
+    configured = {cluster.name for cluster in CLUSTERS} | {cluster.name for cluster in K8S_CLUSTERS}
 
     assert targets
     for panel, params in targets:
         assert params["from"] == "${__from}" and params["to"] == "${__to}", panel["title"]
         assert params["view"] in views, panel["title"]
-        # A repeated panel shows one chip type; the others take the whole selection.
-        expected = "${generation}" if panel.get("repeat") == "generation" else "${generation:csv}"
-        assert params["generations"] == expected, panel["title"]
+        # No dropdowns: every panel draws one row per cluster and chip type the bridge knows.
+        assert set(params["clusters"].split(",")) == configured, panel["title"]
+        assert params["generations"].split(",") == list(GENERATIONS), panel["title"]
         assert params["bucket_ms"] == "${__interval_ms}" and panel.get("maxDataPoints"), panel["title"]
-
-
-def test_fleet_utilization_chip_type_dropdown_matches_the_bridge():
-    variable = next(v for v in json.loads(UTILIZATION.read_text())["templating"]["list"] if v["name"] == "generation")
-
-    assert variable["type"] == "custom" and variable["multi"] and variable["includeAll"]
-    # "All" with no allValue expands to the listed types, which the route validates one by one.
-    assert "allValue" not in variable
-    assert variable["query"].split(",") == list(GENERATIONS)

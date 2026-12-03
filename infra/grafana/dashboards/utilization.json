@@ -29,43 +29,7 @@
     }
   ],
   "templating": {
-    "list": [
-      {
-        "name": "cluster",
-        "type": "custom",
-        "label": "Cluster",
-        "multi": true,
-        "includeAll": true,
-        "query": "marin,marin-dev,cw-rno2a,cw-us-east-02a,cw-us-east-08a",
-        "current": {
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        },
-        "options": []
-      },
-      {
-        "name": "generation",
-        "type": "custom",
-        "label": "Chip type",
-        "multi": true,
-        "includeAll": true,
-        "query": "GB200,H100,v4,v5e,v5p,v6e,other",
-        "current": {
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
-        },
-        "options": [],
-        "description": "Chip types to show. Each cluster and chip type gets its own row in both charts: chips of different types are never added together."
-      }
-    ]
+    "list": []
   },
   "annotations": {
     "list": []
@@ -124,11 +88,11 @@
             "params": [
               {
                 "key": "clusters",
-                "value": "${cluster:csv}"
+                "value": "marin,marin-dev,cw-rno2a,cw-us-east-02a,cw-us-east-08a"
               },
               {
                 "key": "generations",
-                "value": "${generation:csv}"
+                "value": "GB200,H100,v4,v5e,v5p,v6e,other"
               },
               {
                 "key": "from",
@@ -182,7 +146,7 @@
       "id": 202,
       "type": "marin-infra-panel",
       "title": "Chips allocated by user",
-      "description": "Mean chips allocated in each bucket, stacked by the job's owner, one row per cluster and chip type. The nineteen users with the most chip-hours across the selection are named and keep their colour on every row; everyone else is \"other users\". Each row has its own scale; its label gives the row's peak. Hover for the exact chips. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end. The range is capped at 14 days; a wider range shows an error.",
+      "description": "Mean chips allocated in each bucket, stacked by the job's owner, one row per cluster and chip type. The nineteen users with the most chip-hours across all rows are named and keep their colour on every row; everyone else is \"other users\". Each row has its own scale; its label gives the row's peak. Hover for the exact chips. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end. The range is capped at 14 days; a wider range shows an error.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
@@ -218,11 +182,11 @@
             "params": [
               {
                 "key": "clusters",
-                "value": "${cluster:csv}"
+                "value": "marin,marin-dev,cw-rno2a,cw-us-east-02a,cw-us-east-08a"
               },
               {
                 "key": "generations",
-                "value": "${generation:csv}"
+                "value": "GB200,H100,v4,v5e,v5p,v6e,other"
               },
               {
                 "key": "from",
