@@ -269,7 +269,12 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     session = {**config["session"], "task_session": harness}
     if task.source.dataset in config["max_turns_by_dataset"]:
         session["max_turns"] = config["max_turns_by_dataset"][task.source.dataset]
-    machine = config["task_machine_by_dataset"].get(task.source.dataset)
+    required = task.environment_requirements.required_backend
+    machine = (
+        config["task_machine_by_dataset"].get(task.source.dataset)
+        if required is None
+        else required_backend_machine(config, required)
+    )
     if machine is None:
         # A dataset mixing shell-simulator and Linux tasks binds machines by command semantics. The binding has
         # no default-config entry, so it appears in a native configuration only when a launch sets it.
@@ -284,9 +289,22 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     grader_build = grader_environment(task.grader)
     if grader_build is not None and not grades_with_judge(task.grader):
         machine = config["image_verifier"] if grader_build.docker_image is not None else config["package_verifier"]
+        if required is not None:
+            # A task that declares its backend routes its verifier there too: the grader
+            # environment builds on the same backend, and validate_machine_spec refuses a
+            # backend whose factory cannot serve the declared requirement.
+            machine = required_backend_machine(config, required)
         verifier = MachineRuntimeSpec.model_validate(machine)
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
     return {**_stored_prompt(lowered), FAMILY_COLUMN: row.get(FAMILY_COLUMN)}
+
+
+def required_backend_machine(config: Mapping[str, Any], backend: str) -> Mapping[str, Any]:
+    """The configured machine template for a task that declares its required backend."""
+    machine = config.get("task_machine_by_backend", {}).get(backend)
+    if machine is None or machine["backend"] != backend:
+        raise ValueError(f"No task_machine_by_backend template serves the required {backend} backend")
+    return machine
 
 
 def write_tasks(path: Path, records: Iterable[TaskRolloutSpec]) -> None:
