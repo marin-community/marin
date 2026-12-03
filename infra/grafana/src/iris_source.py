@@ -79,7 +79,7 @@ class PeerPreemptibleCapacity:
     batch: int
     scavenger: int
     total: int
-    idle_or_preemptible_percent: float
+    alert_capacity_percent: float
 
 
 class IrisSource:
@@ -237,7 +237,7 @@ class IrisSource:
                         batch=batch,
                         scavenger=scavenger,
                         total=total,
-                        idle_or_preemptible_percent=100 * min(total, alert_chips) / total,
+                        alert_capacity_percent=100 * min(total, alert_chips) / total,
                     )
                 )
         return rows

@@ -304,7 +304,7 @@ def test_preemptible_capacity_counts_priority_bands_by_cluster(cluster, chip_typ
             "batch": 25,
             "scavenger": 10,
             "total": 100,
-            "idle_or_preemptible_percent": expected_percent,
+            "alert_capacity_percent": expected_percent,
         }
     ]
 

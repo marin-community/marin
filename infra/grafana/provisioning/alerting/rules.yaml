@@ -538,7 +538,7 @@ groups:
               columns:
                 - &iris_capacity_cluster { selector: cluster, text: cluster, type: string }
                 - &iris_capacity_chip_type { selector: chip_type, text: chip_type, type: string }
-                - { selector: idle_or_preemptible_percent, text: value, type: number }
+                - { selector: alert_capacity_percent, text: value, type: number }
           - <<: *iris_capacity_query
             refId: B
             model:
