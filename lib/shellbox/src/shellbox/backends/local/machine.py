@@ -370,6 +370,36 @@ def _archive(source: Path, name: str) -> bytes:
     return stream.getvalue()
 
 
+async def _wait_for_pidfd(pidfd: int) -> None:
+    loop = asyncio.get_running_loop()
+    exited = asyncio.Event()
+    loop.add_reader(pidfd, exited.set)
+    try:
+        await exited.wait()
+    finally:
+        loop.remove_reader(pidfd)
+
+
+async def _reap_orphaned_init(pidfd: int) -> None:
+    """Try to reap the adopted guest init within ``PROCESS_STOP_TIMEOUT``.
+
+    Orphans reparent to the nearest subreaper or the container's PID 1, which is
+    often this worker. Left unreaped, each init stays a zombie that pins its
+    machine's removed cgroups and their per-CPU memory.
+    """
+    flags = os.WEXITED | os.WNOHANG
+    try:
+        if os.waitid(os.P_PIDFD, pidfd, flags) is not None:
+            return
+        async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+            await _wait_for_pidfd(pidfd)
+        os.waitid(os.P_PIDFD, pidfd, flags)
+    except ChildProcessError:
+        pass  # Another process reaps the init.
+    except TimeoutError:
+        logger.warning("Timed out waiting to reap orphaned guest init")
+
+
 def _pin_init(pid: int, namespace: int) -> int:
     """Pin bwrap's init, verifying its identity through an anchored proc directory."""
     directory = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -668,18 +698,9 @@ class LocalMachine:
     async def _watch_keeper(self, descriptor: int) -> None:
         # Process.wait also waits for stderr EOF. Watch process death directly:
         # an orphaned init can keep that pipe open until our cleanup kills it.
-        loop = asyncio.get_running_loop()
-        exited = loop.create_future()
-
-        def ready() -> None:
-            loop.remove_reader(descriptor)
-            exited.set_result(None)
-
-        loop.add_reader(descriptor, ready)
         try:
-            await exited
+            await _wait_for_pidfd(descriptor)
         finally:
-            loop.remove_reader(descriptor)
             os.close(descriptor)
         if not self._closed:
             await self.close()
@@ -1056,6 +1077,13 @@ class LocalMachine:
                 pending.create_task(self._keeper.wait())
             for process in tuple(self._commands):
                 pending.create_task(process.wait())
+        # Forced teardown can orphan init to this worker. Reap it before
+        # releasing its cgroup for reuse.
+        if self._init_pidfd is not None:
+            try:
+                await _reap_orphaned_init(self._init_pidfd)
+            finally:
+                os.close(self._init_pidfd)
         if self._cgroup is not None:
             await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
             if self._keeper_cgroup is not None:
@@ -1063,8 +1091,6 @@ class LocalMachine:
             await self._cgroup.close()
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
-        if self._init_pidfd is not None:
-            os.close(self._init_pidfd)
         # Prefix descriptors belong to the first member and are closed by it.
         for descriptor in self._owned_namespaces:
             os.close(descriptor)
