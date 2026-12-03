@@ -40,7 +40,6 @@ import copy
 from skyrl_train.trajectory_runners.trajectory_processing import (
     concatenate_trajectory_batches,
 )
-from skyrl_train.trajectory_runners.trajectory_retention import make_trajectory_sink
 from skyrl_train.dataset.preprocess import (
     convert_prompts_responses_to_batch_tensors,
 )
@@ -296,17 +295,6 @@ class RayPPOTrainer:
         self.trajectory_runner = trajectory_runner
         self.eval_trajectory_runner = eval_trajectory_runner or trajectory_runner
         self.trajectory_selector = trajectory_selector_from_config(cfg)
-        self.trajectory_sink = make_trajectory_sink(cfg.generator, tokenizer)
-        self.trajectory_runner.set_trajectory_sink(self.trajectory_sink)
-        self.eval_trajectory_sink = self.trajectory_sink
-        if self.eval_trajectory_runner is not self.trajectory_runner:
-            evaluation_config = OmegaConf.create(OmegaConf.to_container(cfg.generator, resolve=True))
-            if evaluation_config.trajectory_retention.enabled:
-                evaluation_config.trajectory_retention.output_path = join_resource_path(
-                    evaluation_config.trajectory_retention.output_path, "validation"
-                )
-            self.eval_trajectory_sink = make_trajectory_sink(evaluation_config, tokenizer)
-            self.eval_trajectory_runner.set_trajectory_sink(self.eval_trajectory_sink)
         self.total_training_steps = None
         self._configure_training_schedule()
 
@@ -461,7 +449,6 @@ class RayPPOTrainer:
                 cfg=cfg,
                 global_step=self.global_step,
                 tokenizer=self.tokenizer,
-                trajectory_sink=self.eval_trajectory_sink,
                 val_set_name=val_set_name,
                 evaluation_pool=pool,
             )
@@ -537,7 +524,7 @@ class RayPPOTrainer:
                 logger.info(f"Killed {n_killed} inference engine actor(s)")
 
     async def _teardown(self) -> None:
-        """Stop rollout workers before flushing their trajectory sinks."""
+        """Stop rollout workers before tearing down the model workers."""
         self._guarded_sync(self.inference_engine_client.shutdown_http_endpoint, label="HTTP endpoint shutdown")
         runners = [(self.trajectory_runner, "Trajectory runner shutdown")]
         if self.eval_trajectory_runner is not self.trajectory_runner:
@@ -561,10 +548,6 @@ class RayPPOTrainer:
                 )
             )
         await asyncio.gather(*shutdowns)
-
-        self._guarded_sync(self.trajectory_sink.close, label="Trajectory retention shutdown")
-        if self.eval_trajectory_sink is not self.trajectory_sink:
-            self._guarded_sync(self.eval_trajectory_sink.close, label="Evaluation retention shutdown")
         await self._teardown_model_workers()
 
     async def _teardown_model_workers(self) -> None:
@@ -1675,9 +1658,7 @@ class RayPPOTrainer:
         try:
             with Timer("eval_drain", self.all_timings if self.global_step else None):
                 await self.context.pause_and_drain()
-            async with evaluation_session(
-                self.eval_trajectory_runner, self.cfg, self.global_step, self.eval_trajectory_sink
-            ) as pool:
+            async with evaluation_session(self.eval_trajectory_runner, self.cfg, self.global_step) as pool:
                 if self._inference_engines_configured() and self._inference_policy_step != self.policy_version_step:
                     await self._sync_policy_for_rollouts(reason="evaluation")
                 yield pool

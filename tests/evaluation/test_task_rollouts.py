@@ -1175,7 +1175,13 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         "acc,none": 1,
         "perplexity,none": -0.5,
     }
-    wire = next(body for path, body in endpoint.requests if path.endswith("/chat/completions") and body.get("seed") == 7)
+    wire = next(
+        body
+        for path, body in endpoint.requests
+        if path.endswith("/chat/completions")
+        and body.get("seed") == 7
+        and body["messages"][-1]["content"] == "chat/final"
+    )
     assert wire == {
         "model": "fixture",
         "messages": [

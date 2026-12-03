@@ -25,6 +25,7 @@ from click.testing import CliRunner
 from fray.types import ANY_REGION, ResourceConfig, create_environment
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.constraints import WellKnownAttribute
+from iris.cluster.controller.auth import MAX_ENDPOINT_TOKEN_TTL_SECONDS
 from iris.cluster.types import JobName
 from iris.rpc import controller_pb2, job_pb2
 from iris.time_proto import timestamp_to_proto
@@ -1152,6 +1153,33 @@ def test_iris_serve_priority_sets_job_band(monkeypatch, flags, band):
     assert services[0].iris.priority == job_pb2.PriorityBand.Value(band)
 
 
+def test_iris_serve_no_timeout_runs_until_cancelled(monkeypatch):
+    result, client, services, mint = _invoke_iris_serve(monkeypatch, "--no-timeout")
+
+    assert result.exit_code == 0, result.output
+    assert services[0].timeout_hours is None
+    # The Iris job itself carries no wall-clock limit either.
+    assert client.submit.call_args.kwargs.get("timeout") is None
+    assert mint.call_args.args[3] == MAX_ENDPOINT_TOKEN_TTL_SECONDS / 3600
+
+
+def test_iris_serve_served_model_name_names_the_api_model(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(monkeypatch, "--served-model-name", "snowball-10-05")
+
+    assert result.exit_code == 0, result.output
+    assert services[0].model.model_id == "snowball-10-05"
+    assert services[0].model.weights == "Qwen/Qwen3-0.6B"
+
+
+@pytest.mark.parametrize("vllm_arg", ["--vllm-arg=--served-model-name=other", "--vllm-arg=--served_model_name=other"])
+def test_iris_serve_rejects_served_model_name_in_vllm_args(monkeypatch, vllm_arg):
+    result, client, _services, _mint = _invoke_iris_serve(monkeypatch, vllm_arg)
+
+    assert result.exit_code != 0
+    assert "Use --served-model-name, not --vllm-arg=--served-model-name." in result.output
+    client.submit.assert_not_called()
+
+
 def test_iris_serve_submits_compatible_tpu_alternatives(monkeypatch):
     result, client, services, _mint = _invoke_iris_serve(
         monkeypatch,
@@ -1402,3 +1430,37 @@ def test_iris_serve_multihost_dry_run_does_not_submit(monkeypatch):
     # Submission geometry is covered by the adjacent submission test; dry-run
     # promises no controller allocation rather than a particular display format.
     client.resolve_endpoint.assert_not_called()
+
+
+def test_iris_serve_tpu_session_router_and_dp_submission(monkeypatch):
+    result, _client, services, _mint = _invoke_iris_serve(
+        monkeypatch,
+        "--tpu",
+        "v6e-4",
+        "--tensor-parallel-size",
+        "1",
+        "--data-parallel-size",
+        "4",
+        "--session-router",
+        "--no-wait",
+    )
+    assert result.exit_code == 0, result.output
+    service = services[0]
+    assert isinstance(service.engine, VllmEngineConfig)
+    assert service.engine.launcher is VllmLauncherType.TPU
+    assert service.engine.router is not None
+    assert service.iris.serving_geometry is None
+    assert service.engine.extra_args[:2] == ("--data-parallel-size", "4")
+
+
+@pytest.mark.parametrize(
+    ("tpu", "tp", "dp", "accepted"),
+    [("v4-32", "16", "1", True), ("v6e-4", "1", "4", True), ("v6e-4", "2", "4", False), ("v5p-8", "2", "2", True)],
+)
+def test_iris_serve_checks_tpu_layout_against_the_slice(monkeypatch, tpu, tp, dp, accepted):
+    result, client, _services, _mint = _invoke_iris_serve(
+        monkeypatch, "--tpu", tpu, "--tensor-parallel-size", tp, "--data-parallel-size", dp, "--no-wait"
+    )
+
+    assert (result.exit_code == 0) is accepted, result.output
+    assert client.submit.called is accepted

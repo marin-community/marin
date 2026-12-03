@@ -28,6 +28,25 @@ function graderError(row: SampleRow): string | null {
   }
 }
 
+/** The verifier's parenthesized note from `grading.detail` (for example ` (verified, score 1)`), or ''. */
+function gradingNote(row: SampleRow): string {
+  let parsed: unknown = {}
+  try {
+    parsed = JSON.parse(row.grading?.detail ?? '{}')
+  } catch {
+    return '' // detail is the grader's free-form JSON escape hatch
+  }
+  // The archives dump whole verifier objects here; SkyRL rows carry the literal "null".
+  if (typeof parsed !== 'object' || parsed === null) return ''
+  const { reason, status, score } = parsed as { reason?: unknown; status?: unknown; score?: unknown }
+  if (typeof reason === 'string' && reason) return ` (${truncate(reason)})`
+  const statusText = typeof status === 'string' ? status : null
+  const scoreText = typeof score === 'number' ? `score ${score}` : null
+  if (statusText && scoreText) return ` (${statusText}, ${scoreText})`
+  if (statusText || scoreText) return ` (${statusText ?? scoreText})`
+  return ''
+}
+
 /** A grader error takes precedence; continuous scores have a scored outcome without pass/fail. */
 export function sampleOutcome(row: SampleRow): SampleOutcome {
   if (graderError(row)) return 'errored'
@@ -67,10 +86,7 @@ export function gsm8kGradedReference(row: SampleRow): string | null {
   return /^\d[\d,]*$/.test(normalized) ? normalized.replace(/,/g, '') : normalized
 }
 
-/**
- * A one-line reason for the outcome, extracted from the normalized fields: the picked-vs-gold choice
- * for MCQ, extracted-vs-reference for generation, the reward or recorded error for an agentic trial.
- */
+/** Render the one-line Why hint for a sample row. */
 export function sampleHint(row: SampleRow): string {
   const error = graderError(row)
   if (error) return `errored: ${truncate(error)}`
@@ -90,12 +106,14 @@ export function sampleHint(row: SampleRow): string {
   }
 
   // generation
-  const target = gsm8kGradedReference(row) ?? row.target_text ?? ''
-  // A judged sample has no extracted answer or reference to compare; its score is the reason.
-  if (row.extracted === null && !target) return `score ${row.grading?.score ?? '—'}`
   const extracted = row.extracted ?? row.output ?? ''
-  if (sampleOutcome(row) === 'ungraded') return `“${truncate(extracted)}” (ungraded)`
-  return row.correct ? `“${truncate(extracted)}” ✓` : `“${truncate(extracted)}” vs “${truncate(target)}”`
+  const target = gsm8kGradedReference(row) ?? row.target_text ?? ''
+  const answer = truncate(extracted)
+  const reference = truncate(target)
+  if (sampleOutcome(row) === 'ungraded') return answer ? `“${answer}” (ungraded)` : `ungraded${gradingNote(row)}`
+  if (row.correct) return answer ? `“${answer}” ✓` : `✓${gradingNote(row)}`
+  if (!reference) return answer ? `“${answer}”` : `no extracted answer${gradingNote(row)}`
+  return `“${answer}” vs “${reference}”`
 }
 
 /** What the model answered, in the form the grader compared: the picked choice or the extracted text. */

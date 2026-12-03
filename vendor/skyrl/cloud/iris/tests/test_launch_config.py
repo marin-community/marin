@@ -851,6 +851,10 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
         profile = config.skyrl.trainer.callbacks[0].additional_evaluations.sampled
         observed["primary"] = pq.read_table(config.skyrl.data.val_data[0])["task_id"].to_pylist()
         observed["profile"] = pq.read_table(profile.data_files[0])["task_id"].to_pylist()
+        observed["input_artifacts"] = [
+            tuple(config.skyrl.runtime.input_artifacts[path])
+            for path in (config.skyrl.data.val_data[0], profile.data_files[0])
+        ]
         observed["request"] = OmegaConf.to_container(profile.sampling_params, resolve=True)
         observed["count"] = profile.n_samples_per_prompt
         assert config.skyrl.generator.eval_sampling_params.stop == ["base-stop"]
@@ -861,6 +865,9 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
     assert runner.run() == 0
     assert observed["primary"] == ["throughput-only"]
     assert observed["profile"] == ["task_set-only"]
+    assert observed["input_artifacts"] == [
+        (f"{source['uri']}/rows.parquet", source["identity"]) for source in sources
+    ]
     assert observed["count"] == (3 if case == "explicit" else 2)
     assert {key: observed["request"][key] for key in expected_sampling} == expected_sampling
 
