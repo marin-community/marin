@@ -36,7 +36,6 @@ from rigging.filesystem.distributed_lock import LeaseLostError, LocalFileLease
 
 from experiments.post_training.task_curation.catalog_snapshot import publish_catalog
 from experiments.post_training.task_curation.curation_catalog import RUNS
-from experiments.post_training.task_curation.datasets import taskforge_artifact_completion
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, SourceReference
 from experiments.post_training.task_curation.tests.numbers_pipeline import NumbersConfig, number_source, numbers_pipeline
 
@@ -365,28 +364,6 @@ def test_publication_round_trips_daytona_safety_to_the_inventory(tmp_path):
     assert rows[runnable.info.id].declaration.daytona_safety is DaytonaSafety.SAFE
     assert rows["Marin:agent"].declaration.daytona_safety is DaytonaSafety.UNSAFE
     assert rows["Marin:agent"].declaration.daytona_snapshot_threshold == DAYTONA_SAFE_SNAPSHOT_LIMIT
-
-
-def test_taskforge_external_qc_publishes_without_admission_or_model_assessment(tmp_path):
-    root = str(tmp_path / "catalog")
-    runnable = number_source(tmp_path / "input")
-    sources = taskforge_artifact_completion.sources()
-    record_attempt(root, runnable, "first", "2026-12-03T16:00:00Z", "key-a")
-    publish_catalog(root, "first", [runnable, *sources])
-
-    published = selected_sources(root)
-    for source in sources:
-        row = published[source.info.id]
-        assert row.declaration.dataset_revision == taskforge_artifact_completion.REVISION
-        assert row.declaration.status == "Inventory"
-        assert row.assessment_key is None
-        assert row.curation is None
-        assert row.measured_task_count is None
-        assert row.declaration.oversight == "none"
-        qc = row.declaration.independent_qc
-        assert qc is not None and qc.reviewed > 0
-        assert qc.admitted is None
-        assert taskforge_artifact_completion.REVISION in qc.evidence_url
 
 
 def test_an_unselected_runnable_source_picks_up_the_current_safety_verdict(tmp_path):

@@ -113,14 +113,23 @@ verifier. DeepSeek's
 60/60 success rate applies only to the held-out evaluation split; no model accuracy
 has been measured on the 5,000 training tasks.
 
-These entries publish as **Inventory** with external QC and no Atlas admission or
-Atlas-run sampled quality assessment. The input is TaskSpec JSONL/Parquet, so it does not yet
-meet the [agentic task-directory ingestion contract](../../../../docs/references/task-curation.md).
-Admission requires a pinned task-directory release and execution and review
-evidence tied to that release revision. Publication through a normal curation campaign and the
-[Atlas loader](../../../../docs/references/rl-data-atlas.md#updating-atlas) is separate
-from merging the declarations. Until an ingestion attempt publishes measured
+These entries can publish now as **Inventory** with external QC and no Atlas
+admission or Atlas-run sampled quality assessment. Merging the declarations does
+not update the live catalog: a normal curation campaign and the
+[Atlas loader](../../../../docs/references/rl-data-atlas.md#updating-atlas) publish
+them without requiring task import. Until an ingestion attempt publishes measured
 counts, the catalog count stays empty; release counts remain in the notes and QC.
+
+Admission for training selection requires a separate import. The existing
+[prebuilt-cohort importer](../prebuilt.py) expects `tasks.parquet` containing each
+TaskSpec wrapped with agent and verifier machine settings (CPU, memory, storage
+and GPU requirements). This release instead stores TaskSpecs directly in
+`data/{split}.parquet`. Either republish split-specific prebuilt cohorts or extend
+the importer to read these files; also replace its hard-coded training use so the
+held-out splits retain evaluation use. The import must validate every task's
+schema and environment, provide the runtime machine settings, and record an
+admission manifest tied to the imported revision. The upstream execution checks
+are supporting qualification evidence, not that Marin admission record.
 
 ## Judge-graded sources
 

@@ -3,19 +3,20 @@
 
 """Published Taskforge artifact-completion splits, pending Atlas admission.
 
-The upstream release ships canonical TaskSpec JSONL and Parquet, not the task
-directories required by agentic ingestion. Register its external evidence as
-inventory without manufacturing a conversion, assessment or admission receipt.
+The upstream release ships canonical TaskSpec JSONL and Parquet. Its split files
+need an importer before Atlas can select them for training. Register external
+evidence as inventory without asserting an assessment or admission decision.
 """
 
-from finestore.rl.curation import IndependentQC, OversightEvidence, Verdict, source_identifier
-from finestore.rl.licenses import LICENSE_RESOLVER_VERSION, LicenseEvidence, LicenseReceipt
+from finestore.rl.curation import IndependentQC, Verdict, source_identifier
+from finestore.rl.licenses import LicenseEvidence, LicenseReceipt
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, SourceReference
 
-REPO = "timodonnell/taskforge-artifact-completion"
+DATASET = "taskforge-artifact-completion"
+REPO = f"timodonnell/{DATASET}"
 REVISION = "8c031fe9f495fd251b2f25c83a8c04c0f6163542"
 RELEASE_URL = f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}"
 EVIDENCE_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}"
@@ -35,11 +36,11 @@ def sources() -> list[RlDataSource]:
 
 
 def _split(split: str, count: int, use: IntendedUse) -> RlDataSource:
-    source_id = source_identifier(SourceOrigin.TIMODONNELL, REPO, split, None)
+    source_id = source_identifier(SourceOrigin.TIMODONNELL, DATASET, split, None)
     return RlDataSource(
         info=SourceInfo(
             origin=SourceOrigin.TIMODONNELL,
-            upstream_dataset=REPO,
+            upstream_dataset=DATASET,
             upstream_name="Taskforge artifact completion",
             subset=split,
             build_path="Campaign Release",
@@ -60,6 +61,8 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource:
                 "No model accuracy measured on train. Small answer spaces and fixed paths limit diversity; "
                 "artifact reward does not penalize subsequent looping. Verifier resources and case_json "
                 "contain private answers and must stay out of the policy workspace. "
+                "Atlas admission is pending a split-aware importer and release-specific qualification. "
+                f"External training rollout controls: {EVIDENCE_URL}/metadata/training-integration.json. "
                 f"Generation, validation and limitations: {EXPERIMENT_URL}"
             ),
             independent_qc=IndependentQC(
@@ -75,20 +78,12 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource:
                 reviewed=count,
                 evidence_url=f"{EVIDENCE_URL}/metadata/validation.jsonl",
             ),
-            oversight=OversightEvidence(
-                verification=(
-                    "Atlas admission pending: the published payload is TaskSpec JSONL/Parquet, not an "
-                    "accepted task-directory input. External QC is recorded separately. Package task "
-                    "directories and obtain current-pin admission evidence before training selection. "
-                    f"External rollout controls: {EVIDENCE_URL}/metadata/training-integration.json"
-                ),
-            ),
             license_receipt=LicenseReceipt(
                 source_id=source_id,
                 dataset_id=REPO,
                 revision=REVISION,
                 resolved_at="2026-12-03T16:38:55Z",
-                resolver_version=LICENSE_RESOLVER_VERSION,
+                resolver_version="atlas-license-v2",
                 bundled_third_party=False,
                 model_generated_outputs=True,
                 evidence=[
