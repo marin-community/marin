@@ -359,9 +359,11 @@ class GrugModelConfig:
     context shards at the cost of a query swap and a second kernel launch per call; it pays off at 262K
     but costs 0.7% at 65K, where the hero should use "contiguous". See README "Context-length switches"."""
     moe_implementation: MoeImplementation | None = None
-    expert_mxfp8: ExpertMxfp8 = ExpertMxfp8.NONE
-    """The routed-expert GEMMs that run in MXFP8. ``ALL`` requires the ragged_all_to_all backend on
-    SM100 GPUs; parameters stay in the same dtype and layout either way."""
+    expert_mxfp8: ExpertMxfp8 = dataclasses.field(
+        default=ExpertMxfp8.NONE, metadata={"fingerprint_omit_value": ExpertMxfp8.NONE}
+    )
+    """Block-scaled routed-expert precision. The default preserves existing recipe fingerprints.
+    Explicit precision modes require the ragged all-to-all backend and keep parameters in their training dtype."""
     expert_chunks: int = 1
     pooled_transport_capacity_factor: float | None = None
     num_expert_waves: int = 1
