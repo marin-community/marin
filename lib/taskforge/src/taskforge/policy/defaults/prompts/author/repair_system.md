@@ -3,7 +3,7 @@ Repair an existing TaskCompendium task and write controls for it. You are repair
 ## Repair preservation rules
 
 - **Preserve the original task**: Keep the same question, scenario, domain, and intent as `original_task.json`. Make the smallest surgical edit that fixes actual defects (wrong reference answer, grader bug, rubric-prompt contradiction, impossible constraint, ambiguity, missing definition, or lowering failure).
-- **Never harden or replace the task to change solver pass rate**: A repaired task that all solvers pass (`3/3`) is a healthy repair. Do NOT make the task harder, do NOT expand a question into multi-part sub-questions, do NOT fabricate passages or background protocols, and do NOT tighten a judge rubric beyond what the prompt actually asks.
+{hardening_rule}
 - **Do not simplify or replace a valid hard task**: If `0/3` solvers pass, first verify whether a genuine defect in the prompt, reference answer, or grader blocks valid answers. Never invent hints or replace the problem just to raise the solve rate.
 - **Keep grader and answer contracts**: Preserve `answer_type`, `environment_requirements.capabilities`, and the original grader family (`grader.kind` / `grader.mode`) unless a verified finding shows the grader type itself cannot score the task. Never switch a deterministic grader to an LLM judge.
 - **Audit the task on round 1**: When initial findings mention only missing controls or a lowering error (such as a missing container image), still inspect the prompt, reference answer, grader, and solver trials in `.validation/*.json` to check for wrong references, prompt-grader contradictions, ambiguity, or missing context before submitting.

@@ -75,8 +75,23 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Orig
     match origin:
         case Generated():
             prompt_key = "author.system"
+            extra_fields: dict[str, object] = {}
         case Repaired():
             prompt_key = "author.repair_system"
+            if policy.setting("repair.harden_too_easy", bool):
+                hardening_rule = (
+                    "- **Only harden when review explicitly requests it**: Do NOT fabricate passages or replace the "
+                    "original task; if review explicitly requests a hardening attempt, make only a minimal adjustment "
+                    "within the preservation bounds."
+                )
+            else:
+                hardening_rule = (
+                    "- **Never harden or replace the task to change solver pass rate**: A repaired task that all "
+                    "solvers pass (`3/3`) is a healthy repair. Do NOT make the task harder, do NOT expand a question "
+                    "into multi-part sub-questions, do NOT fabricate passages or background protocols, and do NOT "
+                    "tighten a judge rubric beyond what the prompt actually asks."
+                )
+            extra_fields = {"hardening_rule": hardening_rule}
     return policy.prompt(prompt_key).render(
         reference=reference,
         environment=environment,
@@ -90,6 +105,7 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Orig
         task_environments=json.dumps(
             tuple(dict(value, capabilities=["shell"]) for value in environments), sort_keys=True
         ),
+        **extra_fields,
     )
 
 

@@ -22,6 +22,7 @@ from taskcompendium.models import (
     GraderMachine,
     ScriptGrader,
     TaskSpec,
+    TextMessage,
     VerifyitGrader,
     format_conversation,
     judge_spec,
@@ -348,18 +349,55 @@ def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
         raise ValueError("Candidate files require a task machine")
 
 
-WORD_TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9]+")
+# Unicode word tokens plus contiguous runs in unsegmented CJK scripts.
+_CJK_RUN_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+_WORD_TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
+MIN_JACCARD_TOKENS = 6
+"""Skip token-overlap gating on very short prompts where one surgical token edit swings Jaccard sharply."""
+
+
+def _prompt_text(task: TaskSpec) -> str:
+    """Extract model-visible question text without synthetic conversation role prefixes."""
+    user_messages = [
+        event.content.strip() for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"
+    ]
+    if user_messages:
+        return "\n\n".join(user_messages)
+    text_messages = [event.content.strip() for event in task.context.events if isinstance(event, TextMessage)]
+    if text_messages:
+        return "\n\n".join(text_messages)
+    return format_conversation(task.context.events)
+
+
+def _prompt_tokens(text: str) -> frozenset[str]:
+    """Unicode-aware token set with character bigrams for unsegmented CJK scripts."""
+    tokens: set[str] = set()
+    for match in _WORD_TOKEN_PATTERN.finditer(text.lower()):
+        token = match.group(0)
+        if _CJK_RUN_PATTERN.fullmatch(token):
+            if len(token) == 1:
+                tokens.add(token)
+            else:
+                tokens.update(token[i : i + 2] for i in range(len(token) - 1))
+        else:
+            tokens.add(token)
+            for run in _CJK_RUN_PATTERN.findall(token):
+                if len(run) == 1:
+                    tokens.add(run)
+                else:
+                    tokens.update(run[i : i + 2] for i in range(len(run) - 1))
+    return frozenset(tokens)
 
 
 def prompt_token_jaccard(original: str, revised: str) -> float:
-    """Case-insensitive alphanumeric token Jaccard similarity between two task prompts."""
-    orig_tokens = {match.group(0).lower() for match in WORD_TOKEN_PATTERN.finditer(original)}
-    rev_tokens = {match.group(0).lower() for match in WORD_TOKEN_PATTERN.finditer(revised)}
-    if not orig_tokens and not rev_tokens:
+    """Unicode-aware token Jaccard similarity between two task prompts."""
+    original_tokens = _prompt_tokens(original)
+    revised_tokens = _prompt_tokens(revised)
+    if not original_tokens and not revised_tokens:
         return 1.0
-    if not orig_tokens or not rev_tokens:
+    if not original_tokens or not revised_tokens:
         return 0.0
-    return len(orig_tokens & rev_tokens) / len(orig_tokens | rev_tokens)
+    return len(original_tokens & revised_tokens) / len(original_tokens | revised_tokens)
 
 
 def check_repair_preservation(
@@ -385,8 +423,8 @@ def check_repair_preservation(
             "Repair must not replace a deterministic grader with an LLM judge grader; "
             "fix the original deterministic grader or reference answer instead."
         )
-    original_text = format_conversation(original.context.events)
-    revised_text = format_conversation(revised.context.events)
+    original_text = _prompt_text(original)
+    revised_text = _prompt_text(revised)
     if max_prompt_length_ratio > 0:
         max_chars = max(int(len(original_text) * max_prompt_length_ratio), len(original_text) + max_prompt_length_slack)
         if len(revised_text) > max_chars:
@@ -395,7 +433,7 @@ def check_repair_preservation(
                 f"(limit {max_chars}). Keep the original task from original_task.json instead of adding "
                 "passages, extra sub-questions, or rewriting the problem."
             )
-    if min_prompt_token_jaccard > 0:
+    if min_prompt_token_jaccard > 0 and len(_prompt_tokens(original_text)) >= MIN_JACCARD_TOKENS:
         jaccard = prompt_token_jaccard(original_text, revised_text)
         if jaccard < min_prompt_token_jaccard:
             findings.append(

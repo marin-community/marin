@@ -144,7 +144,7 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
             intake_rate = finding
         case Repaired():
             repaired = True
-            if place is BandOutcome.TOO_EASY and not band.harden_repaired_too_easy:
+            if place is BandOutcome.TOO_EASY and not band.harden_repaired_too_easy and place in band.accepted:
                 intake_rate = (
                     f"{solved} of {len(result.solver)} trials solved (all solvers passed; do not make the task harder)"
                 )
@@ -169,8 +169,13 @@ def assess(result: ValidationResult, band: BandRules, origin: Origin) -> Decisio
     if place is BandOutcome.IN_BAND and place in band.accepted:
         return Accept(place, exhausted_notes(result))
     if place is BandOutcome.TOO_EASY:
-        if repaired and not band.harden_repaired_too_easy and place in band.accepted:
-            return Accept(BandOutcome.TOO_EASY, ("accepted_with: too_easy", *exhausted_notes(result)))
+        if repaired and not band.harden_repaired_too_easy:
+            if place in band.accepted:
+                return Accept(BandOutcome.TOO_EASY, ("accepted_with: too_easy", *exhausted_notes(result)))
+            return Reject(
+                RejectKind.TASK,
+                (f"{finding} (too-easy acceptance and repair hardening are both disabled)",),
+            )
         finding += (
             ". Make the task harder while preserving correct controls and grading. This is the one hardening attempt."
         )

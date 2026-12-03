@@ -32,9 +32,7 @@ from taskforge.wiring import Environments
 
 
 class FakeResettableMachine:
-    def __init__(
-        self, spec: MachineSpec, *, fail_cmd: bool = False, fail_reset_on: int | None = None
-    ) -> None:
+    def __init__(self, spec: MachineSpec, *, fail_cmd: bool = False, fail_reset_on: int | None = None) -> None:
         self.spec = spec
         self.fail_cmd = fail_cmd
         self.fail_reset_on = fail_reset_on
