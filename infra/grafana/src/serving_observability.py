@@ -134,7 +134,8 @@ def _accelerators_sql(job_values: str, start_ms: int, end_ms: int) -> str:
     """Each job's accelerators and the chip-hours its task attempts held in the window.
 
     Iris reuses a job id after a job ends, so every row is keyed by the
-    incarnation's ``submitted_at_ms``. The accelerator columns describe the newest
+    incarnation's ``submitted_at_ms``; the mirror can repeat a config row, so
+    only the latest copy per incarnation counts. The accelerator columns describe the newest
     incarnation submitted before the window ends. Held chip-hours add up every
     incarnation's attempts, each at its own accelerators per task, from assignment
     until the attempt finishes (or the window ends), clipped to the window.
@@ -142,10 +143,13 @@ def _accelerators_sql(job_values: str, start_ms: int, end_ms: int) -> str:
     held_from = f"GREATEST({_epoch_ms('created_at')}, {start_ms})"
     held_to = f"LEAST(COALESCE({_epoch_ms('finished_at')}, {end_ms}), {end_ms})"
     return f"""
-WITH config AS (
-    SELECT job_id, submitted_at_ms, accelerator_type, accelerators_per_task
+WITH config_rows AS (
+    SELECT job_id, submitted_at_ms, accelerator_type, accelerators_per_task,
+           ROW_NUMBER() OVER (PARTITION BY job_id, submitted_at_ms ORDER BY ts DESC) AS rn
     FROM "iris.controller_db__job_config"
     WHERE job_id IN ({job_values}) AND submitted_at_ms < {end_ms}
+), config AS (
+    SELECT job_id, submitted_at_ms, accelerator_type, accelerators_per_task FROM config_rows WHERE rn = 1
 ), incarnations AS (
     SELECT job_id, submitted_at_ms, MAX(num_tasks) AS num_tasks
     FROM "iris.controller_db__jobs"

@@ -628,7 +628,8 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     )
     database.execute(
         """CREATE TABLE "iris.controller_db__job_config"(
-               job_id VARCHAR, submitted_at_ms BIGINT, accelerator_type VARCHAR, accelerators_per_task BIGINT)"""
+               job_id VARCHAR, submitted_at_ms BIGINT, accelerator_type VARCHAR, accelerators_per_task BIGINT,
+               ts TIMESTAMP)"""
     )
     database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, submitted_at_ms BIGINT, num_tasks BIGINT)')
     database.execute(
@@ -656,9 +657,13 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     database.executemany('INSERT INTO "telemetry_v1.vllm" VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
     # /u/busy reuses its job id: an earlier v4-64 incarnation (8 tasks x 4 chips) ran until
     # minute 2, then the current v4-32 one (4 tasks x 4 chips) was assigned at minute 3.
+    # The mirror wrote the current incarnation's config row twice; it must count once.
     database.execute(
         """INSERT INTO "iris.controller_db__job_config" VALUES
-           ('/u/busy', 0, 'v4-64', 4), ('/u/busy', 150000, 'v4-32', 4), ('/u/idle', 0, 'v4-32', 4)"""
+           ('/u/busy', 0, 'v4-64', 4, TIMESTAMP '1970-01-01'),
+           ('/u/busy', 150000, 'v4-32', 4, TIMESTAMP '1970-01-01'),
+           ('/u/busy', 150000, 'v4-32', 4, TIMESTAMP '1970-01-02'),
+           ('/u/idle', 0, 'v4-32', 4, TIMESTAMP '1970-01-01')"""
     )
     database.execute(
         """INSERT INTO "iris.controller_db__jobs" VALUES
