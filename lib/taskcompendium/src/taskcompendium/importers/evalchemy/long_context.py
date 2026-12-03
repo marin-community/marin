@@ -70,7 +70,7 @@ def convert_mrcr(row: RawRow, context: ConversionContext) -> TaskSpec:
             "context": ConversationInput(
                 events=tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
             ),
-            "tags": ("eval", "source:evalchemy", "benchmark:MRCR", "long-context"),
+            "tags": ("eval", "long-context"),
             "labels": {
                 "mrcr.needles": str(data["n_needles"]),
                 **({"mrcr.bin_upper": str(data["mrcr_bin_upper"])} if data["mrcr_bin_upper"] is not None else {}),
@@ -100,7 +100,7 @@ def convert_graphwalks(row: RawRow, context: ConversionContext) -> TaskSpec:
         ),
         evidence=dict(row.data),
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:GraphWalks", "long-context")})
+    return task.model_copy(update={"tags": ("eval", "long-context")})
 
 
 def graphwalks_item(task: TaskSpec) -> EvaluationItem:

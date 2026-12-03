@@ -168,10 +168,10 @@ def _tasktrove_task(
             ExactSpec(expected=(grid_text(record["expected_output"]),)),
             environment=required_grader_environment(context),
         )
-        tags = ("reasoning", "arc-agi", "grid-match", "nemotron")
+        tags = ("reasoning", "arc-agi", "grid-match")
     else:
         package = arc_package(mode, record, context, answer_path=None)
-        tags = ("reasoning", "arc-agi", "grid-transform", "code", "nemotron", "language:python")
+        tags = ("reasoning", "arc-agi", "grid-transform", "code", "language:python")
     archive = archive_resources(row.data)
     return TaskSpec(
         id=row.id,
@@ -261,7 +261,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     build_path="Task Trove",
                     origin=SourceOrigin.TASKTROVE,
                     family="arc-agi",
-                    tags=("language:python",),
+                    tags=(),
                     count=10000,
                     notes="Agent writes a transform, graded on held-out grids. One of the best sources here.",
                     task_format=TaskFormat.TASKSPEC,

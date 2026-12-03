@@ -153,7 +153,7 @@ def choice_dataset(
             title=None,
             origin=SourceOrigin.EVALCHEMY,
             family="generated-choice",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "reasoning", "benchmark:" + benchmark),
+            tags=("eval", "benchmark", "reasoning"),
             count=population,
         ),
         config=EvaluationCorpusRecipe(

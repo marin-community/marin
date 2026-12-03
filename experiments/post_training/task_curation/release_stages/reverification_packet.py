@@ -13,12 +13,12 @@ import taskcompendium
 import tomlkit
 from taskcompendium.harbor.adapter import write_harbor_task
 from taskcompendium.harbor.execution import native_execution_limits
-from taskcompendium.harbor.native_package import write_native_task
+from taskcompendium.harbor.native_package import is_native_harbor_task, write_native_task
 from taskcompendium.harbor.negative_control import NegativeControlSetupKind
 from taskcompendium.harbor.oracle import write_oracle_command
 from taskcompendium.harbor.runtime import write_source_runtime
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
-from taskcompendium.models import AnswerType, DockerBuildExecution, ExecutionRequirements, NoGrader, TaskSpec
+from taskcompendium.models import AnswerType, DockerBuildExecution, ExecutionRequirements, TaskSpec
 from taskcompendium.runtime.resources import has_oracle_solution
 
 from experiments.post_training.task_curation.release_stages.definition_process import thaw_value
@@ -44,7 +44,7 @@ def prepare_packet(request: dict, folder: Path) -> dict:
             raise ValueError("The source's actual allocation exceeds the RL provider's per-sandbox limits")
     folder.mkdir(parents=True, exist_ok=False)
     original, consumed = folder / "source-packet", folder / "consumed-packet"
-    native = isinstance(task.grader, NoGrader) and "harbor" in task.tags
+    native = is_native_harbor_task(task)
     if native:
         write_native_task(task, original)
     else:

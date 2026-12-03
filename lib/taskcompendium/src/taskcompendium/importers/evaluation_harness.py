@@ -194,7 +194,7 @@ def read_choice_file(
     yield from compile_choice_documents(parquet_documents(path), fewshot, template)
 
 
-def convert_choice_document(row: RawRow, _context: ConversionContext, *, benchmark: str) -> TaskSpec:
+def convert_choice_document(row: RawRow, _context: ConversionContext) -> TaskSpec:
     operation = ChoiceLikelihood.model_validate(row.data["operation"])
     task = answer_task(
         row,
@@ -206,17 +206,7 @@ def convert_choice_document(row: RawRow, _context: ConversionContext, *, benchma
         ),
         evidence=row.data,
     )
-    return task.model_copy(
-        update={
-            "tags": (
-                "eval",
-                "source:evalchemy",
-                "family:likelihood",
-                f"benchmark:{benchmark}",
-                f"task:{row.data['task_name']}",
-            )
-        }
-    )
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def choice_item(task: TaskSpec, *, subject: str = "") -> EvaluationItem:
@@ -254,7 +244,7 @@ def convert_continuation_document(row: RawRow, _context: ConversionContext) -> T
         ),
         evidence=row.data,
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:lambada_openai")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def continuation_item(task: TaskSpec) -> EvaluationItem:
@@ -328,7 +318,7 @@ def read_generation_file(
     yield from compile_generation_documents(parquet_documents(path), fewshot, template)
 
 
-def convert_generation_document(row: RawRow, context: ConversionContext, *, benchmark: str) -> TaskSpec:
+def convert_generation_document(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=row.data["prompt"]),),
@@ -343,17 +333,7 @@ def convert_generation_document(row: RawRow, context: ConversionContext, *, benc
         ),
         evidence=row.data,
     )
-    return task.model_copy(
-        update={
-            "tags": (
-                "eval",
-                "source:evalchemy",
-                "family:short-answer",
-                f"benchmark:{benchmark}",
-                f"task:{row.data['profile']}",
-            )
-        }
-    )
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def generation_item(task: TaskSpec) -> EvaluationItem:

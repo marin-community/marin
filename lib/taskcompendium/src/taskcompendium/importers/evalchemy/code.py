@@ -130,7 +130,7 @@ def convert_python(row: RawRow, context: ConversionContext, *, suite: str) -> Ta
     task = conversation_task(
         row, events=(TextMessage(role="user", content=cast(str, prompt)),), package=package, evidence=problem
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{suite}", "code")})
+    return task.model_copy(update={"tags": ("eval", "code")})
 
 
 def python_item(task: TaskSpec, *, generation: ChatGeneration | TextGeneration) -> EvaluationItem:

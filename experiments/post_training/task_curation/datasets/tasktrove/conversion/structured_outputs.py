@@ -285,6 +285,6 @@ def convert_nemotron_structured_outputs(task: TaskFiles) -> ConvertedTask | Reje
         instruction=instruction,
         spec=ScriptSpec(path=CHECKER_NAME, verdict_file=VERDICT_NAME, timeout=300.0),
         dockerfile=task.text(DOCKERFILE),
-        tags=("structured-outputs", "grounded", "script", "nemotron", schema_type.value),
+        tags=("structured-outputs", "grounded", "script", schema_type.value),
         data_files=nested_files,
     )

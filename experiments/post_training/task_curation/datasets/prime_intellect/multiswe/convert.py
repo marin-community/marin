@@ -248,7 +248,7 @@ def task_from_capture(row: RawRow, capture: CapturedImage) -> TaskSpec | ImportR
             archive_sha256=capture.archive_sha256,
             undeclared_deadline=True,
         ),
-        tags=("multi-swe-delivery", "swe-repo"),
+        tags=("swe-repo",),
         labels={
             "multiswe_conversion_version": VERSION,
             "source_image_reference": source_image_reference(data),
@@ -272,7 +272,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="Multi-SWE-RL-Verified",
                 build_path="Original-root TaskSpec with late /home delivery and upstream host report parsing",
                 family="swe-repo",
-                tags=("license:cc0-1.0",),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 notes=(
                     "Original source images and captured /home grading archives are pinned. "

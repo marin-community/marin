@@ -157,7 +157,7 @@ def convert_repaired_identity(
     )
     prompt = TextMessage(role="user", content=public_instruction)
     task = conversation_task(row, events=(prompt,), package=package)
-    task = task.model_copy(update={"tags": ("judge", "rubric", "no-reference", "identity", "freeform")})
+    task = task.model_copy(update={"tags": ("identity",)})
     identity_change = NormalizationChange(
         field="instruction",
         reason=IDENTITY_REWRITE_REASON,
@@ -241,7 +241,7 @@ def repaired_variant_source() -> Any:
                 "02923004846e4e73862c20962f823a6d05100e7a"
             ),
             family="llm-judge-freeform",
-            tags=("judge", "rubric", "no-reference", "identity", "repair-release", "converted"),
+            tags=("identity",),
             count=REPAIRED_TASK_COUNT,
             task_format=TaskFormat.TASKSPEC,
             current_release=DatasetRelease(

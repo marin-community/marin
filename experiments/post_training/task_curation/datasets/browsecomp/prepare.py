@@ -211,7 +211,7 @@ def source(actor_image: str, receipt: LicenseReceipt) -> RlDataSource[BrowseComp
             variant="bm25",
             build_path="BrowseComp-Plus offline BM25",
             family="offline-search",
-            tags=("benchmark", "license:mit"),
+            tags=("benchmark",),
             task_format=TaskFormat.TASKSPEC,
             license_receipt=receipt.model_copy(update={"source_id": SOURCE_ID}),
         ),

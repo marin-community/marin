@@ -534,8 +534,8 @@ each population's final TaskSpecs and QA records:
   `unit-tests`, `script`, `reward-model` or `none`, with `mixed` and a per-type
   breakdown at source level. A grader that maps to none of these fails ingestion.
 - *Contract tags* (agentic or non-agentic, single- or multi-turn, reply-only
-  rewrite, workspace-graded) come from the TaskSpec. Declared tags keep only
-  license, family and upstream provenance.
+  rewrite, workspace-graded) come from the TaskSpec. Declarations carry only what
+  the build cannot compute: intended use and source-specific search terms.
 - *Oversight level* is FULL with a current-pin FULL binding or a SAMPLE panel
   that covers the whole retained population, SAMPLE with a current-pin SAMPLE
   receipt, and QUICK otherwise. Source declarations carry no level; historical
@@ -1675,7 +1675,8 @@ To change the panel:
    is a `SourceInfo` plus `CurationRecipe(HfSource(...), convert,
    intended_use=IntendedUse.EVAL)` registered in `sources.py`, as in
    [`nemo_tool_calls.py`](https://github.com/marin-community/marin/blob/main/experiments/post_training/task_curation/datasets/nemo_tool_calls.py).
-   Its tasks need the `eval` tag and an in-process or package grader.
+   Its tasks are reserved for evaluation through the recipe's intended use and
+   need an in-process or package grader.
 2. Set `CORPUS_URI` to the converted corpus artifact from the campaign, then build it:
 
    ```bash
@@ -2008,7 +2009,7 @@ bypass that contract without an explicitly approved identity migration.
 Every source declares the structural shape of its served payload rows through
 `TaskFormat` (in `finestore.rl.curation`): `HARBOR` for rows that retain the
 original Harbor task package (the package contract validates `task.toml`,
-`instruction.md`, `tests/test.sh`, a `harbor` tag, a self-verifying grader and a
+`instruction.md`, `tests/test.sh`, a grader that delegates to the package, and a
 declared environment), `TASKSPEC` for TaskSpec rows with no task package, and
 `MARINSKYRL` for MarinSkyRL blend records. The values describe payload shape
 only — they never record where a source came from. The historical provenance-era
@@ -4532,7 +4533,7 @@ uv run --project vendor/harbor --frozen --extra runtime --group test python -m p
   -m 'runtime and not slow and not integration and not data_integration and not cluster and not requires_cluster and not docker and not manual and not windows_containers'
 ~~~
 
-Native Harbor wrappers (`NoGrader` with the `harbor` tag) use
+Native Harbor wrappers (a `NoGrader` over the original package layout) use
 `taskcompendium.harbor.native_package.write_native_task(task, tasks_dir / task.id)`
 to materialize their original files before `map`. This preserves bytes, modes,
 timestamps and absent phase deadlines. `task_spec_harbor.prepare` instead exports
@@ -5506,8 +5507,10 @@ carries a per-value task-count breakdown. Shape tags (`agentic`, `single-turn`,
 declaration carries them, and stored copies (archived admissions, registry objects) are
 ignored and never re-stored. A current population binding receives exactly the tags its
 measurement supports; an unmeasured or stale population carries no shape tags at all and
-stays pending. Tags keep only what the contract cannot tell: license, family and upstream
-provenance.
+stays pending. A declaration keeps only what the build cannot compute: its intended
+use and source-specific search terms. License policy, family, upstream provenance,
+language, pipeline history and grader facts all live in typed or derived fields, never
+in tags.
 
 Run the census in each data region exactly like the grading census, reusing its frozen
 bindings, then stage the per-region `receipts.json` indexes into

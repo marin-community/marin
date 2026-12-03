@@ -843,7 +843,6 @@ TASK_EDITS: dict[str, Callable[[TaskSpec], TaskSpec]] = {
             ),
         }
     ),
-    "eval-tag": lambda task: task.model_copy(update={"tags": tuple(tag for tag in task.tags if tag != "eval")}),
 }
 
 
@@ -854,7 +853,6 @@ TASK_EDITS: dict[str, Callable[[TaskSpec], TaskSpec]] = {
         ("docker-build", LOCAL_GRADER),
         ("development-id", AGENT_SHORTFALL),
         ("train-manifest", "Panel source is not reserved for evaluation"),
-        ("eval-tag", "EvalLite source must reserve its tasks for evaluation"),
         ("missing-rate", "Pass-rate evidence must cover every selected panel task"),
     ],
 )

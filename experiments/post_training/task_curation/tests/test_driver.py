@@ -29,6 +29,7 @@ from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import Command, HostImage, Mount, NetworkPolicy
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.inputs import SourceFormat
+from taskcompendium.pipeline.models import IntendedUse
 from taskcompendium.pipeline.source_processing import SourceProcessingMode
 from taskcompendium.runtime.environment import prepare_machine_spec
 from taskcompendium.runtime.local import LocalRuntime, local_runtime
@@ -80,22 +81,29 @@ def test_pending_intake_requires_explicit_selection(monkeypatch, tmp_path):
     assert driver._selected_sources((source.name,), SourceProcessingMode.QUICK) == {source.name: source}
 
 
-def test_default_selection_is_training_and_drops_eval_tagged_sources(monkeypatch, tmp_path):
-    """TRAIN data is the goal: the default selection carries no eval-tagged source."""
+def test_default_selection_is_training_and_drops_eval_use_sources(monkeypatch, tmp_path):
+    """TRAIN data is the goal: the default selection carries no eval-use source."""
     train = number_source(tmp_path / "train", name="train-source")
     eval_source = replace(
-        number_source(tmp_path / "eval-input", name="eval-tagged"),
-        info=replace(number_source(tmp_path / "eval-input", name="eval-tagged").info, tags=("eval",)),
+        number_source(tmp_path / "eval-input", name="eval-use"),
+        config=replace(number_source(tmp_path / "eval-input", name="eval-use").config, intended_use=IntendedUse.EVAL),
     )
-    monkeypatch.setattr(driver, "runnable_sources", lambda: {"train-source": train, "eval-tagged": eval_source})
-    monkeypatch.setattr(driver, "all_sources", lambda: {"Marin:train-source": train, "Marin:eval-tagged": eval_source})
+    monkeypatch.setattr(driver, "runnable_sources", lambda: {"train-source": train, "eval-use": eval_source})
+    monkeypatch.setattr(driver, "all_sources", lambda: {"Marin:train-source": train, "Marin:eval-use": eval_source})
     assert driver._selected_sources((), SourceProcessingMode.FULL) == {"train-source": train}
-    assert driver._selected_sources(("eval-tagged",), SourceProcessingMode.FULL) == {"eval-tagged": eval_source}
+    assert driver._selected_sources(("eval-use",), SourceProcessingMode.FULL) == {"eval-use": eval_source}
 
 
 def math500() -> CurationRecipe:
+    """A TRAIN-use math500-shaped recipe: the campaign mechanics, not eval policy, are under test."""
     recipe = cast(CurationRecipe, next(source.config for source in skyrl_math.sources() if source.name == "math500"))
-    return resource_recipe(replace(recipe, source=replace(recipe.source, repo="open-athena/math500-fixture")))
+    return resource_recipe(
+        replace(
+            recipe,
+            source=replace(recipe.source, repo="open-athena/math500-fixture"),
+            intended_use=IntendedUse.TRAIN,
+        )
+    )
 
 
 def source_with_input_evidence[ConfigT: CatalogConfig](source: RlDataSource[ConfigT]) -> RlDataSource[ConfigT]:

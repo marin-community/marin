@@ -31,6 +31,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.survey import ProbeRequirements
+from taskcompendium.harbor.adapter import ARCHIVED_SOURCE_CONFIG
 
 from experiments.post_training.task_curation.task_tars import open_task_tar
 
@@ -123,9 +124,48 @@ def count_task_identities(tasks: Iterable[tuple[str, bytes]]) -> SnapshotIdentit
     )
 
 
+def carries_native_task_config(task: Mapping) -> bool:
+    """Whether a serialized task keeps its original native ``task.toml`` anywhere.
+
+    The retired ``harbor`` tag marked these rows; the computed fact is the same:
+    a native row carries its task configuration either as the delivered verifier
+    resource (an original Harbor package) or in the oracle-archived repair form
+    (:data:`ARCHIVED_SOURCE_CONFIG`) that :func:`native_task_toml` resolves.
+    """
+    resources = task.get("resources", {})
+    return any(
+        row["path"] == "task.toml" or row["path"] == ARCHIVED_SOURCE_CONFIG
+        for row in (*resources.get("verifier", ()), *resources.get("oracle", ()))
+    )
+
+
+def is_delivered_native_task(task: Mapping) -> bool:
+    """Whether a serialized task is an original native package a machine slot must honor.
+
+    The retired ``harbor`` tag's census meaning: the grader delegates to the
+    package (``NoGrader``), the delivered verifier keeps the original
+    task-directory layout, and the agent machine is provisioned from the
+    package's own ``task.toml``. A rebuilt grader that took over grading —
+    cli-gym's parser verifier, an archived repair — resolves shapes the same
+    way but never borrows the native agent image.
+
+    This is the serialized-row form of
+    :func:`taskcompendium.harbor.native_package.is_native_harbor_task`, whose
+    TaskSpec form additionally requires the complete original layout
+    (``instruction.md``, ``tests/test.sh``) before a fresh export. Census rows
+    carry whatever layout their release shipped with, so the dict form checks
+    the grader delegation and the delivered ``task.toml`` only; the layout
+    check belongs to the export gate, not the census.
+    """
+    if (task.get("grader") or {}).get("kind") != "none":
+        return False
+    resources = task.get("resources", {})
+    return any(row["path"] == "task.toml" for row in resources.get("verifier", ()))
+
+
 def native_task_toml(task: Mapping) -> bytes:
     # Native counting is also used in Harbor's standalone optional-dependency environment.
-    from taskcompendium.harbor.adapter import ARCHIVED_SOURCE_CONFIG, source_task_configurations  # noqa: PLC0415
+    from taskcompendium.harbor.adapter import source_task_configurations  # noqa: PLC0415
     from taskcompendium.models import TaskResource, TaskSpec  # noqa: PLC0415
     from taskcompendium.runtime.resources import resource_bytes  # noqa: PLC0415
 

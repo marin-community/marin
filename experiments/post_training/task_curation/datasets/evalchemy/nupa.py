@@ -57,7 +57,7 @@ def sources() -> list[RlDataSource[EvalDataset]]:
                     build_path="Evalchemy",
                     origin=SourceOrigin.EVALCHEMY,
                     family="numeric-representation",
-                    tags=("eval", "source:evalchemy", "benchmark", "family:numeric-representation"),
+                    tags=("eval", "benchmark"),
                     count=rows,
                     task_format=TaskFormat.TASKSPEC,
                 ),
@@ -68,7 +68,7 @@ def sources() -> list[RlDataSource[EvalDataset]]:
                             "HaotongYang/NUPA_text", NUPA_REVISION, ("test.json",), SourceFormat.JSON, read=reader
                         ),
                         inputs=inputs,
-                        convert=partial(convert_nupa, benchmark=name),
+                        convert=partial(convert_nupa),
                         version=scorer_revision("nupa"),
                         intended_use=IntendedUse.EVAL,
                         grader=BASIC_GRADER,

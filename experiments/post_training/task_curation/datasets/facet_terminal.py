@@ -577,7 +577,7 @@ def sources() -> list[RlDataSource[PrebuiltCohort]]:
                     "private verifier files"
                 ),
                 family="terminal",
-                tags=("license:apache-2.0", "facet-terminal", "terminal", "pristine-image", "root-delivery"),
+                tags=("facet-terminal", "terminal"),
                 task_format=TaskFormat.TASKSPEC,
                 count=COUNT,
                 quality_result=SAMPLE_QUALITY_RESULT,

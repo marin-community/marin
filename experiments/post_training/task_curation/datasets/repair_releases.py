@@ -236,7 +236,7 @@ def sources() -> list[RlDataSource]:
             release_repo="open-athena/atlas-repair-nl2bash-20261118-oracle-filter-v1",
             release_revision="a46af53c31658e57d60c4bde7b18f00e70945c66",
             family="shell-cmd",
-            tags=("language:bash", "repair-release", "converted"),
+            tags=(),
             upstream_url=TASKTROVE_UPSTREAM_URL,
             count_basis=(
                 "Production machine_spec census over all 372 published TaskSpec+runtime envelopes: "
@@ -264,7 +264,7 @@ def sources() -> list[RlDataSource]:
             release_repo="open-athena/atlas-repair-pymethods-20261118-oracle-filter-v1",
             release_revision="a5cfc803a80fe5eb7e0b3ee4d4d9d70a1d22c0df",
             family="unit-test-gen",
-            tags=("language:python", "repair-release", "converted"),
+            tags=(),
             upstream_url=TASKTROVE_UPSTREAM_URL,
             # the cohort's ORIGINAL upstream: the dedup receipt's recorded
             # provenance (the TaskTrove tree the original conversion drew from) —
@@ -308,11 +308,7 @@ def sources() -> list[RlDataSource]:
             release_repo="open-athena/swe-rebench-v2-1-repaired-release-20261126-v1",
             release_revision="adaba5629b54ca31f8e6055ae2ae680d5555fd49",
             family="swe-repo",
-            tags=(
-                "license:cc-by-4.0",
-                "repair-release",
-                "converted",
-            ),
+            tags=(),
             upstream_url="https://huggingface.co/datasets/open-athena/swe-rebench-v2-1-repaired-release-20261124-v1/tree/937f71c7e245d8f80223c23f40b16a47423a656c",
             # the cohort's ORIGINAL release: the oracle-admitted release receipt
             # binds the admitted population (the 20261126 filtration output) to

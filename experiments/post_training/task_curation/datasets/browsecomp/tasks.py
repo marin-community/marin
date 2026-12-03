@@ -106,6 +106,6 @@ def convert_query(row: dict[str, str], actor_image: str) -> TaskSpec:
             empty_output=EmptyOutputPolicy.GRADE,
             judge=JudgeSpec(references=(answer,), question=question, exact_gate=False, temperature=0.7),
         ),
-        tags=("eval", "benchmark:BrowseComp-Plus", "license:mit"),
+        tags=("eval",),
         labels={"query_id": query_id},
     )

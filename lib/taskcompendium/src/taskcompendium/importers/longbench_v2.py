@@ -83,7 +83,7 @@ def convert_longbench_v2(row: RawRow, context: ConversionContext) -> TaskSpec:
     )
     return task.model_copy(
         update={
-            "tags": ("eval", "source:longbench-v2", "benchmark:LongBenchV2", "long-context"),
+            "tags": ("eval", "long-context"),
             "labels": {
                 LONGBENCH_V2_LENGTH_LABEL: data["length"],
                 LONGBENCH_V2_DIFFICULTY_LABEL: data["difficulty"],

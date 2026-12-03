@@ -45,7 +45,7 @@ def bind_source(source: RlDataSource) -> RlDataSource:
         upstream_name=source.info.upstream_name,
         upstream_url=source.info.upstream_url,
         family=source.info.family,
-        tags=tuple(dict.fromkeys((*source.info.tags, "eval", "excluded", "repair-candidate"))),
+        tags=tuple(dict.fromkeys((*source.info.tags, "eval", "excluded"))),
         build_path="CrossCode Python private encoding repair",
         current_release=DatasetRelease(repo=config.repo, revision=config.revision, url=config.dataset.url),
         dataset=config.dataset,

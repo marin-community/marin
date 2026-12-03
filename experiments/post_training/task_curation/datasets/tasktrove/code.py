@@ -194,7 +194,7 @@ def convert_competitive_coding(task: TaskFiles) -> ConvertedTask | Rejected:
         instruction=instruction,
         spec=StdioSpec(command=SOLUTION_COMMAND, compare=Compare.EXACT),
         dockerfile=task.text(DOCKERFILE),
-        tags=("code", "competitive-programming", "stdio", "nemotron"),
+        tags=("code", "competitive-programming", "stdio"),
         language="python",
         data_files=cases,
     )
@@ -255,7 +255,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
-                tags=("language:python", "excluded"),
+                tags=("excluded",),
                 count=8728,
                 notes=(
                     "Excluded pending SAMPLE/FULL QA of converter version 4. "
@@ -278,7 +278,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
-                tags=("language:python",),
+                tags=(),
                 count=10000,
                 notes=(
                     "Keep rows with at least 5 test files; drop the zero-test fallback (currently full "
@@ -302,7 +302,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
-                tags=("language:python",),
+                tags=(),
                 count=15713,
                 notes="50 hidden stdin/stdout cases per task. Best competitive source in the corpus.",
                 task_format=TaskFormat.TASKSPEC,
@@ -324,7 +324,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="stdin-stdout",
-                tags=("language:python", "excluded"),
+                tags=("excluded",),
                 count=10000,
                 notes=(
                     "Excluded pending SAMPLE/FULL QA of converter version 5. "

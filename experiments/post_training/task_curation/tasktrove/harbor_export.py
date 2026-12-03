@@ -146,6 +146,8 @@ class HarborPayload:
 TASKS_SCHEMA = arrow_schema(HarborRecord)
 IN_PROCESS_FILE_MODES = frozenset({"exact", "math", "json-schema", "mcq", "ifeval", "xml-elements", "csv-columns"})
 VERIFIER_SPEC_PATH = "tests/taskcompendium-verifier.toml"
+LEGACY_SCRIPT_GRADER = "legacy_test.sh"
+"""The normalized script grader the retained non-Python SWE converter writes."""
 VERIFIER_RESOURCES_PATH = "tests/taskcompendium-resources.json"
 HARBOR_REWARD_PATH = "/logs/verifier/reward.txt"
 GRADER_STDOUT_PATH = "/logs/verifier/taskcompendium-stdout.txt"
@@ -492,13 +494,15 @@ def harbor_payload(
     language = next((tag.removeprefix("language:") for tag in task.tags if tag.startswith("language:")), "")
     mode = verifier.mode
     if repository_state:
-        if VERIFIER_SPEC_PATH not in files or "swe-repo" not in task.tags:
+        if VERIFIER_SPEC_PATH not in files:
             raise UnsupportedHarborTask("Shared repository lowering requires a legacy SWE verifier spec")
         spec = parse_spec(files[VERIFIER_SPEC_PATH].decode())
-        if not (
-            isinstance(spec, PytestSpec)
-            or (isinstance(spec, ScriptSpec) and {"swe-repo", "patched", "script-fallback"}.issubset(task.tags))
-        ):
+        # The legacy shared-repository converters are the only SWE repo lowerings
+        # this path preserves: the patched pytest converter renders a PytestSpec
+        # and the retained non-Python script mode keeps its normalized grader
+        # behind tests/legacy_test.sh. The retired swe-repo/patched/script-fallback
+        # tags marked the same tasks.
+        if not (isinstance(spec, PytestSpec) or (isinstance(spec, ScriptSpec) and spec.path == LEGACY_SCRIPT_GRADER)):
             raise UnsupportedHarborTask(
                 "Shared repository lowering requires the legacy SWE pytest or patched script contract"
             )

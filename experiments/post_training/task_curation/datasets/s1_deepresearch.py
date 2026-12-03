@@ -155,13 +155,7 @@ def convert_research(row: RawRow, _context: ConversionContext) -> NormalizedTask
     )
     task = conversation_task(row, events=events, package=package).model_copy(
         update={
-            "tags": (
-                "train",
-                "deep-research",
-                "judge",
-                "reference" if family == "closed-ended-multi-hop" else "checklist",
-                "s1",
-            ),
+            "tags": ("train", "deep-research", "s1"),
             "labels": {
                 "source_id": SOURCE_ID,
                 "native_id": meta["id"],

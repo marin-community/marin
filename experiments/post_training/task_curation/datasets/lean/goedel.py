@@ -174,7 +174,7 @@ def sources() -> list[RlDataSource]:
                     task_format=TaskFormat.TASKSPEC,
                     subset=subset.subset,
                     family="math-proof",
-                    tags=("lean", "theorem-proving", "rl-training", "license:check-subset"),
+                    tags=("lean", "theorem-proving", "rl-training"),
                     notes=(
                         "Lean 4 RL revision/completion data; the proofs are model-generated "
                         "attempts with compiler-error feedback. No verified golden oracle."

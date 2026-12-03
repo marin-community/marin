@@ -64,7 +64,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="POLARIS-53K",
                 build_path="POLARIS training intake",
                 family="math-answer",
-                tags=("rlvr", "license:apache-2.0"),
+                tags=("rlvr",),
                 task_format=TaskFormat.TASKSPEC,
                 notes=f"Original deterministic DeepScaleR reward {SCORER_REVISION}; LLM fallback disabled.",
             ),

@@ -20,7 +20,6 @@ from taskcompendium.importers.evaluation_harness import (
     HarnessTemplate,
     choice_item,
     convert_choice_document,
-    original_task_name,
     read_choice_file,
 )
 from taskcompendium.pipeline.inputs import SourceFormat
@@ -57,7 +56,7 @@ def choice_source(
             repo, revision, (file,), SourceFormat.PARQUET, read=partial(read_choice_file, template=template)
         ),
         inputs=inputs,
-        convert=partial(convert_choice_document, benchmark=name),
+        convert=partial(convert_choice_document),
         version="2026.11.02",
         intended_use=IntendedUse.EVAL,
     )
@@ -71,13 +70,7 @@ def choice_source(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="likelihood-choice",
-            tags=(
-                "eval",
-                "source:evalchemy",
-                "benchmark",
-                "family:likelihood",
-                "task:" + original_task_name(template),
-            ),
+            tags=("eval", "benchmark"),
             count=population,
             task_format=TaskFormat.TASKSPEC,
         ),

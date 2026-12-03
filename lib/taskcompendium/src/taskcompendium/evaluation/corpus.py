@@ -174,8 +174,6 @@ def canonical_task(
         importer_revision,
     ):
         raise ValueError("Evaluation task provenance differs from its corpus")
-    if "eval" not in task.tags:
-        raise ValueError(f"Evaluation task lacks its eval tag: {task.id}")
     if tuple(row["tags"]) != task.tags or dict(row["labels"]) != task.labels:
         raise ValueError(f"Evaluation annotations differ from its canonical task: {task.id}")
     return task

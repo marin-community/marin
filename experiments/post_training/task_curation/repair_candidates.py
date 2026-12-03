@@ -100,7 +100,7 @@ def preview_task(row: dict, *, candidate_source_id: str, revision: str) -> TaskS
         answer_type=AnswerType.FILE,
         answer_format=PlainText(),
         grader=_preview_grader(prepared),
-        tags=("repair-candidate",),
+        tags=(),
     )
 
 

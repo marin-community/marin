@@ -367,7 +367,7 @@ def convert_judged(
             (tags for name, tags in DOMAIN_TAGS if name in str(data.get("judge_system_prompt", ""))), ("freeform",)
         )
     )
-    task = task.model_copy(update={"tags": ("judge", "rubric", "no-reference", *domain)})
+    task = task.model_copy(update={"tags": tuple(domain)})
     return rewritten_task(task, original=instruction, reason=REWRITE_REASON)
 
 

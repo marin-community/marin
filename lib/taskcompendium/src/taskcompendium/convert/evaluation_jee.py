@@ -48,7 +48,7 @@ def convert_jee(row: RawRow, context: ConversionContext) -> TaskSpec:
         ),
         evidence=row.data,
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:JEEBench")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def jee_item(task: TaskSpec) -> EvaluationItem:

@@ -23,6 +23,7 @@ from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.execution_applicability import is_nonagentic_task
 from taskcompendium.grading_environment import assess_grading_environment
 from taskcompendium.harbor.adapter import unsupported_harbor_contract
+from taskcompendium.harbor.native_package import is_native_harbor_task
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import DOCKER_IMAGE_PATTERN, CommandSemantics, DockerBuildExecution, TaskSpec
 from taskcompendium.runtime.resources import has_oracle_solution, resource_bytes
@@ -89,7 +90,7 @@ def task_blockers(task: TaskSpec, *, docker_build: DockerBuildExecution = Docker
     if task.environment_requirements.command_semantics is CommandSemantics.SHELL_SIMULATOR:
         blockers.add("task_spec_production_backend_required")
     resources = {resource.path: resource for resource in task.resources.verifier}
-    native = "harbor" in task.tags and "task.toml" in resources
+    native = is_native_harbor_task(task)
     if native:
         config = tomllib.loads(resource_bytes(resources["task.toml"]).decode())
         environment = config.get("environment", {})

@@ -276,7 +276,7 @@ def convert_fineenvs(row: RawRow, context: ConversionContext) -> TaskSpec | Impo
                     for resource in sorted(private, key=lambda item: item.path)
                 ),
             ),
-            "tags": ("root-delivery", "fineenvs", "grouped-public-inputs"),
+            "tags": ("fineenvs",),
             "labels": {
                 **task.labels,
                 "fineenvs_delivery_version": VERSION,

@@ -26,13 +26,14 @@ from typing import Any
 from rolloutengine.models import MachineRuntimeSpec, TaskRolloutSpec
 from skyrl_gym.rollout_specs import rollout_spec
 from skyrl_train.dataset.tasks import ASSISTANT_PREFIX_HARNESS, grades_with_judge, task_machine_reason
+from taskcompendium.harbor.native_package import is_native_harbor_task
 from taskcompendium.integrity import (
     MultiSweDeliveryContract,
     RootDeliveryContract,
     SharedIntegrityContract,
     SourceSharedRunner,
 )
-from taskcompendium.models import NoGrader, ScriptGrader, TaskResource, TaskSpec, TextMessage, VerifyitGrader
+from taskcompendium.models import ScriptGrader, TaskResource, TaskSpec, TextMessage, VerifyitGrader
 from taskcompendium.runtime.resources import resource_bytes
 
 SHARED_PACKAGE_CONTROLLER = "environment/taskcompendium-shared/control.py"
@@ -88,9 +89,7 @@ def require_integrity_contract(task: TaskSpec) -> None:
 
 def require_harbor_shared_package(task: TaskSpec, contract: SharedIntegrityContract) -> None:
     """Raise unless Harbor grades ``task`` with a package that carries ``contract`` and its pinned controller."""
-    if not (
-        isinstance(task.grader, NoGrader) and "harbor" in task.tags and isinstance(contract.native, SourceSharedRunner)
-    ):
+    if not (is_native_harbor_task(task) and isinstance(contract.native, SourceSharedRunner)):
         raise NotImplementedError(
             f"Task {task.id} declares a {contract.id} v{contract.version} integrity contract; the consumer "
             "runtime enforces shared grading protections only through a Harbor-graded shared-source package"
@@ -123,7 +122,7 @@ def bind_runtime(row: dict, environment: dict) -> dict:
     runtime = json.loads(row["runtime"]) if isinstance(row.get("runtime"), str) else row.get("runtime", {})
     # Only the original Harbor package importer delegates grading via NoGrader.
     # A scheduler's agentic route does not turn native TaskSpecs into packages.
-    if "harbor" in task.tags and isinstance(task.grader, NoGrader):
+    if is_native_harbor_task(task):
         settings["harness_by_dataset"][task.source.dataset] = "harbor_trial"
     if runtime.get("task_machine") is not None:
         # The native recipe's image-machine template selects Daytona and its network

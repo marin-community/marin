@@ -22,8 +22,8 @@ flowchart LR
 Experiments own dataset pins, protocol variants, population declarations and
 artifact graphs. TaskCompendium compiles prompts and private grader inputs, then
 publishes complete evaluation populations. Shot counts and raw/chat transports
-are separate corpus variants. Evaluation tags keep these sources out of default
-training curation.
+are separate corpus variants. Typed intended use keeps these sources out of
+default training curation.
 
 A completion manifest commits the TaskSpec shards, operation sidecars and protocol
 hash. Source order and duplicate positions survive publication. Catalog and grader

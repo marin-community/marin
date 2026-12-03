@@ -59,25 +59,23 @@ def read_simpleqa_verified(file: StoragePath, _context: ConversionContext):
             }
 
 
-def convert_simpleqa(
-    row: RawRow, _context: ConversionContext, *, benchmark: str, judge_model: str | None = None
-) -> TaskSpec:
+def convert_simpleqa(row: RawRow, _context: ConversionContext, *, judge_model: str | None = None) -> TaskSpec:
     spec = simpleqa_spec(row.data["question"], row.data["answer"], model=judge_model)
-    return _simpleqa_task(row, benchmark, spec)
+    return _simpleqa_task(row, spec)
 
 
-def convert_simpleqa_verified(row: RawRow, _context: ConversionContext, *, benchmark: str) -> TaskSpec:
-    return _simpleqa_task(row, benchmark, simpleqa_verified_spec(row.data["question"], row.data["answer"]))
+def convert_simpleqa_verified(row: RawRow, _context: ConversionContext) -> TaskSpec:
+    return _simpleqa_task(row, simpleqa_verified_spec(row.data["question"], row.data["answer"]))
 
 
-def _simpleqa_task(row: RawRow, benchmark: str, spec: JudgeSpec) -> TaskSpec:
+def _simpleqa_task(row: RawRow, spec: JudgeSpec) -> TaskSpec:
     task = answer_task(
         row,
         prompt=row.data["question"],
         spec=spec,
         evidence=dict(row.data),
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:" + benchmark)})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def simpleqa_item(task: TaskSpec) -> EvaluationItem:

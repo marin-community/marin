@@ -78,7 +78,7 @@ def convert_hierarchy(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
     task = conversation_task(row, events=events, package=package)
     return task.model_copy(
         update={
-            "tags": ("train", "instruction-following", "instruction-hierarchy", "judge", "checklist"),
+            "tags": ("train", "instruction-following", "instruction-hierarchy"),
             "labels": {"source_id": SOURCE_ID, "source_subset": subset, "source_rubric_id": str(native.get("id", ""))},
         }
     )

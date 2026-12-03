@@ -57,7 +57,7 @@ def python_source(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="python-code",
-            tags=("eval", "source:evalchemy", "benchmark", "code", "single-turn"),
+            tags=("eval", "benchmark", "code"),
             count=population,
         ),
         config=EvaluationCorpusRecipe(

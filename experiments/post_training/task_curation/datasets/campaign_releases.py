@@ -74,7 +74,7 @@ def _tasktrove_qa_release(
     evidence: str,
     recipe_revision: str,
     notes: str,
-    tags: tuple[str, ...] = ("rlvr", "campaign-release", "converted"),
+    tags: tuple[str, ...] = ("rlvr",),
     reviewed: int = 24,
 ) -> RlDataSource[PrebuiltCohort]:
     """A privately published, QA-qualified TaskTrove cohort pending release.
@@ -175,7 +175,7 @@ def _puzzles_qa_release() -> RlDataSource[PrebuiltCohort]:
             origin=SourceOrigin.TASKTROVE,
             upstream_url=TASKTROVE_UPSTREAM_URL,
             family="math-answer",
-            tags=("rlvr", "qa-format-repair", "campaign-release", "converted"),
+            tags=("rlvr",),
             task_format=TaskFormat.TASKSPEC,
             oracle_validation=OracleValidation.VERIFIER_EXECUTED,
             recipe_qa_history=PUZZLES_QA_RECIPE_QA,
@@ -215,7 +215,7 @@ def sources() -> list[RlDataSource]:
                 upstream_name="Forge main split, 2026-11-17",
                 build_path="Forge / Campaign Release",
                 family="synthetic-cross-domain",
-                tags=("rlvr", "synthetic", "campaign-release"),
+                tags=("rlvr",),
                 task_format=TaskFormat.TASKSPEC,
                 oracle_validation=OracleValidation.SKIPPED,
                 recipe_qa_history=RecipeQAHistoricalNotes(
@@ -267,7 +267,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="competitive-programming",
-                tags=("language:python", "campaign-release", "converted", "excluded"),
+                tags=("excluded",),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -326,7 +326,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="competitive-programming",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -385,7 +385,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="terminal-agent",
-                tags=("license:cc-by-4.0", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=7,
                 daytona_count_basis=(
@@ -443,7 +443,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="terminal-agent",
-                tags=("language:bash", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -497,7 +497,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="competitive-programming",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 oracle_validation=OracleValidation.SKIPPED,
                 recipe_qa_history=RecipeQAHistoricalNotes(
@@ -546,7 +546,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="competitive-programming",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 oracle_validation=OracleValidation.SKIPPED,
                 recipe_qa_history=RecipeQAHistoricalNotes(
@@ -596,7 +596,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=2,
                 daytona_count_basis=(
@@ -648,7 +648,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -700,7 +700,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -754,7 +754,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -805,7 +805,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -856,7 +856,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -908,7 +908,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -960,7 +960,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -1012,7 +1012,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted", "excluded"),
+                tags=("excluded",),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -1065,7 +1065,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="python-tests",
-                tags=("language:python", "campaign-release", "converted"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 daytona_snapshot_count=1,
                 daytona_count_basis=(
@@ -1111,7 +1111,7 @@ def sources() -> list[RlDataSource]:
                 origin=SourceOrigin.TASKTROVE,
                 upstream_url=TASKTROVE_UPSTREAM_URL,
                 family="swe-repo",
-                tags=("language:python", "campaign-release", "verified"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 lexical_contamination=taskspec_lexical_evidence(
                     {"repo": swesmith_repaired.repo, "revision": swesmith_repaired.revision},

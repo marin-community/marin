@@ -75,7 +75,7 @@ def longbench_source(protocol_name: str, sampling: Sampling, seed: int | None) -
             variant=protocol_name,
             build_path="Checkpoint",
             family="long-context",
-            tags=("eval", "source:longbench-v2", "benchmark", "long-context", "multiple-choice"),
+            tags=("eval", "benchmark", "long-context", "multiple-choice"),
             count=LONGBENCH_V2_POPULATION,
         ),
         config=EvaluationCorpusRecipe(

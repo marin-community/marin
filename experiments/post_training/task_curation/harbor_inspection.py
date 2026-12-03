@@ -9,9 +9,9 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from taskcompendium.harbor.native_package import write_native_task
+from taskcompendium.harbor.native_package import is_native_harbor_task, write_native_task
 from taskcompendium.identity import canonical_sha256
-from taskcompendium.models import NoGrader, TaskSpec
+from taskcompendium.models import TaskSpec
 
 HARBOR_PROJECT = Path(__file__).resolve().parents[3] / "vendor/harbor"
 
@@ -21,7 +21,7 @@ def native_task_checksums(tasks: Iterable[TaskSpec]) -> dict[str, str]:
     with TemporaryDirectory(prefix="native-package-checksums-") as scratch:
         paths = {}
         for task in tasks:
-            if not isinstance(task.grader, NoGrader) or "harbor" not in task.tags:
+            if not is_native_harbor_task(task):
                 continue
             path = Path(scratch) / canonical_sha256(task.id)
             write_native_task(task, path)

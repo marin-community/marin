@@ -81,7 +81,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="Nemotron-RL-Agentic-Terminal-Pivot-v1",
                 build_path="NeMo terminal pivot intake",
                 family="terminal-action",
-                tags=("license:cc-by-4.0",),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 notes=(
                     "Frozen next-action replies with the native string-only NeMo scorer. "

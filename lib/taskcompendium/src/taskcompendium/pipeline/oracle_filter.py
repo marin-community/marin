@@ -22,6 +22,7 @@ from taskcompendium.grading_environment import (
 )
 from taskcompendium.harbor.adapter import actor_machine_required
 from taskcompendium.harbor.native_network import ReconstructedNativeNetworkPolicy
+from taskcompendium.harbor.native_package import is_native_harbor_task
 from taskcompendium.harbor.negative_control import (
     NegativeControlSetupKind,
     negative_control_setup_kind,
@@ -31,7 +32,6 @@ from taskcompendium.harbor.runtime import TaskNetworkPolicyReceipt, TaskSpecRunt
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
 from taskcompendium.models import (
     ExecutionRequirements,
-    NoGrader,
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
@@ -1900,7 +1900,7 @@ class OracleFilterReceipt(BaseModel):
         if isinstance(entry, StaticRetainedTaskReceipt):
             if source_context is None or source_context != self.no_oracle_source:
                 raise ValueError(f"Static retention requires independently bound current source context: {task.id}")
-            native = isinstance(task.grader, NoGrader) and "harbor" in task.tags
+            native = is_native_harbor_task(task)
             if (
                 (native and native_task_checksum is None)
                 or entry.native_task_checksum != native_task_checksum

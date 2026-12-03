@@ -46,7 +46,7 @@ def python_source(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="python-code",
-            tags=("eval", "source:evalchemy", "benchmark", "code"),
+            tags=("eval", "benchmark", "code"),
             count=rows,
             task_format=TaskFormat.TASKSPEC,
         ),
