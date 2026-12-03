@@ -359,7 +359,7 @@ the source revision recorded with that candidate.
 2. From the repository root, run the native launcher checks for Snowball presets.
 
    ```bash
-   uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_presets_plan_native_launches
+   uv run pytest -q -n 0 experiments/post_training/rl_tests/test_rl.py::test_snowball_plans_generation_and_training_launches
    ```
 
 3. The scheduled SkyRL nightly workflow on main starts one Mochi control, alternating between speed
