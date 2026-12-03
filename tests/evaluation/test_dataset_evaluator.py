@@ -14,6 +14,7 @@ from evalrecords.records import (
     TaskMachineSettings,
 )
 from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
 from marin.evaluation.task_worker import (
@@ -23,7 +24,7 @@ from marin.evaluation.task_worker import (
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
-from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
+from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
 
 from experiments.evaluation.evals import resolve_evaluations
@@ -162,7 +163,7 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     evaluator = DatasetEvaluator(("s3://corpora/agent",), model, settings, agent=AGENT)
     daytona = backend is Backend.DAYTONA
     # The launcher grants the eval-org key only to Daytona evaluations.
-    env_vars = {DAYTONA_API_KEY: "eval-org-key"} if daytona else {}
+    env_vars = {DAYTONA_EVAL_API_KEY_ENV: "eval-org-key"} if daytona else {}
 
     evaluator(SESSION, "s3://results/agent", env_vars, backend_state=lambda: InferenceBackendState.READY)
 
@@ -170,7 +171,7 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
     task_machine = args[2].task_machine
     assert (args[2].deployment.order[0], task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
     environment = submitted["environment"]
-    assert (environment.secrets.get(DAYTONA_API_KEY) == "eval-org-key") is daytona
+    assert (environment.secrets.get(DAYTONA_EVAL_API_KEY_ENV) == "eval-org-key") is daytona
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona
     assert ("daytona" in environment.setup_scripts[0]) is daytona
 
