@@ -105,6 +105,7 @@ from rolloutengine.models import (
     RolloutEventType,
     RolloutInterrupted,
     RolloutOperation,
+    TaskGradeSource,
     TaskRolloutSpec,
     TokenUsage,
     ToolCallCompleted,
@@ -513,6 +514,7 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     expected = RolloutOperation.ATTEMPT if deadline == "attempt_timeout" else RolloutOperation.GRADE
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
+    assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
     assert caught.value.grade.diagnostics[GRADING_FAILURE] == (
         GradingFailure.TIMEOUT if deadline == "attempt_timeout" else GradingFailure.VERIFIER_DEADLINE
     )
@@ -567,6 +569,7 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     assert caught.value.operation == RolloutOperation.GRADE
     assert "file or byte budget" in str(caught.value.__cause__)
     assert caught.value.rollout.outputs == {}
+    assert caught.value.grade_source is TaskGradeSource.OUTPUT_CAPTURE
     assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
     # The grader never starts, so only the task machine exists.
     assert len(factory.machines) == 1
@@ -1210,6 +1213,7 @@ async def test_duplicate_tool_call_ids_in_one_model_turn_score_zero():
     )
 
     assert (result.grade.status, result.grade.reward) == (Outcome.SUBMISSION_FAILURE, 0.0)
+    assert result.grade_source is TaskGradeSource.SUBMISSION_VALIDATION
 
 
 @pytest.mark.parametrize("provider", ["machine", "harness"])
@@ -1884,6 +1888,9 @@ async def test_context_limit_keeps_served_evidence_and_grades_the_work_on_the_ma
     )
     assert record.rollout.conversations[-1].response_token_ids == ((20,) if completed_turns else ())
     assert record.rollout.conversations[-1].loss_mask == ((1,) if completed_turns else ())
+    unanswered = record.rollout.conversations[-1].unanswered_request
+    assert unanswered is not None
+    assert unanswered.prompt_token_ids[-2:] == (90, 91)
 
 
 @pytest.mark.parametrize(
@@ -1922,6 +1929,7 @@ async def test_token_budget_stops_model_requests_and_grades_the_last_response(us
     assert len(model.requests) == requests
     assert record.rollout.stop_reason == stop_reason
     assert record.rollout.conversations[-1].messages[-1]["role"] == "assistant"
+    assert record.rollout.conversations[-1].unanswered_request is None
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
 
 
@@ -3233,6 +3241,30 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
         Outcome.UNAVAILABLE,
         "The model rejected the first request for its context",
     )
+    assert not record.rollout.conversations
+    assert record.rollout.rejected_request.prompt_token_ids == (70, 71)
+
+
+async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_sample():
+    replay = ReplayModel([{"role": "assistant", "content": "12"}])
+
+    async def model(request):
+        if request.messages[0]["content"] == "Rejected reset":
+            return await context_rejection(request)
+        return await replay.complete(request)
+
+    async def agent(_context, complete):
+        await complete(Prompt(({"role": "user", "content": "Return 12."},), {}))
+        with pytest.raises(ContextWindowExceeded):
+            await complete(Prompt(({"role": "user", "content": "Rejected reset"},), {}))
+
+    result = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
+        rollout_spec(arithmetic_task(), harness="agent"), model
+    )
+    [served] = result.rollout.conversations
+    assert result.rollout.rejected_request.prompt_token_ids == (70, 71)
+    assert served.steps[-1].transition.done
+    assert result.grade.reward == 1.0
 
 
 async def test_closing_answers_a_server_request_before_the_agent_drains_its_handlers():
@@ -4374,6 +4406,8 @@ async def test_a_generation_limit_in_a_new_conversation_grades_the_earlier_one(w
     assert (record.rollout.stop_reason, record.grade.status, record.grade.reward) == ("length", Outcome.GRADED, 1.0)
     first, unserved = record.rollout.conversations
     assert (len(first.steps), unserved.steps, unserved.prompt_token_ids) == (1, (), (70, 71))
+    assert first.unanswered_request is None
+    assert unserved.unanswered_request.prompt_token_ids == (70, 71)
     assert {key: value for key, value in record.rollout.metrics.items() if not key.startswith("timing/")} == {
         "score": 1.0
     }
@@ -4455,6 +4489,7 @@ async def test_context_rejection_allows_a_shorter_request_without_ending_the_att
     assert len(replay.requests) == 2
     assert len(result.rollout.conversations) == (2 if compact else 1)
     assert all("Oversized tool output" not in str(record.messages) for record in result.rollout.conversations)
+    assert all(record.unanswered_request is None for record in result.rollout.conversations)
 
 
 @pytest.mark.parametrize("fails", [False, True])

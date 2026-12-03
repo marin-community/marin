@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 import jax
@@ -18,6 +18,14 @@ from experiments.grug.moe_hero_ep.grugmuon_hero import _grug_scale_with_muon_her
 class ExpertNormalization(StrEnum):
     ALL_EXPERTS = "all_experts"
     PER_EXPERT = "per_expert"
+
+
+class BankOptimizer(StrEnum):
+    MUONH = "muonh"
+    ADAM = "adam"
+
+
+_EXPERT_BANK_SUFFIXES = (".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")
 
 
 def _match_named_update_sharding() -> optax.GradientTransformation:
@@ -85,7 +93,7 @@ def _scale_invariant_hyperball_updates(
             new_param = _pin_sharding(new_param, param)
             new_param_norm = jnp.sqrt(jnp.sum(jnp.square(new_param)))
         else:
-            if path.endswith((".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")):
+            if path.endswith(_EXPERT_BANK_SUFFIXES):
                 # Pipeline blocks have [experts, in, out]; the scanned EP model adds
                 # a leading layer axis. Normalize the same expert bank in both layouts.
                 bank_dims = 3 if expert_normalization == ExpertNormalization.ALL_EXPERTS else 2
@@ -218,6 +226,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``use_syrk`` routes the 4D expert-stack Newton-Schulz through QuACK's symmetric GEMM.
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
+    ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
     """
 
     adam_lr: float = 6e-4
@@ -234,6 +243,9 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     gate_router_weight_decay: float = 0.0
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS
     schedule_extension: ScheduleExtension | None = None
+    bank_optimizer: BankOptimizer = field(
+        default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
+    )
 
     def __post_init__(self):
         extension = self.schedule_extension
@@ -323,11 +335,12 @@ class GrugMoeMuonHConfig(OptimizerConfig):
             # GatedNorms route to muonh (NS + Frobenius hyperball), same as matrices.
             if "gated_norm" in path_lower:
                 return "muonh"
-            # Scanning prepends a layer axis, so norm gains / SConv kernels stay named ``.weight``
-            # (route to Adam) while expert matrices become 4D and other matmuls 3D (route to MuonH).
+            # Route norm gains and SConv kernels by name because scanning increases their rank.
             if path_lower.endswith(".weight"):
                 return "adam"
             if hasattr(param, "ndim") and param.ndim in (2, 3, 4):
+                if param.ndim == 4 and path_lower.endswith(_EXPERT_BANK_SUFFIXES):
+                    return self.bank_optimizer.value
                 return "muonh"
             return "adam"
 
@@ -335,6 +348,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
 
 
 __all__ = [
+    "BankOptimizer",
     "ExpertNormalization",
     "GrugMoeMuonHConfig",
     "ScheduleExtension",

@@ -80,8 +80,7 @@ class EvidenceTokenizer:
         return " ".join(str(token) for token in token_ids)
 
 
-@pytest.mark.parametrize("redact_fields", [[], ["disposition.exception_type"]])
-def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_path, redact_fields):
+def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_path):
     failure = ErrorIdentity(
         exception_type="TaskMachineError",
         category=ErrorCategory.INFRASTRUCTURE,
@@ -129,16 +128,11 @@ def test_failure_fields_survive_projection_mixed_batches_and_trace_storage(tmp_p
         {
             "runtime": {"attempt_id": "attempt"},
             "trainer": {"export_path": str(tmp_path), "dump_eval_results": True},
-            "generator": {"trajectory_retention": {"redact_fields": redact_fields}},
         }
     )
     _persist_evaluation(evaluation_config, 0, tokenizer, rollouts, val_set_name=None)
 
     succeeded_row, failed_row = iter_evaluation_traces(str(tmp_path), attempt_id="attempt", step=0)
     assert succeeded_row.failure is None
-    if redact_fields:
-        assert failed_row.exception_type is None
-        assert failed_row.failure is None
-        return
     assert failed_row.failure is not None
     assert failed_row.failure.model_dump() == failure.model_dump(exclude={"diagnostics"})

@@ -22,7 +22,7 @@ from evalrecords.records import (
     TaskImageBuild,
     scoring_settings,
 )
-from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase
+from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt, AttemptPhase, attempt_from_row
 from finestore.eval import (
     ARCHIVE_ROLLOUTS_TABLE,
     ARCHIVE_SAMPLES_TABLE,
@@ -64,7 +64,7 @@ from rolloutengine.models import (
 )
 from rolloutengine.validation import task_machine_reason
 from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
-from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
+from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.evaluation.selection import (
@@ -203,6 +203,7 @@ class EvaluationRunConfig(RunModel):
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
     limits: RolloutLimits
     source_limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
     task_machine: MachineRuntimeSpec | None = None
     """The backend and default resources of task machines; agent episodes require one."""
@@ -418,7 +419,7 @@ class _StoredResponses:
             logger.warning("%s stored no %s responses to reuse", root, benchmark)
         self._attempts: dict[tuple[str, str, int], list[Attempt]] = {}
         for row in self._reader.iter_rows(ATTEMPTS_TABLE):
-            attempt = Attempt.model_validate({name: row[name] for name in Attempt.model_fields})
+            attempt = attempt_from_row(row)
             if attempt.phase is AttemptPhase.FINISHED and attempt.dataset in datasets:
                 key = (datasets[attempt.dataset], attempt.source_row, attempt.trial)
                 self._attempts.setdefault(key, []).append(attempt)
@@ -641,6 +642,7 @@ async def _save_attempt(
     error: str | None,
     prompt_tokens: int | None,
     completion_tokens: int | None,
+    stop_reason: str | None,
 ) -> None:
     trial_id = f"{attempt.dataset}/{attempt.trial}/{attempt.retry}"
     blob = f"evaluation/attempts/{canonical_sha256(attempt.model_dump(mode='json'))}.json"
@@ -652,6 +654,7 @@ async def _save_attempt(
             "result_blob": blob,
             "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens,
+            "stop_reason": stop_reason,
         }
     )
 
@@ -763,6 +766,7 @@ async def _score_likelihood(
         error,
         sum(value.prompt_tokens for value in usage if value is not None) if known_usage else None,
         sum(value.completion_tokens for value in usage if value is not None) if known_usage else None,
+        stop_reason=None,
     )
     if permanent_error is not None:
         raise permanent_error
@@ -911,8 +915,6 @@ async def _score_rollout(
         if turns
         else None
     )
-    if retry_turn is not None or reused_from_run is not None:
-        prompt_tokens = completion_tokens = 0
     await _save_attempt(
         writer,
         attempt,
@@ -922,6 +924,7 @@ async def _score_rollout(
         grade.error,
         prompt_tokens,
         completion_tokens,
+        stop_reason=rollout.stop_reason,
     )
     if permanent_error is not None:
         raise permanent_error
@@ -931,7 +934,7 @@ async def _score_rollout(
 def _latest_attempts(reader: ReadView) -> dict[tuple[str, str, int], Attempt]:
     latest: dict[tuple[str, str, int], Attempt] = {}
     for row in reader.iter_rows(ATTEMPTS_TABLE):
-        attempt = Attempt.model_validate({name: row[name] for name in Attempt.model_fields})
+        attempt = attempt_from_row(row)
         key = _attempt_key(attempt.dataset, attempt.source_row, attempt.trial)
         old = latest.get(key)
         if old is None or (attempt.retry, attempt.phase == AttemptPhase.FINISHED) > (
@@ -1097,7 +1100,14 @@ async def run_evaluation(
             cases.clear()
 
         async def produce() -> None:
-            for root, protocol, manifest in corpora:
+            opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
+            listed = frozenset(config.source_rows)
+            # Every corpus is checked before the first is dispatched, so a listed row no corpus holds sends nothing.
+            # Selection reuses the row index each corpus caches here.
+            held = [corpus.select(listed) if listed else () for corpus, _, _ in opened]
+            if missing := listed - {row.source_row for rows in held for row in rows}:
+                raise KeyError(f"No corpus of this run has the source rows {sorted(missing)}")
+            for (corpus, protocol, manifest), held_rows in zip(opened, held, strict=True):
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
                 protocol = effective_protocol(protocol, config)
@@ -1105,12 +1115,13 @@ async def run_evaluation(
                 cases: list[tuple[EvaluationCase, Selection]] = []
                 selected = 0
                 for decision in select_cases(
-                    root,
+                    corpus,
                     published_protocol,
                     dataset_id=dataset_id,
                     context_window=config.model.context_window,
                     max_tokens=config.max_tokens,
                     limit=config.source_limit,
+                    source_rows=listed,
                     tokenizer=tokenizer,
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
@@ -1132,7 +1143,8 @@ async def run_evaluation(
                         await dispatch(protocol, dataset_id, records, cases)
                 if records:
                     await dispatch(protocol, dataset_id, records, cases)
-                if not selected:
+                # A fixed subset may leave a partition with none of its rows.
+                if not selected and (held_rows or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
             for _ in range(config.concurrency):
                 await queue.put(None)
