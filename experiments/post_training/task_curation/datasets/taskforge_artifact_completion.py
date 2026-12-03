@@ -1,0 +1,125 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+"""Pinned artifact-completion tasks staged for Atlas qualification."""
+
+import json
+from functools import partial
+
+from finestore.rl.curation import IndependentQC, Verdict
+from finestore.rl.status_taxonomy import DataRestriction
+from taskcompendium.models import TaskSpec
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
+from taskcompendium.pipeline.models import Controls, IntendedUse, OracleCommand, RawRow
+from taskcompendium.runtime.resources import inline_resource
+
+from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
+from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
+
+DATASET = "taskforge-artifact-completion"
+REPO = f"timodonnell/{DATASET}"
+REVISION = "8c031fe9f495fd251b2f25c83a8c04c0f6163542"
+VERSION = "2026.12.03.1"
+EVIDENCE_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}"
+EXPERIMENT_URL = (
+    "https://github.com/timodonnell/post-training-data-experiments/blob/"
+    "7b2d8222de8fb7c1a8590c56012af70066eb23e9/"
+    "experiments/2026-12-02-taskforge-artifact-completion/README.md"
+)
+RUBRIC = """
+Check that the supplied files and instructions determine the answer artifact, and
+that its required path and JSON, XML or CSV format agree with the private grader.
+Run the released reference program when checking solvability; do not accept the
+private expected answer as proof. Look for ambiguous calculations, inconsistent
+fixtures, impossible recovery steps, and answer leakage into the policy workspace.
+The six families exercise answer-file delivery, aggregation, script recovery,
+stale outputs, quoted paths and optional diagnostics. They share generator
+templates across train and held-out splits. Small answer spaces and fixed paths
+limit diversity. Reward checks the artifact, not clean termination after success.
+"""
+
+
+def convert(row: RawRow, _context: ConversionContext, *, split: str) -> TaskSpec:
+    expected_use = "training" if split == "train" else "evaluation"
+    if row.data["split"] != split or row.data["intended_use"] != expected_use:
+        raise ValueError(f"Artifact-completion row belongs to another split: {row.data['task_id']}")
+    task = TaskSpec.model_validate_json(row.data["task_json"])
+    case = json.loads(row.data["case_json"])
+    if task.id != row.data["task_id"] or case["id"] != task.id or case["split"] != split:
+        raise ValueError("Artifact-completion task and reference program have different identities")
+    # Case metadata contains answers. Only the reference program is installed,
+    # and only for oracle execution; the policy's resources stay byte-identical.
+    oracle = inline_resource("solution/solve.py", case["solution"].encode())
+    return task.model_copy(
+        update={
+            "id": row.id,
+            "source": row.source,
+            "resources": task.resources.model_copy(update={"oracle": (*task.resources.oracle, oracle)}),
+        }
+    )
+
+
+def original_solution(task: TaskSpec) -> OracleCommand:
+    return OracleCommand("python3 /solution/solve.py", answer_file=task.output_paths[0])
+
+
+def sources() -> list[RlDataSource[CurationRecipe]]:
+    return [
+        _split("train", 5000, IntendedUse.TRAIN),
+        _split("calibration", 6, IntendedUse.EVAL),
+        _split("evaluation", 60, IntendedUse.EVAL),
+    ]
+
+
+def _split(split: str, count: int, use: IntendedUse) -> RlDataSource[CurationRecipe]:
+    return RlDataSource(
+        pipeline=process_rows,
+        config=CurationRecipe(
+            name=f"taskforge-artifact-completion-{split}",
+            version=VERSION,
+            intended_use=use,
+            source=HfSource(REPO, REVISION, (f"data/{split}.parquet",), SourceFormat.PARQUET),
+            convert=partial(convert, split=split),
+            rubric=RUBRIC,
+            controls=Controls(golden=original_solution),
+            oracle_solutions=True,
+        ),
+        info=SourceInfo(
+            origin=SourceOrigin.TIMODONNELL,
+            upstream_dataset=DATASET,
+            upstream_name="Taskforge artifact completion",
+            subset=split,
+            upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
+            build_path="Taskforge artifact-completion intake",
+            data_restriction=DataRestriction.OPEN,
+            task_format=TaskFormat.TASKSPEC,
+            count=count,
+            family="terminal-agent",
+            tags=("agentic", "multi-turn", "synthetic", "taskforge", "artifact-completion", "license:apache-2.0")
+            + (("eval",) if use is IntendedUse.EVAL else ()),
+            notes=(
+                f"{count:,} {split} tasks. Only train is for training; calibration and evaluation are held out. "
+                "DeepSeek V4.1 Flash authored six seeded generators through Taskforge's staged SDK; "
+                "the 5,000-task expansion reused them without additional model calls. Splits have disjoint "
+                "seeds and visible fixtures but share templates. Only evaluation has model results: "
+                "DeepSeek 60/60 artifact and clean-stop successes; mochi 53/60 artifact, 40/60 with clean stop. "
+                "No training-split model accuracy is measured. Small answer spaces and fixed paths limit "
+                "diversity; artifact reward does not penalize subsequent looping. Case metadata, grader "
+                "resources and reference programs contain private answers. Atlas qualification is pending. "
+                f"External rollout controls: {EVIDENCE_URL}/metadata/training-integration.json. "
+                f"Generation, proposals, validation and limitations: {EXPERIMENT_URL}"
+            ),
+            independent_qc=IndependentQC(
+                verdict=Verdict.GOOD,
+                method=(
+                    f"External deterministic QC: {count:,}/{count:,} Docker reference programs passed; "
+                    f"{6 * count:,}/{6 * count:,} invalid-answer checker calls rejected. "
+                    "These are not full agent episodes; missing-file and chat-only/wrong-path checks "
+                    "share the absent-file input. Full rollout/private-verifier controls cover 12 training "
+                    "and 6 calibration tasks, four controls each. No Atlas admission is claimed."
+                ),
+                reviewed=count,
+                evidence_url=f"{EVIDENCE_URL}/metadata/validation.jsonl",
+            ),
+        ),
+    )

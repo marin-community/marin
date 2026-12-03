@@ -193,6 +193,7 @@ class SourceOrigin(StrEnum):
     SYNTHLABS = "SynthLabs"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
+    TIMODONNELL = "timodonnell"
     TEVATRON = "Tevatron"
     TRISHULLAB = "trishullab"
     TERMINALWORLD = "TerminalWorld"
