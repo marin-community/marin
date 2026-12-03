@@ -125,8 +125,56 @@ def _print_plan(handles: list[ArtifactStep]) -> None:
         click.echo(f"  {handle.name}@{handle.version}{flag}")
 
 
-def _run_locally(handles: list[ArtifactStep], max_concurrent: int, _tags: JobTags, _description: str | None) -> None:
-    run(*handles, max_concurrent=max_concurrent)
+def _shared_build_options(wrapper: Callable[..., None]) -> Callable[..., None]:
+    """Add ``--version``, ``--override``, ``--run`` and ``--max-concurrent`` to a build command."""
+    for option in (
+        click.option("--max-concurrent", type=int, default=8, show_default=True, help="Max steps built concurrently."),
+        click.option("--run", "do_run", is_flag=True, help="Build the handles (default: print the plan)."),
+        click.option(
+            "--override",
+            "overrides",
+            multiple=True,
+            metavar="NAME=VERSION",
+            callback=_override_callback,
+            help="Per-artifact version override, keyed by the artifact's name. Repeatable.",
+        ),
+        click.option(
+            "--version",
+            "default_version",
+            required=True,
+            callback=_version_callback,
+            help="Run-wide default version for artifacts that defer (omit version=). "
+            "A calendar version YYYY.MM.DD, or 'dev' to iterate.",
+        ),
+    ):
+        wrapper = option(wrapper)
+    return wrapper
+
+
+def _build(
+    fn: Callable[..., BuildResult],
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+    default_version: str,
+    overrides: dict[str, str],
+    do_run: bool,
+    run_handles: Callable[[list[ArtifactStep]], None],
+) -> None:
+    """Call ``fn`` under the run's versions, then print the plan or, with ``--run``, hand its handles on."""
+    codex = VersionCodex(default=default_version, overrides=overrides)
+    with build_context(BuildContext(versions=codex)):
+        handles = _as_handles(fn(*args, **kwargs))
+    unused = codex.unused_overrides()
+    if unused:
+        raise click.BadParameter(
+            f"never applied to any artifact: {sorted(unused)}. The name is a typo, or that "
+            "artifact hardcodes its version (an explicit version wins over an override).",
+            param_hint="--override",
+        )
+    if not do_run:
+        _print_plan(handles)
+        return
+    run_handles(handles)
 
 
 def build_options_with_runner(
@@ -141,29 +189,7 @@ def build_options_with_runner(
     receives the tags as a ``JobTags`` and the description beside them. A launcher with its own issue
     option passes the ``iris.cli.tracking`` options it wants as ``tag_options``.
     """
-    return tag_options(description_option(_build_wrapper(fn, runner)))
 
-
-def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
-
-    @click.option(
-        "--version",
-        "default_version",
-        required=True,
-        callback=_version_callback,
-        help="Run-wide default version for artifacts that defer (omit version=). "
-        "A calendar version YYYY.MM.DD, or 'dev' to iterate.",
-    )
-    @click.option(
-        "--override",
-        "overrides",
-        multiple=True,
-        metavar="NAME=VERSION",
-        callback=_override_callback,
-        help="Per-artifact version override, keyed by the artifact's name. Repeatable.",
-    )
-    @click.option("--run", "do_run", is_flag=True, help="Build the handles (default: print the plan).")
-    @click.option("--max-concurrent", type=int, default=8, show_default=True, help="Max steps built concurrently.")
     @functools.wraps(fn)
     def wrapper(
         *args: Any,
@@ -171,27 +197,23 @@ def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Calla
         overrides: dict[str, str],
         do_run: bool,
         max_concurrent: int,
+        description: str | None,
         tracking_category: str | None = None,
         tracking_gh_issue: str | None = None,
-        description: str | None = None,
         **kwargs: Any,
     ) -> None:
-        codex = VersionCodex(default=default_version, overrides=overrides)
-        with build_context(BuildContext(versions=codex)):
-            handles = _as_handles(fn(*args, **kwargs))
-        unused = codex.unused_overrides()
-        if unused:
-            raise click.BadParameter(
-                f"never applied to any artifact: {sorted(unused)}. The name is a typo, or that "
-                "artifact hardcodes its version (an explicit version wins over an override).",
-                param_hint="--override",
-            )
-        if not do_run:
-            _print_plan(handles)
-            return
-        runner(handles, max_concurrent, JobTags(category=tracking_category, gh_issue=tracking_gh_issue), description)
+        tags = JobTags(category=tracking_category, gh_issue=tracking_gh_issue)
+        _build(
+            fn,
+            args,
+            kwargs,
+            default_version,
+            overrides,
+            do_run,
+            lambda handles: runner(handles, max_concurrent, tags, description),
+        )
 
-    return wrapper
+    return tag_options(description_option(_shared_build_options(wrapper)))
 
 
 def build_options(fn: Callable[..., BuildResult]) -> Callable[..., None]:
@@ -202,10 +224,24 @@ def build_options(fn: Callable[..., BuildResult]) -> Callable[..., None]:
     built from ``--version`` and ``--override``. Without ``--run`` the lowered plan is printed;
     with it the handles are built. An ``--override`` naming an artifact that never deferred (a typo,
     or one that hardcodes its version) is rejected, so a silently-ignored override cannot slip a run
-    under the wrong version.
+    under the wrong version. Every other option of the command is passed to ``fn``.
     """
 
-    return _build_wrapper(fn, _run_locally)
+    @functools.wraps(fn)
+    def wrapper(
+        *args: Any, default_version: str, overrides: dict[str, str], do_run: bool, max_concurrent: int, **kwargs: Any
+    ) -> None:
+        _build(
+            fn,
+            args,
+            kwargs,
+            default_version,
+            overrides,
+            do_run,
+            lambda handles: run(*handles, max_concurrent=max_concurrent),
+        )
+
+    return _shared_build_options(wrapper)
 
 
 def experiment_main(build: Callable[[], BuildResult]) -> Callable[..., None]:

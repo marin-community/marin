@@ -21,7 +21,7 @@ from fray.iris_backend import FrayIrisClient
 from fray.types import Entrypoint, JobRequest, JobTags, ResourceConfig, create_environment
 from iris.cli.connect import open_iris_client
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.types import JobName
+from iris.cluster.types import JobCategory, JobName
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import priority_band_value
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
@@ -38,7 +38,7 @@ _COORDINATOR_MEMORY = "16GB"
 _COORDINATOR_DISK = "64GB"
 _COORDINATOR_GRAPH_ENV = "MARIN_RL_COORDINATOR_GRAPH"
 # Iris tracking category of the RL coordinator and, by inheritance, its SkyRL job.
-TRACKING_CATEGORY = "rl"
+TRACKING_CATEGORY = JobCategory.RL
 RUN_INDEX_ENV = "MARIN_RL_RUN_INDEX"
 CONTROL_COHORT_ENV = "MARIN_RL_CONTROL_COHORT"
 CACHED_ATTEMPTS_ENV = "MARIN_RL_CACHED_ATTEMPTS"
