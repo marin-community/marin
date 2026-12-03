@@ -10,3 +10,6 @@ arm_lhs() {
   ARM_XLA="--xla_gpu_enable_latency_hiding_scheduler=true --xla_gpu_experimental_collective_start_as_early_as_possible=true \
 --xla_gpu_enable_pipelined_all_reduce=true --xla_gpu_enable_while_loop_double_buffering=true"
 }
+# norsave: timing diagnostic only (e70b073708): the expert choice not saved under remat, as in soak 12476 (21.72 s/step
+# on jax 0.12.0 before the routing fix). Training is wrong in this arm.
+arm_norsave() { ARM_CODE=$HC/code-e70b073708; }
