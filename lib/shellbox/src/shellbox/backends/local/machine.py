@@ -30,7 +30,7 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from shellbox.backends.local import launch, nix
-from shellbox.backends.local.cgroup import MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
+from shellbox.backends.local.cgroup import LocalCgroupPool, MachineCgroup, check_cgroup_parent, delegated_cgroup_parent
 from shellbox.backends.local.images import PreparedLocalImage, prepare_local_image
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.transfers import unpack_local_archive
@@ -63,10 +63,36 @@ DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # or working directory becomes a failed command (127 or 126 for the program) rather than an exception.
 RUN_SCRIPT = 'cd "$1" || exit; shift; exec "$@"'
 LAUNCH_SOURCE = Path(launch.__file__).read_text()
+KEEPER_PAYLOAD = """\
+read -r ready && [ "$ready" = shellbox-ready ] || exit 1
+command -v sleep >/dev/null || { echo "The machine's keeper needs sleep" >&2; exit 1; }
+while :
+do
+    sleep 2147483647 &
+    keeper=$!
+    wait "$keeper" 2>/dev/null
+    while kill -0 "$keeper" 2>/dev/null
+    do
+        sleep 1
+        wait "$keeper" 2>/dev/null
+    done
+done
+"""
+"""The guest PID namespace's init, which ``--as-pid-1`` makes PID 1.
+
+The init owns the machine's lifecycle and reaps its orphans. Guest processes
+whose parents exit reparent to PID 1, so only the init can collect them, and
+guest code observes a dead daemon through ``kill -0`` and ``/proc`` just as it
+does on the Docker backend's ``--init``. The init also keeps the sleeper
+``sleep 2147483647`` running: grading quiesces spare the machine's PID 1 and
+spare exactly that argv, and an init that would exit when the sleeper dies
+would close the machine mid-grading.
+"""
 NPROC_HEADROOM = 256
 """Tasks a command may add beyond the host's task count when it starts; RLIMIT_NPROC counts all of a user's tasks."""
 FILE_SIZE_LIMIT = 1 << 30
 PROCESS_STOP_TIMEOUT = 1
+MAX_IDLE_CGROUPS = 1024
 # Reserve program directories and private configuration paths from caller-supplied mounts.
 SYSTEM_DIRECTORIES = (
     "/bin",
@@ -229,15 +255,21 @@ def _sandbox_argv(
     mounts: Iterable[Mount],
     network: NetworkPolicy,
 ) -> list[str]:
-    """The bwrap invocation that runs a program over ``root`` with the system directories and ``mounts``.
+    """The bwrap invocation that runs the machine's keeper program over ``root``.
 
     The system directories are read-only, or, with ``layers``, overlaid by the machine's layer of each.
     The program runs without capabilities; as root, bwrap needs no user namespace for its own.
+    ``--as-pid-1`` makes the payload the guest PID namespace's PID 1: the machine's lifecycle
+    keeper must be PID 1, because grading quiesces kill every process outside their ancestry
+    except PID 1, and a keeper below PID 1 dies with them, closing the machine mid-grading.
+    The payload (``KEEPER_PAYLOAD``) is an init that keeps the sleeper ``sleep 2147483647``
+    running as its child, for graders that spare machines by that exact argv, and reaps the
+    guest's orphaned processes, which reparent to PID 1.
     """
     argv = [str(bwrap), "--unshare-ipc", "--unshare-pid", "--unshare-uts", "--unshare-cgroup-try"]
     if network == NetworkPolicy.DENY:
         argv.append("--unshare-net")
-    argv += ["--new-session", "--die-with-parent", "--cap-drop", "ALL"]
+    argv += ["--as-pid-1", "--new-session", "--die-with-parent", "--cap-drop", "ALL"]
     argv += ["--bind", str(root), "/"]
     overlaid = () if layers is None else _overlaid_directories()
     for path in SYSTEM_DIRECTORIES:
@@ -391,6 +423,36 @@ def _archive(source: Path, name: str) -> bytes:
     return stream.getvalue()
 
 
+async def _wait_for_pidfd(pidfd: int) -> None:
+    loop = asyncio.get_running_loop()
+    exited = asyncio.Event()
+    loop.add_reader(pidfd, exited.set)
+    try:
+        await exited.wait()
+    finally:
+        loop.remove_reader(pidfd)
+
+
+async def _reap_orphaned_init(pidfd: int) -> None:
+    """Try to reap the adopted guest init within ``PROCESS_STOP_TIMEOUT``.
+
+    Orphans reparent to the nearest subreaper or the container's PID 1, which is
+    often this worker. Left unreaped, each init stays a zombie that pins its
+    machine's removed cgroups and their per-CPU memory.
+    """
+    flags = os.WEXITED | os.WNOHANG
+    try:
+        if os.waitid(os.P_PIDFD, pidfd, flags) is not None:
+            return
+        async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+            await _wait_for_pidfd(pidfd)
+        os.waitid(os.P_PIDFD, pidfd, flags)
+    except ChildProcessError:
+        pass  # Another process reaps the init.
+    except TimeoutError:
+        logger.warning("Timed out waiting to reap orphaned guest init")
+
+
 def _pin_init(pid: int, namespace: int) -> int:
     """Pin bwrap's init, verifying its identity through an anchored proc directory."""
     directory = os.open(f"/proc/{pid}", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -468,7 +530,7 @@ class LocalMachine:
         environment: dict[str, str],
         image: PreparedLocalImage | None = None,
         bundle: Path | None = None,
-        cgroup_parent: Path | None = None,
+        cgroup_pool: LocalCgroupPool | None = None,
     ):
         self.spec = spec
         self.root = root
@@ -476,7 +538,7 @@ class LocalMachine:
         self.mounts = mounts
         self.image = image
         self._bundle = bundle
-        self._cgroup_parent = cgroup_parent
+        self._cgroup_pool = cgroup_pool
         self._cgroup: MachineCgroup | None = None
         self._command_cgroups: set[MachineCgroup] = set()
         self._background_cgroups: set[MachineCgroup] = set()
@@ -504,8 +566,8 @@ class LocalMachine:
             raise MachineTerminated("Machine is closed")
 
     async def _start_keeper(self, peer: "LocalMachine | None" = None) -> None:
-        if self._cgroup_parent is not None:
-            self._cgroup = MachineCgroup.create(self._cgroup_parent, cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
+        if self._cgroup_pool is not None:
+            self._cgroup = self._cgroup_pool.acquire(cpus=self.spec.cpus, memory_mb=self.spec.memory_mb)
             self._keeper_cgroup = self._cgroup.create_child()
         elif self.spec.cpus is not None or self.spec.memory_mb is not None:
             logger.warning(
@@ -513,6 +575,7 @@ class LocalMachine:
                 self.spec.cpus,
                 self.spec.memory_mb,
             )
+
         if self.image is None:
             arguments = _sandbox_argv(
                 self._bwrap,
@@ -533,6 +596,7 @@ class LocalMachine:
                 "--unshare-pid",
                 "--unshare-uts",
                 "--unshare-cgroup-try",
+                "--as-pid-1",
                 "--new-session",
                 "--die-with-parent",
                 "--cap-drop",
@@ -600,7 +664,7 @@ class LocalMachine:
                 self._environment["PATH"],
                 "/bin/sh",
                 "-c",
-                'read -r ready && [ "$ready" = shellbox-ready ] || exit 1; exec sleep 2147483647',
+                KEEPER_PAYLOAD,
             ]
             prefix = () if peer is None else peer._network_namespaces
             config = {
@@ -684,18 +748,9 @@ class LocalMachine:
     async def _watch_keeper(self, descriptor: int) -> None:
         # Process.wait also waits for stderr EOF. Watch process death directly:
         # an orphaned init can keep that pipe open until our cleanup kills it.
-        loop = asyncio.get_running_loop()
-        exited = loop.create_future()
-
-        def ready() -> None:
-            loop.remove_reader(descriptor)
-            exited.set_result(None)
-
-        loop.add_reader(descriptor, ready)
         try:
-            await exited
+            await _wait_for_pidfd(descriptor)
         finally:
-            loop.remove_reader(descriptor)
             os.close(descriptor)
         if not self._closed:
             await self.close()
@@ -830,7 +885,7 @@ class LocalMachine:
         if self._cgroup is None:
             return None
         for group in tuple(self._background_cgroups):
-            if group.remove_if_empty():
+            if group.close_if_empty():
                 self._background_cgroups.discard(group)
                 self._command_cgroups.discard(group)
                 self._run_commands.pop(group, None)
@@ -1031,18 +1086,29 @@ class LocalMachine:
             self._closing = asyncio.create_task(self._destroy())
         await asyncio.shield(self._closing)
 
+    async def _reap_guest_init(self) -> None:
+        if self._init_pidfd is None:
+            return
+        assert self._keeper is not None
+        try:
+            signal.pidfd_send_signal(self._init_pidfd, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            async with asyncio.timeout(PROCESS_STOP_TIMEOUT):
+                await self._keeper.wait()
+        except TimeoutError:
+            logger.warning("Timed out waiting for the guest launcher to reap init; forcing cleanup")
+
     async def _destroy(self) -> None:
         await asyncio.gather(*(scope.terminate() for scope in tuple(self._scopes)))
+        # Killing the launcher with the cgroup can orphan init before bwrap reaps it.
+        await self._reap_guest_init()
         if self._cgroup is not None:
-            self._cgroup.kill()
-        # Kill the verified, pinned guest init before its host launcher. An
-        # immediate close can otherwise race bwrap's parent-death setup and
-        # leave the init holding the launcher's stderr pipe open.
-        for descriptor in (self._init_pidfd, self._keeper_pidfd):
-            if descriptor is None:
-                continue
+            self._cgroup.kill_processes()
+        if self._keeper_pidfd is not None:
             try:
-                signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+                signal.pidfd_send_signal(self._keeper_pidfd, signal.SIGKILL)
             except ProcessLookupError:
                 pass
 
@@ -1056,15 +1122,20 @@ class LocalMachine:
                 pending.create_task(self._keeper.wait())
             for process in tuple(self._commands):
                 pending.create_task(process.wait())
+        # Forced teardown can orphan init to this worker. Reap it before
+        # releasing its cgroup for reuse.
+        if self._init_pidfd is not None:
+            try:
+                await _reap_orphaned_init(self._init_pidfd)
+            finally:
+                os.close(self._init_pidfd)
         if self._cgroup is not None:
             await asyncio.gather(*(group.close() for group in tuple(self._command_cgroups)))
             if self._keeper_cgroup is not None:
                 await self._keeper_cgroup.close()
-            await self._cgroup.remove()
+            await self._cgroup.close()
         if self._keeper_pidfd is not None:
             os.close(self._keeper_pidfd)
-        if self._init_pidfd is not None:
-            os.close(self._init_pidfd)
         # Prefix descriptors belong to the first member and are closed by it.
         for descriptor in self._owned_namespaces:
             os.close(descriptor)
@@ -1150,7 +1221,8 @@ class LocalMachineFactory:
     there. When the scope directly contains the worker's processes, discovery moves them into a child
     leaf group so the scope can enable controllers for children; sandbox groups become siblings of
     that leaf and never reach a parent above the container. Unavailable limits produce warnings.
-    ``cgroup_parent`` overrides discovery. Disk quotas remain unsupported.
+    ``cgroup_parent`` overrides discovery. ``max_idle_cgroups`` bounds retained empty machine cgroups
+    per factory. Use zero for factories scoped to a single trial. Disk quotas remain unsupported.
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that can build a sandbox on this host, and raises ``SandboxUnavailable``
@@ -1180,13 +1252,19 @@ class LocalMachineFactory:
         policy: Path | None = None,
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
+        max_idle_cgroups: int = MAX_IDLE_CGROUPS,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
+        if max_idle_cgroups < 0:
+            raise ValueError("The idle cgroup limit must be nonnegative")
         self.ttl = ttl
         self.cgroup_parent = delegated_cgroup_parent() if cgroup_parent is None else cgroup_parent.resolve()
         if self.cgroup_parent is not None:
             check_cgroup_parent(self.cgroup_parent)
+        self._cgroup_pool = (
+            LocalCgroupPool(self.cgroup_parent, max_idle_cgroups) if self.cgroup_parent is not None else None
+        )
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
@@ -1275,11 +1353,14 @@ class LocalMachineFactory:
                 expiry = asyncio.create_task(_expire(task.close, self.ttl))
             return task
         except BaseException:
-            await asyncio.shield(asyncio.gather(*(member._close_local() for member in members)))
+            await finish_owned(own_cleanup(close()))
             raise
 
     async def _create(
-        self, spec: MachineSpec, peer: LocalMachine | None = None, aliases: str | None = None
+        self,
+        spec: MachineSpec,
+        peer: LocalMachine | None = None,
+        aliases: str | None = None,
     ) -> LocalMachine:
         source = _check_spec(spec)
         if isinstance(source, (PreparedImage, RegistryImage)):
@@ -1337,7 +1418,7 @@ class LocalMachineFactory:
             layers=layers,
             mounts=mounts,
             environment=environment,
-            cgroup_parent=self.cgroup_parent,
+            cgroup_pool=self._cgroup_pool,
         )
         tools = source.tools if isinstance(source, PackageSpec) else ()
         try:
@@ -1349,7 +1430,11 @@ class LocalMachineFactory:
         return machine
 
     async def _create_image(
-        self, spec: MachineSpec, source: PreparedImage | RegistryImage, peer: LocalMachine | None, aliases: str | None
+        self,
+        spec: MachineSpec,
+        source: PreparedImage | RegistryImage,
+        peer: LocalMachine | None,
+        aliases: str | None,
     ) -> LocalMachine:
         if self.read_only or self.bin_dirs or self.system_directories is not SystemDirectories.READ_ONLY:
             raise UnsupportedMachineSpec("Prepared local images cannot use host program mounts or overlays")
@@ -1380,7 +1465,7 @@ class LocalMachineFactory:
                 environment={"PATH": DEFAULT_PATH, "HOME": "/root", **image.environment},
                 image=image,
                 bundle=parent,
-                cgroup_parent=self.cgroup_parent,
+                cgroup_pool=self._cgroup_pool,
             )
             await machine._start_keeper(peer)
             if aliases is not None:

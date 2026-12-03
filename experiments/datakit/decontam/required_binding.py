@@ -55,6 +55,8 @@ class RequiredDatakitEvals:
 
 def required_eval_binding() -> RequiredDatakitEvals:
     root = prefix_join(marin_prefix(), EVALS_RELATIVE)
+    storage_prefix = marin_prefix()
+    atlas_root = prefix_join("mirror://" if storage_prefix.startswith("gs://") else storage_prefix, COVERAGE_RELATIVE)
     catalog = reference_catalog()
     return RequiredDatakitEvals(
         root=root,
@@ -66,7 +68,7 @@ def required_eval_binding() -> RequiredDatakitEvals:
         lmh=BestEffortEvalSuite(prefix_join(root, LMH_MANIFEST_RELATIVE), EVAL_CORPUS_VERSION, required_lmh_tasks()),
         additional=(
             RequiredEvalManifest(
-                path=prefix_join(prefix_join(marin_prefix(), COVERAGE_RELATIVE), COVERAGE_MANIFEST),
+                path=prefix_join(atlas_root, COVERAGE_MANIFEST),
                 version=COVERAGE_VERSION,
                 names=tuple(source.name for source in catalog),
                 source_catalog_sha256=reference_sources_sha256(catalog),

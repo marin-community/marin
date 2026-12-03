@@ -23,7 +23,7 @@ from skyrl_gym.answer_tasks import grade_gsm8k
 from skyrl_gym.task_sessions import AnswerTaskSession
 
 from cloud.iris.tests.launch_config_fixtures import raw_launch_config
-from finestore.rl.run_records import read_attempt, read_attempt_metrics
+from finestore.rl.run_records import read_attempt, read_attempt_metrics, read_evaluations
 from cloud.iris import launch, skyrl_entrypoint, task_runtime, training_driver
 from cloud.iris.launch_config import LaunchTopology, load_launch_config, validate_launch_config
 from cloud.iris.role_plan import derive_num_nodes, derive_role_plan
@@ -38,6 +38,9 @@ from skyrl_train.callbacks.base import TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import HFModelSaveCallback, create_default_callbacks
 from skyrl_train.distributed.step_policy import NonfiniteStepPolicy, nonfinite_step_policy
 from skyrl_train.dataset.tasks import source_row_task
+from skyrl_train.evaluate import _EvaluationRollouts, _persist_evaluation
+from skyrl_train.task_inputs import TrajectoryMetadata
+from taskcompendium.grading_result import Outcome
 from marinskyrl.runtime_options import reference_model_required
 from marinskyrl.inference_placement import validate_expert_block_transport
 from skyrl_train.config.utils import get_default_config
@@ -71,10 +74,9 @@ def test_starting_checkpoint_requires_automatic_recovery(tmp_path: Path, overrid
         assert resolved.skyrl.trainer.resume_path == checkpoint["uri"]
 
 
-@pytest.mark.parametrize("entrypoint", ["generate", "terminal_bench_generate"])
-def test_generation_rejects_starting_checkpoint(tmp_path: Path, entrypoint: str) -> None:
+def test_generation_rejects_starting_checkpoint(tmp_path: Path) -> None:
     raw = raw_launch_config()
-    raw["skyrl"]["entrypoint"] = entrypoint
+    raw["skyrl"]["entrypoint"] = "generate"
     raw["inputs"]["starting_checkpoint"] = {"uri": "s3://seed/global_step_2", "identity": "seed@2:abc"}
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(raw))
@@ -304,31 +306,6 @@ def test_shared_bundle_reports_reject_duplicate_or_misrouted_receivers(monkeypat
         inference_placement.verified_inference_replica_placements(reports, **kwargs)
 
 
-def test_launch_preserves_harbor_dataset_relative_paths(tmp_path):
-    raw = raw_launch_config()
-    task = {
-        "git_url": "https://example.org/tasks.git",
-        "git_commit_id": "b" * 40,
-        "path": "datasets/bfcl_parity/example-task",
-    }
-    raw["run"]["export_hf"] = False
-    raw["skyrl"]["trainer"]["callbacks"] = [
-        {
-            "type": "harbor_evaluation",
-            "daytona_api_key_env": "DAYTONA_EVAL_API_KEY",
-            "cohorts": [{"name": "bfcl_parity", "reward_key": "reward", "job": {"tasks": [task]}}],
-            "timeout": 600,
-            "minimum_coverage": 0.9,
-        }
-    ]
-    path = tmp_path / "launch.yaml"
-    path.write_text(yaml.safe_dump(raw))
-
-    config = load_launch_config(path)
-    resolved_task = config.skyrl.trainer.callbacks[0].cohorts[0].job.tasks[0]
-    assert OmegaConf.to_container(resolved_task) == task
-
-
 def test_default_hf_export_requests_only_the_terminal_checkpoint(tmp_path):
     raw = raw_launch_config()
     raw["skyrl"]["trainer"].update(ckpt_interval=1)
@@ -461,7 +438,7 @@ def test_composed_launch_rejects_kl_switches(tmp_path: Path, switch: str) -> Non
     [
         ("standard", 0, "sync"),
         ("standard", 2, "async"),
-        ("terminal_bench", 1, "async"),
+        ("taskcompendium", 1, "async"),
         ("generate", 0, None),
     ],
 )
@@ -553,11 +530,17 @@ def test_qwen_smoke_hugging_face_model_input_reaches_the_runner_without_a_model_
 
 
 @pytest.mark.parametrize(
-    ("entrypoint", "own_tokenizer", "records_enabled"),
-    [("standard", False, True), ("generate", False, True), ("standard", True, True), ("generate", False, False)],
+    ("entrypoint", "own_tokenizer", "records_enabled", "resume"),
+    [
+        ("standard", False, True, False),
+        ("generate", False, True, False),
+        ("standard", True, True, False),
+        ("generate", False, False, False),
+        ("standard", False, True, True),
+    ],
 )
 def test_forwarded_launch_metadata_reaches_attempt_startup_record(
-    tmp_path: Path, monkeypatch, entrypoint, own_tokenizer, records_enabled
+    tmp_path: Path, monkeypatch, entrypoint, own_tokenizer, records_enabled, resume
 ) -> None:
     destination = tmp_path / "launch.yaml"
     document = raw_launch_config()
@@ -565,15 +548,36 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     document["run"]["model"] = "test-policy"
     if own_tokenizer:
         document["inputs"]["model"].update(tokenizer_uri=None, tokenizer_revision=None)
+    if resume:
+        document["inputs"]["starting_checkpoint"] = {
+            "uri": "s3://seed/checkpoints/global_step_2",
+            "identity": "checkpoints/seed/resume/step-2@2026.11.13:abc",
+        }
     document["iris"]["max_retries"] = 0
     backends = ["console"]
     if records_enabled:
         backends.append("records")
-        if entrypoint == "generate":
+        if entrypoint == "generate" or resume:
             backends.append("wandb")
     document["skyrl"]["trainer"]["logger"] = backends
     document["skyrl"]["entrypoint"] = entrypoint
     document["artifacts"]["export_root"] = str(tmp_path / "exports")
+    selection_identity = "fixture@2026.11.19.1"
+    selection_path = tmp_path / "staged-selection"
+    if entrypoint == "standard":
+        document["skyrl"]["data"] = {"kind": "parquet"}
+        document["inputs"].update(
+            data_kind="parquet",
+            train_data=[
+                {
+                    "kind": "directory",
+                    "uri": "s3://fixture/selection",
+                    "identity": selection_identity,
+                    "local_path": str(selection_path),
+                    "relative_path": "train.parquet",
+                }
+            ],
+        )
     contents = yaml.safe_dump(document).encode()
 
     path = materialize_launch_config(
@@ -604,6 +608,9 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     def workload(config):
         assert read_attempt(export_root, "attempt-1") is not None
         assert config.runtime.iris_job_id == "/tests/bootstrap-trainer"
+        if entrypoint == "standard":
+            assert config.runtime.prepared_task_cache.identity == selection_identity
+            assert config.runtime.prepared_task_cache.path == str(selection_path / "train.parquet")
         if fail:
             raise RuntimeError("workload initialization failed")
         with Tracking("project", "display-name", config.trainer.logger, config) as tracker:
@@ -613,6 +620,18 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
                     with pytest.raises(ValueError, match="active execution|reserved for metric provenance"):
                         tracker.log(invalid, step=9)
             tracker.log({"startup/ready": 1}, step=0)
+            if resume:
+                batch = {
+                    "task_ids": ["task"],
+                    "prompt_token_ids": [[0]],
+                    "response_ids": [[1]],
+                    "rewards": [1.0],
+                    "task_outcomes": [Outcome.GRADED],
+                }
+                rollouts = _EvaluationRollouts(
+                    batch, ["answer"], [TrajectoryMetadata("task", "fixture")], [0], [], batch
+                )
+                _persist_evaluation(config, 3, SimpleNamespace(decode=str), rollouts, val_set_name=None)
 
     monkeypatch.setattr(skyrl_entrypoint, "get_job_info", lambda: SimpleNamespace(job_id="/tests/bootstrap-trainer"))
 
@@ -633,6 +652,7 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     attempt = read_attempt(export_root, "attempt-1")
     assert attempt is not None
     runtime = attempt.native.config["skyrl"]["runtime"]
+    assert "prepared_task_cache" not in runtime
     assert {key: runtime[key] for key in ("run_id", "attempt_id", "iris_job_id", "coordinator_iris_job_id")} == {
         "run_id": "smoke",
         "attempt_id": "attempt-1",
@@ -648,6 +668,7 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
     skyrl_entrypoint.run_config(destination)
     final = read_attempt(export_root, "attempt-1")
     assert final is not None
+    assert final.native.config == attempt.native.config
     if not records_enabled:
         assert final.iris_job_id == "/tests/bootstrap-trainer" and final.metrics_started_at is None
         assert read_attempt_metrics(export_root, "attempt-1") == {}
@@ -665,6 +686,14 @@ def test_forwarded_launch_metadata_reaches_attempt_startup_record(
         assert [(run["id"], run["group"], run["resume"]) for run in wandb_runs] == [("attempt-1", "smoke", "allow")]
         assert wandb_runs[0]["tags"] == ["test-policy"]
         assert wandb_runs[0]["config"]["model"] == "test-policy"
+    if resume:
+        (evaluation,) = read_evaluations(export_root, attempt_id="attempt-1", evaluation="eval/")
+        for field, expected in (
+            ("model_source_identity", document["inputs"]["model"]["identity"]),
+            ("starting_checkpoint_identity", document["inputs"]["starting_checkpoint"]["identity"]),
+        ):
+            assert getattr(evaluation, field) == expected
+            assert wandb_runs[0]["config"]["runtime"][field] == expected
 
 
 def test_evaluation_metric_names_survive_iris_path_resolution(tmp_path: Path) -> None:
@@ -822,6 +851,10 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
         profile = config.skyrl.trainer.callbacks[0].additional_evaluations.sampled
         observed["primary"] = pq.read_table(config.skyrl.data.val_data[0])["task_id"].to_pylist()
         observed["profile"] = pq.read_table(profile.data_files[0])["task_id"].to_pylist()
+        observed["input_artifacts"] = [
+            tuple(config.skyrl.runtime.input_artifacts[path])
+            for path in (config.skyrl.data.val_data[0], profile.data_files[0])
+        ]
         observed["request"] = OmegaConf.to_container(profile.sampling_params, resolve=True)
         observed["count"] = profile.n_samples_per_prompt
         assert config.skyrl.generator.eval_sampling_params.stop == ["base-stop"]
@@ -832,6 +865,9 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
     assert runner.run() == 0
     assert observed["primary"] == ["throughput-only"]
     assert observed["profile"] == ["task_set-only"]
+    assert observed["input_artifacts"] == [
+        (f"{source['uri']}/rows.parquet", source["identity"]) for source in sources
+    ]
     assert observed["count"] == (3 if case == "explicit" else 2)
     assert {key: observed["request"][key] for key in expected_sampling} == expected_sampling
 
@@ -845,27 +881,34 @@ def test_additional_evaluation_data_is_staged_and_bound_in_training_driver(
     assert stored["sampling_params"] == observed["request"]
 
 
-def test_source_recipe_rejects_resolved_harbor_key_before_discarding_agent_settings(tmp_path: Path) -> None:
+def test_source_recipe_rejects_retired_harbor_settings(tmp_path: Path) -> None:
     raw = raw_launch_config()
     raw["skyrl"]["terminal_bench_config"] = {"installed_agent": {"agent": {"name": "pi"}}}
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(raw))
 
-    with pytest.raises(ValueError, match="terminal_bench_config.*terminal_bench"):
+    with pytest.raises(ValueError, match="terminal_bench_config"):
         load_launch_config(path)
 
 
-def test_installed_agent_artifacts_follow_launch_attempt_and_survive_reload(tmp_path: Path) -> None:
+@pytest.mark.parametrize("thinking_format", ["qwen-chat-template", "unsupported"])
+def test_native_agent_settings_survive_launch_composition(tmp_path: Path, thinking_format: str) -> None:
     raw = raw_launch_config()
-    raw["skyrl"]["config_groups"] = {"terminal_bench_config": "terminal_bench"}
-    raw["skyrl"]["terminal_bench"] = {"installed_agent": {"agent": {"name": "pi"}}}
+    harnesses = {
+        "pi": {"version": "0.87.0", "thinking": "minimal", "thinking_format": thinking_format, "setup_timeout": 120},
+        "terminus-2": {"max_main_turns": 50, "setup_timeout": 60},
+    }
+    raw["skyrl"]["environment"] = {"task_sessions": {"agent_harnesses": harnesses}}
     path = tmp_path / "launch.yaml"
     path.write_text(yaml.safe_dump(raw))
+    if thinking_format == "unsupported":
+        with pytest.raises(ValueError, match="pi.thinking_format"):
+            load_launch_config(path)
+        return
     resolved = load_launch_config(path)
-    destination = resolved.skyrl.terminal_bench_config.installed_agent.output_path
-    assert destination == "s3://runs/smoke/attempts/trajectories/installed-agents"
     OmegaConf.save(resolved, path)
-    assert load_launch_config(path).skyrl.terminal_bench_config.installed_agent.output_path == destination
+    reloaded = load_launch_config(path)
+    assert OmegaConf.to_container(reloaded.skyrl.environment.task_sessions.agent_harnesses) == harnesses
 
 
 def test_null_nonfinite_limit_in_launch_fails_on_first_invalid_step(tmp_path: Path) -> None:
@@ -975,12 +1018,22 @@ def test_composed_launch_rejects_tis_selectors(tmp_path: Path, key: str, value) 
         ),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9}, "requires dynamic_sampling.type=filter"),
         ({"algorithm.dynamic_sampling.max_mean_reward": 0.9, "algorithm.dynamic_sampling.type": "filter"}, None),
+        (
+            {"rollout_buffer.groups_per_family": {"math": 8}, "rollout_buffer.batch_policy": "rolling"},
+            "requires batch_policy=full_batch",
+        ),
+        ({"rollout_buffer.groups_per_family": {"math": 7}}, "sums to 7, expected train_batch_size=8"),
+        (
+            {"rollout_buffer.groups_per_family": {"math": 8}, "data.sampling.kind": "domain-weighted"},
+            r"requires data\.sampling\.kind to be null",
+        ),
     ],
 )
 def test_launch_validates_correction_and_selection_contract(tmp_path: Path, overrides: dict, error: str | None):
     raw = OmegaConf.create(raw_launch_config())
     for key, value in overrides.items():
-        OmegaConf.update(raw.skyrl.trainer, key, value, force_add=True)
+        path = key if key.startswith("data.") else f"trainer.{key}"
+        OmegaConf.update(raw.skyrl, path, value, force_add=True)
     if overrides.get("placement.colocate_all") is False:
         raw.iris.allocation.num_nodes = 2
     if overrides.get("algorithm.batch_invariant"):
@@ -1007,6 +1060,48 @@ def test_source_launch_preserves_nested_open_mappings(tmp_path):
     }
 
 
+@pytest.mark.parametrize(
+    ("remaining_families", "error"),
+    [
+        (["code"] * 8, "requires 9 distinct prompts for family 'code'.*found 8"),
+        (["code"] * 9 + ["other"], r"names .* but training rows have families .*'other'"),
+        (["code"] * 9, None),
+    ],
+    ids=["no-spare", "unlisted-family", "pool-with-spare"],
+)
+def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error):
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(pa.table({"family": ["math"] * 9 + remaining_families}), data_path)
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [
+        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
+         "relative_path": "tasks.parquet"}
+    ]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {
+        "groups_per_family": {"math": 4, "code": 4},
+        "max_staleness_steps": 1,
+    }
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=rf"trainer\.rollout_buffer\.groups_per_family {error}"):
+            load_launch_config(path)
+        return
+
+    resolved = load_launch_config(path)
+    assert resolved.skyrl.trainer.rollout_buffer.groups_per_family == {"math": 4, "code": 4}
+    OmegaConf.save(resolved, path)
+    data_path.unlink()
+    assert load_launch_config(path) == resolved
+
+
 def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):
     raw = raw_launch_config()
     raw["runtime"]["entrypoint"] = ""
@@ -1018,9 +1113,36 @@ def test_first_train_submission_validates_recipe_and_resolved_reload(tmp_path):
     assert OmegaConf.to_container(load_launch_config(resolved), resolve=True) == OmegaConf.to_container(
         loaded, resolve=True
     )
+    rollout_buffer = raw["skyrl"]["trainer"].setdefault("rollout_buffer", {})
+    rollout_buffer["groups_per_family"] = {}
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="groups_per_family"):
+        load_launch_config(path)
+    del rollout_buffer["groups_per_family"]
+
     del raw["skyrl"]["context_budget"]
     path.write_text(yaml.safe_dump(raw))
     with pytest.raises(ValueError, match="context_budget"):
+        load_launch_config(path)
+
+
+@pytest.mark.parametrize(
+    ("geometry", "weight_decay", "error"),
+    [
+        ({"tensor_model_parallel_size": 2}, 0.0, "require tensor parallel size 1"),
+        ({"expert_tensor_parallel_size": 2}, 0.0, "require expert tensor parallel size 1"),
+        ({}, 0.1, "requires weight_decay=0"),
+    ],
+)
+def test_launch_rejects_invalid_muonh_geometry_or_weight_decay(tmp_path, geometry, weight_decay, error):
+    document = raw_launch_config()
+    document["skyrl"]["trainer"]["policy"] = {
+        "optimizer_config": {"optimizer": "MuonH", "weight_decay": weight_decay},
+        "megatron_config": geometry,
+    }
+    path = tmp_path / "muonh.yaml"
+    path.write_text(yaml.safe_dump(document))
+    with pytest.raises(ValueError, match=error):
         load_launch_config(path)
 
 
