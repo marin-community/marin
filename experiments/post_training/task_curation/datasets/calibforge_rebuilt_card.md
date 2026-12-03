@@ -14,7 +14,7 @@ language:
 
 # CalibForge V2, rebuilt with verifier execution receipts
 
-TaskCompendium-format rebuild of the CalibForge V1 cohort at repair revision 3: the
+TaskCompendium-format rebuild of the CalibForge V1 cohort at repair revision 4: the
 file-delivery defect is fixed and every verifier reports a structured executed-test
 count. This cohort supersedes `calibforge-v1-rebuilt`
 (`open-athena/calibforge-v1-rebuilt-taskcompendium-20261111`), whose grader argv
@@ -69,14 +69,19 @@ failures.
 
 The cohort ships no oracle solutions, so execution was qualified without one:
 
-- **Delivery** — the verifier runs at the path the grader argv reads: 76 of 76 sampled
-  tasks graded with verifier exit 0 (V1 exited 127 on every graded row).
+- **Delivery** — the verifier runs at the path the grader argv reads: the revision-3
+  run's 76 of 76 sampled tasks graded with verifier exit 0 (V1 exited 127 on every
+  graded row), and revision 4 changes only the wrapper's receipt-writing logic.
 - **Verifier liveness with receipts** — each sampled task's verifier runs in a real
-  sandbox against the untouched workspace: 68 of 76 returned a negative verdict with
-  structured executed-test counts of 1–41 tests (627 tests total), reward 0.0, no
-  infrastructure error. The remaining 8 are the tasks whose verifiers write no CTRF
-  receipt; their wrapper falls back to `total: 0`, so they classify
-  `unverified_execution` rather than claiming executed tests.
+  sandbox against the untouched workspace. For revision 4, a 47-of-76 sample was
+  graded before the run was stopped by directive: 44 negative verdicts with
+  structured executed-test counts of 1–37 tests (388 tests total), reward 0.0,
+  verifier exit 0, no infrastructure error; one `unverified_execution` (the known
+  non-CTRF verifier family); two machine-level timeouts that the revision-3 run had
+  graded as negative verdicts and that were not retried by directive. The
+  receipt-writing logic itself is covered by the wrapper's execution tests (crash
+  writes no receipt, `1.0` passes through, `nan` writes no receipt, the CTRF count
+  reads without an interpreter, a missing CTRF reports total 0).
 - **Reward contract** — every sampled grader wrote the JSON receipt beside the numeric
   reward file; the composition reads JSON_METRICS first. A verifier that writes no
   reward file leaves no receipt, and the fallback reports the grading failure rather

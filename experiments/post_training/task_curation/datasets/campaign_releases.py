@@ -236,7 +236,7 @@ def sources() -> list[RlDataSource]:
                 name="calibforge-v2-rebuilt",
                 version="2026.12.03.1",
                 repo="open-athena/calibforge-v2-rebuilt-taskcompendium-20261203",
-                revision="PLACEHOLDER-REVISION",
+                revision="c342859c19d83844dfe1be8b52700f287e76898f",
                 expected_rows=1357,
             ),
             info=SourceInfo(
@@ -260,11 +260,14 @@ def sources() -> list[RlDataSource]:
                     campaign="RL Data Atlas",
                     recipe_revision="calibforge_rebuild.py @ importer_revision 4 (dq-repair-contract #12730)",
                     verification=(
-                        "Verifier execution receipts: 76 sampled tasks across all seven bases graded with "
-                        "verifier exit 0 and reward 0.0 on the untouched workspace (the audit's exit-127 "
-                        "delivery failure is gone); a crashed verifier leaves no receipt and stays a "
-                        "missing_reward grading failure rather than a graded 0.0, and the CTRF executed-test "
-                        "count is read without an interpreter so the python-free pinned bases report counts"
+                        "Verifier execution receipts: the revision-3 release's 76-task sample graded with "
+                        "verifier exit 0 and reward 0.0 across all seven bases (the audit's exit-127 "
+                        "delivery failure is gone); revision 4's 47-task partial re-run showed the same "
+                        "shape (44 negative verdicts, executed-test counts 1-37, verifier exit 0, reward 0.0) "
+                        "before being stopped by directive. The receipt wrapper no longer turns a missing or "
+                        "unparseable reward file into a graded 0.0 (a crashed verifier stays a "
+                        "missing_reward grading failure), and the CTRF executed-test count is read without "
+                        "an interpreter so the python-free pinned bases report counts"
                     ),
                     reviewed=1357,
                     admitted=1357,
