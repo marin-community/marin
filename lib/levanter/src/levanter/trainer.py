@@ -277,6 +277,15 @@ class WrappedLossFunction:
         return _ensure_scalar(loss.mean()), wrapped_metrics
 
 
+@dataclass(frozen=True)
+class CheckpointLoadPlan:
+    """Checkpoint inputs and restore behavior for trainer startup."""
+
+    paths: list[str]
+    load: bool
+    discover_latest: bool = True
+
+
 class Trainer:
     config: "TrainerConfig"
     optimizer: GradientTransformation
@@ -476,16 +485,7 @@ class Trainer:
         assert model_init is not None
 
         # first try to load a full trainer state checkpoint
-        checkpoint_search_paths, load_checkpoint = self.checkpoint_load_plan()
-        checkpoint_override = None
-        if (
-            load_checkpoint
-            and self._checkpointer is not None
-            and self.config.load_checkpoint_path is not None
-            and self.config.load_checkpoint is not False
-            and checkpoint_search_paths == self.checkpoint_search_paths
-        ):
-            checkpoint_override = self._resolve_checkpoint_override(checkpoint_search_paths)
+        checkpoint_plan = self.checkpoint_load_plan
 
         def init_state_and_model(model_init, training_key):
             model = model_init()
@@ -502,7 +502,7 @@ class Trainer:
             )
             return state
 
-        if model is not None and not load_checkpoint:
+        if model is not None and not checkpoint_plan.load:
             # The concrete model is on its target mesh. Avoid a compiled init/merge with
             # another live copy of its parameters.
             return init_state_and_model(model_init, training_key)
@@ -512,18 +512,18 @@ class Trainer:
 
         state = load_checkpoint_or_initialize(
             init_state_and_model,
-            [checkpoint_override] if checkpoint_override is not None else checkpoint_search_paths,
-            discover_latest=checkpoint_override is None,
+            checkpoint_plan.paths,
+            discover_latest=checkpoint_plan.discover_latest,
             axis_mapping=self.parameter_axis_mapping,
             mesh=self.device_mesh,
             is_checkpointed=saveable_train_state,
-            do_load=load_checkpoint,
+            do_load=checkpoint_plan.load,
             allow_partial=self.config.allow_partial_checkpoint,
         )(model_init, training_key)
 
         return state
 
-    def _resolve_checkpoint_override(self, search_paths: list[str]) -> str | None:
+    def _resolve_checkpoint_override(self, search_paths: list[str], *, load_checkpoint: bool) -> str | None:
         # Removing the override can make a retry select a checkpoint from an omitted output root.
         searched_roots = {StoragePath(path) for path in search_paths}
         omitted_roots = [
@@ -538,8 +538,14 @@ class Trainer:
         if not output_candidates:
             return None
 
-        source = latest_checkpoint_path(search_paths[0], *search_paths[1:])
         latest = output_candidates[-1]
+        if not load_checkpoint:
+            raise FileNotFoundError(
+                f"No complete checkpoint found in {search_paths}, while this run's checkpoint output contains "
+                f"{latest.path}. Use the default checkpoint search to resume this run."
+            )
+
+        source = latest_checkpoint_path(search_paths[0], *search_paths[1:])
         if latest.step > int(load_checkpoint_metadata(source)["step"]):
             raise ValueError(
                 f"Cannot restore {source} while this run's checkpoint output contains the newer checkpoint "
@@ -548,8 +554,9 @@ class Trainer:
             )
         return source
 
-    def checkpoint_load_plan(self) -> tuple[list[str], bool]:
-        """Resolve whether to restore a trainer checkpoint and where to find it."""
+    @cached_property
+    def checkpoint_load_plan(self) -> CheckpointLoadPlan:
+        """Resolve checkpoint loading once for this trainer's startup."""
         checkpoint_search_paths = self.checkpoint_search_paths
         load_checkpoint = self.config.load_checkpoint
         if load_checkpoint is True and not any(StoragePath(path).exists() for path in checkpoint_search_paths):
@@ -566,7 +573,16 @@ class Trainer:
             if not is_checkpoint_path(checkpoint_path):
                 raise ValueError(f"initialize_from must be a checkpoint path, got {checkpoint_path}")
 
-        return checkpoint_search_paths, load_checkpoint
+        if (
+            self._checkpointer is not None
+            and self.config.load_checkpoint_path is not None
+            and self.config.load_checkpoint is not False
+        ):
+            source = self._resolve_checkpoint_override(checkpoint_search_paths, load_checkpoint=load_checkpoint)
+            if source is not None:
+                return CheckpointLoadPlan([source], load=True, discover_latest=False)
+
+        return CheckpointLoadPlan(checkpoint_search_paths, load=load_checkpoint)
 
     @property
     def checkpoint_search_paths(self) -> list[str]:
@@ -996,6 +1012,9 @@ class TrainerConfig:
     """One checkpoint root/path, or ordered roots searched for the newest checkpoint.
 
     If None, search the checkpointer's permanent and temporary roots.
+    Trainer refuses an override when an omitted checkpoint destination contains a complete
+    checkpoint and the override resolves to an earlier step or finds no checkpoint.
+    To start a recovery run from a fixed step, use fresh destinations and initialize_from.
     """
 
     def checkpoint_search_paths(self, run_id: str) -> list[str]:

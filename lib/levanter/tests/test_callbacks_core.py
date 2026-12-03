@@ -19,7 +19,7 @@ from levanter.tracker import NoopConfig
 from levanter.trainer import Trainer, TrainerConfig
 
 
-def test_trainer_rejects_restore_before_newer_output_checkpoint(tmp_path):
+def test_trainer_protects_existing_checkpoints_during_recovery(tmp_path):
     batch = hax.Axis("batch", jax.device_count())
     checkpoint_root = tmp_path / "original"
     config = TrainerConfig(
@@ -53,11 +53,21 @@ def test_trainer_rejects_restore_before_newer_output_checkpoint(tmp_path):
     ):
         trainer.initial_state(key, model=jnp.array(0.0))
 
-    recovery = replace(
+    missing_source = str(tmp_path / "missing")
+    with (
+        pytest.raises(FileNotFoundError, match="checkpoint output contains"),
+        make_trainer(replace(config, load_checkpoint_path=missing_source)) as trainer,
+    ):
+        trainer.initial_state(key, model=jnp.array(0.0))
+
+    fresh_config = replace(
         config,
         checkpointer=replace(config.checkpointer, base_path=str(tmp_path / "recovery")),
-        initialize_from=source,
     )
+    with make_trainer(replace(fresh_config, load_checkpoint_path=missing_source)) as trainer:
+        assert int(trainer.initial_state(key, model=jnp.array(0.0)).step) == 0
+
+    recovery = replace(fresh_config, initialize_from=source)
     with make_trainer(recovery) as trainer:
         state = trainer.initial_state(key, model=jnp.array(0.0))
         assert int(state.step) == 3
