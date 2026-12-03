@@ -373,8 +373,12 @@ def test_row_init_rejects_a_sharded_checkpoint_without_an_lm_head(tmp_path, row_
     assert submitted == []
 
 
-def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_path):
-    """A local HF dir is prepared like a Hub repo: renamed tokenizer, reseeded rows, other files byte-equal."""
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "file_url"])
+def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_path, monkeypatch, spelling):
+    """A local HF dir is prepared like a Hub repo: renamed tokenizer, reseeded rows, other files byte-equal.
+
+    The directory may be spelled as a bare absolute path, a relative path or a ``file://`` URL.
+    """
     rng = np.random.default_rng(0)
     vocab, hidden = 16, 8
     source = tmp_path / "base"
@@ -403,11 +407,14 @@ def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_
     }
     (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
 
+    monkeypatch.chdir(tmp_path)
+    source_path = {"absolute": str(source), "relative": "base", "file_url": source.as_uri()}[spelling]
+
     output = tmp_path / "prepared"
     output.mkdir()  # StoragePath.upload_from does not create local parent dirs
     run_prepare_checkpoint(
         PrepareCheckpointConfig(
-            source=CheckpointDir(str(source)),
+            source=CheckpointDir(source_path),
             token_renames={15: "<|start_think|>"},
             row_init=MeanRowInit(token_ids=(15,), seed=0),
             output_path=str(output),
@@ -428,3 +435,32 @@ def test_prepare_from_local_checkpoint_dir_reseeds_rows_and_copies_the_rest(tmp_
     np.testing.assert_array_equal(reseeded["model.norm.weight"], head["model.norm.weight"])
     for name in ("model-00003-of-00003.safetensors", "model.safetensors.index.json", "original/tokenizer.model"):
         assert (output / name).read_bytes() == (source / name).read_bytes(), name
+
+
+def test_prepare_rejects_an_export_whose_index_names_a_missing_shard(tmp_path):
+    """An incomplete export fails before the renamed tokenizer or anything else is published."""
+    source = tmp_path / "base"
+    backend = Tokenizer(WordLevel(vocab={f"token_{i}": i for i in range(15)}, unk_token="token_0"))
+    backend.pre_tokenizer = Whitespace()
+    PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="token_0").save_pretrained(source)
+    head = {"lm_head.weight": np.zeros((16, 8), dtype=np.float32)}
+    (source / "model-00002-of-00002.safetensors").write_bytes(save(head))
+    weight_map = {
+        "model.embed_tokens.weight": "model-00001-of-00002.safetensors",
+        "lm_head.weight": "model-00002-of-00002.safetensors",
+    }
+    (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
+    output = tmp_path / "prepared"
+    output.mkdir()
+
+    with pytest.raises(ValueError, match=r"model-00001-of-00002\.safetensors"):
+        run_prepare_checkpoint(
+            PrepareCheckpointConfig(
+                source=CheckpointDir(str(source)),
+                token_renames={15: "<|start_think|>"},
+                row_init=MeanRowInit(token_ids=(15,), seed=0),
+                output_path=str(output),
+                resources=ResourceConfig.with_cpu(),
+            )
+        )
+    assert list(output.iterdir()) == []
