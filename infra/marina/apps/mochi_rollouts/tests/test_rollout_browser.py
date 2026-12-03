@@ -7,9 +7,12 @@ import json
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import fsspec
 from fastapi.testclient import TestClient
+from marina.applets import AppletServices
+from marina.db import UrlDatabase
 
 from infra.marina.apps.mochi_rollouts.server import app
 
@@ -36,7 +39,8 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
     monkeypatch.setattr(filesystem, "listing", SimpleNamespace(page=list_page), raising=False)
     monkeypatch.setattr(app, "filesystem_for", lambda url: (filesystem, url.removeprefix("s3://")))
 
-    with TestClient(app.create_api()) as client:
+    services = AppletServices(uuid4(), 1, UrlDatabase("sqlite://"), "rollout-test", "", "rollout")
+    with TestClient(app.create_api(services)) as client:
         folder = client.get("/open", params={"url": f"s3://{prefix}/"}).json()
         assert [entry["name"] for entry in folder["entries"]] == ["attempt.zip"]
         archive_url = folder["entries"][0]["url"]

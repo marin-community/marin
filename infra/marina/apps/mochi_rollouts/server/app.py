@@ -12,6 +12,7 @@ from typing import Any, BinaryIO, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException
+from marina.applets import AppletServices
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.paged_listing import is_child
 
@@ -117,7 +118,7 @@ def zip_preview(source: BinaryIO, member: str | None) -> ArchiveIndex | RecordPr
             return RecordPreview(text=document(member, record))
 
 
-def create_api() -> FastAPI:
+def create_api(_services: AppletServices) -> FastAPI:
     api = FastAPI()
 
     @api.get("/open")
