@@ -20,8 +20,8 @@ guards against drift.
 """
 
 import dataclasses
-from dataclasses import dataclass
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, NamedTuple, Optional, Type, cast
 
 import equinox as eqx
@@ -1105,7 +1105,7 @@ class SnowballLMHeadModel(ModuleWithStateDictSerialization, LmHeadModel[Snowball
         return hax.named(reshard(self.transformer.output_proj, P(None, "model")), (self.Embed, self.Vocab))
 
     def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> "SnowballLMHeadModel":
-        """Scale the listed tokens' embedding rows and LM-head columns of this update pytree."""
+        """Scale selected embedding rows and LM-head columns in the update tree."""
         embed, head = self.transformer.token_embed, self.transformer.output_proj
         if any(i < 0 or i >= embed.shape[0] for i in token_ids):
             raise ValueError(f"token ids {tuple(token_ids)} must lie in the {embed.shape[0]}-token vocabulary")

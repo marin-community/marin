@@ -10,12 +10,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-import levanter.tracker
 from levanter.grug.sharding import compact_grug_mesh
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig, OptimizerConfig
 from levanter.optim.special_token_scale import SpecialTokenScaledAdamConfig
-from levanter.tracker.helpers import log_optimizer_hyperparams
+from levanter.tracker import current_tracker, log_optimizer_hyperparams
+from levanter.tracker.tracker import DictTracker
 
 MODEL_CONFIG = SnowballConfig(
     vocab_size=32,
@@ -36,7 +36,7 @@ ADAM = dict(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="consta
 SCALED = SpecialTokenScaledAdamConfig(**ADAM, token_ids=(30, 31), multiplier=4.0)
 
 
-def test_scaled_optimizer_multiplies_only_special_token_updates_and_keeps_base_state(monkeypatch):
+def test_scaled_adam_multiplies_only_special_token_updates():
     optimizer = SCALED.build(10)
     with jax.set_mesh(compact_grug_mesh()):
         params = eqx.filter(MODEL_CONFIG.build(hax.Axis("vocab", 32), key=jax.random.key(0)), eqx.is_inexact_array)
@@ -54,10 +54,10 @@ def test_scaled_optimizer_multiplies_only_special_token_updates_and_keeps_base_s
     np.testing.assert_allclose(updates.transformer.output_proj, expected.T, rtol=1e-5)
     np.testing.assert_allclose(updates.transformer.blocks[0].mlp.router, -0.5, rtol=1e-5)
 
-    logged: dict = {}
-    monkeypatch.setattr(levanter.tracker, "log", lambda metrics, step=None, commit=None: logged.update(metrics))
-    log_optimizer_hyperparams(state, prefix="optim")
-    assert logged["optim/learning_rate"] == 0.5
+    tracker = DictTracker()
+    with current_tracker(tracker):
+        log_optimizer_hyperparams(state, prefix="optim")
+    assert tracker.metrics["optim/learning_rate"] == 0.5
 
 
 @dataclass(frozen=True)
@@ -66,7 +66,6 @@ class _OptimizerField:
 
 
 def test_scaled_optimizer_round_trips_through_draccus_parse(tmp_path):
-    """Launchers write TrainLmConfig to a file that the training pod parses with draccus.parse."""
     config = _OptimizerField(SCALED)
     path = tmp_path / "config.yaml"
     path.write_text(draccus.dump(config))
