@@ -157,6 +157,6 @@ def build_route_from_grading_receipt(
         acceptance_uri=comparison_receipt.uri,
         acceptance_note=(
             "Provenance pointer: the sealed comparison receipt that recorded MATCHED for this "
-            "source's current definition in the 2026.11.28-v3 drift reverification."
+            "source's current definition in its drift reverification."
         ),
     )
