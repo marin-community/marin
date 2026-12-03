@@ -3,16 +3,19 @@
 
 """Prepare a base HF checkpoint for chat-SFT as a reproducible marin ``ArtifactStep``.
 
-A chat protocol's control tokens (``<|start_think|>``, ``<|end_think|>``, …) were rarely or never
-prediction targets in pretraining, so their rows start far from useful. This step fixes that before
-training, in the checkpoint itself, so the training loop needs no special-token code:
+Some base models reserve unnamed vocabulary slots (Llama-3's ``<|reserved_special_token_N|>``)
+that a chat protocol later repurposes as control tokens — for Delphi, the think/tool tokens
+``<|start_think|>`` … . Two things have to happen before such a checkpoint can be fine-tuned on
+that protocol, and this step makes both reproducible instead of a manual out-of-band prerequisite:
 
-  1. **Rename reserved slots** (optional). Some bases (Llama-3's ``<|reserved_special_token_N|>``)
-     have no entry for the canonical strings, which then fragment into byte pieces.
-     :func:`inject_special_tokens` rewrites the slot contents in place (no new ids, no vocab growth).
-  2. **Reinitialize the token rows**, one of:
+  1. **Rename the reserved slots** so the canonical strings tokenize to a single id each. The raw
+     tokenizer has no entry for ``<|start_think|>``, so it fragments into ~6 byte pieces; training
+     on that is wrong. :func:`inject_special_tokens` rewrites the slot contents in place (no new
+     ids, no vocab growth). A base whose tokenizer already names the chat tokens skips this.
+  2. **Reinitialize the corresponding rows.** A reserved slot's embedding and LM-head row are
+     untrained, so SFT should not start from them. One of:
 
-     - :class:`MeanRowInit` draws the listed embedding and LM-head rows from each matrix's
+     - :class:`MeanRowInit` reseeds the listed embedding and LM-head rows from each matrix's
        per-column mean/std (a truncated normal), mirroring
        :func:`levanter.utils.token_init.reinitialize_some_tokens`.
      - :class:`AnchorRowInit` copies each listed LM-head row from an ordinary anchor token (for
@@ -24,8 +27,8 @@ one target shard in memory at a time and streams files it leaves untouched to th
 :func:`prepare_checkpoint_step` expresses this as an ``ArtifactStep`` that emits a prepared HF
 checkpoint + tokenizer directory. A config can depend on it (via ``PreparedModel``) to build its
 inputs from a clean prefix, or point ``model_ref`` at a staged copy of its output; ``override_path``
-adopts an already-staged prepared checkpoint instead of regenerating. ``configs/delphi_1e22.py`` is
-the first example.
+adopts an already-staged prepared checkpoint instead of regenerating. The reserved-slot map is a
+parameter, so the step is not tied to one model; ``configs/delphi_1e22.py`` is the first example.
 """
 from __future__ import annotations
 
