@@ -105,7 +105,7 @@ def test_control_measurements_accept_runtime_archive_provenance(recorded_runs):
     with edit_receipt(root) as receipt:
         config = receipt["config"]
         model = config["inputs"]["model"]
-        data = config["inputs"]["train_data"][0]
+        data = config["inputs"]["validation_data"][0]
         config["skyrl"].setdefault("runtime", {}).update(
             input_artifacts={f"/tmp/data/{data['relative_path']}": [data["uri"], data["identity"]]},
             tokenizer_source={"uri": model["tokenizer_uri"], "revision": model["tokenizer_revision"]},

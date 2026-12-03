@@ -79,12 +79,16 @@ class RolloutArchive:
         self._pending: deque[_PendingGroup] = deque()
         self._flush_task: asyncio.Task[None] | None = None
         self._closing = False
+        self._abandoned_write_error: Exception | None = None
 
     async def close(self) -> None:
+        """Drain submitted groups and surface write errors that had no remaining waiter."""
         self._closing = True
         if self._flush_task is not None:
             await asyncio.shield(self._flush_task)
         await asyncio.to_thread(self._log.close)
+        if self._abandoned_write_error is not None:
+            raise self._abandoned_write_error
 
     async def write_group(
         self,
@@ -92,7 +96,7 @@ class RolloutArchive:
         metadata: BatchMetadata,
         sampling: Mapping[str, object],
     ) -> None:
-        """Wait until this group is committed, even when it shares a commit with other groups."""
+        """Wait for the archive commit for a nonempty group."""
         if not completed:
             return
         if self._closing:
@@ -110,6 +114,8 @@ class RolloutArchive:
             try:
                 await asyncio.to_thread(self._write_groups, groups)
             except Exception as error:
+                if all(group.committed.cancelled() for group in groups):
+                    self._abandoned_write_error = error
                 for group in groups:
                     if not group.committed.cancelled():
                         group.committed.set_exception(error)
