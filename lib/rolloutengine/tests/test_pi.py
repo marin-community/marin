@@ -24,6 +24,7 @@ from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
 from rolloutengine.agents.pi import agent as pi_agent
 from rolloutengine.agents.pi.agent import (
+    CONNECTION_FAILURE_MARKER,
     MCP_INTERFACE,
     AgentKilledBySignalError,
     NonZeroAgentExitCodeError,
@@ -76,13 +77,20 @@ def mcp_provider(transport: str, url: str) -> ProviderRequirement:
     shutil.which("node") is None or shutil.which("stdbuf") is None, reason="Pi's launch command needs Node and coreutils"
 )
 async def test_pi_passes_dash_led_instructions_and_disables_the_http_idle_timeout(tmp_path, monkeypatch):
+    version = "0.87.0"
+
     class LocalPi:
         async def run(self, command: Command) -> Result:
             result = await asyncio.to_thread(
                 subprocess.run,
                 command.argv,
                 cwd=tmp_path,
-                env={**command.env, "HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                env={
+                    **command.env,
+                    "HOME": str(tmp_path),
+                    "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                    "PI_TEST_VERSION": version,
+                },
                 capture_output=True,
                 timeout=10,
             )
@@ -95,7 +103,7 @@ async def test_pi_passes_dash_led_instructions_and_disables_the_http_idle_timeou
     pi.write_text(
         """#!/bin/bash
 if [[ "$1" == --version ]]; then
-  echo 0.87.0
+  echo "$PI_TEST_VERSION"
   exit
 fi
 while (( $# )); do
@@ -107,7 +115,8 @@ while (( $# )); do
   esac
 done
 [[ $# == 1 ]] || exit 2
-printf '%s' "$1"
+printf '%s' "$1" > instruction.txt
+echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error."}}'
 """
     )
     pi.chmod(0o755)
@@ -125,15 +134,17 @@ printf '%s' "$1"
         thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
         max_input_tokens=32768,
         max_output_tokens=4096,
-        version="0.87.0",
+        version=version,
     )
     agent = PiAgent(options, MachineEnvironment(LocalPi(), "fixture"), {})
     instruction = "- Preserve the 'state dictionary'.\n- Say done."
 
     await agent.setup()
-    await agent.run(instruction)
+    with pytest.raises(NonZeroAgentExitCodeError) as failed:
+        await agent.run(instruction)
 
-    assert (logs / "pi.txt").read_text() == instruction + "\n"
+    assert (tmp_path / "instruction.txt").read_text() == instruction
+    assert failed.value.result.stderr.splitlines() == [CONNECTION_FAILURE_MARKER]
     assert json.loads(settings_path.read_text()) == {
         "theme": "dark",
         "compaction": {
@@ -483,16 +494,16 @@ async def test_pi_harness_fails_the_attempt_when_a_signal_kills_pi():
 
 
 @pytest.mark.parametrize(
-    ("route", "error", "failure"),
+    ("route", "error", "stderr", "failure"),
     [
-        (None, "Connection error.", ConnectionError),
-        ("/tokenize", "Connection error.", ConnectionError),
-        ("/v1/chat/completions", '400 "one completion per request is required"', NonZeroAgentExitCodeError),
-        (None, "Extension failed to prepare the request", NonZeroAgentExitCodeError),
+        (None, "Connection error.", CONNECTION_FAILURE_MARKER, ConnectionError),
+        ("/tokenize", "Connection error.", CONNECTION_FAILURE_MARKER, ConnectionError),
+        ("/v1/chat/completions", '400 "one completion per request is required"', "", NonZeroAgentExitCodeError),
+        (None, "Extension failed to prepare the request", "", NonZeroAgentExitCodeError),
     ],
     ids=["lost-connection", "lost-completion-after-tokenize", "relay-rejection", "local-failure"],
 )
-async def test_pi_harness_reports_errors_before_first_completion(route, error, failure):
+async def test_pi_harness_reports_errors_before_first_completion(route, error, stderr, failure):
     class FailingPi(SimulatedPiMachine):
         async def run(self, command: Command) -> Result:
             if "pi --print" not in command.argv[4]:
@@ -516,7 +527,7 @@ async def test_pi_harness_reports_errors_before_first_completion(route, error, f
                     },
                 )
             )
-            return Result(1, output.encode(), b"", False, False, ExitReason.EXITED)
+            return Result(1, output.encode(), stderr.encode(), False, False, ExitReason.EXITED)
 
     async def unexpected_model(_request):
         raise AssertionError("Pi never reached the model")

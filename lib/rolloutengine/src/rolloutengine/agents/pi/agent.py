@@ -64,8 +64,8 @@ and provider request timeouts. The relay sends no headers until a turn completes
 deadline bounds Pi's requests instead."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_PI_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
+CONNECTION_FAILURE_MARKER = "HARBOR_PI_MODEL_CONNECTION_ERROR"
 OUTPUT_PREVIEW_CHARACTERS = 1000
-OPENAI_CONNECTION_ERRORS = ("Connection error.", "Request timed out.")
 VALIDATE_OUTPUT_SCRIPT = (
     """
 const readline = require("readline");
@@ -92,6 +92,8 @@ lines.on("close", () => {
     process.stderr.write("__AUTHENTICATION_FAILURE_MARKER__\\n");
   } else if (/maximum context length|context_length_exceeded/i.test(lastAssistantErrorMessage ?? "")) {
     process.stderr.write("__CONTEXT_LENGTH_FAILURE_MARKER__\\n");
+  } else if (["Connection error.", "Request timed out."].includes(lastAssistantErrorMessage)) {
+    process.stderr.write("__CONNECTION_FAILURE_MARKER__\\n");
   }
   process.exitCode = 1;
 });
@@ -99,6 +101,7 @@ lines.on("close", () => {
         "__AUTHENTICATION_FAILURE_MARKER__", AUTHENTICATION_FAILURE_MARKER
     )
     .replace("__CONTEXT_LENGTH_FAILURE_MARKER__", CONTEXT_LENGTH_FAILURE_MARKER)
+    .replace("__CONNECTION_FAILURE_MARKER__", CONNECTION_FAILURE_MARKER)
     .strip()
 )
 REGISTER_PROVIDER_SCRIPT = """
@@ -118,14 +121,12 @@ fs.writeFileSync(configPath, JSON.stringify(config));
 REGISTER_SETTINGS_SCRIPT = """
 const fs = require("fs");
 const path = require("path");
-const updates = JSON.parse(process.argv[1]);
+const { compaction, ...updates } = JSON.parse(process.argv[1]);
 const configPath = path.join(process.env.HOME, process.argv[2]);
 let settings = {};
 if (fs.existsSync(configPath)) settings = JSON.parse(fs.readFileSync(configPath, "utf8"));
-if (updates.compaction !== undefined) {
-  settings.compaction = { ...(settings.compaction ?? {}), ...updates.compaction };
-}
-if (updates.httpIdleTimeoutMs !== undefined) settings.httpIdleTimeoutMs = updates.httpIdleTimeoutMs;
+settings.compaction = { ...settings.compaction, ...compaction };
+Object.assign(settings, updates);
 fs.mkdirSync(path.dirname(configPath), { recursive: true });
 fs.writeFileSync(configPath, JSON.stringify(settings));
 """.strip()
@@ -457,9 +458,10 @@ async def run_pi(
 ) -> None:
     """Check the image's Pi, then run it on the task's instruction with the model relay.
 
-    The engine grades context-length exits and ordinary non-zero exits after a completed turn.
-    Before a completed turn, a ``NonZeroAgentExitCodeError`` propagates. Pi transport errors in that case raise
-    ``ConnectionError`` for retry.
+    Signal kills, authentication errors, and upstream tokenizer failures fail the attempt.
+    Context-length exits and ordinary non-zero exits after a completed turn let the engine grade Pi's work.
+    An ordinary non-zero exit before a completed turn raises ``ConnectionError`` for transport failures
+    and propagates the command error otherwise.
     """
     instruction = task_instruction(context.task)
     if context.machine is None:
@@ -491,25 +493,10 @@ async def run_pi(
                 # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
                 raise relay.upstream_failure from error
             if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
-                if reported_connection_error(error.result.stdout):
+                if CONNECTION_FAILURE_MARKER in error.result.stderr.splitlines():
                     raise ConnectionError(f"Pi's first model turn failed in transport: {error}") from error
                 raise
             logger.warning("Pi failed in attempt %s; grading its work: %s", context.rollout_id, error)
-
-
-def reported_connection_error(output: str) -> bool:
-    """Check the last assistant message for the OpenAI SDK's transport errors."""
-    for line in reversed(output.splitlines()):
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict) or event.get("type") != "message_end":
-            continue
-        message = event.get("message")
-        if isinstance(message, dict) and message.get("role") == "assistant":
-            return message.get("stopReason") == "error" and message.get("errorMessage") in OPENAI_CONNECTION_ERRORS
-    return False
 
 
 class PiAgent:
