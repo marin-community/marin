@@ -20,7 +20,6 @@ REWARD_SHAPING_COMPONENT_NAMES = (
     "overlong",
     "successful_length",
     "reasoning_span",
-    "loop_judge",
     "loop",
 )
 ROUTED_EXPERTS_KEY = "routed_experts"
@@ -147,7 +146,8 @@ class TrajectoryBatch(TypedDict):
     exception_types: Optional[List[Optional[str]]]
     error_treatments: Optional[List[Optional[str]]]
     server_errors: Optional[List[Optional[Dict[str, Any]]]]
-    # Per row, the canonical loop-detector identity of each assistant turn (rollout projection).
+    # Per row, the loop-detector identities of each acting assistant turn; the
+    # rollout projection omits wait-only turns.
     action_identities: NotRequired[List[List[str]]]
     rollout_metrics: Optional[Dict[str, Any]]
     env_metrics: NotRequired[List[Dict[str, Any]]]

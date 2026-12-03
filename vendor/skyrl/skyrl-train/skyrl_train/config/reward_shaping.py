@@ -14,6 +14,8 @@ DEFAULT_ACCEPTED_STOP_REASONS = ("complete", "end_turn", "eos", "stop")
 
 @dataclass(frozen=True)
 class LoopCreditConfig:
+    """Loop-detection settings; defaults mirror the ``loop`` section of ``ppo_base_config.yaml``."""
+
     max_period_tokens: int = 64
     tail_tokens: int = 256
     minimum_occurrences: int = 4
@@ -21,6 +23,12 @@ class LoopCreditConfig:
     max_advantage_penalty: float = 0.2
     penalty: float = 0.0
     """Trajectory-level charge when the loop-detector family fires on a failed final row."""
+    periodic_max_period_tokens: int = 512
+    """Longest period the family's non-anchored periodic-run rule considers."""
+    periodic_tail_tokens: int = 4096
+    """Token window the family's non-anchored periodic-run rule scans."""
+    periodic_minimum_occurrences: int = 4
+    """Repeats the family's non-anchored periodic-run rule requires."""
     ngram: int = 8
     ngram_ratio_threshold: float = 0.5
     ngram_min_tokens: int = 64
@@ -115,6 +123,13 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
             ),
             max_advantage_penalty=float(loop.get("max_advantage_penalty", defaults.loop.max_advantage_penalty)),
             penalty=float(loop.get("penalty", defaults.loop.penalty)),
+            periodic_max_period_tokens=int(
+                loop.get("periodic_max_period_tokens", defaults.loop.periodic_max_period_tokens)
+            ),
+            periodic_tail_tokens=int(loop.get("periodic_tail_tokens", defaults.loop.periodic_tail_tokens)),
+            periodic_minimum_occurrences=int(
+                loop.get("periodic_minimum_occurrences", defaults.loop.periodic_minimum_occurrences)
+            ),
             ngram=int(loop.get("ngram", defaults.loop.ngram)),
             ngram_ratio_threshold=float(loop.get("ngram_ratio_threshold", defaults.loop.ngram_ratio_threshold)),
             ngram_min_tokens=int(loop.get("ngram_min_tokens", defaults.loop.ngram_min_tokens)),
@@ -186,6 +201,12 @@ def _validate_config(config: TrajectoryRewardShapingConfig) -> None:
         raise ValueError("loop.ngram must be at least 2")
     if config.loop.ngram_min_tokens < 1:
         raise ValueError("loop.ngram_min_tokens must be at least 1")
+    if config.loop.periodic_max_period_tokens < 1:
+        raise ValueError("loop.periodic_max_period_tokens must be at least 1")
+    if config.loop.periodic_tail_tokens < 1:
+        raise ValueError("loop.periodic_tail_tokens must be at least 1")
+    if config.loop.periodic_minimum_occurrences < 2:
+        raise ValueError("loop.periodic_minimum_occurrences must be at least 2")
     if not 0 <= config.loop.ngram_ratio_threshold <= 1:
         raise ValueError("loop.ngram_ratio_threshold must be within [0, 1]")
     if not 0 <= config.loop.near_dup_jaccard <= 1:

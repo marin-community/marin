@@ -184,7 +184,6 @@ trainer:
     loss_reduction: "token_mean"
     grpo_norm_by_std: true
     rloo_n_filter_zero_reward_groups: true
-    rloo_clamp_all_fail_positive_advantage: false
     gamma: 1.0
     eps_clip_low: 0.2
     eps_clip_high: 0.2
@@ -465,16 +464,21 @@ generator:
       minimum_occurrences: 4
       advantage_penalty_per_token: 0.0
       max_advantage_penalty: 0.2
+      # Outcome-gated trajectory charge when the loop-detector family fires on a
+      # failed final row. The family detects near-duplicate action chains, action
+      # cycles, a non-anchored periodic token run in the periodic_* window, and
+      # n-gram degeneration. Requires action_identities from the rollout projection.
       penalty: 0.0
-      # Outcome-gated trajectory charge when the loop-detector family (near-duplicate
-      # actions, action cycle, non-anchored periodic run, n-gram degeneration) fires on
-      # a failed final row. Requires action_identities from the rollout projection.
       ngram: 8
       ngram_ratio_threshold: 0.5
       ngram_min_tokens: 64
       near_dup_jaccard: 0.8
       near_dup_window: 8
       near_dup_chain: 3
+      # The family's own periodic-run rule, independent of the token-credit tail window above.
+      periodic_max_period_tokens: 512
+      periodic_tail_tokens: 4096
+      periodic_minimum_occurrences: 4
     passthrough:
       # Subtract from optimization reward for terminal exceptions classified as PASSTHROUGH.
       penalty: 0.0

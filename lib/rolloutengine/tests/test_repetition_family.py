@@ -3,11 +3,13 @@
 
 from rolloutengine.repetition import (
     TailLoop,
+    action_identity,
     detect_tail_loop,
     final_trainable_tail,
     has_periodic_cycle,
     near_duplicate_chain,
     ngram_degeneration_ratio,
+    wait_only,
 )
 
 
@@ -74,6 +76,47 @@ class TestPeriodicCycle:
         assert not has_periodic_cycle(["a", "b", "a"])
 
 
+class TestWaitOnly:
+    def test_empty_terminus_keystrokes_wait(self):
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'}
+        assert wait_only(message)
+
+    def test_invalid_duration_falls_back_to_one(self):
+        # The agent parser replaces unusable durations with 1.0; the shared
+        # projection parser must not raise where that parser accepted the turn.
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": "ls\\n", "duration": "oops"}]}'}
+        assert action_identity(message) == "terminus\x1els"
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": "ls\\n", "duration": null}]}'}
+        assert action_identity(message) == "terminus\x1els"
+
+    def test_recorded_duration_does_not_change_the_identity(self):
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": "ls\\n", "duration": 30}]}'}
+        assert action_identity(message) == "terminus\x1els"
+
+    def test_sleep_and_process_state_queries_wait(self):
+        for command in ("sleep 30", "ps aux", "wait", "jobs"):
+            message = {
+                "role": "assistant",
+                "tool_calls": [{"function": {"name": "shell", "arguments": f'{{"command": "{command}"}}'}}],
+            }
+            assert wait_only(message), command
+
+    def test_acting_commands_do_not_wait(self):
+        for command in ("make -j8", "rm -rf build", "cat log | grep error"):
+            message = {
+                "role": "assistant",
+                "tool_calls": [{"function": {"name": "shell", "arguments": f'{{"command": "{command}"}}'}}],
+            }
+            assert not wait_only(message), command
+
+    def test_empty_keystroke_batch_identity_is_terminus_only(self):
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'}
+        assert action_identity(message) == "terminus\x1e"
+
+    def test_plain_text_does_not_wait(self):
+        assert not wait_only({"role": "assistant", "content": "I will wait for the build."})
+
+
 def test_detect_tail_loop_returns_original_token_positions():
     tokens = [0, 0, 0, 0] + [11, 12, 13] * 4
     mask = [0, 0, 0, 0] + [1] * 12
@@ -95,6 +138,14 @@ class TestNgramDegeneration:
 
     def test_none_below_min_tokens(self):
         assert ngram_degeneration_ratio([1, 2, 3], [1, 1, 1], n=8, min_tokens=64) is None
+
+    def test_min_tokens_gates_long_repetitive_segments(self):
+        # 63 tokens of pure repetition stay unjudged at min_tokens=64.
+        tokens = ([1, 2, 3, 4, 5, 6, 7, 8] * 8)[:63]
+        assert ngram_degeneration_ratio(tokens, [1] * len(tokens), n=8, min_tokens=64) is None
+        tokens = [*tokens, 1]
+        ratio = ngram_degeneration_ratio(tokens, [1] * len(tokens), n=8, min_tokens=64)
+        assert ratio is not None and ratio < 0.2
 
 
 class TestFinalTrainableTail:

@@ -5,6 +5,7 @@
 
 import pytest
 
+from skyrl_train.rollouts.task_projections import action_identities
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
 
 PERIODIC_RUN_TOKENS = [31, 32, 33, 34] * 4 + [35, 36, 37, 38]
@@ -68,6 +69,28 @@ def test_loop_penalty_charges_failed_near_duplicate_row():
     assert batch["rollout_metrics"]["generate/reward_shaping/loop_penalty_pass_fp"] == 0.0
 
 
+def test_wait_only_polls_never_fire_the_family():
+    # A failed trajectory that started a long job and polled it three times:
+    # every empty-keystroke Terminus batch canonicalizes to the same wait-only
+    # identity, so the projection must drop those turns before the chain rule
+    # sees them.
+    messages = [
+        {"role": "assistant", "content": '{"commands": [{"keystrokes": "make -j8\\n"}]}'},
+        {"role": "user", "content": "still building"},
+        {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
+        {"role": "user", "content": "still building"},
+        {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
+        {"role": "user", "content": "still building"},
+        {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
+    ]
+    identities = action_identities(messages)
+    assert identities == ["terminus\x1emake -j8"], "wait-only turns must be omitted"
+    batch = make_batch([0], action_identities=[identities])
+    shape_trajectory_rewards(batch, base_config())
+    assert batch["reward_shaping_components"][0]["loop"] == 0.0
+    assert batch["rollout_metrics"]["generate/reward_shaping/loop_family_incidence"] == 0.0
+
+
 def test_loop_penalty_never_charges_a_passing_row():
     batch = make_batch([1.0], action_identities=LOOP_IDENTITIES)
     shape_trajectory_rewards(batch, base_config())
@@ -79,7 +102,7 @@ def test_ngram_degeneration_fires_without_action_help():
     batch = make_batch([0])
     batch["response_ids"] = [[1, 2, 3, 4, 5, 6, 7, 8] * 12]
     batch["loss_masks"] = [[1] * 96]
-    shape_trajectory_rewards(batch, base_config(loop={"max_period_tokens": 4}))
+    shape_trajectory_rewards(batch, base_config(loop={"periodic_max_period_tokens": 4}))
     assert batch["reward_shaping_components"][0]["loop"] == -1.0
 
 
@@ -197,6 +220,18 @@ def test_periodic_run_in_replayed_history_is_not_detected():
     shape_trajectory_rewards(batch, base_config())
     assert batch["reward_shaping_components"][0]["loop"] == 0.0
     assert batch["rollout_metrics"]["generate/reward_shaping/loop_family_incidence"] == 0.0
+
+
+def test_family_periodic_window_is_independent_of_token_credit_window():
+    # The family's periodic-run rule reads its own periodic_* fields, so a
+    # narrow token-credit tail must not shrink what the family can see.
+    batch = make_batch([0])
+    batch["response_ids"] = [PERIODIC_RUN_TOKENS]
+    batch["loss_masks"] = [[1] * len(PERIODIC_RUN_TOKENS)]
+    narrow = base_config(loop={"tail_tokens": 8, "max_period_tokens": 2})
+    shape_trajectory_rewards(batch, narrow)
+    assert batch["reward_shaping_components"][0]["loop"] == -1.0
+    assert batch["rollout_metrics"]["generate/reward_shaping/loop_family_incidence"] == 1.0
 
 
 def test_loop_family_diagnostic_logs_separately_from_penalized_rate():

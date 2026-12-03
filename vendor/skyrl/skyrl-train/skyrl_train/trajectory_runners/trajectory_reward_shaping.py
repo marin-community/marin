@@ -151,14 +151,14 @@ def _empty_components() -> RewardShapingComponents:
     }
 
 
-def _find_periodic_run(response_ids: Sequence[int], loss_mask: Sequence[int], config: LoopCreditConfig) -> bool:
-    """Whether the final trainable tail contains a periodic run anywhere in its window."""
-    tokens = np.asarray(final_trainable_tail(response_ids, loss_mask, config.tail_tokens), dtype=np.int64)
+def _has_periodic_run(response_ids: Sequence[int], loss_mask: Sequence[int], config: LoopCreditConfig) -> bool:
+    """Whether the family's token window contains a periodic run anywhere in its span."""
+    tokens = np.asarray(final_trainable_tail(response_ids, loss_mask, config.periodic_tail_tokens), dtype=np.int64)
     length = tokens.shape[0]
-    minimum_occurrences = config.minimum_occurrences
+    minimum_occurrences = config.periodic_minimum_occurrences
     if length < minimum_occurrences:
         return False
-    for period in range(1, config.max_period_tokens + 1):
+    for period in range(1, config.periodic_max_period_tokens + 1):
         needed = period * (minimum_occurrences - 1)
         if needed >= length:
             break
@@ -188,10 +188,29 @@ def _loop_family_hit(
             return True
         if has_periodic_cycle(action_identities, threshold=config.near_dup_jaccard):
             return True
-    if _find_periodic_run(response_ids, loss_mask, config):
+    if _has_periodic_run(response_ids, loss_mask, config):
         return True
     ratio = ngram_degeneration_ratio(response_ids, loss_mask, n=config.ngram, min_tokens=config.ngram_min_tokens)
     return ratio is not None and ratio < config.ngram_ratio_threshold
+
+
+def _loop_family_hits(
+    response_ids: Sequence[Sequence[int]],
+    loss_masks: Sequence[Sequence[int]],
+    groups: Sequence[Sequence[int]],
+    excluded: Sequence[bool],
+    action_identities: Sequence[Sequence[str]] | None,
+    config: LoopCreditConfig,
+) -> list[bool]:
+    """Detect the family on each eligible final row, regardless of outcome or penalty magnitude."""
+    hits = [False] * len(response_ids)
+    identities = action_identities if action_identities is not None else [None] * len(response_ids)
+    for group in groups:
+        index = group[-1]
+        if excluded[index]:
+            continue
+        hits[index] = _loop_family_hit(response_ids[index], loss_masks[index], identities[index], config)
+    return hits
 
 
 def aggregate_reward_shaping_components(
@@ -331,7 +350,10 @@ def reward_shaping_metrics(
     """Aggregate trajectory-level shaping scalars and charged token values.
 
     ``loop_family_incidence`` carries final-row detector hits separately from
-    the penalties. Pass ``None`` when the batch has no detector evidence.
+    the penalties. Pass ``None`` when the batch has no detector evidence. The
+    ``*_pass_fp`` rates are tripwires for the outcome gate: they stay zero in
+    the shaping path (which raises on the same condition) but this aggregation
+    also replays components built elsewhere, where no raise protects the gate.
     """
     penalties = [sum(values.values()) for values in trajectory_components]
     reasoning_span_penalties = [
@@ -531,17 +553,9 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     )
 
     # Record hits for eligible final rows regardless of outcome or penalty magnitude.
-    loop_family_hits = [False] * batch_size
-    final_indices = {group[-1] for group in groups}
-    for index in final_indices:
-        if excluded[index]:
-            continue
-        loop_family_hits[index] = _loop_family_hit(
-            response_ids[index],
-            loss_masks[index],
-            action_identities[index] if action_identities is not None else None,
-            config.loop,
-        )
+    loop_family_hits = _loop_family_hits(
+        response_ids, loss_masks, groups, excluded, action_identities, config.loop
+    )
 
     for group in groups:
         final_index = group[-1]

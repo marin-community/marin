@@ -15,6 +15,11 @@ PART_SEPARATOR = "\x1e"
 
 XML_PARSER = TerminusXMLPlainParser()
 
+_WAIT_COMMANDS = ("sleep", "ps", "wait", "jobs")
+"""Shell commands that observe or wait without changing anything."""
+_SHELL_OPERATORS = {"&&", "||", ";", "|", "&", ">", "<", ">>"}
+"""Standalone shell tokens that disqualify an otherwise wait-only command."""
+
 
 @dataclass(frozen=True)
 class CommandBatch:
@@ -35,10 +40,7 @@ def canonical_arguments(arguments: Any) -> str:
             return arguments.strip()
     else:
         parsed = arguments
-    try:
-        return json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        return str(parsed)
+    return json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
 def normalize_text(text: str) -> str:
@@ -84,8 +86,18 @@ def _json_commands(content: str) -> CommandBatch | None:
         if not isinstance(value, str):
             return None
         keystrokes.append(value)
-        durations.append(float(command.get("duration") or 1.0))
+        durations.append(_command_duration(command.get("duration")))
     return CommandBatch(keystrokes=tuple(keystrokes), durations=tuple(durations))
+
+
+def _command_duration(value: Any) -> float:
+    """The recorded duration, or the agent parser's 1.0 fallback for unusable values."""
+    if isinstance(value, bool):
+        return 1.0
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 1.0
 
 
 def _tool_call_identities(message: Mapping[str, Any]) -> list[str]:
@@ -99,6 +111,39 @@ def _tool_call_identities(message: Mapping[str, Any]) -> list[str]:
         arguments = call.get("arguments") or function.get("arguments")
         identities.append(f"tool{PART_SEPARATOR}{name}{PART_SEPARATOR}{canonical_arguments(arguments)}")
     return identities
+
+
+def _is_wait_shell_call(identity: str) -> bool:
+    prefix = f"tool{PART_SEPARATOR}"
+    if not identity.startswith(prefix):
+        return False
+    arguments = identity[len(prefix) :].partition(PART_SEPARATOR)[2]
+    try:
+        parsed = json.loads(arguments)
+    except ValueError:
+        return False
+    command = parsed.get("command") if isinstance(parsed, Mapping) else None
+    if not isinstance(command, str):
+        return False
+    words = command.split()
+    if not words or words[0] not in _WAIT_COMMANDS:
+        return False
+    return not any(word in _SHELL_OPERATORS for word in words[1:])
+
+
+def wait_only(message: Mapping[str, Any]) -> bool:
+    """Whether an action batch only waits: empty Terminus keystrokes, a sleep, or a pure poll.
+
+    The shell actions here are the tool-call arguments of the standard shell tool:
+    a ``command`` argument that is a sleep or a process-state query acts on nothing.
+    """
+    commands = parse_commands(message.get("content"))
+    if commands is not None:
+        return all(keystrokes == "" for keystrokes in commands.keystrokes)
+    calls = _tool_call_identities(message)
+    if not calls:
+        return False
+    return all(_is_wait_shell_call(call) for call in calls)
 
 
 def action_identity(message: Mapping[str, Any]) -> str:
@@ -224,8 +269,10 @@ def near_duplicate_chain(
 ) -> bool:
     """Whether one action matches at least ``chain - 1`` others in the last ``window`` turns.
 
-    Compare canonical identities by character n-gram Jaccard similarity.
-    The window includes wait-only actions.
+    Compare canonical identities by character n-gram Jaccard similarity. Callers
+    that must not treat waiting as looping omit wait-only turns first. The
+    keyword defaults are the adopted launch protocol; reward shaping passes its
+    configured ``near_dup_*`` values explicitly instead of relying on them.
     """
     if chain < 2 or len(identities) < chain:
         return False
@@ -251,6 +298,8 @@ def has_periodic_cycle(
 
     Turns ``period`` apart must be near-duplicates while adjacent turns stay
     distinct, so a two-action cycle counts and straight repetition does not.
+    The keyword defaults are the adopted launch protocol; reward shaping passes
+    its configured ``near_dup_jaccard`` explicitly instead of relying on them.
     """
     if len(identities) < span:
         return False
@@ -271,12 +320,15 @@ def ngram_degeneration_ratio(
 
     A ratio near 1.0 is fully varied text; a low ratio marks degenerate
     repetition that exact periodicity cannot express. ``None`` keeps short turns
-    unjudged.
+    unjudged. The keyword defaults are the adopted launch protocol; reward
+    shaping passes its configured ``ngram`` values explicitly.
     """
     segments = _active_segments(response_ids, loss_mask)
     if not segments:
         return None
     tokens = segments[-1][0]
+    if len(tokens) < min_tokens:
+        return None
     total = len(tokens) - n + 1
     if total < 1:
         return None
