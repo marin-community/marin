@@ -1,6 +1,7 @@
 import React from 'react';
 import { toDataFrame } from '@grafana/data';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import { AllocationStrips } from './AllocationStrips';
 import { CommitStrip } from './CommitStrip';
 import { ClusterCapacity } from './ClusterCapacity';
 import { NightlyMatrix } from './NightlyMatrix';
@@ -26,6 +27,9 @@ test('every view renders a placeholder instead of throwing on empty data', () =>
 
   rerender(<SmUtilizationRaster frames={[]} width={700} height={240} />);
   expect(screen.getByLabelText('No data')).toBeInTheDocument();
+
+  rerender(<AllocationStrips frames={[]} width={700} height={240} />);
+  expect(screen.getByText('No allocation data')).toBeInTheDocument();
 });
 
 function frame(refId: string, rows: Array<Record<string, unknown>>) {
@@ -238,4 +242,88 @@ test('a single eval at zero tokens stays visible with a finite axis', () => {
   const point = screen.getByRole('img').querySelector('circle')!;
   expect(Number(point.getAttribute('cy'))).toBeGreaterThan(76);
   expect(Number(point.getAttribute('cy'))).toBeLessThan(240);
+});
+
+const MINUTE = 60_000;
+
+function allocationFrame(series: 'band' | 'user', rows: Array<[number, string, string, string, number]>) {
+  return frame('A', rows.map(([bucket, cluster, generation, name, chips]) => ({
+    bucket, cluster, generation, [series]: name, chips_allocated: chips,
+  })));
+}
+
+test('allocation strips give each cluster and chip type a row with its peak, and stack bands in a fixed order', () => {
+  const frames = [allocationFrame('band', [
+    [0, 'cw-b', 'H100', 'batch', 4],
+    [0, 'cw-b', 'H100', 'production', 8],
+    [MINUTE, 'cw-b', 'H100', 'production', 2],
+    [0, 'cw-a', 'H100', 'interactive', 16],
+    [0, 'marin', 'v5p', 'production', 32],
+  ])];
+
+  render(<AllocationStrips frames={frames} width={900} height={300} />);
+
+  // Two clusters with the same chip type are two rows; no chips are added across rows.
+  expect(screen.getByLabelText('cw-a H100')).toHaveTextContent('peak 16.0 chips');
+  expect(screen.getByLabelText('cw-b H100')).toHaveTextContent('peak 12.0 chips');
+  expect(screen.getByLabelText('marin v5p')).toHaveTextContent('peak 32.0 chips');
+  const legend = within(screen.getByRole('list', { name: 'Legend' })).getAllByRole('listitem');
+  expect(legend.map((item) => item.textContent)).toEqual(['production', 'interactive', 'batch']);
+});
+
+test('a named user keeps one colour whatever their rank, and the rest are other users', () => {
+  const colours = (first: number, second: number) => {
+    const { unmount } = render(<AllocationStrips frames={[allocationFrame('user', [
+      [0, 'cw-a', 'H100', 'user-one', first],
+      [0, 'cw-a', 'H100', 'user-two', second],
+      [0, 'cw-a', 'H100', 'others', 1],
+    ])]} width={900} height={200} />);
+    const legend = within(screen.getByRole('list', { name: 'Legend' })).getAllByRole('listitem');
+    const seen = {
+      order: legend.map((item) => item.textContent),
+      one: screen.getByTestId('swatch-user-one').style.background,
+      two: screen.getByTestId('swatch-user-two').style.background,
+    };
+    unmount();
+    return seen;
+  };
+
+  const oneFirst = colours(10, 5);
+  const twoFirst = colours(5, 10);
+
+  expect(oneFirst.order).toEqual(['user-one', 'user-two', 'other users']);
+  expect(twoFirst.order).toEqual(['user-two', 'user-one', 'other users']);
+  expect(twoFirst.one).toBe(oneFirst.one);
+  expect(twoFirst.two).toBe(oneFirst.two);
+  expect(oneFirst.one).not.toBe(oneFirst.two);
+});
+
+test('allocation hover names the row, the series, its chips and the bucket', () => {
+  const context = {
+    setTransform: jest.fn(), clearRect: jest.fn(), fillRect: jest.fn(), fillText: jest.fn(),
+  } as unknown as CanvasRenderingContext2D;
+  const contextSpy = jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
+  const frames = [allocationFrame('band', [
+    [0, 'cw-a', 'H100', 'production', 6],
+    [0, 'cw-a', 'H100', 'batch', 2],
+    [MINUTE, 'cw-a', 'H100', 'production', 8],
+  ])];
+
+  // One row 200 px tall (the legend takes 26 of the 246); the plot starts after the 170 px labels and
+  // the first bucket covers x = 170..535.
+  render(<AllocationStrips frames={frames} width={900} height={246} />);
+  const canvas = screen.getByRole('img');
+  jest.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 220, width: 900, height: 220, toJSON: () => ({}),
+  });
+
+  // Production is the bottom 6/8 of the first column, batch the top 2/8.
+  fireEvent.mouseMove(canvas, { clientX: 300, clientY: 180 });
+  expect(screen.getByRole('tooltip')).toHaveTextContent('production: 6.0 chips');
+  expect(screen.getByRole('tooltip')).toHaveTextContent('cw-a · H100 · 8.0 chips in all');
+  expect(screen.getByRole('tooltip')).toHaveTextContent('00:00 to');
+
+  fireEvent.mouseMove(canvas, { clientX: 300, clientY: 20 });
+  expect(screen.getByRole('tooltip')).toHaveTextContent('batch: 2.0 chips');
+  contextSpy.mockRestore();
 });

@@ -8,3 +8,16 @@ export const STATUS_COLORS: Record<string, string> = {
 };
 
 export const SERIES_COLORS = ['#f59e0b', '#10b981', '#06b6d4', '#8b5cf6', '#f43f5e'];
+
+// Fleet allocation charts. Bands keep one colour and one stacking order (bottom first) everywhere.
+export const BAND_COLORS: Array<[string, string]> = [
+  ['production', '#e15759'],
+  ['interactive', '#5778a4'],
+  ['batch', '#f28e2b'],
+  ['scavenger', '#6a9f58'],
+  ['system', '#a87c9f'],
+  ['unknown', '#b8b0ac'],
+];
+// One colour per named user; the bridge names as many users as there are colours.
+export const USER_COLORS = ['#5778a4', '#e15759', '#f28e2b', '#6a9f58', '#a87c9f', '#85b6b2', '#e7ca60', '#967662'];
+export const OTHER_COLOR = '#b8b0ac';

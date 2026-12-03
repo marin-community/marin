@@ -1,7 +1,7 @@
 {
   "uid": "marin-utilization",
   "title": "Fleet utilization",
-  "description": "Who the fleet's accelerators are allocated to: chips allocated by priority band, user and chip type over at most 7 days, from the start and finish times of Iris task attempts. Allocated means chips of running Iris task attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. An attempt with no finish time counts only while it still writes usage samples, so a cluster that stops forwarding them drops out of the chip panels for the whole range. One hub query per load: a /v1/fleet/allocated scan shared by every panel.",
+  "description": "Who the fleet's accelerators are allocated to: chips allocated by priority band and by user, per cluster and chip type over at most 7 days, from the start and finish times of Iris task attempts. Allocated means chips of running Iris task attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. An attempt with no finish time counts only while it still writes usage samples, so a cluster that stops forwarding them drops out of the chip panels for the whole range. One hub query per load: a /v1/fleet/allocated scan shared by every panel.",
   "tags": [
     "marin"
   ],
@@ -63,7 +63,7 @@
           ]
         },
         "options": [],
-        "description": "Chip types to show. Each type gets its own band and user panels: chips of different types are never added together."
+        "description": "Chip types to show. Each cluster and chip type gets its own row in both charts: chips of different types are never added together."
       }
     ]
   },
@@ -86,14 +86,27 @@
     },
     {
       "id": 201,
-      "type": "timeseries",
-      "title": "$generation: chips by band",
-      "description": "Mean chips of this type allocated in each bucket, stacked by the job's priority band. One panel per selected chip type, so different chips are never added together. The range is capped at 7 days; a wider range shows an error. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end.",
+      "type": "marin-infra-panel",
+      "title": "Chips allocated by band",
+      "description": "Mean chips allocated in each bucket, stacked by the job's priority band, one row per cluster and chip type: chips of different types are never added together. Each row has its own scale; its label gives the row's peak. Hover for the exact chips. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end. The range is capped at 7 days; a wider range shows an error.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
       },
       "maxDataPoints": 180,
+      "gridPos": {
+        "h": 16,
+        "w": 24,
+        "x": 0,
+        "y": 1
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "view": "allocation"
+      },
       "targets": [
         {
           "refId": "A",
@@ -115,7 +128,7 @@
               },
               {
                 "key": "generations",
-                "value": "${generation}"
+                "value": "${generation:csv}"
               },
               {
                 "key": "from",
@@ -131,7 +144,7 @@
               },
               {
                 "key": "view",
-                "value": "by_band"
+                "value": "by_cluster_band"
               }
             ]
           },
@@ -140,6 +153,16 @@
               "selector": "bucket",
               "text": "bucket",
               "type": "timestamp_epoch"
+            },
+            {
+              "selector": "cluster",
+              "text": "cluster",
+              "type": "string"
+            },
+            {
+              "selector": "generation",
+              "text": "generation",
+              "type": "string"
             },
             {
               "selector": "band",
@@ -153,74 +176,31 @@
             }
           ]
         }
-      ],
-      "transformations": [
-        {
-          "id": "partitionByValues",
-          "options": {
-            "fields": [
-              "band"
-            ],
-            "keepFields": false
-          }
-        },
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^chips_allocated (.*)$",
-            "renamePattern": "$1"
-          }
-        }
-      ],
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 0,
-        "y": 1
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "min": 0,
-          "custom": {
-            "drawStyle": "line",
-            "showPoints": "never",
-            "lineInterpolation": "stepAfter",
-            "fillOpacity": 30,
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": [
-            "mean"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "repeat": "generation",
-      "repeatDirection": "h",
-      "maxPerRow": 4
+      ]
     },
     {
       "id": 202,
-      "type": "timeseries",
-      "title": "$generation: chips by user",
-      "description": "Mean chips of this type allocated in each bucket, stacked by the job's owner: the ten largest users across the range, and \"others\". The range is capped at 7 days; a wider range shows an error. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end.",
+      "type": "marin-infra-panel",
+      "title": "Chips allocated by user",
+      "description": "Mean chips allocated in each bucket, stacked by the job's owner, one row per cluster and chip type. The eight users with the most chip-hours across the selection are named and keep their colour on every row; everyone else is \"other users\". Each row has its own scale; its label gives the row's peak. Hover for the exact chips. Allocated means chips of running Iris task attempts, from each attempt's start to its finish, not chips present on nodes (held) or doing work (busy). A job's chips, band and user come from its config row within 14 days of the range, and an attempt unchanged for longer than that is missed; an attempt with no finish time counts only while it still writes usage samples; tasks whose chips are not known are left out. TPU chips are counted per host. Buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range end, are left out; a cluster further behind in forwarding attempt rows still reads wrong at the right edge. If a cluster stops forwarding usage samples to the hub for more than 10 minutes, every unfinished attempt on it is dropped for the whole range, not only at its end. The range is capped at 7 days; a wider range shows an error.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
       },
       "maxDataPoints": 180,
+      "gridPos": {
+        "h": 16,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "options": {
+        "view": "allocation"
+      },
       "targets": [
         {
           "refId": "A",
@@ -242,7 +222,7 @@
               },
               {
                 "key": "generations",
-                "value": "${generation}"
+                "value": "${generation:csv}"
               },
               {
                 "key": "from",
@@ -258,7 +238,7 @@
               },
               {
                 "key": "view",
-                "value": "by_user"
+                "value": "by_cluster_user"
               }
             ]
           },
@@ -269,8 +249,18 @@
               "type": "timestamp_epoch"
             },
             {
+              "selector": "cluster",
+              "text": "cluster",
+              "type": "string"
+            },
+            {
+              "selector": "generation",
+              "text": "generation",
+              "type": "string"
+            },
+            {
               "selector": "user_id",
-              "text": "user_id",
+              "text": "user",
               "type": "string"
             },
             {
@@ -280,63 +270,7 @@
             }
           ]
         }
-      ],
-      "transformations": [
-        {
-          "id": "partitionByValues",
-          "options": {
-            "fields": [
-              "user_id"
-            ],
-            "keepFields": false
-          }
-        },
-        {
-          "id": "renameByRegex",
-          "options": {
-            "regex": "^chips_allocated (.*)$",
-            "renamePattern": "$1"
-          }
-        }
-      ],
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 0,
-        "y": 9
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "min": 0,
-          "custom": {
-            "drawStyle": "line",
-            "showPoints": "never",
-            "lineInterpolation": "stepAfter",
-            "fillOpacity": 30,
-            "stacking": {
-              "mode": "normal",
-              "group": "A"
-            }
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "calcs": [
-            "mean"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      },
-      "repeat": "generation",
-      "repeatDirection": "h",
-      "maxPerRow": 4
+      ]
     }
   ]
 }

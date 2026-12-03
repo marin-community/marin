@@ -142,7 +142,7 @@ def _get(client: TestClient, view: str, **params) -> list[dict]:
 def test_fleet_allocated_counts_chips_from_attempts_and_leaves_out_tasks_of_unknown_chips():
     client, queries = recording_hub_client(_database())
     with client:
-        rows = _get(client, "by_user", generations="v5p,H100,other")
+        rows = _get(client, "by_cluster_user", generations="v5p,H100,other")
 
     # Allocated through the one 10-minute bucket: two hosts x 4 chips, 8 H100s, and one chip of an unmapped
     # type. The pre-lookback job and the configless job are left out: their chips are not known.
@@ -155,9 +155,9 @@ def test_fleet_allocated_counts_chips_from_attempts_and_leaves_out_tasks_of_unkn
 def test_fleet_allocated_filters_generations_locally_on_one_hub_scan():
     client, queries = recording_hub_client(_database())
     with client:
-        h100_bands = _get(client, "by_band", generations="H100")
-        tpu_bands = _get(client, "by_band", generations="v5p")
-        h100_users = _get(client, "by_user", generations="H100")
+        h100_bands = _get(client, "by_cluster_band", generations="H100")
+        tpu_bands = _get(client, "by_cluster_band", generations="v5p")
+        h100_users = _get(client, "by_cluster_user", generations="H100")
 
     assert {row["band"] for row in h100_bands} == {"interactive"}
     assert {row["band"] for row in tpu_bands} == {"production"}
@@ -169,11 +169,44 @@ def test_fleet_allocated_names_the_top_users_and_groups_the_rest(monkeypatch):
     monkeypatch.setattr(fleet_allocated_observability, "FLEET_ALLOCATED_TOP_USERS", 1)
     client, _ = recording_hub_client(_database())
     with client:
-        rows = _get(client, "by_user", generations="H100,v5p,other")
+        rows = _get(client, "by_cluster_user", generations="H100,v5p,other")
 
-    # user-a and user-b are allocated the same chip-hours; the tie goes to the first name.
-    assert {row["user_id"] for row in rows} == {"user-a", "others"}
-    assert {row["user_id"]: row["chips_allocated"] for row in rows} == pytest.approx({"user-a": 8, "others": 9})
+    # user-a and user-b are allocated the same chip-hours; the tie goes to the first name. "others" keeps
+    # each cluster and chip type apart: user-b's H100s and user-c's unmapped chip.
+    chips = {(row["cluster"], row["generation"], row["user_id"]): row["chips_allocated"] for row in rows}
+    assert chips == pytest.approx(
+        {("marin", "v5p", "user-a"): 8, (GPU_CLUSTER, "H100", "others"): 8, (GPU_CLUSTER, "other", "others"): 1}
+    )
+
+
+def test_fleet_allocated_others_are_every_chip_not_allocated_to_a_named_user(monkeypatch):
+    monkeypatch.setattr(fleet_allocated_observability, "FLEET_ALLOCATED_TOP_USERS", 2)
+    database = _database()
+    for name, chips in (("user-n", 2), ("user-o", 3)):
+        _job(database, GPU_CLUSTER, f"/{name}/gpu", name, "PRIORITY_BAND_BATCH", "gpu", "H100", chips, START - DAY)
+        _attempt(database, GPU_CLUSTER, f"/{name}/gpu/0", START - DAY)
+    client, _ = recording_hub_client(database)
+    with client:
+        users = _get(client, "by_cluster_user", generations="H100,v5p,other")
+        bands = _get(client, "by_cluster_band", generations="H100,v5p,other")
+
+    total = sum(row["chips_allocated"] for row in bands)
+    named = sum(row["chips_allocated"] for row in users if row["user_id"] != "others")
+    others = sum(row["chips_allocated"] for row in users if row["user_id"] == "others")
+    assert {row["user_id"] for row in users} == {"user-a", "user-b", "others"}
+    assert others == pytest.approx(total - named) == pytest.approx(1 + 2 + 3)
+
+
+def test_fleet_allocated_gives_each_cluster_its_own_row_for_a_shared_chip_type():
+    database = _database()
+    _job(database, "cw-rno2a", "/user-p/gpu", "user-p", "PRIORITY_BAND_INTERACTIVE", "gpu", "H100", 4, START - DAY)
+    _attempt(database, "cw-rno2a", "/user-p/gpu/0", START - DAY)
+    client, _ = recording_hub_client(database)
+    with client:
+        rows = _get(client, "by_cluster_band", clusters=f"marin,{GPU_CLUSTER},cw-rno2a", generations="H100")
+
+    chips = {(row["cluster"], row["generation"], row["band"]): row["chips_allocated"] for row in rows}
+    assert chips == pytest.approx({(GPU_CLUSTER, "H100", "interactive"): 8, ("cw-rno2a", "H100", "interactive"): 4})
 
 
 @pytest.mark.parametrize(
@@ -188,7 +221,9 @@ def test_fleet_allocated_names_the_top_users_and_groups_the_rest(monkeypatch):
 def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_query(params):
     client, queries = recording_hub_client(_database())
     with client:
-        response = client.get("/finelog/marin/v1/fleet/allocated", params={**PARAMS, **params, "view": "by_band"})
+        response = client.get(
+            "/finelog/marin/v1/fleet/allocated", params={**PARAMS, **params, "view": "by_cluster_band"}
+        )
 
     assert response.status_code == 400
     assert queries == []
@@ -210,7 +245,7 @@ def test_fleet_allocated_time_series_drop_part_covered_buckets_and_one_ending_ne
     with client:
         rows = _get(
             client,
-            "by_band",
+            "by_cluster_band",
             generations="H100",
             **{"from": START + MINUTE, "to": START + end_minute * MINUTE},
             bucket_ms=2 * MINUTE,
@@ -227,7 +262,7 @@ def test_fleet_allocated_leaves_out_an_accelerator_job_configured_with_zero_chip
     _attempt(database, GPU_CLUSTER, "/user-i/tpu/0", START - DAY)
     client, _ = recording_hub_client(database)
     with client:
-        users = {row["user_id"] for row in _get(client, "by_user", generations="v5p")}
+        users = {row["user_id"] for row in _get(client, "by_cluster_user", generations="v5p")}
 
     assert users == {"user-a"}
 
@@ -240,7 +275,7 @@ def test_fleet_allocated_gives_each_submission_of_a_job_name_its_own_chips():
     _attempt(database, GPU_CLUSTER, "/user-j/gpu/0", START - DAY, minutes=6, started_ms=START + 4 * MINUTE)
     client, _ = recording_hub_client(database)
     with client:
-        rows = _get(client, "by_user", generations="H100")
+        rows = _get(client, "by_cluster_user", generations="H100")
 
     # 8 chips for the first submission's 4 minutes, 2 for the second's 6, over the 10-minute bucket.
     assert {row["user_id"]: row["chips_allocated"] for row in rows}["user-j"] == pytest.approx((8 * 4 + 2 * 6) / 10)
@@ -264,7 +299,9 @@ def test_fleet_allocated_counts_an_unfinished_attempt_only_while_it_still_sample
     _sample(database, GPU_CLUSTER, "/user-m/gpu/0", end - MINUTE)
     client, _ = recording_hub_client(database)
     with client:
-        chips = {row["user_id"]: row["chips_allocated"] for row in _get(client, "by_user", generations="H100,v5p")}
+        chips = {
+            row["user_id"]: row["chips_allocated"] for row in _get(client, "by_cluster_user", generations="H100,v5p")
+        }
 
     # The hub stores the state as its name. The dead "running" attempt and the one that ended unrecorded
     # are left out.

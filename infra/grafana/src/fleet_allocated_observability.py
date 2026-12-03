@@ -53,7 +53,8 @@ FLEET_ALLOCATED_MAX_POINTS = 360
 # One row per cluster, accelerator type, band, user and interval: 28,981 rows over 7 days.
 FLEET_ALLOCATED_MAX_SOURCE_ROWS = 200_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
-FLEET_ALLOCATED_TOP_USERS = 10
+# The users named in the per-user chart; the panel plugin has a fixed colour for each of them.
+FLEET_ALLOCATED_TOP_USERS = 8
 _MAX_WINDOW_ERROR = (
     f"the allocated-accelerator range must not exceed {FLEET_ALLOCATED_MAX_WINDOW_MS // (24 * _MS_PER_HOUR)} days"
 )
@@ -188,7 +189,7 @@ def fleet_allocated_dataset(
     end_ms: int,
     requested_bucket_ms: int,
 ) -> DashboardDataset:
-    """Build the fleet's allocated chip-hours source and its band and user views."""
+    """Build the fleet's allocated chip-hours source and its per-cluster band and user views."""
     _validate_scope(clusters, generations)
     bucket_ms = bounded_bucket_ms(
         start_ms,
@@ -200,7 +201,7 @@ def fleet_allocated_dataset(
         max_points=FLEET_ALLOCATED_MAX_POINTS,
     )
     configured = f"""
-SELECT bucket, {_generation_sql()} AS generation,
+SELECT bucket, "cluster", {_generation_sql()} AS generation,
        lower(replace(COALESCE(priority_band, {sql_string(UNKNOWN)}), 'PRIORITY_BAND_', '')) AS band,
        COALESCE(user_id, {sql_string(UNKNOWN)}) AS user_id, chip_hours
 FROM allocated"""
@@ -223,14 +224,16 @@ FROM allocated"""
         ),
         setup_sql=(_allocated_table_sql(start_ms, end_ms, bucket_ms),),
         views={
-            "by_band": (
-                f"SELECT bucket, band, {chips_allocated} AS chips_allocated FROM ({selected}) WHERE {whole} "
-                "GROUP BY 1, 2 ORDER BY 1, 2"
+            # One row of the chart per cluster and chip type: chips of different types are never added.
+            "by_cluster_band": (
+                f'SELECT bucket, "cluster", generation, band, {chips_allocated} AS chips_allocated '
+                f"FROM ({selected}) WHERE {whole} GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4"
             ),
-            "by_user": (
+            # The top users are taken over every cluster and chip type in the selection.
+            "by_cluster_user": (
                 f"""
-SELECT bucket, user_id, {chips_allocated} AS chips_allocated
-FROM ({_with_top_users(selected)}) WHERE {whole} GROUP BY 1, 2 ORDER BY 1, 2"""
+SELECT bucket, "cluster", generation, user_id, {chips_allocated} AS chips_allocated
+FROM ({_with_top_users(selected)}) WHERE {whole} GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4"""
             ),
         },
         max_result_rows=FLEET_ALLOCATED_MAX_RESULT_ROWS,

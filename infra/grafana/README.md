@@ -32,7 +32,7 @@ fetch server-side, so nothing outside the container reaches it.
 GET /finelog/{cluster}/query?sql=&from=&to=      finelog SQL
 GET /finelog/{cluster}/v1/{node,training,runs,rl,accelerator,jobs}/overview
                                                     bounded shared dashboard datasets
-GET /finelog/marin/v1/fleet/allocated            fleet accelerator chip-hours allocated, by band, user and generation
+GET /finelog/marin/v1/fleet/allocated            fleet accelerator chips allocated, by cluster, chip type, band and user
 GET /finelog/{cluster}/v1/zephyr/overview        bounded ranked shuffle snapshot
 GET /finelog/{cluster}/v1/rl/recent              bounded recent RL runs
 GET /finelog/{cluster}/v1/rl/execution           selected job's executions
@@ -436,9 +436,9 @@ Power is attributed to a run by joining the node agent's `node_name` to the
 `(idle / unattributed)`, which is the number worth driving down.
 
 `utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
-band and by user, per chip type. Allocated means chips of running Iris task
-attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Every panel
-reads `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
+band and by user, one row per cluster and chip type. Allocated means chips of running Iris task
+attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Both charts are
+`marin-infra-panel` views (`allocation`) reading `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
 from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
 range if an unfinished attempt wrote an `iris.task` usage sample in the preceding 10 minutes.
 A worker that dies can leave an attempt with no finish time. Unfinished attempts without a recent
@@ -446,13 +446,14 @@ sample are excluded from chip totals for the entire range, including during gaps
 forwarding. Each attempt's newest
 row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
 unchanged for longer than that is missed. Tasks whose chips are not known are left out:
-a job without a config row, or an accelerator job whose config stores 0 chips per task. Time series
+a job without a config row, or an accelerator job whose config stores 0 chips per task. The charts
 drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
 end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
 forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 7 days, and the dashboard opens on 15
 minutes with auto-refresh off. The chip-type dropdown offers the route's generations (a GPU type, or
-a TPU slice's generation), and the band and user panels repeat per selected type, so chips of
-different types are never added together.
+a TPU slice's generation). Each cluster and chip type is its own row with its own scale, so chips of
+different types are never added together. The user chart names the eight users with the most
+chip-hours across the selection, each in a colour it keeps on every row, and groups the rest.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`
