@@ -104,23 +104,27 @@ but share the same generators. Fixed paths and small answer spaces limit diversi
 Reward measures the artifact; clean termination is a separate metric.
 
 The [release manifest](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542/release.json)
-records 5,066 passing Docker reference programs and 30,396 rejected invalid-answer
-checks. Those checks are direct checker calls, not complete agent episodes.
+records 5,066 passing Docker reference programs and 30,396 invalid answers rejected
+by direct checker calls.
 The [training integration record](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542/metadata/training-integration.json)
 adds 48 scripted agent episodes on 12 training tasks: 12 reference solutions pass
 and 36 chat-only, wrong-path or literal-tool-markup submissions fail the private
-verifier. DeepSeek's
-60/60 success rate applies only to the held-out evaluation split; no model accuracy
-has been measured on the 5,000 training tasks.
+verifier. DeepSeek's 60/60 success rate applies only to the held-out evaluation
+split. The 5,000 training tasks have no model accuracy measurement.
 
 These entries publish as **Inventory** with external QC and no Atlas admission or
-Atlas-run sampled quality assessment. The input is TaskSpec JSONL/Parquet, so it does not yet
-meet the [agentic task-directory ingestion contract](../../../../docs/references/task-curation.md).
-Admission requires a pinned task-directory release and execution and review
-evidence tied to that release revision. Publication through a normal curation campaign and the
-[Atlas loader](../../../../docs/references/rl-data-atlas.md#updating-atlas) is separate
-from merging the declarations. Until an ingestion attempt publishes measured
-counts, the catalog count stays empty; release counts remain in the notes and QC.
+Atlas-run sampled quality assessment. The release provides canonical TaskSpecs in
+`data/{split}.parquet`. The [prebuilt cohort importer](../prebuilt.py) expects a
+pinned `tasks.parquet` of lowered TaskSpec envelopes and records training use.
+Using it for this release would require republishing the splits in that layout
+or extending the importer to read the per-split files. The held-out splits also
+need the importer to preserve evaluation use. Admission requires execution and
+review evidence tied to the ingested revision.
+
+After merge, a curation campaign and the
+[Atlas loader](../../../../docs/references/rl-data-atlas.md#updating-atlas) publish
+the entries. The catalog count stays empty until a campaign publishes measured
+counts. The release counts remain in the notes and QC.
 
 ## Judge-graded sources
 

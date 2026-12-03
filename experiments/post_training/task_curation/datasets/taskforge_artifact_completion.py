@@ -3,9 +3,8 @@
 
 """Published Taskforge artifact-completion splits, pending Atlas admission.
 
-The upstream release ships canonical TaskSpec JSONL and Parquet, not the task
-directories required by agentic ingestion. Register its external evidence as
-inventory without manufacturing a conversion, assessment or admission receipt.
+The release ships canonical TaskSpec JSONL and per-split Parquet. The prebuilt
+cohort importer expects a pinned tasks.parquet of lowered TaskSpec envelopes.
 """
 
 from finestore.rl.curation import IndependentQC, OversightEvidence, Verdict, source_identifier
