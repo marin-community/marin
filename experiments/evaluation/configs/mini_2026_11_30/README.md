@@ -30,10 +30,12 @@ experiments/evaluation/configs/mini_2026_11_30/launch.sh batch --model-config mo
 ```
 
 The first argument is the Iris priority: `batch` for routine checks, `interactive` when someone is waiting. The rest
-go to both launches, so `--dry-run` or `--limit 2` works too. The script submits two servers without waiting: one runs the chat evaluations and the other the agent
-evaluations, whose episodes have time limits that chat load would eat into. Each server runs all of its evaluations at
-once. On Mochi SFT step 400407 the run took about 2 h 10 min from submission, with each server on 16 GB200s. A model is
-served at its catalog window; the mini's reference runs served every model at 131,072 tokens.
+go to both launches, so `--dry-run` or `--limit 2` works too. `--evals` is refused, since each evaluation is in only
+one document; to run a subset, launch `chat.yaml` or `agent.yaml` directly. The script checks both launches, then
+submits two servers without waiting: one runs the chat evaluations and the other the agent evaluations, whose
+episodes have time limits that chat load would eat into. Each server runs all of its evaluations at once. On Mochi SFT
+step 400407 the run took about 2 h 10 min from submission, with each server on 16 GB200s. A model is served at its
+catalog window; the mini's reference runs served every model at 131,072 tokens.
 
 The judges (Together `openai/gpt-oss-120b` and `zai-org/GLM-5.3-Flash`) read `TOGETHER_API_KEY` from the environment
 or GCP Secret Manager, agent task machines run on Daytona, and a CoreWeave checkpoint needs CoreWeave storage
