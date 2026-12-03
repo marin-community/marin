@@ -425,7 +425,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description):
         assert entry_module == module
-        assert tags == JobTags(category="rl") and description is None
+        assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
         preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]

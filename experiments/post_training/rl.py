@@ -50,7 +50,6 @@ from marin.rl.cli import (
     CACHED_ATTEMPTS_ENV,
     CONTROL_COHORT_ENV,
     RUN_INDEX_ENV,
-    TRACKING_CATEGORY,
     submit_or_run,
     validate_coordinator_graph,
 )
@@ -948,11 +947,7 @@ def _run_command(
             max_concurrent,
             context,
             preset,
-            replace(
-                tags,
-                category=tags.category or TRACKING_CATEGORY,
-                gh_issue=f"{_ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None,
-            ),
+            replace(tags, gh_issue=f"{_ISSUE_URL_PREFIX}{launch_issue}" if launch_issue is not None else None),
             description,
         )
         if options["wait"]:
