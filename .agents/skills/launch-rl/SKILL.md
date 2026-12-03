@@ -21,15 +21,14 @@ For a Snowball RL preset run through `rl`, including train-long, use `run-rl` in
   on an ambient checkpoint path or whatever happens to be on a worker.
 - Keep the generated `SkyRLLaunchConfig` YAML as the only Marin-to-MarinSkyRL boundary. Extend that
   config instead of adding request envelopes or internal per-field command-line flags.
-- On GB200/GB300 NVL72 clusters, match the layout to the Kueue rack-slice rule (`SCHEDULABLE_RACK_NODES = 16`):
+- Size GB200/GB300 NVL72 allocations for Kueue rack placement.
   - When every role (policy and each inference engine) fits in `<= 16` nodes (`<= 64` GPUs), set
     `role_topology=RoleTopologyMode.NVLINK_DOMAIN` so each role group binds to one NVLink domain.
-  - When any role exceeds `16` nodes (`> 64` GPUs, e.g. `PP24` = 24 nodes), leave `role_topology=None`
-    (`nvlink.domain.sliced`) and size total `num_nodes` to a balanced rack-slice total
-    (`ceil(N / 16)` racks of equal `10..16`-node slices: `20, 22, 24, 26, 28, 30, 32` for 2 racks;
-    `33, 36, 39, 42, 45, 48` for 3 racks; `52, 56, 60, 64` for 4 racks). If `policy_nodes + inference_nodes`
-    lands off-grid (for example `24 + 20 = 44`), round up slightly by adding an inference engine
-    (`24 + 24 = 48`, `3 × 16`) rather than dropping to loose `nvlink.domain.preferred` packing.
+  - When any role exceeds `16` nodes, leave `role_topology=None` for `nvlink.domain.sliced` placement.
+    A total of `N` nodes must split evenly across `ceil(N / 16)` racks with 10–16 nodes per rack.
+    Valid totals are `20, 22, 24, 26, 28, 30, 32` for two racks, `33, 36, 39, 42, 45, 48`
+    for three, and `52, 56, 60, 64` for four. If the total is off-grid, add an inference engine
+    to reach a valid total, for example from `24 + 20 = 44` to `24 + 24 = 48`.
 
 ## Validate before launch
 

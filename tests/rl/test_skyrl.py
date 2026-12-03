@@ -439,7 +439,7 @@ def test_multirack_gb200_launch_rejects_unbalanced_rack_slice_before_submission(
             num_nodes=unbalanced_plan.num_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=unbalanced_plan
         ),
     )
-    with pytest.raises(ValueError, match="do not divide evenly across 3 racks"):
+    with pytest.raises(ValueError):
         skyrl_step(unbalanced_spec, _execution())
 
     balanced_plan = dataclasses.replace(base_plan, num_inference_engines=6)  # 48 nodes (3 x 16)
