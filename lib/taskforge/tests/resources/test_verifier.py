@@ -327,18 +327,26 @@ print(int(clean and valid and rootfile.exists() == expected and (not expected or
         await pool.close()
 
 
-async def test_backend_without_reset_is_recreated() -> None:
-    engine = rollout_engine({"shellsim": shellsim_factory()}, command_timeout=1)
+async def test_backend_without_reset_is_recreated(monkeypatch: pytest.MonkeyPatch) -> None:
+    factory = shellsim_factory()
+    created: list[Machine] = []
+    create = factory.create
+
+    async def record(spec: MachineSpec) -> Machine:
+        machine = await create(spec)
+        created.append(machine)
+        return machine
+
+    monkeypatch.setattr(factory, "create", record)
+    engine = rollout_engine({"shellsim": factory}, command_timeout=1)
     holder = RoundVerifier(engine, 5)
     resource = GradingResource(holder.grades, "test")
     try:
         assert (await resource.grade(event())).reward == 1
-        original = holder.machine
-        assert original is not None
         assert (await resource.grade(event())).reward == 1
-        assert holder.machine is not original
+        assert len(created) == 2
         with pytest.raises(RuntimeError):
-            await original.run(Command(("true",)))
+            await created[0].run(Command(("true",)))
     finally:
         await holder.close()
 
@@ -394,8 +402,7 @@ async def test_shared_verifier_cleanup_warns_and_releases_ownership(monkeypatch:
     notes = []
     holder.notify = notes.append
     assert (await resource.grade(event())).reward == 1
-    machine = holder.machine
-    assert machine is not None
+    (machine,) = factory.machines
     close = machine.close
 
     async def failed_close() -> None:
@@ -404,5 +411,9 @@ async def test_shared_verifier_cleanup_warns_and_releases_ownership(monkeypatch:
 
     monkeypatch.setattr(machine, "close", failed_close)
     await holder.close()
-    assert holder.machine is None and holder.key is None
     assert len(notes) == 1
+    try:
+        assert (await resource.grade(event())).reward == 1
+        assert len(factory.machines) == 2
+    finally:
+        await holder.close()
