@@ -73,12 +73,19 @@ Note that:
 - `--trainer.checkpointer.base_path` supports local path and cloud storage path (e.g. S3, GCS, etc.), as
 long as the path is accessible from the machine that you are running the training script on.
 - The `--trainer.checkpointer.save_interval` argument supports the following units: `s` (seconds), `m` (minutes), `h` (hours), `d` (days).
-- Use `--trainer.load_checkpoint_path` to load a specific checkpoint or search a different root. By default, the trainer searches the run's permanent and temporary checkpoint destinations and restores the latest complete checkpoint.
-- You can also specify `--trainer.initialize_from` to initialize the model from a specific checkpoint, without loading the optimizer state.
+- Use `--trainer.load_checkpoint_path` to load a specific checkpoint or search a different root. By default, the
+  trainer searches the run's permanent and temporary checkpoint destinations and restores the latest complete checkpoint.
+- With the default search and load settings, `--trainer.initialize_from` restores the full training state from a
+  checkpoint when the run has no checkpoint of its own.
 
-To roll back to an earlier checkpoint, configure a fresh checkpoint destination and a fresh temporary destination if you use one. The trainer rejects an explicit restore when a destination outside its search list already contains a later complete checkpoint. Without fresh destinations, a retry could pick up the abandoned run, and a later save could overwrite its state.
+To roll back to an earlier checkpoint, configure a fresh checkpoint destination and a fresh temporary destination
+if you use one. The trainer rejects an explicit restore when a destination outside its search list already contains
+a later complete checkpoint. Without fresh destinations, a retry could pick up the abandoned run, and a later save
+could overwrite its state.
 
-Set `trainer.load_checkpoint_path` to a list with the fresh destinations and the original `step-N` checkpoint. Keep the list on retries. Until the recovery run commits a checkpoint, it restores the original step. Later retries pick up the recovery run's latest save.
+Set `trainer.initialize_from` to the original `step-N` checkpoint and leave `trainer.load_checkpoint` and
+`trainer.load_checkpoint_path` unset. Until the recovery run commits a checkpoint, it restores the original step.
+Later retries pick up the recovery run's latest save.
 
 ### Change Evaluation Parameters
 To change how often the model is evaluated during training, you can use the following command:
@@ -172,7 +179,8 @@ python src/levanter/main/train_lm.py \
 ```
 
 There are two things to note here:
-1. With the same checkpoint destinations, the trainer resumes from the latest complete checkpoint by default. If none exists, it initializes from the configured model or checkpoint source.
+1. With the same checkpoint destinations, the trainer resumes from the latest complete checkpoint by default. If none
+   exists, it initializes from the configured model or checkpoint source.
 2. Resume from a WandB run: if you set `--trainer.wandb.resume`, it will resume the corresponding WandB run with the ID `asdf1234`. You can
 find the WandB run ID in the URL of your WandB run page. For more information, please refer to the
 [WandB documentation](https://docs.wandb.ai/guides/runs/resuming).

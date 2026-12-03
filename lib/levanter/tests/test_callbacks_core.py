@@ -19,7 +19,7 @@ from levanter.tracker import NoopConfig
 from levanter.trainer import Trainer, TrainerConfig
 
 
-def test_trainer_requires_fresh_checkpoint_outputs_for_rollback(tmp_path):
+def test_trainer_rejects_restore_before_newer_output_checkpoint(tmp_path):
     batch = hax.Axis("batch", jax.device_count())
     checkpoint_root = tmp_path / "original"
     config = TrainerConfig(
@@ -53,12 +53,10 @@ def test_trainer_requires_fresh_checkpoint_outputs_for_rollback(tmp_path):
     ):
         trainer.initial_state(key, model=jnp.array(0.0))
 
-    recovery_root = str(tmp_path / "recovery")
     recovery = replace(
         config,
-        checkpointer=replace(config.checkpointer, base_path=recovery_root),
-        load_checkpoint_path=[recovery_root, source],
-        load_checkpoint=True,
+        checkpointer=replace(config.checkpointer, base_path=str(tmp_path / "recovery")),
+        initialize_from=source,
     )
     with make_trainer(recovery) as trainer:
         state = trainer.initial_state(key, model=jnp.array(0.0))

@@ -72,6 +72,8 @@ from levanter.checkpoint import (
     CheckpointRetention,
     discover_checkpoint_candidates,
     is_checkpoint_path,
+    latest_checkpoint_path,
+    load_checkpoint_metadata,
     load_checkpoint_or_initialize,
 )
 from levanter.config import JsonAtom
@@ -522,7 +524,7 @@ class Trainer:
         return state
 
     def _resolve_checkpoint_override(self, search_paths: list[str]) -> str | None:
-        # Without the override, a retry searches any omitted output roots too.
+        # Removing the override can make a retry select a checkpoint from an omitted output root.
         searched_roots = {StoragePath(path) for path in search_paths}
         omitted_roots = [
             root
@@ -532,19 +534,19 @@ class Trainer:
         if not omitted_roots:
             return None
 
-        candidates = discover_checkpoint_candidates(search_paths[0], *search_paths[1:])
-        if not candidates:
-            raise FileNotFoundError(f"Could not discover checkpoint under any of: {search_paths}")
-        source = candidates[-1]
         output_candidates = discover_checkpoint_candidates(omitted_roots[0], *omitted_roots[1:])
-        if output_candidates and output_candidates[-1].step > source.step:
-            latest = output_candidates[-1].path
+        if not output_candidates:
+            return None
+
+        source = latest_checkpoint_path(search_paths[0], *search_paths[1:])
+        latest = output_candidates[-1]
+        if latest.step > int(load_checkpoint_metadata(source)["step"]):
             raise ValueError(
-                f"Cannot restore {source.path} while this run's checkpoint output contains the newer checkpoint "
-                f"{latest}. To roll back, configure fresh checkpoint destinations for the recovery run."
+                f"Cannot restore {source} while this run's checkpoint output contains the newer checkpoint "
+                f"{latest.path}. To roll back, configure fresh checkpoint destinations and use "
+                "trainer.initialize_from with the default checkpoint search."
             )
-        logger.info("Discovered latest checkpoint at %s", source.path)
-        return source.path
+        return source
 
     def checkpoint_load_plan(self) -> tuple[list[str], bool]:
         """Resolve whether to restore a trainer checkpoint and where to find it."""
