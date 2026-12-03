@@ -391,6 +391,11 @@ def select_heldout(full: tuple[TaskSpec, ...], recipe: SelectionRecipe) -> Heldo
     )
 
 
+def _parse_task_spec(raw: str, column: str) -> TaskSpec:
+    document = json.loads(raw, object_pairs_hook=unique_object)
+    return TaskSpec.model_validate(document["task"] if column == LOWERED_TASK_SPEC_COLUMN else document)
+
+
 def _panel_source_tasks(
     source: HeldoutSource, grader_environments: Mapping[str, EnvironmentRequirements]
 ) -> Iterator[TaskSpec]:
@@ -408,7 +413,7 @@ def _panel_source_tasks(
         tasks = (validation_task(row, grader_environments) for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN))
     elif source.format == PanelFormat.LOWERED:
         tasks = (
-            TaskSpec.model_validate(json.loads(row[LOWERED_TASK_SPEC_COLUMN], object_pairs_hook=unique_object)["task"])
+            _parse_task_spec(row[LOWERED_TASK_SPEC_COLUMN], LOWERED_TASK_SPEC_COLUMN)
             for row in _parquet_rows(root, LOWERED_TASK_SPEC_COLUMN)
         )
     else:
@@ -576,8 +581,7 @@ def _release_tasks(source: ReleasedSource, attempts: list[dict[str, Any]]) -> It
     released = set()
     for batch in parquet.iter_batches(batch_size=PARQUET_BATCH_ROWS, columns=[column]):
         for raw in batch.column(0).to_pylist():
-            document = json.loads(raw, object_pairs_hook=unique_object)
-            task = TaskSpec.model_validate(document["task"] if column == LOWERED_TASK_SPEC_COLUMN else document)
+            task = _parse_task_spec(raw, column)
             if "agentic" in task.tags and not source.agentic:
                 raise ValueError(f"Released task {task.id} contradicts the source's agentic declaration")
             published = with_agentic_tag(task) if source.agentic else task
