@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 import equinox as eqx
 import haliax as hax
+import jax
 import jax.numpy as jnp
 import jax.random as jrandom
 from haliax import Axis
@@ -83,6 +84,9 @@ class TrainLmConfig:
     merged_hf_upload: Optional[str] = None
 
     data_seed: Optional[int] = None  # if provided, will override the data seed from the trainer
+    token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Weight each microbatch by its loss-weighted token count when accumulating gradients, so the step
+    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
@@ -177,6 +181,10 @@ def _load_lm_model_from_configured_source(
     return model
 
 
+def _loss_weight_total(example: LmExample) -> jax.Array:
+    return hax.sum(example.loss_weight).scalar()
+
+
 def main(config: TrainLmConfig):
     if isinstance(config.model, SnowballConfig) and config.model.router_dot_fp32:
         if config.trainer.field_dtype_overrides.get("router_bias") != jnp.dtype("float32"):
@@ -245,7 +253,12 @@ def main(config: TrainLmConfig):
     # 2. Sets the axis mapping (for fsdp)
     # 3. Sets the global metrics tracker
     with (
-        Trainer(config.trainer, optimizer, loss_function) as trainer,
+        Trainer(
+            config.trainer,
+            optimizer,
+            loss_function,
+            microbatch_weight_fn=_loss_weight_total if config.token_weighted_accumulation else None,
+        ) as trainer,
         TrainingDashboard(config, trainer.request_checkpoint, config.trainer.id or "unknown"),
     ):
         # randomness in jax is tightly controlled by "keys" which are the states of the random number generators
