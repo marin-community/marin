@@ -37,7 +37,7 @@ from rolloutengine.agents.terminus.llm import (
     assistant_message_from_response,
     trim_latest_turn,
 )
-from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser
+from rolloutengine.agents.terminus.terminus_json_plain_parser import TERMINUS_SUBMISSION_SCHEMA, TerminusJSONPlainParser
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
 from rolloutengine.agents.terminus.tmux_session import (
     MalformedModelResponseError,
@@ -256,6 +256,8 @@ class Terminus2:
         self._batch_turn_execs = options.batch_turn_execs
         self._session_alive_hint: bool | None = None
         self._llm_call_kwargs: dict[str, Any] = {"max_tokens": options.max_output_tokens}
+        if self._parser_name == TerminusParser.JSON:
+            self._llm_call_kwargs["submission_schema"] = TERMINUS_SUBMISSION_SCHEMA
         if options.extra_body:
             self._llm_call_kwargs["extra_body"] = dict(options.extra_body)
         self._enable_summarize = options.enable_summarize

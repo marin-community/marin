@@ -7,6 +7,26 @@ import json
 import re
 from dataclasses import dataclass
 
+# The JSON contract advertised by terminus-json-plain.txt. The parser may repair
+# or warn about some violations; structural diagnostics preserve that distinction.
+TERMINUS_SUBMISSION_SCHEMA = {
+    "type": "object",
+    "required": ["analysis", "plan", "commands"],
+    "properties": {
+        "analysis": {"type": "string"},
+        "plan": {"type": "string"},
+        "commands": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["keystrokes"],
+                "properties": {"keystrokes": {"type": "string"}, "duration": {"type": "number"}},
+            },
+        },
+        "task_complete": {"type": "boolean"},
+    },
+}
+
 
 @dataclass
 class ParsedCommand:

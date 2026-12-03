@@ -63,6 +63,8 @@ class ModelRequest:
     """Tokens to keep unchanged. Tokenize only the messages after them."""
     prompt_token_ids: tuple[int, ...] | None = None
     """A full prompt that the harness pinned. Serve it unchanged."""
+    submission_schema: dict[str, Any] | None = None
+    """The harness's advertised raw JSON contract, for diagnostics rather than constrained decoding."""
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,7 @@ class Prompt:
     messages: tuple[dict[str, Any], ...]
     options: dict[str, Any]
     token_ids: tuple[int, ...] | None = None
+    submission_schema: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)

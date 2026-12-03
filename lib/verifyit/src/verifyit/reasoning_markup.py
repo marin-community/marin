@@ -22,6 +22,7 @@ REASONING_DELIMITERS = (
 )
 _LENGTH_STOP_REASON = "length"
 COMPLETED_STOP_REASON = "stop"
+TURN_END_MARKERS = frozenset({"<|eot_id|>", "<|im_end|>"})
 
 _CLOSING_MARKER = dict(REASONING_DELIMITERS)
 _REASONING_MARKER = re.compile("|".join(re.escape(marker) for pair in REASONING_DELIMITERS for marker in pair))
