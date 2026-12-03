@@ -499,6 +499,115 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [0] }
 
+  - orgId: 1
+    name: iris-accelerator-capacity
+    folder: Alerts
+    interval: 5m
+    rules:
+      - uid: iris-preemptible-capacity-high
+        title: IrisPreemptibleCapacityHigh
+        condition: F
+        for: 30m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          notification: slack
+        annotations:
+          summary: "{{ $labels.cluster }}: {{ printf \"%.1f\" $values.A.Value }}% of {{ $values.E.Value }} {{ $labels.chip_type }} chips are idle or held by Batch or Scavenger"
+          description: "{{ $values.B.Value }} idle, {{ $values.C.Value }} Batch, {{ $values.D.Value }} Scavenger. Iris reports scheduler capacity."
+          dashboard_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
+        data:
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model:
+              refId: A
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: chip_type, text: chip_type, type: string }
+                - { selector: available_percent, text: value, type: number }
+          - refId: B
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model:
+              refId: B
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: chip_type, text: chip_type, type: string }
+                - { selector: idle, text: value, type: number }
+          - refId: C
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model:
+              refId: C
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: chip_type, text: chip_type, type: string }
+                - { selector: batch, text: value, type: number }
+          - refId: D
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model:
+              refId: D
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: chip_type, text: chip_type, type: string }
+                - { selector: scavenger, text: value, type: number }
+          - refId: E
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model:
+              refId: E
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: chip_type, text: chip_type, type: string }
+                - { selector: total, text: value, type: number }
+          - refId: F
+            datasourceUid: __expr__
+            model:
+              refId: F
+              datasource: { type: __expr__, uid: __expr__ }
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [40] }
+
   # The marin datasource combines a query-path probe of the GCE hub with the
   # HTTP-readiness state of each CoreWeave finelog Deployment. K8s marks a pod
   # NotReady when /health misses its fifteen-second deadline; the hub reports its

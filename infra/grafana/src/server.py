@@ -1296,6 +1296,9 @@ def create_app(
     def iris_peers(request: Request) -> JSONResponse:
         return iris_endpoint(request, "peers", lambda s: s.peers())
 
+    def iris_preemptible_capacity(request: Request) -> JSONResponse:
+        return iris_endpoint(request, "preemptible_capacity", lambda s: s.peer_preemptible_capacity())
+
     def iris_query(request: Request) -> JSONResponse:
         # Ad-hoc SELECT: not cached (arbitrary SQL) and not used by any committed panel.
         try:
@@ -1522,6 +1525,7 @@ def create_app(
             Route("/iris/{cluster}/workers", iris_workers),
             Route("/iris/{cluster}/health", iris_health),
             Route("/iris/{cluster}/peers", iris_peers),
+            Route("/iris/{cluster}/alerts/preemptible_capacity", iris_preemptible_capacity),
             Route("/iris/{cluster}/query", iris_query),
             Route("/k8s/control_plane", k8s_control_plane),
             Route("/k8s/crashloops", k8s_crashloops),

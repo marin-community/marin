@@ -28,6 +28,10 @@ _RPC_BASE = "iris.cluster.ControllerService"
 _LIST_JOBS_LIMIT = 1000
 _LIST_WORKERS_PAGE = 1000
 _MAX_WORKER_PAGES = 50
+_CAPACITY_MAX_AGE_MS = 120_000
+_CAPACITY_VERSIONS_WITH_BANDS = (2, 3)
+_BATCH_BAND = "PRIORITY_BAND_BATCH"
+_SCAVENGER_BAND = "PRIORITY_BAND_SCAVENGER"
 
 # Job states, tracking lib/iris/src/iris/rpc/job.proto. Unknown ints render as state_N.
 JOB_STATE_NAMES: dict[int, str] = {
@@ -176,6 +180,45 @@ class IrisSource:
                     "value": int(not reachable),
                 }
             )
+        return rows
+
+    def peer_preemptible_capacity(self) -> list[dict]:
+        """Return free and low-priority GPU counts from fresh federation snapshots."""
+        result = self._post_rpc("ListPeers", {})
+        cutoff_ms = time.time_ns() // 1_000_000 - _CAPACITY_MAX_AGE_MS
+        rows = []
+        for peer in result.get("peers", []):
+            if not peer.get("reachable"):
+                continue
+            # Iris publishes one Kubernetes backend per cluster. Its capacity
+            # already includes the whole cluster, so adding backends can double count it.
+            backends = [backend for backend in peer.get("backends", []) if backend["kind"] == "kubernetes"]
+            if len(backends) != 1:
+                continue
+            availability = backends[0].get("availability", {})
+            if availability.get("version") not in _CAPACITY_VERSIONS_WITH_BANDS:
+                continue
+            if int(availability.get("observationEpochMs", 0)) < cutoff_ms:
+                continue
+            held = {entry["band"]: entry.get("amounts", {}) for entry in availability.get("heldByBand", [])}
+            for chip_type, raw_total in availability.get("totalAmounts", {}).items():
+                total = int(raw_total)
+                if total <= 0:
+                    continue
+                idle = int(availability["amounts"][chip_type])
+                batch = int(held.get(_BATCH_BAND, {}).get(chip_type, 0))
+                scavenger = int(held.get(_SCAVENGER_BAND, {}).get(chip_type, 0))
+                rows.append(
+                    {
+                        "cluster": peer["peerId"],
+                        "chip_type": chip_type,
+                        "idle": idle,
+                        "batch": batch,
+                        "scavenger": scavenger,
+                        "total": total,
+                        "available_percent": 100 * min(total, idle + batch + scavenger) / total,
+                    }
+                )
         return rows
 
     def raw_query(self, sql: str) -> list[dict]:

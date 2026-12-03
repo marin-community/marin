@@ -141,6 +141,7 @@ def test_alert_rules_define_nodata_and_error_behavior():
     # Most alert endpoints return explicit zeros when healthy.
     for rule in _rules():
         no_data_ok = rule["uid"].startswith("coreweave-storage-") or rule["uid"] in {
+            "iris-preemptible-capacity-high",
             "node-runtime-filesystem-full",
             CHECKPOINT_ALERT_UID,
         }
@@ -166,6 +167,19 @@ class _FakeIris:
                 "state": "reachable",
                 "last_contact_age_seconds": 3,
                 "value": 0,
+            }
+        ]
+
+    def peer_preemptible_capacity(self) -> list[dict]:
+        return [
+            {
+                "cluster": "cw-a",
+                "chip_type": "gb200",
+                "idle": 1,
+                "batch": 2,
+                "scavenger": 1,
+                "total": 8,
+                "available_percent": 50.0,
             }
         ]
 
