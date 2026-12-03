@@ -1,15 +1,24 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
+from threading import Barrier
 
 import pytest
 from finestore.rl.difficulty import Solver
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation.difficulty import seal
 from experiments.post_training.task_curation.difficulty.ledger import append_rows
-from experiments.post_training.task_curation.difficulty.seal import seal_ledger, snapshot_cells, verify_snapshot
+from experiments.post_training.task_curation.difficulty.seal import (
+    capture_snapshot_inventory,
+    seal_ledger,
+    snapshot_active_ledger,
+    snapshot_cells,
+    verify_snapshot,
+)
 from experiments.post_training.task_curation.difficulty.state import CatalogSource, GapReason, LedgerRow, Outcome
 
 
@@ -105,3 +114,108 @@ def test_partial_credit_is_not_a_full_pass_and_unknown_reward_scale_fails_closed
     bad = snapshot_cells([replace(partial, reward=1.25), full], [source], {})[0]
     assert not bad["measured"] and bad["pass_rate"] is None and bad["difficulty"] is None
     assert bad["unqualified_reward_attempts"] == ["partial"]
+
+
+def test_active_snapshot_freezes_cutoff_preserves_repairs_and_keeps_scoring(tmp_path):
+    ledger = str(tmp_path / "active")
+    before = attempt("before", "a")
+    after = replace(attempt("after", "b"), recorded_at="2026-11-24T18:02:00-05:00")
+    append_rows(ledger, [before, after])
+    parked = StoragePath(ledger) / "v1/repair-verifications-parked/nested/hold.json"
+    parked.write_bytes(b'{"state":"held"}\n', auto_mkdir=True)
+    source = CatalogSource("source", "population", (("a", "a" * 64), ("b", "b" * 64)), "queue", "digest")
+    destination = str(tmp_path / "cut")
+    capture_snapshot_inventory(ledger, destination, {}, "2026-11-24T18:01:00-05:00")
+    append_rows(ledger, [replace(before, attempt_id="late-before-materialization")])
+    reference = snapshot_active_ledger(ledger, [source], destination, {}, "2026-11-24T18:01:00-05:00")
+    manifest = verify_snapshot(reference)
+    assert manifest["final_sequence_number"] == 1
+    assert manifest["summary"]["covered_cells"] == 0
+    root = StoragePath(reference.uri).parent
+    assert json.loads((root / "ledger.jsonl").read_text())["attempt_id"] == "before"
+    provenance = json.loads((root / "provenance.json").read_text())
+    saved = provenance["side_objects"][0]
+    assert (root / saved["file"]).read_bytes() == parked.read_bytes()
+    # A late-arriving pre-cutoff row must not alter the selected release snapshot.
+    append_rows(ledger, [replace(before, attempt_id="late-arrival")])
+    append_rows(ledger, [replace(after, attempt_id="still-scoring")])
+    assert not (StoragePath(ledger) / "v1/closed.json").exists()
+    assert snapshot_active_ledger(ledger, [], destination, {"new": "ignored"}, "2026-11-24T18:01:00-05:00") == reference
+    assert verify_snapshot(reference) == manifest
+
+
+def test_active_snapshot_copies_concurrently_without_rewriting_rows(tmp_path, monkeypatch):
+    ledger = str(tmp_path / "active")
+    before = json.dumps(asdict(attempt("before", "a")), separators=(",", ":")).encode()
+    after = json.dumps(asdict(replace(attempt("at-cutoff", "b"), recorded_at="2026-11-24T18:01:00-05:00"))).encode()
+    payloads = (before + b"\n" + after + b"\n", json.dumps(asdict(attempt("other", "b"))).encode() + b"\n")
+    originals = []
+    for raw in payloads:
+        path = StoragePath(ledger) / "v1/rows" / (hashlib.sha256(raw).hexdigest() + ".jsonl")
+        path.write_bytes(raw, auto_mkdir=True)
+        originals.append(str(path))
+    destination = str(tmp_path / "cut")
+    capture_snapshot_inventory(ledger, destination, {}, "2026-11-24T18:01:00-05:00")
+    barrier = Barrier(2, timeout=5)
+    read_bytes = StoragePath.read_bytes
+    reads = []
+
+    def captured_read(path):
+        if str(path) in originals:
+            reads.append(str(path))
+            barrier.wait()
+        return read_bytes(path)
+
+    monkeypatch.setattr(StoragePath, "read_bytes", captured_read)
+    reference = snapshot_active_ledger(ledger, [], destination, {}, "2026-11-24T18:01:00-05:00")
+    assert sorted(reads) == sorted(originals)
+    selected = (
+        StoragePath(destination) / "selected-ledger/v1/rows" / (hashlib.sha256(before + b"\n").hexdigest() + ".jsonl")
+    )
+    assert selected.read_bytes() == before + b"\n"
+    manifest = verify_snapshot(reference)
+    provenance = json.loads((StoragePath(reference.uri).parent / "provenance.json").read_text())
+    assert [item["uri"] for item in provenance["source_partition_inventory"]] == sorted(originals)
+    assert manifest["final_sequence_number"] == 2
+    assert not (StoragePath(ledger) / "v1/closed.json").exists()
+
+
+def test_active_snapshot_retries_partial_copy_using_the_original_capture(tmp_path, monkeypatch):
+    ledger = str(tmp_path / "active")
+    for identity in ("first", "second"):
+        append_rows(ledger, [attempt(identity, "a")])
+    destination = str(tmp_path / "cut")
+    cutoff = "2026-11-24T18:01:00-05:00"
+    frozen = capture_snapshot_inventory(ledger, destination, {}, cutoff)
+    original_copy = seal.copy_snapshot_partition
+
+    def interrupted_copy(uri, selected, boundary):
+        if uri == frozen["partitions"][1]:
+            raise RuntimeError("Interrupted snapshot copy")
+        return original_copy(uri, selected, boundary)
+
+    monkeypatch.setattr(seal, "copy_snapshot_partition", interrupted_copy)
+    with pytest.raises(RuntimeError, match="Interrupted snapshot copy"):
+        snapshot_active_ledger(ledger, [], destination, {}, cutoff)
+    assert len((StoragePath(destination) / "selected-ledger/v1/rows/*.jsonl").glob()) == 1
+    append_rows(ledger, [attempt("late-arrival", "b")])
+    monkeypatch.setattr(seal, "copy_snapshot_partition", original_copy)
+    reference = snapshot_active_ledger(ledger, [], destination, {}, cutoff)
+    manifest = verify_snapshot(reference)
+    assert manifest["final_sequence_number"] == 2
+    assert json.loads((StoragePath(destination) / "capture.json").read_text()) == frozen
+    assert not (StoragePath(ledger) / "v1/closed.json").exists()
+
+
+def test_active_snapshot_rejects_captured_partition_corruption(tmp_path):
+    ledger = str(tmp_path / "active")
+    partition = append_rows(ledger, [attempt("first", "a")])
+    assert partition is not None
+    destination = str(tmp_path / "cut")
+    cutoff = "2026-11-24T18:01:00-05:00"
+    capture_snapshot_inventory(ledger, destination, {}, cutoff)
+    StoragePath(partition).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="content hash differs"):
+        snapshot_active_ledger(ledger, [], destination, {}, cutoff)
+    assert not (StoragePath(destination) / "selected-snapshot.json").exists()
+    assert not (StoragePath(ledger) / "v1/closed.json").exists()
