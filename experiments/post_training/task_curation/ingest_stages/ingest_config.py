@@ -86,6 +86,15 @@ class IngestStage(StrEnum):
     DECLARE = "declare"
 
 
+class CarriedOutput(BaseModel):
+    """One carried stage output the lane binds beside its receipt: name to artifact."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    uri: str = Field(min_length=1)
+    sha256: str = Field(pattern=SHA256_PATTERN)
+
+
 class CarriedReceipt(BaseModel):
     """One sealed parent receipt carried into a covered stage, bound by URI and sha256."""
 
@@ -97,6 +106,12 @@ class CarriedReceipt(BaseModel):
     """The stage implementation version the receipt was produced under. When set, the
     verifier refuses a receipt whose version differs from the current stage's constant —
     a stage whose semantics changed invalidates its older receipts mechanically."""
+    outputs: dict[str, CarriedOutput] = Field(default_factory=dict)
+    """The carried stage's outputs as the parent recorded them, keyed by the stage's output
+    name. The carry verifier byte-verifies each one and re-emits it as a stage output, so a
+    carried stage feeds its downstream consumers exactly what a live run would: the census-
+    reentry improve carries stage-upstream, convert and dedup, and the linear graph wires
+    every downstream stage from its dependency's sealed outputs."""
 
 
 class CarryForward(BaseModel):

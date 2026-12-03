@@ -156,6 +156,9 @@ from experiments.post_training.task_curation.release_stages import (
     text_scans as text_scans_stage,
 )
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision
+from experiments.post_training.task_curation.release_stages.executed_admission_routes import (
+    read_routes_manifest,
+)
 from experiments.post_training.task_curation.release_stages.manifest import (
     ArtifactRef,
     PriorPin,
@@ -206,11 +209,16 @@ class ReleasePins(BaseModel):
     parity_receipt: ArtifactRef | None = None
     prior_publication: ArtifactRef | None = None
     prior_census: ArtifactRef | None = None
+    # The sealed executed-admission routes manifest: one entry per source whose
+    # admission predates the build-route strictness, carrying the measured docker
+    # counts and the sealed route the census-inputs derivation binds. Plans cut
+    # before the routes existed carry no manifest and reseal byte-identically.
+    executed_admission_routes: ArtifactRef | None = None
 
     @model_serializer(mode="wrap")
     def omit_unset_publication_pins(self, handler):
         document = handler(self)
-        for name in ("prior_publication", "prior_census"):
+        for name in ("prior_publication", "prior_census", "executed_admission_routes"):
             if getattr(self, name) is None:
                 document.pop(name, None)
         return document
@@ -586,11 +594,13 @@ def _execute_census_inputs(config: dict) -> dict:
         targets = set(config["targets"])
         declarations = {source_id: row for source_id, row in declarations.items() if source_id in targets}
         populations = {source_id: path for source_id, path in populations.items() if source_id in targets}
+    routes = config.get("executed_admission_routes")
     return _seal_census_inputs(
         declarations=declarations,
         populations=populations,
         release_root=config["release_root"],
         source_revision=config["source_revision"],
+        executed_admission_routes=ArtifactRef(**routes) if routes else None,
     )
 
 
@@ -912,20 +922,48 @@ def _seal_document(path: str, document: dict) -> dict:
 
 
 def _seal_census_inputs(
-    declarations: dict, populations: dict[str, str], release_root: str, source_revision: str
+    declarations: dict,
+    populations: dict[str, str],
+    release_root: str,
+    source_revision: str,
+    executed_admission_routes: ArtifactRef | None = None,
 ) -> dict:
-    """Seal the census-inputs document: one row per declared source with its frozen population."""
+    """Seal the census-inputs document: one row per declared source with its frozen population.
+
+    A declaration's ``no_oracle_static_retention`` binding keeps its own route
+    summary beside its qualification filter. The plan's sealed executed-admission
+    routes manifest takes precedence for the sources it covers — it is the
+    deliberate release-scoped correction for admissions that predate the
+    build-route strictness, and a binding whose own summary predates the
+    strictness would otherwise emit no route. The manifest's measured docker
+    counts decide which sources need a route, and a docker-carrying source the
+    manifest does not cover refuses the document rather than emitting an
+    unrecorded route. Every manifest route is verified against its declaration
+    here, so a row's route always belongs to its exact source.
+    """
     missing = sorted(set(declarations) - set(populations))
     if missing:
         raise ValueError(f"the plan pins no population for declared sources: {missing[:5]}")
     extra = sorted(set(populations) - set(declarations))
     if extra:
         raise ValueError(f"the plan pins populations outside the declared sources: {extra[:5]}")
+    routes = read_routes_manifest(executed_admission_routes) if executed_admission_routes is not None else {}
+    uncovered = sorted(set(routes) - set(declarations))
+    if uncovered:
+        raise ValueError(f"the routes manifest names undeclared sources: {uncovered[:5]}")
     rows = []
     for source_id in sorted(declarations):
         declaration = declarations[source_id]
-        static = declaration.get("no_oracle_static_retention")
-        route = census_stage.recorded_static_route(declaration) if static is not None else None
+        if source_id in routes:
+            # The manifest's zero-docker note records that no build execution
+            # ran; its route reference is verified against the declaration.
+            route = routes[source_id].get("route")
+            if route is not None:
+                route = ArtifactRef.model_validate(route)
+                census_stage.static_build_route(declaration, route)
+        else:
+            static = declaration.get("no_oracle_static_retention")
+            route = census_stage.recorded_static_route(declaration) if static is not None else None
         rows.append(
             {
                 "source_id": source_id,
@@ -1028,6 +1066,7 @@ def _census_inputs_step(plan: ReleasePlan, declarations: ArtifactStep) -> Artifa
         "source_revision": plan.source_revision,
         "recut": plan.recut,
         "targets": list(plan.targets),
+        "executed_admission_routes": _ref_dict(plan.pins.executed_admission_routes),
     }
 
     def build_config(ctx: StepContext) -> dict:

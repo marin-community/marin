@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "pafitis:hardmath@rhs",
+      "previous_input_sha256": "9836adda5ca55c7fc148bb3571d7ad0f4bb937bd3f2ffdb78ace799519fa6d1f",
+      "refreshed_input_sha256": "5f16eafb98c18ac207dd1a0f70e3d0fccbc971cd5c13d20334fda86088976079",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/source-identity/20261118/hardmath-rhs-remediation-v1/source-identities-acknowledged-32a146d85691cdfe75e5c71504f287672bd322461dad6f0ee53717f0da05a944-inputs-fixed-v1.json",
+      "survey_sha256": "4c90b03fb5cf7dfed602014a20f7dcd64fc74ef4c7d3a873269dc628b99b1fec"
+    }
+  ]
+}

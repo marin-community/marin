@@ -53,6 +53,9 @@ from experiments.post_training.task_curation.curriculum_backfill import FrozenCo
 from experiments.post_training.task_curation.datasets.retained_releases import retained_release_receipts
 from experiments.post_training.task_curation.lexical_artifacts import SourceTextPopulation
 from experiments.post_training.task_curation.release_stages.atlas_drift import DriftDecision, apply_demotions
+from experiments.post_training.task_curation.release_stages.executed_admission_route import (
+    ExecutedAdmissionRoute,
+)
 from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, read_ref
 from experiments.post_training.task_curation.release_stages.reverification_static_evidence import static_summary_route
 from experiments.post_training.task_curation.release_stages.reverification_static_producer import (
@@ -170,9 +173,26 @@ def population_documents(population: SourceTextPopulation):
 def static_build_route(declaration: dict, reference: ArtifactRef) -> DockerBuildExecution:
     """Verify the source's recorded route instead of assuming a Docker build policy."""
     summary = read_ref(reference)
+    if summary.get("kind") == "atlas-static-route-executed-admission-v1":
+        return _executed_admission_route(declaration, summary)
     if summary.get("kind") == "atlas-static-route-derived-from-ingest-v1":
         summary = admission_static_summary(declaration, DerivedStaticRoute.model_validate(summary))
     return DockerBuildExecution(static_summary_route(declaration, summary))
+
+
+def _executed_admission_route(declaration: dict, summary: dict) -> DockerBuildExecution:
+    """Verify an executed-admission route binds this declaration's exact published population."""
+    route = ExecutedAdmissionRoute.model_validate(summary)
+    if route.source_id != declaration.get("id"):
+        raise ValueError("Executed-admission route belongs to another source")
+    actor = declaration.get("actor_census_input") or {}
+    if actor.get("dataset_id") != route.dataset_id or actor.get("dataset_revision") != route.dataset_revision:
+        raise ValueError("Executed-admission route population differs from the declared census input")
+    if actor.get("measured_tasks") != route.measured_tasks:
+        raise ValueError("Executed-admission route measured tasks differ from the declared census input")
+    if route.docker_build_execution != DockerBuildExecution.DECLARATIVE.value:
+        raise ValueError("Executed-admission route must record the declarative execution")
+    return DockerBuildExecution.DECLARATIVE
 
 
 def recorded_static_route(declaration: dict) -> ArtifactRef | None:

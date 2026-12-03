@@ -14,6 +14,7 @@ from experiments.post_training.task_curation.backend_census_manifest import seal
 from experiments.post_training.task_curation.ingest_stages.carry_forward import carry_forward_stage
 from experiments.post_training.task_curation.ingest_stages.graph import IngestExecution, StageJob
 from experiments.post_training.task_curation.ingest_stages.ingest_config import (
+    CarriedOutput,
     CarriedReceipt,
     IngestConfig,
     IngestStage,
@@ -258,3 +259,128 @@ def test_carry_stage_binds_a_raw_byte_artifact(tmp_path) -> None:
     assert entry["kind"] == "sealed-document"
     assert entry["sha256"] == digest
     assert entry["uri"] == str(raw)
+
+
+def test_carry_stage_emits_the_receipts_own_outputs(tmp_path) -> None:
+    """A stage receipt's outputs derive from the sealed receipt itself: the stage emits
+    exactly what the receipt recorded, with no config declaration beside it."""
+    real = stored_file(tmp_path, "census-real.json", b"real bytes")
+    receipt = sealed_stage_receipt(tmp_path, IngestStage.CENSUS)
+    # rebind the sealed receipt's own output to the real bytes
+    inputs = StageInputs(
+        stage=IngestStage.CENSUS,
+        source_id=SOURCE,
+        config_sha256=SHA,
+        source_revision=REVISION,
+        worker_argv_sha256=SHA,
+        dependencies={},
+        artifacts={},
+    )
+    sealed = seal_manifest(
+        StageReceipt(inputs=inputs, outputs={"out": real}).model_dump(mode="json"),
+        str(tmp_path / "census-own-outputs-receipt.json"),
+    )
+    listing = {"census": [{"uri": sealed.uri, "sha256": sealed.sha256}]}
+    policy = IngestConfig.model_validate(config(receipts=listing))
+    outputs = carry_forward_stage(stage_job(tmp_path, policy, {}))
+    assert outputs["out"].uri == real.uri and outputs["out"].sha256 == real.sha256
+    entry = read_ref(outputs["carry-bindings"])["receipts"][0]
+    assert entry["outputs"] == {"out": real.sha256}
+    assert receipt.uri  # the helper's unrelated receipt stays unused
+
+
+def test_carry_stage_refuses_a_spoofed_output_declaration(tmp_path) -> None:
+    """A config may bind a stage receipt yet declare different bytes for the same output
+    name: the declaration must match the receipt's own record sha-for-sha, and the stage
+    emits the receipt's bytes — never the declared ones."""
+    real = stored_file(tmp_path, "census-real.json", b"real bytes")
+    spoofed = stored_file(tmp_path, "census-spoofed.json", b"spoofed bytes")
+    inputs = StageInputs(
+        stage=IngestStage.CENSUS,
+        source_id=SOURCE,
+        config_sha256=SHA,
+        source_revision=REVISION,
+        worker_argv_sha256=SHA,
+        dependencies={},
+        artifacts={},
+    )
+    sealed = seal_manifest(
+        StageReceipt(inputs=inputs, outputs={"out": real}).model_dump(mode="json"),
+        str(tmp_path / "census-spoof-receipt.json"),
+    )
+    declaration = CarriedReceipt(
+        uri=sealed.uri,
+        sha256=sealed.sha256,
+        outputs={"out": CarriedOutput(uri=spoofed.uri, sha256=spoofed.sha256)},
+    )
+    policy = IngestConfig.model_validate(config(receipts={"census": [declaration.model_dump(mode="json")]}))
+    with pytest.raises(ValueError, match=r"CARRY_APPLICABILITY_FAILED.*receipt's own output is"):
+        carry_forward_stage(stage_job(tmp_path, policy, {}))
+
+
+def test_carry_stage_refuses_a_declared_name_the_receipt_never_recorded(tmp_path) -> None:
+    real = stored_file(tmp_path, "census-real.json", b"real bytes")
+    other = stored_file(tmp_path, "census-other.json", b"other bytes")
+    inputs = StageInputs(
+        stage=IngestStage.CENSUS,
+        source_id=SOURCE,
+        config_sha256=SHA,
+        source_revision=REVISION,
+        worker_argv_sha256=SHA,
+        dependencies={},
+        artifacts={},
+    )
+    sealed = seal_manifest(
+        StageReceipt(inputs=inputs, outputs={"out": real}).model_dump(mode="json"),
+        str(tmp_path / "census-absent-receipt.json"),
+    )
+    declaration = CarriedReceipt(
+        uri=sealed.uri,
+        sha256=sealed.sha256,
+        outputs={"unrelated": CarriedOutput(uri=other.uri, sha256=other.sha256)},
+    )
+    policy = IngestConfig.model_validate(config(receipts={"census": [declaration.model_dump(mode="json")]}))
+    with pytest.raises(ValueError, match=r"CARRY_APPLICABILITY_FAILED.*receipt's own output is absent"):
+        carry_forward_stage(stage_job(tmp_path, policy, {}))
+
+
+def test_carry_stage_refuses_the_reserved_output_name(tmp_path) -> None:
+    """The carry verifier emits carry-bindings itself; no receipt may carry that name."""
+    document = tmp_path / "foreign-receipt.json"
+    document.write_text(json.dumps({"kind": "release-census", "measured_tasks": 3754}))
+    digest = hashlib.sha256(document.read_bytes()).hexdigest()
+    output = CarriedOutput(uri=str(document), sha256=digest)
+    listing = {
+        "census": [
+            {"uri": str(document), "sha256": digest, "outputs": {"carry-bindings": output.model_dump(mode="json")}}
+        ]
+    }
+    policy = IngestConfig.model_validate(config(receipts=listing))
+    with pytest.raises(ValueError, match="reserved output name"):
+        carry_forward_stage(stage_job(tmp_path, policy, {}))
+
+
+def test_carry_stage_refuses_an_output_name_two_receipts_carry(tmp_path) -> None:
+    """Two listed receipts may not carry the same output name: the carried outputs must
+    partition the stage's output names."""
+    first = tmp_path / "first.json"
+    first.write_text(json.dumps({"kind": "release-census", "n": 1}))
+    second = tmp_path / "second.json"
+    second.write_text(json.dumps({"kind": "release-census", "n": 2}))
+    listing = {
+        "census": [
+            {
+                "uri": str(first),
+                "sha256": hashlib.sha256(first.read_bytes()).hexdigest(),
+                "outputs": {"out": {"uri": str(first), "sha256": hashlib.sha256(first.read_bytes()).hexdigest()}},
+            },
+            {
+                "uri": str(second),
+                "sha256": hashlib.sha256(second.read_bytes()).hexdigest(),
+                "outputs": {"out": {"uri": str(second), "sha256": hashlib.sha256(second.read_bytes()).hexdigest()}},
+            },
+        ]
+    }
+    policy = IngestConfig.model_validate(config(receipts=listing))
+    with pytest.raises(ValueError, match=r"carried by two listed receipts"):
+        carry_forward_stage(stage_job(tmp_path, policy, {}))

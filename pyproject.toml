@@ -450,6 +450,9 @@ ignore = ["F722", "B008", "UP015", "UP046", "UP047", "A005", "E741"]
 # Atlas migration modules freeze historical SQL snapshots verbatim; reflowing the
 # embedded SQL would break the recorded digests and the frozen-migration rule.
 "lib/finestore/src/finestore/atlas/migrations/m000*.py" = ["E501"]
+# The licence-ban registry is one versioned JSON document; its rationale and
+# evidence lines are recorded strings, not code to reflow.
+"infra/marina/apps/rl_data_catalog/server/license_registry.py" = ["E501"]
 # The protected SHARED guest controller must run on task images whose best
 # interpreter is 3.9, where `datetime.UTC` (3.11+) does not exist; the module
 # docstring's lazy-annotation contract covers the PEP 604 unions. UP017's

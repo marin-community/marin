@@ -83,6 +83,35 @@ def test_refresh_plan_binds_the_current_projection(tmp_path, checkout, monkeypat
     assert plan.survey_sha256 == SURVEY_SHA
 
 
+def test_refresh_plan_reads_the_historical_survey_key(tmp_path, checkout, monkeypatch):
+    """Surveys publish fingerprints under historical IDs ("Task Trove:…") while the
+    index keys canonically ("TaskTrove:…"); the survey lookup accepts either spelling.
+    """
+    survey = {"fingerprints": {f"Task Trove:{SOURCE.split(':', 1)[1]}": {"version": 1, "seed": 0}}}
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.fingerprint_refresh.original_source_id",
+        lambda source_id: source_id.replace("TaskTrove:", "Task Trove:", 1),
+    )
+    monkeypatch.setattr("experiments.post_training.task_curation.fingerprint_refresh.read_ref", lambda ref: survey)
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.fingerprint_refresh.source_declarations",
+        lambda checkout: {SOURCE: stale_declaration()},
+    )
+    monkeypatch.setattr(
+        "experiments.post_training.task_curation.fingerprint_refresh.read_fingerprints",
+        lambda fingerprints: {
+            SOURCE: FingerprintReference(
+                uri="s3://fixture/registry-objects/fixture.json", sha256=SURVEY_SHA, input_sha256="2" * 64
+            )
+        },
+    )
+    plan = refresh_plan(SOURCE, checkout)
+    assert plan.source_id == SOURCE
+    assert plan.refreshed_input_sha256 == canonical_sha256(
+        fingerprint_input(stale_declaration()).model_dump(mode="json")
+    )
+
+
 def test_refresh_plan_refuses_an_current_entry(tmp_path, checkout, monkeypatch):
     """A current entry needs no refresh; the tool must not stage a no-op CAS."""
     monkeypatch.setattr(

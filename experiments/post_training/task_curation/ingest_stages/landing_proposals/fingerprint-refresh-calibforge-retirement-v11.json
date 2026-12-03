@@ -1,0 +1,11 @@
+{
+  "plans": [
+    {
+      "source_id": "TaskTrove:smartie-calibforge-rebuilt-v1",
+      "previous_input_sha256": "832104f93cd39237c307bdaf40ce3cdf54f79e4a6f1a3dd06ba234657f66286c",
+      "refreshed_input_sha256": "0f448e4a787e2142c56118b270113a9dcc4b8a097f3704f60b5920de2c08dd4d",
+      "survey_uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/17f865e5445801a9a6dc851d7f2070e78c3ba41eb72398f14c3b94b1153d129b/2bfc26cf74044809bb7e8b9b44aae51234379dda/resurvey/survey/attempts/c2e1a741f73b4ae28841add3f4e2b723/survey.json",
+      "survey_sha256": "3571f750ddb77fbfc9a40fc73aee7e3c39702ffb549462b2b494333eca157995"
+    }
+  ]
+}

@@ -474,6 +474,18 @@
         "reason": "no-supported-backend"
       }
     ],
+    "TaskTrove:laion__all-puzzles-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, the #12694 burndown): TaskTrove:laion__all-puzzles-v2 ships Excluded in atlas-2026.12.01 pending repair, see #12722. The v2-mix-019 audit found every Alphabetical_sorting descending puzzle graded against an ascending gold: 145 of 733 retained rows (19.8 percent) are unpassable by construction and 144 of 145 hand-re-verified descending answers scored 0, so the population's reward is untrustworthy (a systematically inverted gradient). Root: the archive's tests/gold.json writes the gold ascending regardless of the requested direction; the grader itself is correct. Findings and counts: https://github.com/marin-community/marin/issues/12722. Re-admission happens only through the repair in issue 12722 (the v3 with regenerated descending golds and the count_primes exclusion); clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12722"
+        },
+        "reason": "grader-defect"
+      }
+    ],
     "TaskTrove:laion__exp_rpt_methods2test-large-v4": [
       {
         "evidence": {
@@ -697,6 +709,18 @@
           "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/provenance-survey/2026.11.30/upstream-report.json"
         },
         "reason": "duplicate-of-source"
+      }
+    ],
+    "TaskTrove:laion__nemotron-gym-competitive-coding-v2": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, the #12694 burndown): TaskTrove:laion__nemotron-gym-competitive-coding-v2 ships Excluded in atlas-2026.12.01 pending repair, see #12727. The v2-mix-028 audit found the instruction contract and the grading contract are two different tasks: every prompt demands a ```python chat answer while the grader only runs python3 /app/solution.py and never reads the conversation, so 70 percent of verified rows (394 of 564) are structurally ungradeable and the only rewarded behavior is the one the prompt never asks for; a second defect grades print-any-valid-answer problems by exact string match against one canonical output. Findings and counts: https://github.com/marin-community/marin/issues/12727. Re-admission happens only through the repair in issue 12727 (the re-converted v2 with the chat-block protocol line removed, the file contract stated explicitly, multi-answer rows rejected or specially judged, and a fresh difficulty probe); clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12727"
+        },
+        "reason": "grader-defect"
       }
     ],
     "TaskTrove:laion__nemotron-gym-identity-following-v4": [
@@ -954,17 +978,16 @@
         "reason": "measurement-receipts-incomplete"
       }
     ],
-    "TaskTrove:swesmith-verifier-repaired-v5": [
+    "TaskTrove:smartie-calibforge-rebuilt-v1": [
       {
-        "binding": "preserve-measured-population",
         "evidence": {
           "expected": null,
-          "kind": "receipt",
-          "message": "Coordinator ruling: Coordinator ruling (2026-11-30): the source closes Excluded license-ban under the standing license policy (gray area fails closed, doubt means ban): the repair prepare's license gate refused with rule F2 verdict FAIL for the train use, disposition ban, inherited from the upstream TaskTrove README license section at 758b28bf4cc0d0e770329f2944c9451fd578566a. The sealed assessment is the evidence; the F2 ban stands meanwhile; the debatable receipt reading is filed as #12467 comment 7269493818. The sealed license assessment is the closure's evidence; the sealed population remains lineage and re-admission requires a shared policy ruling (https://github.com/marin-community/marin/issues/12467).",
-          "sha256": "516c75da63a9bb21bed90d232f4d8a923fa311c7c497b629218a53eeb1b9406a",
-          "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/b210f9af0e4ab396fd69789957fcbc4e82898add96a2a2da5f6920e42dbb8335/cd1e6b9ee473c53e45618c01cfa9d6f216866946/atlas-ingest/40829bb06e026852d59d4262fbc404dba775a7c7a626db4c675f347ac21b3df2/license/2026.11.29.2349/assessment.json"
+          "kind": "issue-link",
+          "message": "Coordinator ruling (2026-12-02, option (b) on the #12694 burndown): the smartie-calibforge-rebuilt-v1 repair admission is retired \u2014 a population that grades 0 of 5,577 cohort rows cannot serve Available (admitted sources: repair or exclude). Grader path defect, pending repair, see #12730: the verifier resource is staged under /tests so the delivered harness path /tests/test.sh resolves to /tests/tests/test.sh (exit 127) \u2014 a deterministic, repairable file-delivery defect, not a defect in the grader itself. Findings and counts: https://github.com/marin-community/marin/issues/12730. Re-admission happens through the v3 re-delivery (the dq-repair-contract lane's fix), which re-registers a corrected repair admission with the harness paths verified; clears when the repaired release's grading census passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12730"
         },
-        "reason": "license-ban"
+        "reason": "grader-defect"
       }
     ],
     "TaskTrove:tasktrove-code-contests-built-image": [
@@ -1037,6 +1060,18 @@
           "uri": null
         },
         "reason": "measurement-receipts-incomplete"
+      }
+    ],
+    "pafitis:hardmath@rhs": [
+      {
+        "evidence": {
+          "expected": null,
+          "kind": "issue-link",
+          "message": "Coordinator ruling 384ad89c (2026-12-02, superseding 8dbdc941): STOP the v2 retained-release publication; pafitis:hardmath@rhs ships Excluded in atlas-2026.12.01. The .715 retained records audit found 679 of 683 scored tasks at reward 0 and the shipped verifyit re-grade matched 50/50, so the population's reward is untrustworthy: the integral references are numerical fits rather than analytical asymptotes (283 rows), 45 references have duplicated members, 131 nondimensionalization prompts are unsatisfiable, exact match against 2-decimal references fails correct answers (40/49 vs 0.82), and the list contract is never stated (53 percent of rows). Full findings: https://github.com/marin-community/marin/issues/12692#issuecomment-7349227504. Logbook postmortem: https://github.com/marin-community/marin-logbooks/issues/91#issuecomment-7349196888. Re-admission happens only through the repair in issue 12692; clears when a replacement ruling admits a republished population whose grader passes the recorded defect checks.",
+          "sha256": null,
+          "uri": "https://github.com/marin-community/marin/issues/12692"
+        },
+        "reason": "grader-defect"
       }
     ]
   },

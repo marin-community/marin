@@ -68,6 +68,7 @@ def test_unavailable_check_blocks_before_graph_or_cached_stage_selection(mode, m
     monkeypatch.setattr(entry, "build_gate", check)
     monkeypatch.setattr(entry, "derive_release_plan", downstream)
     monkeypatch.setattr(entry, "release_graph", downstream)
+    monkeypatch.setattr(entry, "build_route_deferral_decisions", lambda: {})
     with pytest.raises(ValueError, match="atlas-drift UNAVAILABLE blocks build"):
         mode(args)
     assert checked == [plan.release_id]
@@ -99,6 +100,7 @@ def test_submit_refuses_a_newer_bundle_than_the_current_assessed_checkout(monkey
     monkeypatch.setattr(entry, "build_gate", lambda *args, **kwargs: report)
     monkeypatch.setattr(entry, "_bundle_revision", lambda *args: "b" * 40)
     monkeypatch.setattr(entry.guard, "repo_head", lambda *args: "a" * 40)
+    monkeypatch.setattr(entry, "build_route_deferral_decisions", lambda: {})
     args = SimpleNamespace(source_revision=None, plan=tmp_path / "plan.json", stage=None)
     with pytest.raises(ValueError, match="match the selected bundle tip"):
         entry._submit_root(args)

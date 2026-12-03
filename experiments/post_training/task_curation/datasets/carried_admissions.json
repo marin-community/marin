@@ -64,11 +64,6 @@
     "ruling_date": "2026-12-02",
     "source_id": "TaskTrove:SWE-Gym__SWE-Gym"
   },
-  "TaskTrove:laion__all-puzzles-v2": {
-    "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
-    "ruling_date": "2026-12-02",
-    "source_id": "TaskTrove:laion__all-puzzles-v2"
-  },
   "TaskTrove:laion__exp_rpt_codenet-python-v4": {
     "coordinator_message_id": "91922795fd9299c49ebe9c02da528e3e",
     "ruling_date": "2026-12-02",

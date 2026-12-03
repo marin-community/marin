@@ -70,6 +70,8 @@ class CarryReceiptBinding(BaseModel):
     source_id: str | None = None
     input_digest: str | None = None
     provided_artifacts: dict[str, str] = {}
+    outputs: dict[str, str] = {}
+    """The receipt's declared carried outputs by name; each value is the artifact sha256."""
 
 
 class CarryBindings(BaseModel):
@@ -83,14 +85,38 @@ class CarryBindings(BaseModel):
 
 
 def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
-    """Bind the listed receipts for this covered stage by exact-input digest; fail closed."""
+    """Bind the listed receipts for this covered stage by exact-input digest; fail closed.
+
+    Each receipt's declared carried outputs are byte-verified and re-emitted as the stage's
+    own outputs, so the graph wires a carried stage's downstream consumers exactly as a live
+    run would; the sealed carry binding records every emitted artifact for review.
+    """
     stage = job.inputs.stage
     carry = job.execution.policy.carry_forward
     if carry is None or stage not in carry.receipts:
         raise ValueError(f"CARRY_APPLICABILITY_FAILED: the carry-forward input does not cover stage {stage.value}")
     listed = carry.receipts[stage]
-    verify_evidence([ArtifactRef(uri=entry.uri, sha256=entry.sha256) for entry in listed])
+    verify_evidence(
+        [ArtifactRef(uri=entry.uri, sha256=entry.sha256) for entry in listed]
+        + [ArtifactRef(uri=output.uri, sha256=output.sha256) for entry in listed for output in entry.outputs.values()]
+    )
     bindings: list[CarryReceiptBinding] = []
+    emitted: dict[str, ArtifactRef] = {}
+
+    def claim(names: Mapping[str, ArtifactRef], uri: str) -> None:
+        """Refuse the verifier's reserved output name and any name two receipts carry."""
+        for name in names:
+            if name == "carry-bindings":
+                raise ValueError(
+                    f"CARRY_APPLICABILITY_FAILED: receipt {uri} carries the reserved output name "
+                    "'carry-bindings', which the carry verifier emits itself"
+                )
+            if name in emitted:
+                raise ValueError(
+                    f"CARRY_APPLICABILITY_FAILED: {stage.value} output {name!r} is carried by two "
+                    "listed receipts; the carried outputs must partition the stage's output names"
+                )
+
     for entry in listed:
         if entry.stage_version is not None and entry.stage_version != STAGE_VERSIONS[stage]:
             raise ValueError(
@@ -104,13 +130,36 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
         except ValueError:
             # Not a sealed JSON document: a raw byte artifact (an upstream LICENSE file)
             # rides on its verified byte identity alone, recorded for review.
-            bindings.append(CarryReceiptBinding(uri=entry.uri, sha256=entry.sha256, kind="sealed-document"))
+            claim(entry.outputs, entry.uri)
+            bindings.append(
+                CarryReceiptBinding(
+                    uri=entry.uri,
+                    sha256=entry.sha256,
+                    kind="sealed-document",
+                    outputs={name: output.sha256 for name, output in entry.outputs.items()},
+                )
+            )
+            for name, output in entry.outputs.items():
+                emitted[name] = ArtifactRef(uri=output.uri, sha256=output.sha256)
             continue
         try:
             receipt = StageReceipt.model_validate(document)
         except ValidationError:
-            bindings.append(CarryReceiptBinding(uri=entry.uri, sha256=entry.sha256, kind="sealed-document"))
+            claim(entry.outputs, entry.uri)
+            bindings.append(
+                CarryReceiptBinding(
+                    uri=entry.uri,
+                    sha256=entry.sha256,
+                    kind="sealed-document",
+                    outputs={name: output.sha256 for name, output in entry.outputs.items()},
+                )
+            )
+            for name, output in entry.outputs.items():
+                emitted[name] = ArtifactRef(uri=output.uri, sha256=output.sha256)
             continue
+        # The receipt's own recorded outputs are what this stage emits; verify their bytes now
+        # that the receipt is parsed.
+        verify_evidence(list(receipt.outputs.values()))
         if receipt.inputs.stage is not stage:
             raise ValueError(
                 f"CARRY_APPLICABILITY_FAILED: receipt {entry.uri} records stage "
@@ -140,6 +189,19 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
                     f"{dependency_stage.value} dependency sha256 {recorded.sha256}; "
                     "this execution provides no artifact with that digest"
                 )
+        # A stage receipt's carried outputs derive from the receipt itself: the config may
+        # not declare bytes beside it. A declared output must match the receipt's own record
+        # name-for-name and sha-for-sha; anything else would emit bytes the receipt never
+        # produced (the spoof the captain's probe demonstrated).
+        claim(receipt.outputs, entry.uri)
+        for name, declared in entry.outputs.items():
+            recorded = receipt.outputs.get(name)
+            if recorded is None or recorded.sha256 != declared.sha256:
+                raise ValueError(
+                    f"CARRY_APPLICABILITY_FAILED: receipt {entry.uri} declares output {name!r} at "
+                    f"sha256 {declared.sha256}, but the receipt's own output is "
+                    f"{'absent' if recorded is None else recorded.sha256}"
+                )
         bindings.append(
             CarryReceiptBinding(
                 uri=entry.uri,
@@ -148,8 +210,11 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
                 source_id=receipt.inputs.source_id,
                 input_digest=receipt.inputs.digest(),
                 provided_artifacts=checked,
+                outputs={name: output.sha256 for name, output in receipt.outputs.items()},
             )
         )
+        for name, output in receipt.outputs.items():
+            emitted[name] = ArtifactRef(uri=output.uri, sha256=output.sha256)
     output = CarryBindings(
         stage=stage,
         measurement_identity=measurement_identity(stage, job.inputs.source_id, job.inputs.artifacts),
@@ -159,4 +224,4 @@ def carry_forward_stage(job: StageJob) -> dict[str, ArtifactRef]:
         output.model_dump(mode="json"),
         prefix_join(job.output_root, f"{stage.value}/carry-bindings.json"),
     )
-    return {"carry-bindings": reference}
+    return {"carry-bindings": reference, **emitted}
