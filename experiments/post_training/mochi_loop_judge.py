@@ -423,3 +423,7 @@ MOCHI_LOOP_JUDGE = ModelPresets(
 
 def main() -> int:
     return rl.main(MOCHI_LOOP_JUDGE)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
