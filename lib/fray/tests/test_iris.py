@@ -32,6 +32,7 @@ from fray.types import (
     GpuConfig,
     JobRequest,
     JobStatus,
+    JobTags,
     ResourceConfig,
     TpuConfig,
 )
@@ -291,7 +292,7 @@ class _DummyActor:
     pass
 
 
-def test_a_job_request_without_tracking_fields_sends_no_tags():
+def test_a_job_request_without_tags_sends_none():
     client, fake_iris = _recording_iris_client()
     client.submit(JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop)))
     client.create_actor_group(_DummyActor, name="group", count=1)
@@ -299,19 +300,18 @@ def test_a_job_request_without_tracking_fields_sends_no_tags():
     assert fake_iris.submit.call_args_list[0].kwargs["description"] is None
 
 
-def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_given():
+def test_fray_job_tags_reach_iris_as_given():
     client, fake_iris = _recording_iris_client()
     client.submit(
         JobRequest(
             name="job",
             entrypoint=Entrypoint.from_callable(_noop),
-            tracking_category="inference",
-            tracking_gh_issue="Marin-Community/marin#7",
+            tags=JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
             description="Made-up serving note.",
         )
     )
     client.create_actor_group(
-        _DummyActor, name="group", count=1, actor_config=ActorConfig(tracking_category="data-processing")
+        _DummyActor, name="group", count=1, actor_config=ActorConfig(tags=JobTags(category="data-processing"))
     )
     assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [
         job_pb2.JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
