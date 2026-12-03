@@ -46,23 +46,20 @@ from pathlib import Path
 import click
 import requests
 from click.core import ParameterSource
-from fray.iris_backend import (
-    FrayIrisClient,
-    convert_constraints,
-    convert_job_tags,
-    convert_resources,
-    resolve_coscheduling,
-)
+from fray.iris_backend import FrayIrisClient, convert_constraints, convert_resources, resolve_coscheduling
 from fray.types import ANY_REGION, GpuConfig, ResourceConfig, create_environment
 from iris.cli.connect import connect_controller
 from iris.cli.job import build_tpu_alternatives, parse_gpu_spec
+from iris.cli.tracking import description_option, tracking_options
 from iris.client.client import IrisClient, Job
 from iris.cluster.tpu_topology import get_tpu_topology
 from iris.cluster.types import (
     Entrypoint,
     EnvironmentSpec,
+    JobCategory,
     is_job_finished,
 )
+from iris.rpc import job_pb2
 from rigging.config_discovery import find_project_root
 from rigging.connect import capability_path, proxy_path
 from rigging.secrets import resolve_secret_spec
@@ -70,7 +67,6 @@ from rigging.timing import Duration
 
 from marin.inference.config import (
     DEFAULT_CUDA_VLLM_VERSION,
-    TRACKING_CATEGORY,
     WORKER_PYTHON_VERSION,
     BrokerConfig,
     InferenceProxyConfig,
@@ -517,6 +513,8 @@ def _wait_and_report_endpoint(
     help="Seconds the client waits for the endpoint to register; on --backend vllm it also bounds "
     "the in-job server boot.",
 )
+@tracking_options
+@description_option
 def main(
     model: str,
     backend: str,
@@ -559,6 +557,9 @@ def main(
     dry_run: bool,
     wait: bool,
     wait_timeout: float,
+    tracking_category: str | None,
+    tracking_gh_issue: str | None,
+    description: str | None,
 ) -> None:
     """Serve MODEL (an HF id or gs:// path) on an Iris TPU or GPU slice."""
     logging.basicConfig(level=logging.INFO, format="[marin-serve] %(message)s")
@@ -767,7 +768,8 @@ def main(
                 max_retries_failure=0,
                 max_retries_preemption=max_retries_preemption,
                 task_image=None if brokered else task_image,
-                tags=convert_job_tags(TRACKING_CATEGORY, None),
+                tags=job_pb2.JobTags(category=tracking_category or JobCategory.INFERENCE, gh_issue=tracking_gh_issue),
+                description=description,
             )
             proxy_url = client.resolve_endpoint(endpoint)
             click.echo("")

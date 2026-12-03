@@ -14,7 +14,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
-from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, ResourceConfig, TpuConfig
+from fray.types import CpuConfig, EnvironmentConfig, GpuConfig, JobTags, ResourceConfig, TpuConfig
+from iris.cluster.types import JobCategory
 from rigging.filesystem.storage_path import StoragePath
 from rigging.timing import Duration
 
@@ -23,12 +24,12 @@ from marin.external_dependencies import VllmGpuRelease
 # Worker and isolated vLLM environments use one Python version so cloudpickle
 # and the launched callable stay compatible.
 WORKER_PYTHON_VERSION = "3.12"
-# Iris tracking category of every job the inference launcher submits: servers,
-# broker workers, the broker and weight preparation.
-TRACKING_CATEGORY = "inference"
+# Iris job tags of every job the inference launcher submits: servers, broker
+# workers, the broker and weight preparation.
+INFERENCE_JOB_TAGS = JobTags(category=JobCategory.INFERENCE)
 # Stock CUDA vLLM runs in an isolated uv-tool environment and does not
 # participate in Marin's workspace dependency resolution.
-DEFAULT_CUDA_VLLM_VERSION = "0.25.1"
+DEFAULT_CUDA_VLLM_VERSION = "0.34.0"
 VLLM_METRIC_PREFIX = "vllm:"
 VLLM_DATA_PARALLEL_SIZE_FLAGS = ("--data-parallel-size", "--data_parallel_size", "-dp")
 VLLM_TOPOLOGY_ALIASES = {
@@ -541,7 +542,7 @@ class IrisConfig:
 class RemoteInferenceConfig:
     """Remote serving; ``instances`` counts independent servers.
 
-    Multi-task geometry uses one coordinated vLLM group and stream loading.
+    Multi-task geometry uses one coordinated vLLM group; with local staging, each task stages its own copy.
     Session routing requires ``instances=1``, ``broker=None``.
     """
 
@@ -580,7 +581,5 @@ class RemoteInferenceConfig:
                 validate_serving_geometry_args(self.engine.extra_args)
         else:
             return
-        if native_group and self.model.object_store_load_mode is not ObjectStoreLoadMode.STREAM:
-            raise ValueError("multi-task GPU serving requires shared weights with stream loading")
         if self.instances != 1 or self.broker is not None:
             raise ValueError("native GPU serving requires one instance and no broker")

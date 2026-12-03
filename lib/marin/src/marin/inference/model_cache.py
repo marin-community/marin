@@ -15,7 +15,7 @@ from levanter.model_cache import CacheMode, resolve_hf_model_ref
 from rigging.timing import Duration
 
 from marin.inference.config import (
-    TRACKING_CATEGORY,
+    INFERENCE_JOB_TAGS,
     InferenceEngineConfig,
     IrisConfig,
     ServedModelConfig,
@@ -158,7 +158,7 @@ def _prepare_job_request(entry: str, iris: IrisConfig, environment: EnvironmentC
         priority=iris.priority,
         timeout=iris.task_timeout or _PREPARE_TIMEOUT,
         max_retries_failure=1,
-        tracking_category=TRACKING_CATEGORY,
+        tags=INFERENCE_JOB_TAGS,
     )
 
 

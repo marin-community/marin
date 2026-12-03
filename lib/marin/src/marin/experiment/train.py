@@ -24,8 +24,9 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import jmp
-from fray.types import GpuConfig, ResourceConfig
+from fray.types import GpuConfig, JobTags, ResourceConfig
 from haliax.partitioning import ResourceAxis
+from iris.cluster.types import JobCategory
 from levanter.adaptor import NoAdaptorConfig
 from levanter.checkpoint import CheckpointerConfig
 from levanter.eval_harness import LmEvalHarnessConfig
@@ -82,16 +83,8 @@ def _marin_mesh(tensor_parallel_size: int) -> MeshConfig:
     )
 
 
-def train_job(
-    pod_config: TrainLmOnPodConfig, *, timeout: Duration | None = None, tracking_category: str = "training"
-) -> None:
-    """Dispatch the assembled config as its own Fray training job.
-
-    ``tracking_category`` is the job's Iris tracking category. The default, ``"training"``,
-    is the kind of work and suits a job under a pre-training or SFT root; a caller that
-    submits the training job as its own root passes the purpose (``"pre-training"`` or
-    ``"sft"``) instead.
-    """
+def train_job(pod_config: TrainLmOnPodConfig, *, timeout: Duration | None = None) -> None:
+    """Dispatch the assembled config as its own Fray training job, tagged ``training``."""
     # GPU: resolve the env now so XLA_FLAGS is in the pod environment before the
     # worker imports JAX. TPU/CPU resolve in-worker, where mounted secrets are
     # available to the training client's credential lookup.
@@ -105,7 +98,7 @@ def train_job(
         resources=pod_config.resources,
         env_vars=env_vars,
         timeout=timeout,
-        tracking_category=tracking_category,
+        tags=JobTags(category=JobCategory.TRAINING),
     )(pod_config)
 
 

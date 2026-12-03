@@ -24,7 +24,8 @@ from fray.actor import ActorGroup, ActorHandle
 from fray.client import Client
 from fray.current_client import current_client
 from fray.local_backend import LocalClient
-from fray.types import ActorConfig, ResourceConfig
+from fray.types import ActorConfig, JobTags, ResourceConfig
+from iris.cluster.types import JobCategory
 from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.cross_region import TransferBudgetExceeded
 from rigging.filesystem.storage_path import StoragePath
@@ -61,8 +62,8 @@ logger = logging.getLogger(__name__)
 # ceiling. Additional shards are pulled by these long-lived replicas.
 MAX_IRIS_WORKER_REPLICAS = 1_000
 MAX_EXECUTION_NAME_LENGTH = 64
-# Iris tracking category of a pipeline's coordinator job; its workers inherit it.
-TRACKING_CATEGORY = "data-processing"
+# Iris job tags of a pipeline's coordinator job; its workers inherit them.
+COORDINATOR_JOB_TAGS = JobTags(category=JobCategory.DATA_PROCESSING)
 
 
 class IntraShardExecution(enum.StrEnum):
@@ -393,7 +394,7 @@ class ZephyrContext:
             count=1,
             resources=self.coordinator_resources,
             # The workers are the coordinator's child job and inherit its category.
-            actor_config=ActorConfig(max_concurrency=100, tracking_category=TRACKING_CATEGORY),
+            actor_config=ActorConfig(max_concurrency=100, tags=COORDINATOR_JOB_TAGS),
         )
         try:
             coordinator = coordinator_group.wait_ready(count=1)[0]

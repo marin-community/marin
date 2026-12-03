@@ -4,8 +4,8 @@ The `marin-loom` Pulumi stack manages `loom.oa.dev`: its GCE host with a
 retained Hyperdisk root disk, Artifact Registry repository, Secret Manager
 access, and Cloudflare DNS. The production host is an on-demand C4D VM with an
 AMD Turin CPU. It uses NVMe for its boot disk and gVNIC for networking, as
-required by the machine family. Hyperdisk performance is pinned to the included
-3,000 IOPS and 140 MB/s baseline. The operator's workstation builds the release
+required by the machine family. The Hyperdisk is provisioned for 6,000 IOPS and
+140 MB/s. The operator's workstation builds the release
 image, and the GCE host runs it as a Docker Compose application.
 
 ## Prerequisites
@@ -71,10 +71,10 @@ startup unit stores Docker state on the persistent root disk, reads one numbered
 `docker compose up -d`, applies the configured Loom deployment policy, and
 checks readiness. It does not clone a repository or build images on the VM.
 
-Each new Loom session container is capped at 1.5 CPU cores, 400 read IOPS,
-and 250 write IOPS on the root disk. Loom's `session.memory_max_gb` setting
+Each new Loom session container is capped at 1.5 CPU cores, 800 read IOPS,
+and 1,000 write IOPS on the root disk. Loom's `session.memory_max_gb` setting
 caps each session at 8 GiB by default. The host's `loom-sessions.slice` caps
-all sessions at three CPU cores, 24 GiB, 1,500 read IOPS, and 700 write IOPS.
+all sessions at three CPU cores, 24 GiB, 2,000 read IOPS, and 2,500 write IOPS.
 The slice applies memory reclaim at 20 GiB. The Loom server and Caddy run
 outside the slice. Containers created before the rollout keep their original
 limits until recreated. Containers launched directly through the Docker socket
@@ -308,11 +308,14 @@ to bind the new service account, then enable Loom alerts and redeploy Grafana.
 declares which GitHub pull request events start Loom runs. A rollout reconciles
 these rules with the launch profiles and federations. Each rule lists its
 repository ID, actions, optional label filters, bot allowlist, and launch
-templates. A new rule can target a Loom profile directly. Loom checks that
-the current PR is open and from the same repository. Both review rules set
-`include_drafts: true` so they can review draft PRs. Human authors need write
-access. The two review rules reuse the identities of the retired workflows so
-earlier runs and the holistic review conversation remain addressable.
+templates. A new rule can target a Loom profile directly. Both review rules
+set `include_drafts: true`. Same-repository PRs require a human author with
+write access or a bot listed on the rule. The holistic rule also accepts a
+fork if its owner has write access or a GitHub user ID listed in
+`forks.allowed_owner_ids`. If the author differs from the fork owner, the
+author also needs write access. A fork review starts from the base commit and
+reads the verified fork head through Git. The rules retain the retired workflows'
+IDs to preserve earlier runs and the holistic review conversation.
 
 The GitHub App must subscribe to **Pull request** events. After a
 [rollout](#deploy), check the App's recent deliveries for an eligible event
@@ -397,16 +400,20 @@ Belay app's admin page pauses it without a Loom deploy.
 
 The [PR review reminder watch](watches/pr-review-reminders.md) runs at 10:00
 Pacific each weekday. The digest in `#marin-eng` links the review applet and
-shows one line per PR with its title, last-update age, and each overdue
-reviewer's wait. Ages show elapsed calendar time. A request is due when it
-predates the same time on the previous weekday and the reviewer has had no
-activity since then. A new request or human comment, review, or commit by
-that reviewer restarts the clock. The digest skips a PR when its latest human
-comment, review, or commit came from a requested or previous reviewer.
-Commits without a linked GitHub identity count as updates from the PR author.
-Weekends are excluded and holidays count as weekdays. The digest also skips
-drafts, PRs last updated over seven days ago, and PRs by bots or people without
-repository write access.
+shows one line per PR with its title, most recent human activity for the listed
+reviewers, and each reviewer's wait. A request is overdue when it predates the
+same time on the previous weekday and the reviewer has had no activity since
+then. A repeat request restarts that clock. After a reviewer submits a review,
+they become eligible again when someone else leaves a human comment, submits a
+human review, adds a commit, or explicitly requests their review again. GitHub
+bots, agent-marked feedback, and blank comment-only reviews containing only
+automated notes do not qualify. Commits without a linked GitHub identity count
+as activity from the PR author.
+
+The digest shows only human activity within the last seven days. Opening a PR
+counts as activity for a first review. Weekends are excluded from the overdue
+cutoff and holidays count as weekdays. The digest skips drafts and PRs by bots
+or people without repository write access.
 
 Preview the messages locally with an authenticated `gh` CLI:
 
