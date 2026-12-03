@@ -45,8 +45,12 @@ _INITIALIZER = ArtifactHfModel(
 
 # The qualified .744 geometry: PP24/CP4/EP4/TP1 with 96 policy GPUs. PP16 was
 # disqualified at legal maximum; both arms use the same layout. The inference
-# engines keep the .715/.131 serving shape (5 engines, TP1/PP1, DP16/EP16) and
-# the .715 dspark draft model.
+# engines keep the .715/.131 serving shape (TP1/PP1, DP16/EP16) and
+# the .715 dspark draft model. Six engines (up from .131's five) place the gang
+# at 48 nodes: cw-us-east-08a's sliced NVL72 coscheduling needs the node count
+# to split into equal 10-16-node rack slices, and 44 (24 + 5x4) does not divide
+# across 3 racks while 48 = 3 x 16 does. Rollout capacity rises ~20%; every
+# training-side knob (batch, staleness, shares, judge settings) is unchanged.
 _DSPARK = sections.SpeculatorModel(
     source_uri="s3://marin-us-east-08a/marin/checkpoints/dspark/mochi/ablation-interleaved-two-layer/2026.11.25-skyrl",
     source_identity="sha256:e163ef4fb50cbdfd578f1d26a27adf35b7c22e5a597a8da63b4591a2190aa468",
@@ -55,7 +59,7 @@ _ROLE_PLAN = SkyRLRolePlan(
     colocate_all=False,
     policy_num_nodes=24,
     policy_num_gpus_per_node=4,
-    num_inference_engines=5,
+    num_inference_engines=6,
     inference_engine_tensor_parallel_size=1,
     inference_engine_pipeline_parallel_size=1,
     inference_engine_data_parallel_size=16,
@@ -160,7 +164,7 @@ _JUDGE_LAYOUT = Layout(
     host_cpu=120,
     host_disk="2TB",
     # The BRIEF pins the submit priority: interactive, not .131's production,
-    # so the 44-node GB200 allocation is returned promptly after each run.
+    # so the 48-node GB200 allocation is returned promptly after each run.
     priority="interactive",
     coordinator_timeout_hours=96,
     job_timeout_seconds=48 * 3600,
