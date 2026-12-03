@@ -24,9 +24,11 @@ _SCRIPTS = {
     "ja": re.compile(r"[\u3040-\u30ff\u3400-\u9fff]"),
     "ko": re.compile(r"[\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]"),
 }
+_MATH_SPAN = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)|\\\[.*?\\\]", re.S)
 _LATEX_COMMAND = re.compile(r"\\[A-Za-z]+")
 _LETTER = re.compile(r"[^\W\d_]")
 MIN_LETTERS_FOR_LANGUAGE = 40
+LANGUAGES = ("hi", "ja", "ko", "pt")
 
 
 class MathReplyDefect(StrEnum):
@@ -64,13 +66,19 @@ def _is_wrong_script(reply: str, language: str) -> bool:
     script = _SCRIPTS.get(language)
     if script is None:
         return False
-    prose = _LATEX_COMMAND.sub(" ", _FENCED.sub(" ", reply))
+    prose = _LATEX_COMMAND.sub(" ", _MATH_SPAN.sub(" ", _FENCED.sub(" ", reply)))
     letters = len(_LETTER.findall(prose))
     return letters >= MIN_LETTERS_FOR_LANGUAGE and not script.search(prose)
 
 
 def multilingual_math_defect(reply: str, language: str) -> MathReplyDefect | None:
-    """Return the first translation defect found in a visible math reply, or None."""
+    """Return the first translation defect found in a visible math reply, or None.
+
+    ``language`` is one of the multilingual v2 codes: ``hi``, ``ja``, ``ko`` or ``pt``. Portuguese shares the Latin
+    script with English, so it gets no script check.
+    """
+    if language not in LANGUAGES:
+        raise ValueError(f"Unsupported multilingual v2 language {language!r}; expected one of {LANGUAGES}")
     if _has_flattened_newlines(reply):
         return MathReplyDefect.FLATTENED_NEWLINES
     if _has_broken_latex(reply):
