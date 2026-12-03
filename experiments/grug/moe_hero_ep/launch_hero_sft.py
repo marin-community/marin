@@ -173,8 +173,28 @@ def _sft_decay_steps(updates: int) -> int:
     return max(2, round(updates * SFT_DECAY_FRACTION))
 
 
+def _single_stage_weights(
+    train_weights: dict[str, float] | list[tuple[int, dict[str, float]]] | None,
+) -> dict[str, float] | None:
+    """Collapse a staged schedule whose stages all carry the same weights.
+
+    Stage steps are counted in the batch size the manifest was written for. Mochi trains at another
+    batch size, so a boundary would land on a different sequence and off the mixture's block grid.
+    Identical stages need no boundary; differing ones are refused.
+    """
+    if not isinstance(train_weights, list):
+        return train_weights
+    first = train_weights[0][1]
+    if any(weights != first for _, weights in train_weights[1:]):
+        raise ValueError(
+            "Mochi SFT does not support prepared data whose train_weights stages differ: "
+            "stage steps are counted in the manifest's batch size"
+        )
+    return first
+
+
 def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_step: int) -> LmDataConfig:
-    """Start the published mixture's clock at the restored step."""
+    """Start the published mixture's clock at the restored step, as one weight stage."""
     if ctx.is_fingerprint:
         return LmDataConfig(
             tokenizer=prepared_data.tokenizer,
@@ -185,7 +205,9 @@ def _prepared_data_config(ctx: StepContext, prepared_data: PreparedData, start_s
     data = prepared_data.load(ctx)
     if data.mixture_start_step not in (None, start_step):
         raise ValueError("Prepared data mixture_start_step differs from the Mochi initializer")
-    return dataclasses.replace(data, mixture_start_step=start_step)
+    return dataclasses.replace(
+        data, mixture_start_step=start_step, train_weights=_single_stage_weights(data.train_weights)
+    )
 
 
 def plan_sft_mixture(stores: Mapping[str, SftStore], *, batch_size: int, replay_fraction: float) -> SftMixturePlan:
