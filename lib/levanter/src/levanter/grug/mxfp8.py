@@ -17,3 +17,5 @@ class ExpertMxfp8(StrEnum):
     """No GEMM: every operand stays in the token dtype, bfloat16 for the hero."""
     ALL = "all"
     """The forward and data-gradient GEMMs and the weight gradients, quantized along the token axis per expert."""
+    NVFP4 = "nvfp4"
+    """NVFP4 forward projections with stochastically requantized MXFP8 backward operands."""

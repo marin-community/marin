@@ -489,6 +489,8 @@ class GrugRunConfig:
     max_task_failures: int = 10
 
     def __post_init__(self):
+        if self.model.expert_mxfp8 == ExpertMxfp8.NVFP4 and self.eval is not None and self.eval.dropless_eval:
+            raise ValueError("NVFP4 evaluation requires the training expert mesh; disable dropless_eval")
         if self.stop_after_steps is not None and self.stop_after_steps > self.last_step:
             raise ValueError(
                 f"stop_after_steps={self.stop_after_steps} is past the optimizer's last defined step {self.last_step}; "
@@ -651,6 +653,8 @@ def _to_dropless_local(
     trained with MXFP8 experts is evaluated dropless with bf16 experts.
     """
     expert_mlp = model.stacked_blocks.stacked.mlp.expert_mlp
+    if expert_mlp.ragged_expert_mxfp8 == ExpertMxfp8.NVFP4:
+        raise ValueError("NVFP4 evaluation requires the training expert mesh; enable eval_current or eval_ema")
     dropless = dataclasses.replace(
         expert_mlp,
         implementation=implementation,
@@ -1131,7 +1135,7 @@ def balance_attention_rows(batch: GrugLmExample) -> GrugLmExample:
     )
 
 
-def _loss_and_grads(params, batch, mp: jmp.Policy, z_loss: float | None):
+def _loss_and_grads(params, batch, mp: jmp.Policy, z_loss: float | None, *, rounding_key: PRNGKeyArray | None = None):
     def loss_fn(model):
         compute_params = mp.cast_to_compute(model)
         return compute_params.next_token_loss(
@@ -1141,13 +1145,22 @@ def _loss_and_grads(params, batch, mp: jmp.Policy, z_loss: float | None):
             reduction="mean",
             logsumexp_weight=z_loss,
             return_router_metrics=True,
+            rounding_key=rounding_key,
         )
 
     return jax.value_and_grad(loss_fn, has_aux=True)(params)
 
 
-def _compute_diagnostic_watch_stats(params, batch, mp: jmp.Policy, z_loss: float | None, watch_config: WatchConfig):
-    (_, _), grads = _loss_and_grads(params, batch, mp, z_loss)
+def _compute_diagnostic_watch_stats(
+    params,
+    batch,
+    mp: jmp.Policy,
+    z_loss: float | None,
+    watch_config: WatchConfig,
+    *,
+    rounding_key: PRNGKeyArray | None = None,
+):
+    (_, _), grads = _loss_and_grads(params, batch, mp, z_loss, rounding_key=rounding_key)
     return compute_watch_stats(
         watch_targets=watch_config.watch_targets,
         include_norms=watch_config.include_norms,
@@ -1161,7 +1174,12 @@ def _compute_diagnostic_watch_stats(params, batch, mp: jmp.Policy, z_loss: float
 
 
 def _make_diagnostic_watch_step(
-    mp: jmp.Policy, *, z_loss_weight: float, watch_config: WatchConfig, balance_rows: bool = False
+    mp: jmp.Policy,
+    *,
+    z_loss_weight: float,
+    watch_config: WatchConfig,
+    balance_rows: bool = False,
+    rounding_seed: int | None = None,
 ):
     watch_targets = (
         tuple(t.strip() for t in watch_config.watch_targets.split(","))
@@ -1175,11 +1193,14 @@ def _make_diagnostic_watch_step(
     z_loss = z_loss_weight if z_loss_weight > 0 else None
 
     @jax.jit
-    def diagnostic_watch_step(params: Transformer, batch, pending_qb_betas: jax.Array):
+    def diagnostic_watch_step(params: Transformer, batch, pending_qb_betas: jax.Array, step: jax.Array):
         params = apply_qb_betas(params, pending_qb_betas)
         if balance_rows:
             batch = balance_attention_rows(batch)
-        return _compute_diagnostic_watch_stats(params, batch, mp, z_loss, diagnostic_watch_config)
+        rounding_key = None if rounding_seed is None else jax.random.fold_in(jax.random.key(rounding_seed), step)
+        return _compute_diagnostic_watch_stats(
+            params, batch, mp, z_loss, diagnostic_watch_config, rounding_key=rounding_key
+        )
 
     return diagnostic_watch_step
 
@@ -1207,6 +1228,7 @@ def _make_train_step(
     *,
     z_loss_weight: float,
     ema_beta: float | None,
+    rounding_seed: int | None = None,
     max_grad_norm: float | None = None,
     watch_config: WatchConfig | None = None,
     offload_opt_state: bool = False,
@@ -1251,7 +1273,8 @@ def _make_train_step(
         if balance_rows:
             # Moves rows between batch shards; see `balance_attention_rows` for its effect on the loss.
             batch = balance_attention_rows(batch)
-        (loss, summarized_metrics), grads = _loss_and_grads(qb_params, batch, mp, z_loss)
+        rounding_key = None if rounding_seed is None else jax.random.fold_in(jax.random.key(rounding_seed), state.step)
+        (loss, summarized_metrics), grads = _loss_and_grads(qb_params, batch, mp, z_loss, rounding_key=rounding_key)
         metrics = {"train/loss": loss, **summarized_metrics}
         # The watch below reads the unclipped gradients, so grad/norm/* keep their pre-clip meaning.
         raw_grads = grads
@@ -1540,6 +1563,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
 
     optimizer = config.optimizer.build(trainer.num_train_steps)
     watch_config = trainer.watch
+    rounding_seed = trainer.seed if config.model.expert_mxfp8 == ExpertMxfp8.NVFP4 else None
     diagnostic_watch_step = None
     inline_watch_config = watch_config if watch_config.is_enabled else None
     if watch_config.is_enabled and config.trainer.watch_mode == WatchMode.DIAGNOSTIC:
@@ -1547,6 +1571,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
             trainer.mp,
             z_loss_weight=config.trainer.z_loss_weight,
             watch_config=watch_config,
+            rounding_seed=rounding_seed,
             balance_rows=config.trainer.balance_attention_rows,
         )
         inline_watch_config = None
@@ -1556,6 +1581,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
         z_loss_weight=config.trainer.z_loss_weight,
         ema_beta=config.trainer.ema_beta,
         watch_config=inline_watch_config,
+        rounding_seed=rounding_seed,
         max_grad_norm=config.trainer.max_grad_norm,
         offload_opt_state=config.trainer.offload_opt_state,
         master_param_mode=config.trainer.master_param_mode,
@@ -1787,7 +1813,7 @@ def _run_grug_local(config: GrugRunConfig) -> None:
                     watch_config.is_enabled and watch_config.interval > 0 and current_step % watch_config.interval == 0
                 )
                 if watch_due and diagnostic_watch_step is not None:
-                    watch_stats = diagnostic_watch_step(state.params, batch, state.pending_qb_betas)
+                    watch_stats = diagnostic_watch_step(state.params, batch, state.pending_qb_betas, state.step)
                     jax.block_until_ready(watch_stats)
                 else:
                     watch_stats = None

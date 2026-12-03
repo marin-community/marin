@@ -361,10 +361,10 @@ def build_diagnostic_run(
                     steps_per_eval=eval_every,
                     eval_batch_size=batch_axes,
                     seq_lens=hero_eval_seq_lens(model.max_seq_len),
-                    eval_current=False,  # matches the ladder; see #8861
+                    eval_current=model.expert_mxfp8 != ExpertMxfp8.NONE,
                     eval_ema=False,
                     compute_bpb=True,
-                    dropless_eval=True,
+                    dropless_eval=model.expert_mxfp8 == ExpertMxfp8.NONE,
                 )
                 if eval_every > 0
                 else None
@@ -474,8 +474,8 @@ def build_diagnostic_run(
     type=click.Choice([choice.value for choice in ExpertMxfp8]),
     default=None,
     help=(
-        "Override the routed-expert GEMMs that run in MXFP8. all requires the ragged_all_to_all backend on "
-        "SM100 GPUs. Defaults to the hero spec."
+        "Select routed-expert precision on SM100. nvfp4 uses NVFP4 forward and MXFP8 backward, with MXFP8 "
+        "throughout the final sixth of layers. Defaults to the hero spec."
     ),
 )
 @click.option(

@@ -443,7 +443,7 @@ class GrugModelConfig:
                 f"expert_mxfp8={self.expert_mxfp8} requires moe_implementation='ragged_all_to_all', "
                 f"got {self.moe_implementation!r}"
             )
-        if self.expert_mxfp8 == ExpertMxfp8.ALL:
+        if self.expert_mxfp8 != ExpertMxfp8.NONE:
             # The MXFP8 kernels' swizzled scales tile both expert GEMM widths; the expert MLP checks this
             # too, but only once the model is traced on the allocated devices.
             expert_width = self.latent_dim if self.latent_dim is not None else self.hidden_dim
@@ -1160,6 +1160,8 @@ class MoEMLP(eqx.Module):
         self,
         x: Float[Array, "B S D"],
         token_valid: Bool[Array, "B S"],
+        *,
+        rounding_key: PRNGKeyArray | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         x_flat = _flatten_tokens(x)
         token_valid_flat = _flatten_tokens(token_valid)
@@ -1255,6 +1257,7 @@ class MoEMLP(eqx.Module):
             selected_experts.astype(jnp.int32),
             combine_weights,
             token_valid=token_valid_flat,
+            rounding_key=rounding_key,
             mesh=get_abstract_mesh(),
             report_capacity_overflow=self.cfg.report_capacity_overflow,
         )
@@ -1338,6 +1341,7 @@ class Block(eqx.Module):
         disable_rope: bool | jax.Array = False,
         is_global: bool | jax.Array = False,
         global_query_scale: Float[Array, "B S"] | None = None,
+        rounding_key: PRNGKeyArray | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         # A remat policy acts on named intermediates, and a block argument is not one. This
         # reassignment routes every use below through the name, which lets the policy offload it.
@@ -1355,7 +1359,7 @@ class Block(eqx.Module):
         x = x + attn_out
         mlp_in = self.mlp_gated_norm(self.rms_mlp(x))
         token_valid = token_validity_from_attention_mask(mask, batch_size=x.shape[0], sequence_length=x.shape[1])
-        mlp_out, router_stats = self.mlp(mlp_in, token_valid)
+        mlp_out, router_stats = self.mlp(mlp_in, token_valid, rounding_key=rounding_key)
         if self.shared is not None:
             for shared_expert in self.shared:
                 mlp_out = mlp_out + shared_expert(mlp_in, activation=ActivationFunctionEnum.silu)
@@ -1430,6 +1434,8 @@ class Transformer(eqx.Module):
         self,
         token_ids: Int[Array, "B S"],
         mask: AttentionMask | jax.Array | None = None,
+        *,
+        rounding_key: PRNGKeyArray | None = None,
     ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
         if mask is None:
             mask = AttentionMask.causal()
@@ -1491,9 +1497,9 @@ class Transformer(eqx.Module):
 
         def _scan_layers(
             carry_hidden: Float[Array, "B S D"],
-            scan_inputs: tuple[Block, jax.Array],
+            scan_inputs: tuple[Block, jax.Array, PRNGKeyArray | None],
         ) -> tuple[Float[Array, "B S D"], dict[str, jax.Array]]:
-            layer, layer_use_long_mask = scan_inputs
+            layer, layer_use_long_mask, layer_key = scan_inputs
             use_long = jnp.asarray(layer_use_long_mask, dtype=jnp.bool_)
             lower_bounds = jnp.where(use_long, long_lower_bounds, short_lower_bounds)
             layer_mask = long_mask.with_fa4_bounds(lower_bounds, valid)
@@ -1503,11 +1509,27 @@ class Transformer(eqx.Module):
                 use_long,
                 use_long,
                 global_query_scale,
+                rounding_key=layer_key,
             )
 
-        hidden, stacked_router_stats = jax.lax.scan(
-            _scan_layers, hidden, xs=(self.stacked_blocks.stacked, mask_schedule)
-        )
+        layers = self.stacked_blocks.stacked
+        if layers.mlp.expert_mlp.ragged_expert_mxfp8 == ExpertMxfp8.NVFP4:
+            # The final ceil(depth / 6) layers keep MXFP8. Separate scans keep both kernel choices static.
+            split = cfg.num_layers * 5 // 6
+            if split:
+                prefix = jax.tree.map(lambda a: a[:split], layers)
+                layer_keys = None if rounding_key is None else random.split(rounding_key, split)
+                hidden, prefix_stats = jax.lax.scan(_scan_layers, hidden, (prefix, mask_schedule[:split], layer_keys))
+            tail = jax.tree.map(lambda a: a[split:], layers)
+            expert = dataclasses.replace(tail.mlp.expert_mlp, ragged_expert_mxfp8=ExpertMxfp8.ALL)
+            tail = eqx.tree_at(lambda b: b.mlp.expert_mlp, tail, expert)
+            hidden, stacked_router_stats = jax.lax.scan(_scan_layers, hidden, (tail, mask_schedule[split:], None))
+            if split:
+                stacked_router_stats = jax.tree.map(
+                    lambda pre, post: jnp.concatenate((pre, post)), prefix_stats, stacked_router_stats
+                )
+        else:
+            hidden, stacked_router_stats = jax.lax.scan(_scan_layers, hidden, (layers, mask_schedule, None))
         # One cross-device reduction for the whole stack of layers, instead of one inside every
         # scan iteration. See `moe_routing_stats_local`.
         reduced_router_stats = reduce_moe_routing_stats(
@@ -1536,8 +1558,10 @@ class Transformer(eqx.Module):
         self,
         token_ids: Int[Array, "B S"],
         mask: AttentionMask | jax.Array | None = None,
+        *,
+        rounding_key: PRNGKeyArray | None = None,
     ) -> Float[Array, "B S V"]:
-        hidden, _ = self(token_ids, mask=mask)
+        hidden, _ = self(token_ids, mask=mask, rounding_key=rounding_key)
         return jnp.einsum("bsh,hd->bsd", hidden, self.output_proj, out_sharding=_activation_spec(hidden))
 
     def to_state_dict(self, prefix: str | None = None) -> dict[str, jax.Array]:
@@ -1553,8 +1577,9 @@ class Transformer(eqx.Module):
         logsumexp_weight: float | None = None,
         loss_dtype: jnp.dtype = jnp.float32,
         return_router_metrics: bool = False,
+        rounding_key: PRNGKeyArray | None = None,
     ) -> jax.Array | tuple[jax.Array, dict[str, jax.Array | SummaryStats]]:
-        hidden, router_metrics = self(token_ids, mask=mask)
+        hidden, router_metrics = self(token_ids, mask=mask, rounding_key=rounding_key)
         labels = jnp.pad(token_ids[:, 1:], ((0, 0), (0, 1))).astype(jnp.int32)
         loss_weight = loss_weight.astype(loss_dtype)
 

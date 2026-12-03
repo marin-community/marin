@@ -26,7 +26,7 @@ import pytest
 from levanter.grug._moe.ep_common import _aligned_receiver_rows, _receiver_group_spans
 from levanter.grug._moe.ep_ragged_all_to_all import _CuteExpertMlp, _RoutingWeightGradient
 from levanter.grug._moe.mxfp8.quantize import dequantize_mxfp8, quantize_mxfp8
-from levanter.testing.devices import nvidia_compute_capability
+from levanter.utils.jax_utils import nvidia_compute_capability
 
 _HIGHEST = jax.lax.Precision.HIGHEST
 _SM100_COMPUTE_CAPABILITY_MAJOR = 10

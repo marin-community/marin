@@ -168,7 +168,8 @@ class _Mxfp8ExpertMlp:
         out = mxfp8_fused_gemm(h, h_scales, w2, w2_scales, layout.group_ends, b_major=WeightMajor.N)
         return out, h
 
-    def backward(self, residuals, cotangent):
+    def backward(self, residuals, cotangent, *, rounding_key=None):
+        del rounding_key
         res = _Mxfp8Residuals(*residuals)
         rows, hidden = cotangent.shape
         intermediate = res.moe_w2_local.shape[1]

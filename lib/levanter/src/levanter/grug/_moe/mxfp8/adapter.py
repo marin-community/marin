@@ -28,7 +28,8 @@ Scale-factor layouts, all float8_e8m0fnu bytes:
 - weights: one swizzled ``(N, K / 32)`` block per expert, stacked, whichever way the values are
   stored (:class:`WeightMajor`).
 
-The routing-weight knobs of the kernels (alpha, prob, norm_const) are pinned to 1.
+The MXFP8 path leaves routing weights at one. NVFP4 uses the epilogue's per-expert
+alpha and per-row scale to restore its FP32 outer scales before conversion to bf16.
 
 Launchers are memoized through :func:`levanter.cutlass_kernel_cache.cute_launcher_factory`, so
 shape-identical calls share one CuTeDSL compile and the persistent kernel cache can serve them.
@@ -46,7 +47,8 @@ from quack.cute_dsl_utils import get_max_active_clusters
 
 from levanter.cutlass_kernel_cache import cute_launcher_factory, cutlass_call, gpu_compute_capability
 from levanter.grug._moe.mxfp8.layout import GROUP_PAD
-from levanter.grug._moe.mxfp8.quantize import MXFP8_BLOCK_SIZE, SF_TILE_COLS, SF_TILE_ROWS, WeightMajor
+from levanter.grug._moe.mxfp8.nvfp4 import NVFP4_BLOCK_SIZE, Nvfp4Operand
+from levanter.grug._moe.mxfp8.quantize import MXFP8_BLOCK_SIZE, SF_TILE_COLS, SF_TILE_ROWS, WeightMajor, _swizzle_tiles
 
 # (mma_tiler_mn, cluster_shape_mn) per kernel. A sweep of tile and cluster shapes on one B200 at
 # H = I = 3072, 3 experts and 302,336 rows found no other configuration more than 3% faster for
@@ -149,13 +151,21 @@ def _weight_features(b_q: jax.Array, major: WeightMajor) -> tuple[int, int, int]
 
 
 @cute_launcher_factory
-def _gemm_launcher(*, expert_count, mma_tiler_mn, cluster_shape_mn, max_active_clusters):
+def _gemm_launcher(*, expert_count, mma_tiler_mn, cluster_shape_mn, max_active_clusters, nvfp4=False):
     """Signature: (stream, a, b, sfa, sfb, offs, alpha, prob, out, workspace)."""
 
     @cute.jit
     def launcher(stream, mA, mB, mSFA, mSFB, mOffs, mAlpha, mProb, mD, mWorkspace):
+        if cutlass.const_expr(nvfp4):
+            # The JAX buffers pack two E2M1 values in each byte of contiguous K.
+            mA = cute.make_tensor(
+                cute.recast_ptr(mA.iterator, dtype=cutlass.Float4E2M1FN), cute.recast_layout(4, 8, mA.layout)
+            )
+            mB = cute.make_tensor(
+                cute.recast_ptr(mB.iterator, dtype=cutlass.Float4E2M1FN), cute.recast_layout(4, 8, mB.layout)
+            )
         kernel = BlockScaledMoEGroupedGemmQuantKernel(
-            sf_vec_size=MXFP8_BLOCK_SIZE,
+            sf_vec_size=NVFP4_BLOCK_SIZE if nvfp4 else MXFP8_BLOCK_SIZE,
             acc_dtype=cutlass.Float32,
             use_2cta_instrs=mma_tiler_mn[0] == _TWO_CTA_TILE_M,
             mma_tiler_mn=mma_tiler_mn,
@@ -186,9 +196,9 @@ def _gemm_launcher(*, expert_count, mma_tiler_mn, cluster_shape_mn, max_active_c
             None,  # norm_const
             mOffs,
             mAlpha,
-            None,  # row_scale
+            mProb if cutlass.const_expr(nvfp4) else None,  # per-row dequantization scale
             None,  # bias
-            mProb,
+            None if cutlass.const_expr(nvfp4) else mProb,
             max_active_clusters,
             stream,
         )
@@ -224,9 +234,49 @@ def mxfp8_fused_gemm(a_q, a_sf, b_q, b_sf, offs, *, b_major: WeightMajor):
             f"GEMM requires at least {a_scale_size} activation and {b_scale_size} weight scales, "
             f"got {a_sf.size} and {b_sf.size}"
         )
+    return _grouped_forward(a_q, a_sf, b_q, b_sf, offs, b_major, _ones(experts), _ones(m), nvfp4=False)
+
+
+def nvfp4_grouped_gemm(tokens: Nvfp4Operand, weights: Nvfp4Operand, offs: jax.Array) -> jax.Array:
+    """Native block-scaled E2M1 GEMM with a weight scale per expert and an activation scale per row."""
+    # The cuDNN row-scale epilogue used for per-token dequantization is architecture-specific.
+    if gpu_compute_capability() != 100:
+        raise RuntimeError("The NVFP4 grouped GEMM requires an SM100 GPU")
+    rows, packed_k = tokens.packed.shape
+    experts, n, weight_k = weights.packed.shape
+    _check_padded_rows(rows, offs, experts)
+    blocks = packed_k * 2 // NVFP4_BLOCK_SIZE
+    if packed_k * 2 % NVFP4_BLOCK_SIZE or weight_k != packed_k or tokens.scales.shape != (rows, blocks):
+        raise ValueError("NVFP4 activation block scales or contraction dimension do not match")
+    if weights.scales.shape != (experts, n, blocks):
+        raise ValueError("NVFP4 weight block scales do not match the packed weights")
+    if tokens.outer.shape != (rows, 1) or weights.outer.shape != (experts, 1, 1):
+        raise ValueError("NVFP4 outer scales must have one value per token and per expert")
+    for operand in (tokens, weights):
+        if operand.packed.dtype != jnp.uint8 or operand.scales.dtype != jnp.float8_e4m3fn:
+            raise ValueError("NVFP4 requires packed E2M1 bytes and E4M3 block scales")
+        if operand.outer.dtype != jnp.float32:
+            raise ValueError("NVFP4 outer scales must be float32")
+    return _grouped_forward(
+        tokens.packed,
+        _swizzle_tiles(tokens.scales),
+        weights.packed,
+        _swizzle_tiles(weights.scales),
+        offs,
+        WeightMajor.K,
+        weights.outer.reshape(experts),
+        tokens.outer.reshape(rows),
+        nvfp4=True,
+    )
+
+
+def _grouped_forward(a_q, a_sf, b_q, b_sf, offs, b_major, expert_scale, row_scale, *, nvfp4):
+    m = a_q.shape[0]
+    experts, n, _ = _weight_features(b_q, b_major)
     mma_tiler_mn, cluster_shape_mn = _GEMM_TILING
     launcher = _gemm_launcher(
         expert_count=experts,
+        nvfp4=nvfp4,
         mma_tiler_mn=mma_tiler_mn,
         cluster_shape_mn=cluster_shape_mn,
         max_active_clusters=_max_active_clusters(cluster_shape_mn),
@@ -247,8 +297,8 @@ def mxfp8_fused_gemm(a_q, a_sf, b_q, b_sf, offs, *, b_major: WeightMajor):
         a_sf.reshape(-1),
         b_sf.reshape(-1),
         offs.astype(jnp.int32),
-        _ones(experts),
-        jnp.ones((m, 1, 1), jnp.float32),
+        expert_scale,
+        row_scale if nvfp4 else row_scale.reshape(m, 1, 1),
     )
     return out[0]
 

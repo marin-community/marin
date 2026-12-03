@@ -433,6 +433,7 @@ class MoEExpertMlp(eqx.Module):
         selected_experts: Int[Array, "T K"],
         combine_weights: Float[Array, "T K"],
         *,
+        rounding_key: jax.Array | None = None,
         token_valid: Bool[Array, "T"] | None = None,
         mesh: jax.sharding.AbstractMesh | None = None,
         report_capacity_overflow: bool = False,
@@ -445,6 +446,7 @@ class MoEExpertMlp(eqx.Module):
             w_gate_up,
             self.w_down,
             token_valid=token_valid,
+            rounding_key=rounding_key,
             activation=self.activation,
             implementation=self.implementation,
             mesh=mesh,
@@ -478,6 +480,7 @@ def moe_mlp(
     num_expert_waves: int = 1,
     combine_in_fp32: bool = False,
     shadow_experts: ShadowExperts | None = None,
+    rounding_key: jax.Array | None = None,
     ragged_expert_mxfp8: ExpertMxfp8 = ExpertMxfp8.NONE,
 ) -> Float[Array, "T D"] | tuple[Float[Array, "T D"], MoeDispatchCounts]:
     """Functional routed MoE MLP core used by Grug modules and benchmarks.
@@ -511,7 +514,8 @@ def moe_mlp(
     `ragged_expert_mxfp8` selects the routed-expert GEMMs that run with MXFP8 operands
     (`ExpertMxfp8`). `ALL` runs only on `ragged_all_to_all` over an expert axis of size two or
     more, for SiLU experts and bfloat16 tokens on an SM100 GPU with the MXFP8 expert MLP
-    installed. Any other `ALL` call raises rather than running the experts in another format.
+    installed. `NVFP4` uses the same backend with NVFP4 forward operands and MXFP8 gradients.
+    Its backward pass requires a step- and layer-specific `rounding_key` for stochastic rounding.
 
     Set `report_capacity_overflow=True` to also return sender and receiver
     capacity drops plus padding-skipped assignment counts.
@@ -692,7 +696,9 @@ def moe_mlp(
                 transport_capacity_factor=pooled_transport_capacity_factor,
             )
         elif resolved_implementation == "ragged_all_to_all":
-            shard_local_fn = partial(_moe_mlp_ep_ragged_a2a_local, shadow_experts=shadow_experts, mxfp8=ragged_expert_mxfp8)
+            shard_local_fn = partial(
+                _moe_mlp_ep_ragged_a2a_local, shadow_experts=shadow_experts, mxfp8=ragged_expert_mxfp8
+            )
         elif resolved_implementation == "fixed_all_to_all":
             shard_local_fn = _moe_mlp_ep_fixed_a2a_local
         elif resolved_implementation == "fixed_pooled_wave_all_to_all":
@@ -716,6 +722,7 @@ def moe_mlp(
         w_up_gate = _reshard_for_shard_map(w_up_gate, mesh, w_up_gate_spec)
         w_down = _reshard_for_shard_map(w_down, mesh, w_down_spec)
 
+        key_inputs = (rounding_key,) if ragged_expert_mxfp8 == ExpertMxfp8.NVFP4 and rounding_key is not None else ()
         shard_fn = shard_map(
             partial(
                 shard_local_fn,
@@ -732,11 +739,12 @@ def moe_mlp(
                 token_spec,
                 w_up_gate_spec,
                 w_down_spec,
+                *(P() for _ in key_inputs),
             ),
             out_specs=(token_spec, CapacityDrops(sender_dropped=P(), receiver_dropped=P())),
             check_vma=False,
         )
-        out, drops = shard_fn(x, selected_experts, combine_weights, token_valid, w_up_gate, w_down)
+        out, drops = shard_fn(x, selected_experts, combine_weights, token_valid, w_up_gate, w_down, *key_inputs)
         if report_capacity_overflow:
             return out, dispatch_counts(drops)
         return out

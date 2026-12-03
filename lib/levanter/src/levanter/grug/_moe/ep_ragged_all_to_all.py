@@ -61,6 +61,7 @@ from levanter.grug._moe.ep_common import (
 )
 from levanter.grug._moe.mxfp8.triton_quant import mxfp8_triton_quant_available
 from levanter.grug.mxfp8 import ExpertMxfp8
+from levanter.utils.jax_utils import nvidia_compute_capability
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,7 @@ class _RoutingWeightGradient(StrEnum):
     EXPERT_SIDE = auto()
 
 
-class _ExpertMlp(Protocol):
+class _ExpertMlp[Residuals](Protocol):
     """Runs the expert MLP over a receiver buffer laid out expert-major, with its own backward.
 
     Each expert's rows start at a multiple of ``receiver_alignment`` rows; with alignment 1 they
@@ -163,7 +164,8 @@ class _ExpertMlp(Protocol):
         moe_w2_local: Float[Array, "Echunk I H"],
         physical_group_sizes: Int[Array, "Echunk"],
         active_group_sizes: Int[Array, "Echunk"],
-    ) -> tuple[Float[Array, "Rrecv H"], tuple[jax.Array, ...]]: ...
+        /,
+    ) -> tuple[Float[Array, "Rrecv H"], Residuals]: ...
 
     def apply(
         self,
@@ -172,6 +174,7 @@ class _ExpertMlp(Protocol):
         moe_w2_local: Float[Array, "Echunk I H"],
         physical_group_sizes: Int[Array, "Echunk"],
         active_group_sizes: Int[Array, "Echunk"],
+        /,
     ) -> tuple[Float[Array, "Rrecv H"], object]:
         """`forward`'s output without the residuals, for a forward pass whose backward recomputes.
 
@@ -181,9 +184,9 @@ class _ExpertMlp(Protocol):
         ...
 
     def backward(
-        self, residuals: tuple[jax.Array, ...], cotangent: Float[Array, "Rrecv H"]
+        self, residuals: Residuals, cotangent: Float[Array, "Rrecv H"], /, *, rounding_key: jax.Array | None = None
     ) -> tuple[
-        Float[Array, "Rrecv H"], Float[Array, "Echunk H I2"], Float[Array, "Echunk I H"], Float[Array, "Rrecv"]
+        Float[Array, "Rrecv H"], Float[Array, "Echunk H I2"], Float[Array, "Echunk I H"], Float[Array, "Rrecv"] | None
     ]: ...
 
 
@@ -221,7 +224,8 @@ class _RaggedDotExpertMlp:
         out = self._apply(x_dispatch, moe_w13_local, moe_w2_local, physical_group_sizes, active_group_sizes)
         return out, out
 
-    def backward(self, residuals, cotangent):
+    def backward(self, residuals, cotangent, *, rounding_key=None):
+        del rounding_key
         x_dispatch, moe_w13_local, moe_w2_local, physical_group_sizes, active_group_sizes, out = residuals
         _, vjp = jax.vjp(
             lambda x, w13, w2: self._apply(x, w13, w2, physical_group_sizes, active_group_sizes),
@@ -273,7 +277,8 @@ class _CuteExpertMlp:
         w13_interleaved, cumulative_group_sizes = self._operands(moe_w13_local, moe_w2_local, active_group_sizes)
         return _expert_mlp_quack_apply(x_dispatch, w13_interleaved, moe_w2_local, cumulative_group_sizes)
 
-    def backward(self, residuals, cotangent):
+    def backward(self, residuals, cotangent, *, rounding_key=None):
+        del rounding_key
         from levanter.grug._moe.sonic_cute import _expert_mlp_quack_wgrad_backward  # noqa: PLC0415
 
         dx, dw13_interleaved, dw2, output_dot_cotangent = _expert_mlp_quack_wgrad_backward(residuals, cotangent)
@@ -311,33 +316,30 @@ def _quack_grouped_gemm_available() -> bool:
     return True
 
 
-def _select_mxfp8_expert_mlp(activation_fn: Callable[[jax.Array], jax.Array], dtype: jnp.dtype) -> _ExpertMlp:
-    """The MXFP8 expert MLP, or an error naming the requirement this call does not meet."""
+def _select_mxfp8_expert_mlp(
+    activation_fn: Callable[[jax.Array], jax.Array], dtype: jnp.dtype, precision: ExpertMxfp8
+) -> _ExpertMlp:
+    """Select the requested block-scaled SwiGLU implementation."""
+    option = f"ragged_expert_mxfp8={precision.value}"
     if activation_fn is not jax.nn.silu:
-        raise ValueError(
-            "ragged_expert_mxfp8=all requires SiLU experts, because the MXFP8 expert MLP fuses SwiGLU; "
-            f"got activation {activation_fn!r}"
-        )
+        raise ValueError(f"{option} requires SiLU experts; got {activation_fn!r}")
     if dtype != jnp.bfloat16:
-        raise ValueError(f"ragged_expert_mxfp8=all requires bfloat16 tokens; got {jnp.dtype(dtype).name}")
-    if not _sm100_gpu_present():
-        raise ValueError(
-            "ragged_expert_mxfp8=all requires an NVIDIA SM100 (Blackwell) or newer GPU; "
-            f"got device {jax.devices()[0].device_kind!r}"
-        )
-    try:
-        # The MXFP8 kernels need CUTLASS DSL, which is installed only with the CUDA 13 GPU extra.
-        from levanter.grug._moe.mxfp8.expert_mlp import _Mxfp8ExpertMlp  # noqa: PLC0415
-    except ImportError as exc:
-        raise ImportError(
-            f"ragged_expert_mxfp8=all was requested, but the MXFP8 expert MLP is not available: {exc}"
-        ) from exc
+        raise ValueError(f"{option} requires bfloat16 tokens; got {jnp.dtype(dtype).name}")
+    capability = nvidia_compute_capability()
+    if capability is None or int(capability) != 10 or (precision == ExpertMxfp8.NVFP4 and capability != 10.0):
+        raise ValueError(f"{option} requires an NVIDIA SM100 GPU; got {jax.devices()[0].device_kind!r}")
     if not mxfp8_triton_quant_available():
-        raise ImportError(
-            "ragged_expert_mxfp8=all was requested, but the MXFP8 expert MLP's Triton quantizer is not "
-            "available: it needs jax-triton and triton, from levanter's gpu extra"
-        )
-    return _Mxfp8ExpertMlp(routing_weight_gradient=_RoutingWeightGradient.EXPERT_SIDE)
+        raise ImportError(f"{option} requires the Triton quantizer from Levanter's GPU extra")
+    try:
+        if precision == ExpertMxfp8.NVFP4:
+            from levanter.grug._moe.mxfp8.nvfp4_expert import _Nvfp4ExpertMlp  # noqa: PLC0415
+
+            return _Nvfp4ExpertMlp()
+        from levanter.grug._moe.mxfp8.expert_mlp import _Mxfp8ExpertMlp  # noqa: PLC0415
+
+        return _Mxfp8ExpertMlp(routing_weight_gradient=_RoutingWeightGradient.EXPERT_SIDE)
+    except ImportError as exc:
+        raise ImportError(f"{option} requires the CUDA 13 GPU extra: {exc}") from exc
 
 
 def _select_expert_mlp(
@@ -371,8 +373,8 @@ def _select_expert_mlp(
     buffer and the return transport. It takes the exact gradient, which holds for every weight and
     dtype.
     """
-    if mxfp8 == ExpertMxfp8.ALL:
-        return _select_mxfp8_expert_mlp(activation_fn, dtype)
+    if mxfp8 != ExpertMxfp8.NONE:
+        return _select_mxfp8_expert_mlp(activation_fn, dtype, mxfp8)
     if activation_fn is jax.nn.silu and _quack_grouped_gemm_available():
         if dtype == jnp.float16:
             return _CuteExpertMlp(routing_weight_gradient=_RoutingWeightGradient.EXACT)
@@ -525,6 +527,7 @@ class _ExpertRouting(NamedTuple):
     all_group_sizes: Int[Array, "S E"]
     chunk_clipped_group_sizes: tuple[Int[Array, "S E"], ...]
     shard_id: Int[Array, ""]
+    rounding_key: jax.Array | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -802,8 +805,9 @@ def _routed_experts_bwd(layout, residuals, out_cotangent):
             out_dispatch_cotangent = jax.lax.ragged_all_to_all(
                 returned_cotangent, out_dispatch_init, *plan.dispatch_params, axis_name="expert"
             )
+            key = None if routing.rounding_key is None else jax.random.fold_in(routing.rounding_key, chunk_index)
             x_dispatch_cotangent, w13_cotangent, w2_cotangent, row_output_dot = layout.expert_mlp.backward(
-                expert_mlp_residuals, out_dispatch_cotangent
+                expert_mlp_residuals, out_dispatch_cotangent, rounding_key=key
             )
             # Chunks read disjoint rows of the sorted buffer, so each writes its rows of one
             # shared cotangent buffer, and the rows no chunk writes are the dropped assignments.
@@ -994,16 +998,17 @@ def _shadow_experts(
     w2: Float[Array, "R I H"],
     shadow: _ShadowRouting,
     expert_mlp: _ExpertMlp,
+    rounding_key: jax.Array | None,
 ) -> Float[Array, "Tlocal H"]:
     """The shadowed experts' weighted output for this shard's tokens, from its own rows only.
 
     ``weights`` must be zero except at shadowed assignments.
     """
-    out, _ = _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp)
+    out, _ = _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp, rounding_key)
     return out
 
 
-def _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp):
+def _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp, rounding_key):
     rows = shadow.assignments.shape[0]
     tokens = jnp.minimum(shadow.assignments // weights.shape[1], x_local.shape[0] - 1)
     x_rows = jnp.take(x_local, tokens, axis=0)  # [B, H]
@@ -1011,11 +1016,11 @@ def _shadow_experts_fwd(x_local, weights, w13, w2, shadow, expert_mlp):
     out_rows, residuals = expert_mlp.forward(x_rows, w13, w2, physical, shadow.group_sizes)  # [B, H]
     out = _shadow_combine(out_rows, shadow.positions, weights).astype(x_local.dtype)
     kept_rows = None if expert_mlp.routing_weight_gradient == _RoutingWeightGradient.EXPERT_SIDE else out_rows
-    return out, (weights, shadow, residuals, kept_rows)
+    return out, (weights, shadow, residuals, kept_rows, rounding_key)
 
 
 def _shadow_experts_bwd(expert_mlp, residuals, out_cotangent):
-    weights, shadow, mlp_residuals, kept_rows = residuals
+    weights, shadow, mlp_residuals, kept_rows, rounding_key = residuals
     rows = shadow.assignments.shape[0]
     tokens_per_shard, topk = weights.shape
     active = shadow.assignments < tokens_per_shard * topk
@@ -1026,7 +1031,7 @@ def _shadow_experts_bwd(expert_mlp, residuals, out_cotangent):
         out_cotangent.dtype
     )  # [B, H]
     x_rows_cotangent, w13_cotangent, w2_cotangent, row_output_dot = expert_mlp.backward(
-        mlp_residuals, out_rows_cotangent
+        mlp_residuals, out_rows_cotangent, rounding_key=rounding_key
     )
     keep = (shadow.positions < rows).astype(jnp.float32)
     x_cotangent = _shadow_combine(x_rows_cotangent, shadow.positions, keep)
@@ -1045,7 +1050,7 @@ def _shadow_experts_bwd(expert_mlp, residuals, out_cotangent):
         .reshape(weights.shape)
         .astype(weights.dtype)
     )
-    return x_cotangent, weights_cotangent, w13_cotangent, w2_cotangent, None
+    return x_cotangent, weights_cotangent, w13_cotangent, w2_cotangent, None, None
 
 
 _shadow_experts.defvjp(_shadow_experts_fwd, _shadow_experts_bwd)
@@ -1058,6 +1063,7 @@ def _moe_mlp_ep_ragged_a2a_local(
     token_valid_local: Bool[Array, "Tlocal"],
     moe_w13_local: Float[Array, "Elocal H I2"],
     moe_w2_local: Float[Array, "Elocal I H"],
+    rounding_key: jax.Array | None = None,
     *,
     activation_fn: Callable[[jax.Array], jax.Array],
     num_experts: int,
@@ -1139,6 +1145,9 @@ def _moe_mlp_ep_ragged_a2a_local(
         accepted = accepted.reshape(tokens_per_shard, topk)
         sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)  # [TK, H]
 
+    if rounding_key is not None:
+        for axis in token_sharding_axes:
+            rounding_key = jax.random.fold_in(rounding_key, jax.lax.axis_index(axis))
     routing = _ExpertRouting(
         sorted_indices=sorted_indices,
         accepted=accepted,
@@ -1146,6 +1155,7 @@ def _moe_mlp_ep_ragged_a2a_local(
         all_group_sizes=all_group_sizes,
         chunk_clipped_group_sizes=chunk_clipped_group_sizes,
         shard_id=shard_id,
+        rounding_key=rounding_key,
     )
     layout = _ExpertLayout(
         tokens_per_shard=tokens_per_shard,
@@ -1174,6 +1184,7 @@ def _moe_mlp_ep_ragged_a2a_local(
                 w2_shadow,
                 shadow,
                 layout.expert_mlp,
+                None if rounding_key is None else jax.random.fold_in(rounding_key, chunks),
             )
             out_local = out_local + shadow_out
             kept_local = kept_local + jnp.sum(shadow.group_sizes, dtype=jnp.int32)
