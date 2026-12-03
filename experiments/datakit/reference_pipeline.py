@@ -71,7 +71,7 @@ domain centroids (``None`` trains them inline).
 Region-agnostic: worker sizing is one :class:`PoolConfig`. ``MARIN_PREFIX`` is
 resolved by :func:`rigging.filesystem.cluster_config.marin_prefix` -- unset (the normal iris-
 worker case) it falls back to the in-region bucket, so source artifacts, the
-eval corpus (``eval_corpus_root()``), and every output land in-region. Override via
+eval corpus (the required-eval binding's ``root``), and every output land in-region. Override via
 ``iris job run -e MARIN_PREFIX <bucket>``.
 
 Submit the sample-mode end-to-end run on iris::
@@ -102,7 +102,7 @@ data gets a different output path per region). Two consequences:
   store exactly, replicate those bytes (pass the trained centroids as
   ``domain_centroids``) rather than recomputing inline.
 
-Known gap: ``eval_corpus_root()`` (the decontam bloom's eval corpus) is still hashed as a
+Known gap: the eval corpus root (the decontam bloom's eval corpus) is still hashed as a
 ``marin_prefix()``-derived path via ``build_eval_bloom_step``, so the bloom (and
 its decontam consumers) re-key per region -- tracked as a follow-up to give the
 eval corpus a version tag.
@@ -155,7 +155,7 @@ from marin.processing.tokenize.attributes import (
     tokenize_attributes_step,
 )
 from rigging.filesystem.cluster_config import marin_prefix
-from rigging.filesystem.storage_path import StoragePath, prefix_join
+from rigging.filesystem.storage_path import StoragePath
 from rigging.log_setup import configure_logging
 from zephyr.context import ZephyrContext
 from zephyr.runners import SubprocessRunner
@@ -179,7 +179,6 @@ from experiments.datakit.decontam.config import (
 )
 from experiments.datakit.decontam.prepare_eval_corpus import (
     DECON_EXCLUDED_EVAL_TASKS,
-    EVALS_RELATIVE,
 )
 from experiments.datakit.decontam.required_binding import required_eval_binding
 from experiments.datakit.embeddings.luxical.pipeline import (
@@ -758,11 +757,6 @@ def zephyr_datakit_steps(
     )
 
 
-def eval_corpus_root() -> str:
-    """Return the evaluation corpus path for the current storage prefix."""
-    return prefix_join(marin_prefix(), EVALS_RELATIVE)
-
-
 def decontamination_steps(
     sources: dict[str, StepSpec],
     *,
@@ -783,16 +777,16 @@ def decontamination_steps(
         raise ValueError(f"unknown mark sources: {sorted(unknown_names)}")
 
     worker_resources = scale.pool.task if zephyr_context is not None else scale.pool.worker
-    eval_root = eval_corpus_root()
+    binding = required_eval_binding()
     bloom = build_eval_bloom_step(
         name="datakit/bloom/_combined_fixed",
         output_path_prefix=output_prefix,
-        eval_data_sources=[eval_root],
+        eval_data_sources=[binding.root],
         ngram_length=NGRAM_LENGTH,
         overlap_threshold=OVERLAP_THRESHOLD,
         min_matched_features=MIN_MATCHED_FEATURES,
         exclude_eval_dirs=DECON_EXCLUDED_EVAL_TASKS,
-        **required_eval_binding().bloom_options(),
+        **binding.bloom_options(),
         worker_resources=worker_resources,
         max_workers=scale.pool.n_workers,
         zephyr_context=zephyr_context,

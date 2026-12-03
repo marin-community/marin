@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Verify completed Datakit artifacts before issuing SFT qualification."""
+"""Prepare and verify completed Datakit artifacts before issuing SFT qualification."""
 
 import hashlib
 import json
@@ -22,6 +22,7 @@ from finestore.rl.curation import DeconReceiptStatus
 from finestore.sft import (
     REQUIRED_SFT_EVAL_FAMILIES,
     SFT_FILE_STAGES,
+    SFT_NGRAM_LENGTH,
     DatasetVariantInput,
     SftDecontaminationEvidence,
     SftEvalCoverage,
@@ -60,7 +61,6 @@ from marin.datakit.normalize import NormalizedData
 from marin.execution.artifact import ARTIFACT_LOAD_CONTEXT_KEY, RECORD_FILENAME, ArtifactRecord
 from marin.execution.step_status import StatusFile
 
-SFT_NGRAM_LENGTH = 13
 SFT_MIN_MATCHED_FEATURES = 2
 TRAINING_MANIFEST_FILENAME = "training-manifest.json"
 DOWNLOAD_SUFFIXES = SUPPORTED_EXTENSIONS

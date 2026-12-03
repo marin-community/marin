@@ -54,12 +54,16 @@ class SftStage(StrEnum):
 
 SFT_FILE_STAGES = frozenset({SftStage.CHAT, SftStage.NORMALIZE, SftStage.DECONTAM})
 
+# The one SFT n-gram length, pinned below in SftEvalCoverage. RL's
+# LexicalContaminationEvidence pins the same length for its receipts.
+SFT_NGRAM_LENGTH = 13
+
 
 class SftEvalCoverage(SftRecord):
     """Readable coverage of the eval corpus used for decontamination."""
 
     eval_corpus_version: str = Field(min_length=1)
-    ngram_length: int = Field(ge=13, le=13)
+    ngram_length: int = Field(ge=SFT_NGRAM_LENGTH, le=SFT_NGRAM_LENGTH)
     min_matched_features: int = Field(gt=0)
     eval_bloom_uri: str = Field(min_length=1)
     aa: tuple[str, ...] = Field(min_length=1)
@@ -102,7 +106,7 @@ class SftPreparationReceipt(SftRecord):
     completed_at: datetime
 
     @model_validator(mode="after")
-    def _complete_population(self) -> Self:
+    def _require_consistent_receipt(self) -> Self:
         if set(self.stages) != set(SftStage):
             raise ValueError("SFT registration requires every completed Datakit stage")
         if set(self.eval_manifests) != REQUIRED_SFT_EVAL_FAMILIES:

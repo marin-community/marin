@@ -169,13 +169,11 @@ def test_bloom_fetches_missing_atlas_release_from_another_region(tmp_path, monke
     monkeypatch.setattr(
         factory, "url_to_fs", lambda url, **kwargs: resolve(url.replace(regional_prefix, str(local), 1), **kwargs)
     )
-    monkeypatch.setattr(reference_pipeline, "marin_prefix", lambda: regional_prefix)
     monkeypatch.setattr(required_binding, "marin_prefix", lambda: regional_prefix)
     monkeypatch.setattr(required_binding, "reference_catalog", lambda: (source,))
     monkeypatch.setattr(required_binding, "BLOOM_ESTIMATED_DOC_COUNT", 1000)
 
     base_evals = local / "base-evals"
-    monkeypatch.setattr(reference_pipeline, "eval_corpus_root", lambda: str(base_evals))
     monkeypatch.setattr(required_binding, "eval_corpus_root", lambda: str(base_evals))
     monkeypatch.setattr(required_binding, "AA_BENCHMARK_NAMES", ())
     monkeypatch.setattr(required_binding, "UNCHEATABLE_BENCHMARK_NAMES", ())

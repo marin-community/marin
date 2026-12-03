@@ -7,6 +7,7 @@ import argparse
 from functools import partial
 
 from finestore.sft import (
+    SFT_NGRAM_LENGTH,
     DatasetVariantInput,
     SftEvalFamily,
     SftEvidenceReference,
@@ -17,7 +18,6 @@ from finestore.sft import (
 from marin.datakit.decon import build_eval_bloom_step, decon_step
 from marin.datakit.sft_registration import (
     SFT_MIN_MATCHED_FEATURES,
-    SFT_NGRAM_LENGTH,
     TRAINING_MANIFEST_FILENAME,
     PreparedSftData,
     SftEvalRequirement,
@@ -54,19 +54,18 @@ def required_sft_evals() -> dict[SftEvalFamily, SftEvalRequirement]:
         family: SftEvalRequirement(
             manifest=pin_file(StoragePath(suite.manifest_path)), version=binding.version, names=suite.names
         )
-        for family, suite in zip((SftEvalFamily.AA, SftEvalFamily.UNCHEATABLE), binding.core, strict=True)
+        for family, suite in ((SftEvalFamily.AA, binding.aa), (SftEvalFamily.UNCHEATABLE, binding.uncheatable))
     }
     result[SftEvalFamily.LM_EVAL] = SftEvalRequirement(
         manifest=pin_file(StoragePath(binding.lmh.manifest_path)),
         version=binding.lmh.corpus_version,
         required_tasks=binding.lmh.required_tasks,
     )
-    supplement = binding.additional[0]
     result[SftEvalFamily.ATLAS_REFERENCES] = SftEvalRequirement(
-        manifest=pin_file(StoragePath(supplement.path)),
-        version=supplement.version,
-        names=supplement.names,
-        source_catalog_sha256=supplement.source_catalog_sha256,
+        manifest=pin_file(StoragePath(binding.atlas.path)),
+        version=binding.atlas.version,
+        names=binding.atlas.names,
+        source_catalog_sha256=binding.atlas.source_catalog_sha256,
     )
     return result
 

@@ -47,18 +47,21 @@ BLOOM_FALSE_POSITIVE_RATE = 1e-9
 
 @dataclass(frozen=True)
 class RequiredDatakitEvals:
+    """One required-eval binding, named per family so callers need no positions."""
+
     root: str
-    core: tuple[RequiredEvalSuite, ...]
     version: str
+    aa: RequiredEvalSuite
+    uncheatable: RequiredEvalSuite
     lmh: BestEffortEvalSuite
-    additional: tuple[RequiredEvalManifest, ...]
+    atlas: RequiredEvalManifest
 
     def bloom_options(self) -> BloomBindingOptions:
         return {
-            "required_eval_suites": self.core,
+            "required_eval_suites": (self.aa, self.uncheatable),
             "required_eval_corpus_version": self.version,
             "best_effort_eval_suite": self.lmh,
-            "additional_required_eval_manifests": self.additional,
+            "additional_required_eval_manifests": (self.atlas,),
             "estimated_doc_count": BLOOM_ESTIMATED_DOC_COUNT,
             "false_positive_rate": BLOOM_FALSE_POSITIVE_RATE,
         }
@@ -77,17 +80,13 @@ def required_eval_binding() -> RequiredDatakitEvals:
     return RequiredDatakitEvals(
         root=root,
         version=EVAL_CORPUS_VERSION,
-        core=(
-            RequiredEvalSuite(prefix_join(root, AA_MANIFEST_RELATIVE), AA_BENCHMARK_NAMES),
-            RequiredEvalSuite(prefix_join(root, UNCHEATABLE_MANIFEST_RELATIVE), UNCHEATABLE_BENCHMARK_NAMES),
-        ),
+        aa=RequiredEvalSuite(prefix_join(root, AA_MANIFEST_RELATIVE), AA_BENCHMARK_NAMES),
+        uncheatable=RequiredEvalSuite(prefix_join(root, UNCHEATABLE_MANIFEST_RELATIVE), UNCHEATABLE_BENCHMARK_NAMES),
         lmh=BestEffortEvalSuite(prefix_join(root, LMH_MANIFEST_RELATIVE), EVAL_CORPUS_VERSION, required_lmh_tasks()),
-        additional=(
-            RequiredEvalManifest(
-                path=prefix_join(atlas_root, COVERAGE_MANIFEST),
-                version=COVERAGE_VERSION,
-                names=tuple(source.name for source in catalog),
-                source_catalog_sha256=reference_sources_sha256(catalog),
-            ),
+        atlas=RequiredEvalManifest(
+            path=prefix_join(atlas_root, COVERAGE_MANIFEST),
+            version=COVERAGE_VERSION,
+            names=tuple(source.name for source in catalog),
+            source_catalog_sha256=reference_sources_sha256(catalog),
         ),
     )
