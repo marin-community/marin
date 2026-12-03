@@ -20,6 +20,7 @@ from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Command, DockerImage, ExitReason, MachineSpec
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize("daemon_present", [False, True], ids=["missing_cli", "daemon_unreachable"])
 async def test_unavailable_docker_allows_the_next_matching_factory(monkeypatch, daemon_present):
     async def unreachable(*args, **_kwargs):

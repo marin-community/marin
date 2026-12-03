@@ -23,6 +23,7 @@ from taskcompendium.models import (
     ScriptGrader,
     ShellToolBinding,
     StdoutReward,
+    grader_environment,
 )
 from verifyit.spec import JudgeSpec
 
@@ -87,16 +88,17 @@ def test_grader_image_precheck_respects_available_host_factories(image: str | No
     else:
         lowered = lower_with_settings(task, settings, factories)
         assert lowered.verifier_machine is not None
-        assert lowered.task.grader.placement.environment.docker_image == image
+        environment = grader_environment(lowered.task.grader)
+        assert environment is not None and environment.docker_image == image
 
 
 SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
 
 
-def test_authored_linux_packages_without_an_image_return_to_the_author():
+def test_authored_linux_packages_without_an_image_return_to_the_author() -> None:
     task = arithmetic_task(environment_requirements=requirements(image=None, packages=("pytest",)))
     settings = LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits())
-    factories = {Backend.GVISOR: AvailableFactory(Backend.GVISOR)}
+    factories = {Backend.GVISOR.value: AvailableFactory(Backend.GVISOR)}
 
     with pytest.raises(InvalidTaskSpec, match="container image on Iris"):
         lower_with_settings(task, settings, factories)
@@ -144,7 +146,8 @@ def test_source_images_admit_only_the_source_tasks_own_images(
     assert lowered.task_machine is not None
     assert lowered.verifier_machine is not None
     assert lowered.task.environment_requirements.docker_image == task_image
-    assert lowered.task.grader.placement.environment.docker_image == grader_image
+    environment = grader_environment(lowered.task.grader)
+    assert environment is not None and environment.docker_image == grader_image
 
 
 @pytest.mark.parametrize("directory", [None, "/custom"])

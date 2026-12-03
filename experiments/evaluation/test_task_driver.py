@@ -24,6 +24,7 @@ from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation import task_worker
 from marin.rollouts.evaluation import EvaluationInfrastructureError, EvaluationRunConfig, ModelIdentity
 from rolloutengine.models import RolloutLimits
+from shellbox.backends.local.machine import LocalMachineFactory
 from taskcompendium.convert.answers import exact_answer_task
 from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import EvaluationProtocol, Metric, MetricKind, Sampling, SummaryKind, TrialPolicy
@@ -207,15 +208,15 @@ def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grade
     assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
 
 
-def test_in_process_graded_runs_never_build_the_local_sandbox(
+def test_in_process_graded_runs_without_bubblewrap(
     tmp_path, recovery_corpora, recovery_endpoint, driver_config, monkeypatch
 ):
     recovery_endpoint.failures_remaining = 0
 
-    def unavailable():
-        raise RuntimeError("fixture host has no bubblewrap")
-
-    monkeypatch.setattr("marin.rollouts.evaluation.LocalMachineFactory", unavailable)
+    monkeypatch.setattr(
+        "marin.rollouts.evaluation.LocalMachineFactory",
+        lambda: LocalMachineFactory(bwrap=tmp_path / "missing-bwrap"),
+    )
     output = str(tmp_path / "results")
     execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]

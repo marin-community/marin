@@ -132,6 +132,7 @@ async def rollout_evidence(
     return RolloutEvidence(result, waits, batch)
 
 
+@pytest.mark.asyncio
 async def test_startup_refusal_tries_the_next_factory_in_the_same_attempt(worker_config):
     class RefusingFactory(ShellSimMachineFactory):
         async def create(self, spec):
