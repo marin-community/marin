@@ -732,6 +732,37 @@ def test_aaii_categories_cover_release_families():
         assert AAII_CATEGORIES[family] in {"scientific_reasoning", "coding", "general", "agents"}
 
 
+def test_loop_judge_recipe_pins_the_five_released_sources():
+    recipe = SelectionRecipe.model_validate_json(
+        (Path(__file__).parents[1] / "recipes" / "mochi-loop-judge-105.json").read_text()
+    )
+    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.03.1"
+    # Every release enters through first-use admission evidence, not prior-run attempts.
+    assert not recipe.sources and not recipe.heldout
+    assert len(recipe.released) == 5 and len({source.family for source in recipe.released}) == 5
+    # The smallest pools that fill the loop-judge batch mix at staleness 3 with one spare.
+    assert recipe.family_limits == {
+        "calibforge": 53,
+        "curriculum_easy": 53,
+        "math_tir": 53,
+        "reasoning_gym": 53,
+        "terminal_pivot": 49,
+    }
+    for source in recipe.released:
+        assert source.validation_receipt is not None and source.admission is None
+        assert source.agentic and source.sha256 != "0" * 64
+    formats = {source.family: source.format for source in recipe.released}
+    assert formats == {
+        "calibforge": PanelFormat.LOWERED,
+        "curriculum_easy": PanelFormat.TASK_SPEC,
+        "math_tir": PanelFormat.TASK_SPEC,
+        "reasoning_gym": PanelFormat.TASK_SPEC,
+        "terminal_pivot": PanelFormat.TASK_SPEC,
+    }
+    # The judge-graded family requires the recipe to admit its grader kind.
+    assert {GraderKind.REMOTE_JUDGE, GraderKind.IMAGE} <= recipe.admitted_graders
+
+
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
@@ -739,7 +770,8 @@ def test_grader_admission_preserves_published_selection_fingerprints():
     evaluation = EvalLiteRecipe.model_validate_json((recipes / "eval-lite.json").read_text())
     for recipe in recipes.glob("*.json"):
         for source in json.loads(recipe.read_text()).get("released", ()):
-            assert ReleasedSource.model_validate(source).admission is not None, recipe.name
+            released = ReleasedSource.model_validate(source)
+            assert released.admission is not None or released.validation_receipt is not None, recipe.name
 
     def curated(sources):
         return {
