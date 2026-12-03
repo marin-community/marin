@@ -260,7 +260,6 @@ def _task_ref(name: str, protocol: EvaluationProtocol, manifests: list[dict], co
                     source_name=metric.name,
                     kind=MetricKind(metric.kind),
                     higher_is_better=metric.higher_is_better,
-                    trial_aggregation=metric.trial_aggregation,
                 )
                 for metric in protocol.metrics
             ),

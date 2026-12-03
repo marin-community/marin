@@ -23,7 +23,6 @@ from typing import Annotated, Any, Literal, TypedDict
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 from rigging.filesystem.factory import open_url, url_to_fs
 from rigging.filesystem.storage_path import prefix_join
-from taskcompendium.evaluation.spec import TrialAggregation
 
 logger = logging.getLogger(__name__)
 
@@ -75,9 +74,6 @@ class BenchmarkMetricRef(BaseModel):
     source_name: str
     kind: MetricKind
     higher_is_better: bool
-    trial_aggregation: TrialAggregation = Field(
-        default=TrialAggregation.MEAN, exclude_if=lambda value: value is TrialAggregation.MEAN
-    )
 
 
 class BenchmarkSourceRef(TypedDict):
