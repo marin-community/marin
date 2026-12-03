@@ -1,9 +1,25 @@
 # Review queue
 
-The queue groups open Marin pull requests by currently requested reviewers and
-reviewers who have submitted a review. A new request takes precedence over a
-previous review. Draft PRs are excluded. Open a reviewer to see PRs that need a
-first review and PRs that already have feedback or approval from someone else.
+Enter a GitHub handle under **Personal queue** to see PRs awaiting their review.
+Pending PRs sort by the oldest last review or, for a first review, the oldest
+opening date. Expand **Reviewed** to see open PRs already reviewed, newest
+review first. The app remembers the last handle you submit in this browser.
+Bookmark or share the resulting `#reviewer=<handle>` link to open that queue directly.
+
+Use **Snooze** to set aside a pending PR for one day or one week. Expand
+**Snoozed** to see when each PR is due back or return it early with **Unsnooze**.
+Snoozes apply to the selected handle in this browser. Reviewer workload counts
+include those PRs while they are still pending in GitHub.
+
+The pill shows the selected reviewer's status. **Needs review** marks a first
+review request. **Approved** shows their approval and stays out of pending
+after a new commit until GitHub records a new request or the approval is no
+longer current. **Updated** marks pending work on a changed head. **Re-requested**
+marks a repeat request after approval or on the same head. **Reviewed** means
+their review is complete with no pending action.
+
+**Reviewer workload** shows pending reviews and other open PRs where the person
+has already submitted a review.
 Star a GitHub handle to pin it in this browser.
 
 Marina serves the last complete open PR snapshot from Postgres. While the page
