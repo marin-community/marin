@@ -42,7 +42,7 @@ from iris.cli.connect import IRIS_CLUSTER_CONFIG_DIRS
 from iris.client.client import IrisClient
 from iris.cluster.config import load_config
 from iris.cluster.constraints import CLUSTER_CONSTRAINT_KEY, Constraint, ConstraintOp, region_constraint
-from iris.cluster.types import Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS, Entrypoint, EnvironmentSpec, JobCategory, ResourceSpec
 from iris.rpc import job_pb2
 from marin.evaluation.dataset_evaluator import DatasetEvaluator
 from marin.evaluation.eval_env import EVAL_ENV_KEYS, env_vars_from_keys
@@ -753,6 +753,22 @@ def run_evaluation_group(batch: EvaluationBatch) -> None:
         StepRunner().run((step,), max_concurrent=1)
 
 
+def _job_description(note: str | None) -> str | None:
+    """The launch note as an Iris job description: its first ``MAX_JOB_DESCRIPTION_CHARS`` characters.
+
+    The evaluation records keep the whole note; Iris refuses a longer description.
+    """
+    if note is None or len(note) <= MAX_JOB_DESCRIPTION_CHARS:
+        return note
+    logger.warning(
+        "The launch description has %d characters; the orchestrator job's description keeps the first %d. "
+        "The evaluation records keep all of it.",
+        len(note),
+        MAX_JOB_DESCRIPTION_CHARS,
+    )
+    return note[:MAX_JOB_DESCRIPTION_CHARS]
+
+
 def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluationBatch:
     """Bind final evaluation steps and submit one CPU orchestrator."""
     constraints = None
@@ -789,7 +805,7 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
             category=(batch.tags.category if batch.tags else None) or JobCategory.EVALUATION,
             gh_issue=batch.tags.gh_issue if batch.tags else None,
         ),
-        description=batch.description,
+        description=_job_description(batch.description),
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
     return SubmittedEvaluationBatch(

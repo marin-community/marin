@@ -26,6 +26,7 @@ from evalrecords.records import (
 from fray.types import JobTags
 from iris.client.client import IrisClient
 from iris.cluster.client import remote_client
+from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import controller_pb2, job_pb2
 from marin.evaluation.hardware import Platform
 from marin.evaluation.runner import (
@@ -594,8 +595,9 @@ _ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
             JobTags(category="ci-testing", gh_issue=_ISSUE_7),
             job_pb2.JobTags(category="ci-testing", gh_issue=_ISSUE_7),
         ),
+        ("x" * MAX_JOB_DESCRIPTION_CHARS + " past the limit", None, job_pb2.JobTags(category="evaluation")),
     ],
-    ids=["untagged", "description-only", "tracking-flags"],
+    ids=["untagged", "description-only", "tracking-flags", "long-note"],
 )
 def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluation_unless_a_flag_says_otherwise(
     tmp_path, monkeypatch, description, launch_tags, tags
@@ -618,7 +620,8 @@ def test_the_orchestrator_carries_the_launch_description_and_is_tagged_evaluatio
 
     (request,) = requests
     assert request.tags == tags
-    assert request.description == (description or "")
+    # Iris holds a limited description; the batch, and so the evaluation records, keep the whole note.
+    assert request.description == (description or "")[:MAX_JOB_DESCRIPTION_CHARS]
 
 
 @pytest.mark.parametrize(
@@ -647,17 +650,13 @@ def test_launch_flags_reach_the_batch(tmp_path, submitted_batches, flags, tags):
     assert (batch.description, batch.tags) == ("Made-up sweep note.", tags)
 
 
-def test_an_over_long_description_flag_is_a_usage_error_naming_the_flag(tmp_path, submitted_batches):
-    result = CliRunner().invoke(cli, [*_command(tmp_path), "--description", "x" * 1001])
+def test_a_description_flag_longer_than_iris_holds_reaches_the_batch_whole(tmp_path, submitted_batches):
+    note = "x" * (MAX_JOB_DESCRIPTION_CHARS + 1)
+    result = CliRunner().invoke(cli, [*_command(tmp_path), "--description", note])
 
-    assert result.exit_code == 2
-    assert "Invalid value for '--description': 1001 characters; the limit is 1000" in result.output
-    assert submitted_batches == []
-
-
-def test_planning_keeps_a_note_longer_than_an_iris_description(tmp_path):
-    note = "x" * 1001
-    assert prepare_evaluation_batch(replace(_pipeline_spec(tmp_path), description=note)).description == note
+    assert result.exit_code == 0, result.output
+    (batch,) = submitted_batches
+    assert batch.description == note
 
 
 @pytest.mark.parametrize("cache_key", [None, "caller-owned-immutable-artifact"])

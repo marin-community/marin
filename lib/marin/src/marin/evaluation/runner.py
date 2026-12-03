@@ -265,7 +265,7 @@ class EvaluationBatch:
     egress_allow: tuple[str, ...] = ()
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
     tags: JobTags | None = None
-    """The orchestrator job's Iris tags, which its child jobs inherit. Its description is ``description``."""
+    """The orchestrator job's Iris tags; a child job takes each tag it does not set itself."""
     source_model_config: ModelConfigRef | None = None
     rl_attempt: RLAttemptRef | None = None
 

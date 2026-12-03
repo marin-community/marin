@@ -18,7 +18,7 @@ import click
 from evalrecords.records import RECORD_FILE, TaskEvidence, TaskMachineBackend, read_record
 from fray.types import JobTags
 from iris.cli.connect import open_iris_client
-from iris.cli.tracking import check_description_length, tracking_options
+from iris.cli.tracking import tracking_options
 from iris.cluster.types import MAX_JOB_DESCRIPTION_CHARS
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
@@ -266,11 +266,10 @@ def cli() -> None:
 @click.option(
     "--description",
     default=None,
-    callback=check_description_length,
     help=(
-        "Free-text note on why this launch was run, kept in the evaluation records and as the "
-        f"orchestrator job's description; up to {MAX_JOB_DESCRIPTION_CHARS} characters. Copied to "
-        "Finelog and kept permanently: no credentials or sensitive content."
+        "Free-text note on why this launch was run. The evaluation records keep all of it; its first "
+        f"{MAX_JOB_DESCRIPTION_CHARS} characters are also the orchestrator job's description, which is "
+        "copied to Finelog and kept permanently: no credentials or sensitive content."
     ),
 )
 @click.option(

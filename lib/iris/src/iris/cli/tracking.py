@@ -23,8 +23,7 @@ def _normalize_gh_issue(ctx: click.Context, param: click.Parameter, value: str |
         raise click.BadParameter(str(e)) from e
 
 
-def check_description_length(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
-    """Click callback: a usage error for a description over ``MAX_JOB_DESCRIPTION_CHARS`` characters."""
+def _check_description(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:
     if value is not None and len(value) > MAX_JOB_DESCRIPTION_CHARS:
         raise click.BadParameter(f"{len(value)} characters; the limit is {MAX_JOB_DESCRIPTION_CHARS}")
     return value
@@ -68,7 +67,7 @@ def description_option(fn: _Command) -> _Command:
         "--description",
         type=str,
         default=None,
-        callback=check_description_length,
+        callback=_check_description,
         help=f"Free-form text on what this job does, up to {MAX_JOB_DESCRIPTION_CHARS} characters. Child jobs do "
         "not inherit it. " + _FINELOG_NOTICE,
     )(fn)
