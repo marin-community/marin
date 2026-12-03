@@ -315,3 +315,26 @@ def test_load_pool_rejects_special_token_text(tmp_path):
     write_pool(tmp_path / "pool", rows)
     with pytest.raises(ValueError, match="Special-token"):
         worker.load_pool(tmp_path / "pool")
+
+
+@pytest.mark.parametrize("pod", [True, False])
+def test_cw_fs_client_builds_in_pod_and_locally(tmp_path, monkeypatch, pod):
+    """A CoreWeave pod exports FSSPEC_S3 with its own endpoint; cw_fs must still build an S3 client (no network)."""
+    import fsspec.config
+    import transport
+    from rigging.filesystem.s3_compat import fsspec_s3_conf
+    for name, value in (("CW_KEY_ID", "kid"), ("CW_KEY_SECRET", "ks")):
+        (tmp_path / name).write_text(value)
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path))
+    if pod:
+        conf = fsspec_s3_conf("http://cwlota.com")
+        monkeypatch.setenv("FSSPEC_S3", json.dumps(conf))
+        monkeypatch.setitem(fsspec.config.conf, "s3", conf)  # fsspec reads FSSPEC_* at import time
+    else:
+        monkeypatch.delenv("FSSPEC_S3", raising=False)
+        monkeypatch.delitem(fsspec.config.conf, "s3", raising=False)
+    fs = transport.cw_fs()
+    fs.connect()  # builds the aiobotocore client; this is where the endpoint_url clash raised
+    assert fs.endpoint_url == ("http://cwlota.com" if pod else "https://cwobject.com")
+    assert (fs.key, fs.secret) == ("kid", "ks")

@@ -51,12 +51,19 @@ def cw_fs():
 
     Iris delivers job secrets as read-only files under /run/rigging/secrets, not as environment variables;
     require_secret reads the file first and falls back to the environment.
+
+    CoreWeave task pods export FSSPEC_S3 (in-cluster endpoint, addressing style, request bounds), which fsspec
+    applies as defaults. Passing another endpoint in client_kwargs then makes s3fs send endpoint_url twice
+    (TypeError in create_client), so inside a pod only the credentials are given. Elsewhere the public endpoint
+    is set as the top-level endpoint_url.
     """
+    import os
     import fsspec
     from rigging.secrets import require_secret
-    return fsspec.filesystem("s3", key=require_secret("CW_KEY_ID"), secret=require_secret("CW_KEY_SECRET"),
-                             client_kwargs={"endpoint_url": "https://cwobject.com"},
-                             config_kwargs={"s3": {"addressing_style": "virtual"}})
+    options = dict(key=require_secret("CW_KEY_ID"), secret=require_secret("CW_KEY_SECRET"), skip_instance_cache=True)
+    if "FSSPEC_S3" not in os.environ:
+        options.update(endpoint_url="https://cwobject.com", config_kwargs={"s3": {"addressing_style": "virtual"}})
+    return fsspec.filesystem("s3", **options)
 
 
 def run_remote(base_manifest, trace_manifest, trace_content):
