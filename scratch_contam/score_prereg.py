@@ -27,6 +27,9 @@ CELL_OF = {
     "law:masking@m1.0": ("masking", 1.0), "delta:masking@1.0": ("masking", 1.0),
     "law:truncation@t1.0": ("truncation", 1.0), "delta:truncation@1.0": ("truncation", 1.0),
 }
+# `delta-effect:<method>@<H>` rows (target clean SFT unmeasured at pre-registration) forecast arm minus clean; they
+# are scored as the target's observed clean accuracy plus that effect, under the matching `delta:` key.
+DELTA_EFFECT = "delta-effect:"
 
 
 def parse(md: Path) -> dict[str, dict[str, float]]:
@@ -62,17 +65,22 @@ def main() -> None:
         except FileNotFoundError:
             continue
         obs[name] = {cell: observed(t, *cell, rng) for cell in set(CELL_OF.values())}
+    for key in [k for k in forecasts if k.startswith(DELTA_EFFECT)]:
+        cell_key = "delta:" + key.removeprefix(DELTA_EFFECT)
+        cell = CELL_OF[cell_key]
+        forecasts[cell_key] = {n: obs["clean SFT"][cell][0] + e for n, e in forecasts.pop(key).items()}
     print(f"# {target}: pre-registered forecast vs observed\n")
     first = next(iter(forecasts.values()))
     names = [n for n in names if n in first]
     obs = {n: v for n, v in obs.items() if n in first}
-    print("| forecast | " + " | ".join(n for n in names if n in obs) + " | mean abs error |")
-    print("|---|" + "---|" * (len(obs) + 1))
+    print("| forecast | " + " | ".join(n for n in names if n in obs) + " | MAE, all arms | MAE, contaminated arms |")
+    print("|---|" + "---|" * (len(obs) + 2))
     for key, values in forecasts.items():
         cell = CELL_OF[key]
         errs = [values[n] - obs[n][cell][0] for n in names if n in obs and n in values]
         parts = [f"{values[n]:.4f} vs {obs[n][cell][0]:.4f} ({values[n] - obs[n][cell][0]:+.4f})" for n in names if n in obs]
-        print(f"| {key} | " + " | ".join(parts) + f" | {np.mean(np.abs(errs)):.4f} |")
+        contaminated = [values[n] - obs[n][cell][0] for n in names if n in obs and n in values and n != "clean SFT"]
+        print(f"| {key} | " + " | ".join(parts) + f" | {np.mean(np.abs(errs)):.4f} | {np.mean(np.abs(contaminated)):.4f} |")
     print("\nObserved with 95% CI:")
     for n in names:
         if n in obs:
