@@ -187,6 +187,7 @@ class SourceOrigin(StrEnum):
     SCALE_AI = "ScaleAI"
     TRL = "TRL"
     TASKTROVE = "TaskTrove"
+    TIMODONNELL = "timodonnell"
     TEVATRON = "Tevatron"
     TRISHULLAB = "trishullab"
     TERMINALWORLD = "TerminalWorld"

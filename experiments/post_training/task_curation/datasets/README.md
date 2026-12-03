@@ -72,6 +72,7 @@ ones stay out of `final/`.
 | [arc/arc.py](arc/arc.py) | TaskTrove ARC-AGI tasks and the Ultra NVARC components' converter, graded by the vendored NVARC scorer through `arc_grade.py`. |
 | [reasoning_gym/tasks.py](reasoning_gym/tasks.py) | TaskTrove Reasoning Gym tasks, and entries generated from the pinned `reasoning_gym` wheel, which `reasoning_gym_grade.py` regenerates with the grader packages before scoring. Verifyit repairs five pinned scorers that give full reward to fixed incorrect replies. Generated rows retain a recorded wrong-answer control. |
 | [structure_closure.py](structure_closure.py) | Snowball v0.1 structural train and development-validation splits. Assistant text prefills use the serving model's tokenizer; verifyit grades the first completed outer region in process. |
+| [taskforge_artifact_completion.py](taskforge_artifact_completion.py) | Published artifact-completion environments: 5,000 training, 6 held-out calibration and 60 held-out evaluation tasks. Inventory entries retain external QC while Atlas admission is pending; see the [release details](#taskforge-artifact-completion). |
 | [protocol_probes.py](protocol_probes.py) | Generated evaluation tasks for agent protocols (answer file, tool execution, URL loading). Each answer is a nonce, so the exact-match reward is the protocol result. |
 | [thoughtcrime.py](thoughtcrime.py) | Evaluation prefixes mined from Marin pi trajectories, one per benchmark task, before a reply that closed its reasoning span twice or opened a second span; one-turn tool-calling tasks that verifyit's `reasoning_markup` mode grades in process. |
 | [nemo_tool_calls.py](nemo_tool_calls.py) | Evaluation-only next actions from the pinned NeMo conversational tool-use source; verifyit matches function names and strict JSON arguments in process. |
@@ -83,6 +84,41 @@ ones stay out of `final/`.
 | [tasktrove/math.py](tasktrove/math.py) | TaskTrove math, graded by verifyit's `math` mode in the grader sandbox; source scorer parity is not guaranteed. |
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
+
+## Taskforge artifact completion
+
+The [published release](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/8c031fe9f495fd251b2f25c83a8c04c0f6163542)
+contains six seeded task families for saving a computed answer to a required file.
+DeepSeek V4.1 Flash authored the generators through Taskforge's staged SDK;
+the expansion to 5,000 training instances reused those generators without further
+model calls. The [experiment README](https://github.com/timodonnell/post-training-data-experiments/blob/7b2d8222de8fb7c1a8590c56012af70066eb23e9/experiments/2026-12-02-taskforge-artifact-completion/README.md)
+records the proposals, generation and validation procedure, and model comparison.
+
+Three source entries keep `train` (5,000, training use), `calibration` (6, evaluation
+use), and `evaluation` (60, evaluation use) separate. Load only `data/train.parquet`
+or `taskspec/train.jsonl` for training. The release contains canonical TaskSpecs
+with private script graders and a digest-pinned Python image. Its `case_json`
+column, verifier resources and reference programs contain answers; they must not
+be exposed to the policy. The splits have disjoint seeds and visible fixtures
+but share the same generators. Fixed paths and small answer spaces limit diversity.
+Reward measures the artifact; clean termination is a separate metric.
+
+The [release manifest](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542/release.json)
+records 5,066 passing Docker reference programs and 30,396 rejected invalid-answer
+checks. Those checks are direct checker calls, not complete agent episodes.
+The [training integration record](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542/metadata/training-integration.json)
+adds 48 full rollout/private-verifier controls on 12 training tasks. DeepSeek's
+60/60 success rate applies only to the held-out evaluation split; no model accuracy
+has been measured on the 5,000 training tasks.
+
+These entries publish as **Inventory** with external QC and no Atlas admission or
+sampled model assessment. The input is TaskSpec JSONL/Parquet, so it does not yet
+meet the [agentic task-directory ingestion contract](../../../../docs/references/task-curation.md).
+Admission requires a pinned task-directory release and current-pin execution and
+review evidence. Publication through a normal curation campaign and the
+[Atlas loader](../../../../docs/references/rl-data-atlas.md#updating-atlas) is separate
+from merging the declarations. Until an ingestion attempt publishes measured
+counts, the catalog count stays empty; release counts remain in the notes and QC.
 
 ## Judge-graded sources
 
