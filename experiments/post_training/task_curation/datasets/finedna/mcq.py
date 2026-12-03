@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Atlas bindings for the two FineDNA groups that use Carbon-X's MCQ reward."""
+"""Shared conversion and golden replies for GenomeQA and Bio MCQ."""
 
 import string
 from pathlib import Path

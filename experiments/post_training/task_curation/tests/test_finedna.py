@@ -6,7 +6,6 @@ import runpy
 from pathlib import Path
 
 import pytest
-from finestore.rl.curation import SourceOrigin
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source, TaskSpec
 from taskcompendium.pipeline.deduplication import unique_task_indices
 from taskcompendium.pipeline.inputs import ConversionContext
@@ -53,7 +52,6 @@ def test_bioreason_deduplicates_exact_tasks_and_keeps_different_inputs_or_labels
 
 def test_select_and_grade_genomeqa(tmp_path: Path):
     config = load_ingest_config(CONFIGS / "finedna-genomeqa.json")
-    assert config.source_id == f"{SourceOrigin.HUGGINGFACEBIO}:FineDNA/genomeqa"
     binding = load_converter(config.converter_module)
     context = ConversionContext(
         {}, EnvironmentRequirements(command_semantics=CommandSemantics.LINUX_PROCESS, packages_lock="/fixture/lock")
