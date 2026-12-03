@@ -9,7 +9,7 @@
     "captured_utc": "2026-11-26T13:04:27.508124+00:00"
   },
   "candidate_sha256": {
-    "v2": "cc583ac9c45c969122444e31562ca8aff585151bb359a25bbdd403e19a752448",
+    "v2": "c66f884d63cc29ce9b9854f366514a6d2749dfa85f48d456ddd62dd3dde1e6b9",
     "v3": "ea6c1776c1a1e3ca809408498cb9a9ef74989b21aede09fbeaf41546ff86c207"
   },
   "sources": {
@@ -1498,29 +1498,29 @@
       "status": "Pending",
       "intended_use": "train",
       "pipeline": {
-        "name": "nemotron-ultra-rlvr1-math-tir-sandbox-multiarch",
+        "name": "nemotron-ultra-rlvr1-math-tir-boxed-v11",
         "files": [
           "tasks.parquet"
         ],
-        "source": "open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-multiarch-20261127-v1",
-        "version": "2026.11.13.1",
-        "revision": "f88778fcf8d1a3bee86949aff3085690c845ce7e"
+        "source": "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1",
+        "version": "2026.12.02.1",
+        "revision": "932028430a8a3c8319858a4d0ca313b0da33c7fd"
       },
       "current_release": {
-        "url": "https://huggingface.co/datasets/open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-multiarch-20261127-v1/tree/f88778fcf8d1a3bee86949aff3085690c845ce7e",
-        "repo": "open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-multiarch-20261127-v1",
-        "revision": "f88778fcf8d1a3bee86949aff3085690c845ce7e"
+        "url": "https://huggingface.co/datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1/tree/932028430a8a3c8319858a4d0ca313b0da33c7fd",
+        "repo": "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1",
+        "revision": "932028430a8a3c8319858a4d0ca313b0da33c7fd"
       },
-      "dataset_id": "open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-multiarch-20261127-v1",
-      "dataset_revision": "f88778fcf8d1a3bee86949aff3085690c845ce7e",
+      "dataset_id": "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1",
+      "dataset_revision": "932028430a8a3c8319858a4d0ca313b0da33c7fd",
       "actor_census_input": {
-        "dataset_id": "open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-multiarch-20261127-v1",
-        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/consumer/20261120/source-publication-v1/nemotron-v2/retained-census/cd9cbcbc3a8b0784ea4a/actor/.artifact.json",
+        "dataset_id": "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1",
+        "evidence_url": "https://huggingface.co/datasets/open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1/resolve/932028430a8a3c8319858a4d0ca313b0da33c7fd/manifest.json",
         "carry_forward": null,
-        "measured_tasks": 5790,
-        "dataset_revision": "f88778fcf8d1a3bee86949aff3085690c845ce7e",
-        "converter_version": "2026.11.13.1",
-        "task_specs_sha256": "a138518d3ce38794798e75cfb0fa0b526b9ac101f865270f92cddc3080b16bbf",
+        "measured_tasks": 5591,
+        "dataset_revision": "932028430a8a3c8319858a4d0ca313b0da33c7fd",
+        "converter_version": "2026.12.02.1",
+        "task_specs_sha256": "9d0d09ac64a227494759f13e1a0ea9db9ed7476a265b9bfdf22c321ca2a92496",
         "converter_revision": "d2d5a83186a759ecedf255c5c74df3526a56d9ab"
       },
       "route": "agentic",
@@ -1532,19 +1532,11 @@
       },
       "repin": {
         "parent": {
-          "repo": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-math-cd9cbcbc-retained-20261120-consumer-v1",
-          "revision": "7c2a84bf83e48996ed51dcf4cbf4ace384856efd"
+          "repo": "open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-multiarch-20261127-v1",
+          "revision": "f88778fcf8d1a3bee86949aff3085690c845ce7e"
         },
-        "change": "actor docker_image moved from private us-east1 Artifact Registry to the digest-identical GHCR mirror ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:280e0871...; no other field changed",
-        "evidence": "image-lineage.json and identity-inventory.jsonl in the release; mirror job /benfeuer/mochi-campaign-math-tir-image-mirror-claude-20261127b; LOCAL proof /benfeuer/mochi-campaign-math-tir-local-proof-claude-20261127c",
-        "multiarch": {
-          "parent": {
-            "repo": "open-athena/nemotron-ultra-rlvr1-math-tir-sandbox-mirrored-20261127-v1",
-            "revision": "884d8b1131e37a47374c2002b263927d7672dad5"
-          },
-          "change": "actor docker_image moved to the two-platform index ghcr.io/marin-community/rl-data-nemo-skills-sandbox@sha256:fdf1637d... (amd64 entry = original 280e0871..., arm64 entry 73a0cd2c... built from NeMo-Skills b620e79a with one recorded deviation: vedas==0.0.1, deleted from PyPI, installed from a wheel rebuilt from the amd64 image's files); no other field changed",
-          "evidence": "image-lineage.json in the release; CLAUDE-UNBLOCK-STATUS.md (commit derivation, arm64 build)"
-        }
+        "change": "boxed answer-format re-release (recipe v11): plain-text answers become boxed, grader and sandbox image re-aligned to the parent release; 5,790 -> 5,591 rows (199 unparseable-math-reference rows dropped, see release manifest row_set_diff)",
+        "evidence": "release manifest.json (row_set_diff, changed_fields, image_repin); minted from run105-data-manager lane, receipts sent to coordinator and #105 manager; census evidence is the release manifest (new-population measurement); task_specs_sha256 9d0d09ac64a227494759f13e1a0ea9db9ed7476a265b9bfdf22c321ca2a92496"
       }
     },
     "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_multichallenge_len40k": {
@@ -1662,21 +1654,21 @@
       "status": "Available",
       "intended_use": "train",
       "pipeline": {
-        "name": "nemotron_ultra_rlvr1_ultra_sft_step3200_reasoning_gym-retained",
+        "name": "nemotron-ultra-rlvr1-reasoning-gym-grader-v10",
         "files": [
           "tasks.parquet"
         ],
-        "source": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-reas-70eecf33-retained-20261116-v1",
-        "version": "2026.11.13.1",
-        "revision": "afd3cf55df38637e9ff727482f0b1d24ec230012"
+        "source": "open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1",
+        "version": "2026.12.02.1",
+        "revision": "9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61"
       },
       "current_release": {
-        "url": "https://huggingface.co/datasets/open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-reas-70eecf33-retained-20261116-v1/tree/afd3cf55df38637e9ff727482f0b1d24ec230012",
-        "repo": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-reas-70eecf33-retained-20261116-v1",
-        "revision": "afd3cf55df38637e9ff727482f0b1d24ec230012"
+        "url": "https://huggingface.co/datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1/tree/9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61",
+        "repo": "open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1",
+        "revision": "9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61"
       },
-      "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-reas-70eecf33-retained-20261116-v1",
-      "dataset_revision": "afd3cf55df38637e9ff727482f0b1d24ec230012",
+      "dataset_id": "open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1",
+      "dataset_revision": "9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61",
       "actor_census_input": {
         "dataset_id": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-reas-70eecf33-retained-20261116-v1",
         "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/retained-census/2026.11.16.1-r1-b5/70eecf3335d3cd245d13/actor/.artifact.json",
@@ -1693,6 +1685,14 @@
         "counts": {
           "role_absent": 2088
         }
+      },
+      "repin": {
+        "parent": {
+          "repo": "open-athena/marinskyrl-nemotron-ultra-rlvr1-ultra-sft-step3200-reas-70eecf33-retained-20261116-v1",
+          "revision": "afd3cf55df38637e9ff727482f0b1d24ec230012"
+        },
+        "change": "grader-only re-release (recipe v10): single-formatted-answer Reasoning Gym grading (#12704); population, identities and environment unchanged at 2,088 rows",
+        "evidence": "release manifest.json plan (converter_revision 1509fc8638, task_specs_sha256 over the release), publication-provenance.json; minted from run105-data-manager lane, receipts sent to coordinator and #105 manager; census binding unchanged at the original retained measurement (identical 2,088-task population); re-release task_specs_sha256 d3d124711201a41f9b662aa65fb69f126f771b0ce856b95ba4773bf516db30ac"
       }
     },
     "Nemotron:nemotron_ultra_rlvr1/ultra_sft_step3200_stem_mcqa": {
@@ -2788,29 +2788,29 @@
       "status": "Available",
       "intended_use": "train",
       "pipeline": {
-        "name": "nemotron-terminal-pivot-retained-oracle-filtered",
+        "name": "atlas-terminal-pivot-v2",
         "files": [
           "tasks.parquet"
         ],
-        "source": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
-        "version": "2026.11.13.1",
-        "revision": "749601f48a75f03d4068e5d2106ffed706f5fec7"
+        "source": "open-athena/atlas-terminal-pivot-v2-20261202",
+        "version": "2026.12.02.1",
+        "revision": "c5ffb1864569af80886a8feefedbfd5c6d761020"
       },
       "current_release": {
-        "url": "https://huggingface.co/datasets/open-athena/atlas-terminal-pivot-oracle-20261115-v1/tree/749601f48a75f03d4068e5d2106ffed706f5fec7",
-        "repo": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
-        "revision": "749601f48a75f03d4068e5d2106ffed706f5fec7"
+        "url": "https://huggingface.co/datasets/open-athena/atlas-terminal-pivot-v2-20261202/tree/c5ffb1864569af80886a8feefedbfd5c6d761020",
+        "repo": "open-athena/atlas-terminal-pivot-v2-20261202",
+        "revision": "c5ffb1864569af80886a8feefedbfd5c6d761020"
       },
-      "dataset_id": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
-      "dataset_revision": "749601f48a75f03d4068e5d2106ffed706f5fec7",
+      "dataset_id": "open-athena/atlas-terminal-pivot-v2-20261202",
+      "dataset_revision": "c5ffb1864569af80886a8feefedbfd5c6d761020",
       "actor_census_input": {
-        "dataset_id": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
-        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest-a/2026.11.15.1/pivot-admission-v1/census/21a3a60dd01975fcee1f/actor/.artifact.json",
+        "dataset_id": "open-athena/atlas-terminal-pivot-v2-20261202",
+        "evidence_url": "https://huggingface.co/datasets/open-athena/atlas-terminal-pivot-v2-20261202/resolve/c5ffb1864569af80886a8feefedbfd5c6d761020/manifest.json",
         "carry_forward": null,
-        "measured_tasks": 31104,
-        "dataset_revision": "749601f48a75f03d4068e5d2106ffed706f5fec7",
-        "converter_version": "2026.11.13.1",
-        "task_specs_sha256": "8a32b75cf4a43cc0291adb96d31e46bc89433ac45852e07638d0f3fe4c19a1cc",
+        "measured_tasks": 28828,
+        "dataset_revision": "c5ffb1864569af80886a8feefedbfd5c6d761020",
+        "converter_version": "2026.12.02.1",
+        "task_specs_sha256": "026e78a12a85c48755c8445a9e9715976697c636db75b4ecf95d6de48a782fee",
         "converter_revision": "c6d3ec51b915150918e41997d396adce74401bf9"
       },
       "route": "nonagentic",
@@ -2819,6 +2819,14 @@
         "counts": {
           "role_absent": 31104
         }
+      },
+      "repin": {
+        "parent": {
+          "repo": "open-athena/atlas-terminal-pivot-oracle-20261115-v1",
+          "revision": "749601f48a75f03d4068e5d2106ffed706f5fec7"
+        },
+        "change": "v2 filter+judge re-release: keystroke SequenceMatcher-0.9 grader replaced by the terminus-action-judge-v2 JudgeSpec on the standing Together GLM judge; three filters drop 2,276 pivot rows (leak-prefix 772, wait-reference 1,035, degenerate-state 469); 31,104 -> 28,828 rows",
+        "evidence": "release manifest.json (dropped counts, judge spec), DROPPED.md, judge-calibration.json, qa/ sample QC; upstream nvidia/Nemotron-RL-Agentic-Terminal-Pivot-v1@eaef269446; released from terminal-pivot-source-repair (a8ed2b2520 repair, c7e22415fb deslop); census evidence is the release manifest (new-population measurement); task_specs_sha256 026e78a12a85c48755c8445a9e9715976697c636db75b4ecf95d6de48a782fee"
       }
     },
     "OpenAI:gsm8k": {
@@ -3193,29 +3201,29 @@
       "status": "Available",
       "intended_use": "train",
       "pipeline": {
-        "name": "tasktrove-curriculum_easy-retained",
+        "name": "task-trove-curriculum-easy-v2",
         "files": [
           "tasks.parquet"
         ],
-        "source": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
-        "version": "2026.11.13.1",
-        "revision": "7a71017f7c78bfc7938a42e28709467fa0b08908"
+        "source": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2",
+        "version": "2026.12.02.1",
+        "revision": "f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc"
       },
       "current_release": {
-        "url": "https://huggingface.co/datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1/tree/7a71017f7c78bfc7938a42e28709467fa0b08908",
-        "repo": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
-        "revision": "7a71017f7c78bfc7938a42e28709467fa0b08908"
+        "url": "https://huggingface.co/datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2/tree/f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc",
+        "repo": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2",
+        "revision": "f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc"
       },
-      "dataset_id": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
-      "dataset_revision": "7a71017f7c78bfc7938a42e28709467fa0b08908",
+      "dataset_id": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2",
+      "dataset_revision": "f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc",
       "actor_census_input": {
-        "dataset_id": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
-        "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/retained-census/2026.11.16.1-r1-b8/4940c5843763df7770db/actor/.artifact.json",
+        "dataset_id": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2",
+        "evidence_url": "https://huggingface.co/datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2/resolve/f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc/manifest.json",
         "carry_forward": null,
-        "measured_tasks": 505,
-        "dataset_revision": "7a71017f7c78bfc7938a42e28709467fa0b08908",
-        "converter_version": "2026.11.13.1",
-        "task_specs_sha256": "ede225fd9ee333a273e4e0fb9d040632278ade9cc1e154e1dff1d602e4c4c869",
+        "measured_tasks": 480,
+        "dataset_revision": "f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc",
+        "converter_version": "2026.12.02.1",
+        "task_specs_sha256": "25a52e4d95a4a21c6cdb21d8b4260d6685e7db72a4d46b85f5ce319d1a7bdb5b",
         "converter_revision": "1509fc8638f6be3840b5c82b53348f93152a9c31"
       },
       "route": "agentic",
@@ -3224,6 +3232,14 @@
         "counts": {
           "verify": 505
         }
+      },
+      "repin": {
+        "parent": {
+          "repo": "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261116-v1",
+          "revision": "7a71017f7c78bfc7938a42e28709467fa0b08908"
+        },
+        "change": "v2 grader-environment re-release: CURRICULUM_EASY_GRADER_PACKAGES extend the shared grader lock with the eight packages its hidden tests import (torch, tensorflow, spacy, pyarrow, boto3, vcrpy, shapely, pytest-asyncio) so the pytest grader no longer raises InvalidTask; 505 -> 480 rows (25 rows whose tests import the missing packages now grade instead of failing closed); actor image pinned",
+        "evidence": "release publication-provenance.json and manifest.json (plan.converter_revision 1509fc8638); grader environment commit 8b84299433 (curriculum-easy v2 grader environment); row count and blob sha verified against manifest C prime; census evidence is the release manifest (new-population measurement); task_specs_sha256 25a52e4d95a4a21c6cdb21d8b4260d6685e7db72a4d46b85f5ce319d1a7bdb5b"
       }
     },
     "TaskTrove:DCAgent__exp_rpt_e2egit-large": {
@@ -4207,21 +4223,21 @@
       "status": "Pending",
       "intended_use": "train",
       "pipeline": {
-        "name": "calibforge-v1-rebuilt-retained",
+        "name": "calibforge-v2-rebuilt",
         "files": [
           "tasks.parquet"
         ],
-        "source": "open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1",
-        "version": "2026.11.13.1",
-        "revision": "93f73c7fe618dc57a5527116044384515124fa18"
+        "source": "open-athena/calibforge-v2-rebuilt-taskcompendium-20261202",
+        "version": "2026.12.02.3",
+        "revision": "f21b133aacca4ef2758364a9e3de0e187e03bcbd"
       },
       "current_release": {
-        "url": "https://huggingface.co/datasets/open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1/tree/93f73c7fe618dc57a5527116044384515124fa18",
-        "repo": "open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1",
-        "revision": "93f73c7fe618dc57a5527116044384515124fa18"
+        "url": "https://huggingface.co/datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261202/tree/f21b133aacca4ef2758364a9e3de0e187e03bcbd",
+        "repo": "open-athena/calibforge-v2-rebuilt-taskcompendium-20261202",
+        "revision": "f21b133aacca4ef2758364a9e3de0e187e03bcbd"
       },
-      "dataset_id": "open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1",
-      "dataset_revision": "93f73c7fe618dc57a5527116044384515124fa18",
+      "dataset_id": "open-athena/calibforge-v2-rebuilt-taskcompendium-20261202",
+      "dataset_revision": "f21b133aacca4ef2758364a9e3de0e187e03bcbd",
       "actor_census_input": {
         "dataset_id": "open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1",
         "evidence_url": "s3://marin-us-east-02a/marin/rl-data/atlas/retained-census/2026.11.16.1-adoptions/a179f7232f7fe35348d9/actor/.artifact.json",
@@ -4238,6 +4254,14 @@
         "counts": {
           "verify": 1357
         }
+      },
+      "repin": {
+        "parent": {
+          "repo": "open-athena/campaign-release-smartie-calibforge-rebuilt-v1-a179f723-retained-20261116-v1",
+          "revision": "93f73c7fe618dc57a5527116044384515124fa18"
+        },
+        "change": "repaired cohort re-seal (importer revision 3): the 1,357-task population is rebuilt from the TaskCompendium fixtures with graders delivered where they read them; tasks publish as lowered envelope rows [path, lowered_task_spec] with runtime task_machine/verifier_machine shapes (grader_machine placement, bash /tests/test.sh at /app, JSON_METRICS-first + NUMBER fallback); digest-pinned bases ubuntu:24.04/tb2-verifier-base/py3.1x/debian:12; v1 retired by 06e8b8452e",
+        "evidence": "release card and manifest on benfeuer/dq-repair-contract @ 68a7420e58 (repair revision 3); receipts verified by the #105 manager (1,357 rows, tasks.parquet sha256 c4739df78af6..., 7 digest-pinned bases, full-cohort parse plus 200-row rollout_spec sample, zero failures); census binding unchanged at the original retained measurement (identical 1,357-task cohort); re-release envelope task hash c7bf1046c7aa2ab90eb22ac6872dc0507ee96dbd5d317928091479ffabba7afb"
       }
     },
     "TaskTrove:swesmith-verifier-repaired-v5": {
