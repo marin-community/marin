@@ -47,11 +47,37 @@ def test_report_judges_a_share_with_references_and_the_control_which_gives_up_no
     require_dilution_references(candidate, share, "d512")
 
 
-def test_the_score_command_is_an_iris_job_tagged_evaluation():
-    printed = CliRunner().invoke(cli, ["score", "--rung", "d512", "dbelay-main-d512-control-s0"])
+ISSUE_URL = "https://github.com/marin-community/marin/issues/1"
+
+
+@pytest.mark.parametrize(
+    ("tracking", "category", "issue"),
+    [
+        ([], "evaluation", None),
+        (
+            ["--tracking-category", "development", "--tracking-gh-issue", "marin-community/marin#1"],
+            "development",
+            ISSUE_URL,
+        ),
+    ],
+)
+def test_the_score_command_is_an_iris_job_with_the_given_tags_or_evaluation(tracking, category, issue):
+    printed = CliRunner().invoke(cli, ["score", "--rung", "d512", *tracking, "dbelay-main-d512-control-s0"])
     assert printed.exit_code == 0, printed.output
     command = shlex.split(printed.output)
 
     params = iris_job.run.make_context("run", command[command.index("job") + 2 :]).params
 
-    assert params["tracking_category"] == "evaluation"
+    assert (params["tracking_category"], params["tracking_gh_issue"]) == (category, issue)
+
+
+def test_the_train_command_passes_its_tags_to_the_launcher():
+    tracking = ["--tracking-category", "development", "--tracking-gh-issue", "marin-community/marin#1"]
+    printed = CliRunner().invoke(cli, ["train", "--rung", "d512", "--seed", "0", "--num-steps", "5", *tracking])
+    assert printed.exit_code == 0, printed.output
+    command = shlex.split(printed.output)
+    args = command[command.index("experiments.grug.fast_track.launch") + 1 :]
+
+    params = launch.main.make_context("launch", args).params
+
+    assert (params["tracking_category"], params["tracking_gh_issue"]) == ("development", ISSUE_URL)
