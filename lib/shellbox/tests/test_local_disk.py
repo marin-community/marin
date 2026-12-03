@@ -84,6 +84,20 @@ async def test_local_disk_pool_rejects_non_prjquota_root(tmp_path):
         LocalDiskPool(tmp_path / "disks")
 
 
+async def test_local_disk_allocation_stamps_project_and_inheritance(tmp_path):
+    pool = LocalDiskPool(_xfs_volume(tmp_path) / "disks")
+    disk = pool.create(64)
+    try:
+        # The quota charges only entries created below a stamped directory;
+        # a guest write inherits the project through PROJINHERIT.
+        assert disk_lifecycle.project_inherits(disk.directory)
+        (disk.data / "guest-file").write_text("charged")
+        assert disk_lifecycle.project_attributes(disk.data / "guest-file")[1] != 0
+    finally:
+        disk.close()
+    assert disk_state(pool.root) == DiskState()
+
+
 async def test_local_disk_image_cache_releases_cache_and_sandbox_allocations(tmp_path, executable_oci_image):
     cache_pool = LocalDiskPool(_xfs_volume(tmp_path) / "cache-disks")
     cache_disk = cache_pool.create(128)

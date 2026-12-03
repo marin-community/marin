@@ -80,8 +80,6 @@ class LocalDisk:
     """A bounded directory tree whose project quota charges every guest write."""
 
     directory: Path
-    project: int
-    mount: Path
     pool: "LocalDiskPool"
     lease: BinaryIO
 
@@ -215,7 +213,7 @@ class LocalDiskPool:
                 self._reclaim_directory(directory)
                 lease.close()
                 raise
-        return LocalDisk(directory, project, self.mount, self, lease)
+        return LocalDisk(directory, self, lease)
 
     def _allocate_project(self) -> int:
         """Pick an unused project ID from the pool's range, by live allocation."""
@@ -228,28 +226,36 @@ class LocalDiskPool:
     def _live_projects(self) -> set[int]:
         """Project IDs stamped on live allocations, from the filesystem itself."""
         return {
-            project for project in (self._directory_project(directory) for directory in self._allocations()) if project
+            project
+            for project in (
+                self._directory_project(directory)
+                for directory in self.root.glob(f"{disk_lifecycle.ALLOCATION_PREFIX}*")
+            )
+            if project
         }
 
-    def _allocations(self) -> Iterator[Path]:
-        yield from self.root.glob(f"{disk_lifecycle.ALLOCATION_PREFIX}*")
-
     def _directory_project(self, directory: Path) -> int:
-        """The project ID stamped on one allocation directory, or 0 when absent."""
+        """The project ID stamped on one allocation directory, or 0 when absent.
+
+        A missing directory is the one absence signal: the allocation was
+        never finished or is already being removed. Any other failure —
+        permissions, I/O — must stop the pool rather than risk reissuing a
+        live allocation's project ID.
+        """
         try:
             return disk_lifecycle.project_attributes(directory)[1]
-        except OSError:
+        except FileNotFoundError:
             return 0
 
     def _release(self, disk: LocalDisk) -> None:
-        """Synchronously reclaim one allocation; its lease flock is already released."""
+        """Synchronously reclaim one allocation after releasing its lease."""
         with _pool_lock(self.root):
             disk.lease.close()
             if disk.directory.exists():
                 self._reclaim_directory(disk.directory)
 
     def _probe(self) -> None:
-        disk_lifecycle.quota_state(self.mount)
+        disk_lifecycle.require_project_quota(self.mount)
         disk = self.create(PROBE_STORAGE_MB)
         try:
             lower = disk.directory / "lower"

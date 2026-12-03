@@ -32,8 +32,6 @@ STICKY_WORLD_WRITABLE = 0o1777
 MEBIBYTE = 1024 * 1024
 COMMAND_TIMEOUT = 30
 CLEANUP_TIMEOUT = 30
-# The image cache holds shared read-only lower layers; guests must never be
-# charged for them, so it stays outside every sandbox's project.
 # include/uapi/linux/fs.h: struct fsxattr is five uint32 fields plus eight
 # bytes of padding, so FS_IOC_FSGETXATTR reads 28 bytes and fsx_projid is the
 # fourth uint32.
@@ -112,7 +110,7 @@ def clear_project_limit(mount: Path, project: int) -> None:
     run("xfs_quota", "-x", "-c", f"limit -p bhard=0 ihard=0 {project}", str(mount))
 
 
-def quota_state(mount: Path) -> None:
+def require_project_quota(mount: Path) -> None:
     """Fail unless XFS project quota accounting and enforcement are both on."""
     state = run("xfs_quota", "-x", "-c", "state -p", str(mount))
     for required in ("Accounting: ON", "Enforcement: ON"):
