@@ -59,6 +59,7 @@ from experiments.post_training.task_curation.difficulty.state import (
     cell_state,
 )
 from experiments.post_training.task_curation.difficulty.tpu_router import pool_router
+from experiments.post_training.task_curation.difficulty_output_budget import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID
 from experiments.post_training.task_curation.difficulty_protocol import PINS
 from experiments.post_training.task_curation.tests.review_server import JudgeReply
 
@@ -478,7 +479,7 @@ def test_runtime_rejects_non_unit_reward_without_changing_raw_attempt(tmp_path, 
     ledger_worker.record_attempt(
         path,
         source=source,
-        config=SimpleNamespace(solver=Solver.SMALL),
+        config=SimpleNamespace(solver=Solver.SMALL, solver_protocol_id=PROTOCOL_ID),
         output=StoragePath(str(tmp_path / "run/trials")),
         ledger=str(tmp_path / "ledger"),
         meter=meter,
@@ -792,7 +793,6 @@ def test_replica_exhaustion_serves_degraded_instead_of_dying(tmp_path, monkeypat
     assert len(receipt["exhausted_replica_indices"]) == 1
     assert receipt["recovering_replica_indices"] == receipt["exhausted_replica_indices"]
     assert receipt["owner_job"] == "/benfeuer/pool-owner"
-
 
 def test_full_rollout_preserves_pilot_hardware_exclusions(tmp_path):
     pools = tmp_path / "pools"

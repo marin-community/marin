@@ -5,11 +5,13 @@
 
 import hashlib
 import json
+import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-from functools import lru_cache
+from functools import cache
 
-from finestore.rl.difficulty import Solver
+from finestore.rl.difficulty import PROTOCOL_ID, Solver
 from pydantic import TypeAdapter
 from rigging.filesystem.storage_path import StoragePath
 
@@ -33,7 +35,7 @@ PANELS_DIRECTORY = "panels"
 REPAIR_VERIFICATIONS_DIRECTORY = "repair-verifications"
 DEFAULT_LEDGER = "s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger"
 LEDGER_READ_WORKERS = 32
-LEDGER_PARTITION_CACHE_SIZE = 131072
+LOGGER = logging.getLogger(__name__)
 digest = json_sha256
 
 
@@ -70,10 +72,14 @@ def repair_verification_sources(ledger: str) -> frozenset[str]:
 
 
 def row_payload(row: LedgerRow) -> dict:
-    """Preserve the original wire bytes when an optional resource deviation is absent."""
+    """Keep historical wire bytes unchanged when optional conditions are absent."""
     payload = asdict(row)
     if payload["resource_deviation"] is None:
         del payload["resource_deviation"]
+    if payload["solver_protocol_id"] == PROTOCOL_ID:
+        del payload["solver_protocol_id"]
+    if payload["supersedes_attempt_id"] is None:
+        del payload["supersedes_attempt_id"]
     return payload
 
 
@@ -102,10 +108,19 @@ def append_rows(root: str, rows: list[LedgerRow]) -> str | None:
     return str(path)
 
 
-@lru_cache(maxsize=LEDGER_PARTITION_CACHE_SIZE)
+@cache
 def partition_rows(uri: str) -> tuple[LedgerRow, ...]:
-    """Decode one immutable content-addressed partition once per controller process."""
-    return decode_partition_rows(StoragePath(uri).read_bytes())
+    """Decode one immutable content-addressed partition once per controller process.
+
+    The partition name is its content hash: a partition whose bytes no longer match
+    its name is corruption or tampering, and must not silently flow into coverage
+    decisions. The controller reads each partition once per process and fails closed.
+    """
+    payload = StoragePath(uri).read_bytes()
+    name = uri.rsplit("/", 1)[-1].removesuffix(".jsonl")
+    if hashlib.sha256(payload).hexdigest() != name:
+        raise ValueError(f"Ledger partition content hash differs: {uri}")
+    return decode_partition_rows(payload)
 
 
 def decode_partition_rows(payload: bytes) -> tuple[LedgerRow, ...]:
@@ -138,6 +153,8 @@ def decode_partition_rows(payload: bytes) -> tuple[LedgerRow, ...]:
 
 
 def read_rows(root: str) -> list[LedgerRow]:
+    started = time.monotonic()
+    before = partition_rows.cache_info()
     rows: dict[str, LedgerRow] = {}
     paths = sorted(str(path) for path in (StoragePath(root) / LEDGER_VERSION / "rows" / "*.jsonl").glob())
     with ThreadPoolExecutor(max_workers=LEDGER_READ_WORKERS) as pool:
@@ -146,4 +163,19 @@ def read_rows(root: str) -> list[LedgerRow]:
                 if row.attempt_id in rows and rows[row.attempt_id] != row:
                     raise ValueError(f"Conflicting ledger evidence: {row.attempt_id}")
                 rows[row.attempt_id] = row
+    after = partition_rows.cache_info()
+    LOGGER.info(
+        "DIFFICULTY_LEDGER_READ %s",
+        json.dumps(
+            {
+                "partitions": len(paths),
+                "rows": len(rows),
+                "partition_cache_hits": after.hits - before.hits,
+                "partition_cache_misses": after.misses - before.misses,
+                "cached_partitions": after.currsize,
+                "elapsed_seconds": time.monotonic() - started,
+            },
+            sort_keys=True,
+        ),
+    )
     return sorted(rows.values(), key=lambda row: (row.recorded_at, row.attempt_id))

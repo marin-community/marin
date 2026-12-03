@@ -169,11 +169,12 @@ async def serve_http(
     if not isinstance(machine, ProcessMachine):
         raise UnsupportedMachineSpec("HTTP services require persistent process sessions")
     source = Path(http_service_guest.__file__).read_text()
-    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port))))
-    pump: asyncio.Task[None] | None = None
+    session = None
     primary: BaseException | None = None
+    pump: asyncio.Task[None] | None = None
 
     try:
+        session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port))))
         frames = _Frames(session)
         async with asyncio.timeout(TRANSPORT_TIMEOUT):
             ready = _ReadyFrame.model_validate_json(await frames.receive())
@@ -181,6 +182,11 @@ async def serve_http(
         yield f"http://127.0.0.1:{ready.port}"
     except BaseException as error:
         primary = error
+        # The guest's own crash reason is otherwise unobservable: retain its bounded
+        # stderr on the failure itself. Never await here — a cancellation or a live
+        # guest must not delay the owned cleanup below.
+        if session is not None:
+            error.add_note(f"sandbox service stderr: {session.stderr[:4000]!r}")
         raise
     finally:
 

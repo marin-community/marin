@@ -48,6 +48,7 @@ from pydantic import ValidationError
 from rigging.filesystem.storage_path import StoragePath
 from rigging.filesystem.transfer import copy
 from rigging.secrets import require_secret
+from rigging.timing import ExponentialBackoff, retry_with_backoff
 from shellbox.machine import UnsupportedMachineSpec
 from taskcompendium.evaluation.corpus import file_sha256
 from taskcompendium.grading_result import GradingFailure
@@ -64,6 +65,7 @@ from experiments.post_training.task_curation.difficulty_config import (
     CandidateRun,
 )
 from experiments.post_training.task_curation.difficulty_evidence import write_json_evidence, write_same_json_evidence
+from experiments.post_training.task_curation.difficulty_output_budget import dynamic_usage_matches
 from experiments.post_training.task_curation.difficulty_prepared import (
     PreparedTask,
     attempt_judge_model,
@@ -88,6 +90,8 @@ MISSING_PREPARED_IMAGE_REASON = difficulty_gap_reason(DifficultyGap.ENVIRONMENT_
 UNSUPPORTED_COMPOSE_DOCUMENT_REASON = difficulty_gap_reason(DifficultyGap.UNSUPPORTED_COMPOSE_DOCUMENT)
 NETWORK_POLICY_REASON = difficulty_gap_reason(DifficultyGap.NETWORK_POLICY_VIOLATION)
 MATH_DEADLINE_LIMIT = 3
+REGISTRY_LOOKUP_ATTEMPTS = 3
+REGISTRY_LOOKUP_TIMEOUT_SEC = 30
 
 
 def task_required_provider_secrets(task_dirs: Iterable[Path]) -> frozenset[str]:
@@ -194,6 +198,14 @@ def task_spec_actor_image(task: PreparedTask) -> str | None:
     return ((spec.get("environment_requirements") or {}).get("docker_image")) or None
 
 
+def _registry_lookup_retryable(error: Exception) -> bool:
+    if isinstance(error, subprocess.TimeoutExpired):
+        return True
+    return isinstance(error, subprocess.CalledProcessError) and bool(
+        re.search(r"HTTP status: (?:429|5\d\d)\b", error.stderr or error.stdout or "")
+    )
+
+
 @cache
 def pinned_registry_reference(reference: str, authfile: str | None = None) -> str:
     """Resolve a registry tag to its immutable digest reference.
@@ -211,14 +223,33 @@ def pinned_registry_reference(reference: str, authfile: str | None = None) -> st
     # The wave's skopeo rejects a bare registry reference as an unknown
     # transport; the explicit docker:// transport parses everywhere.
     command.append(f"docker://{reference}")
-    completed = subprocess.run(command, check=False, capture_output=True, text=True)
-    digest = completed.stdout.strip()
-    if completed.returncode != 0 or not digest.startswith("sha256:"):
-        raise ValueError(
-            f"Registry digest lookup failed for {reference} (rc={completed.returncode}): "
-            f"{(completed.stderr or completed.stdout).strip()[:400]}"
+
+    def lookup() -> str:
+        completed = subprocess.run(
+            command, check=False, capture_output=True, text=True, timeout=REGISTRY_LOOKUP_TIMEOUT_SEC
         )
-    return f"{reference}@{digest}"
+        if completed.returncode != 0:
+            raise subprocess.CalledProcessError(completed.returncode, command, completed.stdout, completed.stderr)
+        digest = completed.stdout.strip()
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+            raise ValueError(f"Registry digest lookup returned a malformed digest for {reference}: {digest[:400]}")
+        return f"{reference}@{digest}"
+
+    try:
+        return retry_with_backoff(
+            lookup,
+            retryable=_registry_lookup_retryable,
+            max_attempts=REGISTRY_LOOKUP_ATTEMPTS,
+            backoff=ExponentialBackoff(initial=1, maximum=2, factor=2, jitter=0),
+            operation=f"Registry digest lookup for {reference}",
+        )
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f"Registry digest lookup timed out for {reference}") from error
+    except subprocess.CalledProcessError as error:
+        diagnostic = (error.stderr or error.stdout or "").strip()
+        raise ValueError(
+            f"Registry digest lookup failed for {reference} (rc={error.returncode}): {diagnostic[:400]}"
+        ) from error
 
 
 def actor_phase_gap_reason(task: PreparedTask, result) -> str | None:
@@ -249,6 +280,20 @@ def read_verdict(trial: Trial) -> dict | None:
     return json.loads(path.read_text())
 
 
+def verdict_identity(verdict: dict) -> str:
+    """A stable short typed identity for an invalid_task verdict's cause.
+
+    The verdict's own error text names the unsatisfiable condition (the missing
+    grader modules, a malformed contract). Keep a bounded, hashed identity in
+    the reason detail so equal defects on different tasks plan one escalation
+    and never leak free text into the ledger vocabulary.
+    """
+    detail = verdict.get("detail")
+    error = detail.get("error") if isinstance(detail, dict) else None
+    text = error if isinstance(error, str) and error.strip() else json.dumps(verdict, sort_keys=True)
+    return "sha256:" + hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
 _LOCK_TEMPDIR_COMMENT = re.compile(r"^\s*#.*requirements\.in")
 
 
@@ -277,6 +322,29 @@ def _declared_lock(environment: Environment) -> str | None:
             error,
         )
         return None
+
+
+def missing_machine_image_artifact_uri(machine_image: str, error: str) -> str | None:
+    """The regional artifact URI for a grader machine image missing from the registry.
+
+    A `manifest unknown` failure for a composed task-curation environment tag means the
+    environment identity was never built — an artifact gap the planner holds and rebuilds,
+    not a batch crash. Returns None when the failure is not a missing composed
+    environment tag (transport errors, other images), leaving those to propagate.
+    """
+    if "manifest unknown" not in error:
+        return None
+    match = re.search(r"task-curation-env-([0-9a-f]{16})(?:[0-9a-f]*)", machine_image)
+    if match is None:
+        return None
+    from experiments.post_training.task_curation.difficulty_artifacts import (  # noqa: PLC0415
+        REGIONAL_ENVIRONMENT_ROOT,
+    )
+    from experiments.post_training.task_curation.images.build import (  # noqa: PLC0415
+        ENVIRONMENT_ARTIFACT_VERSION,
+    )
+
+    return f"{REGIONAL_ENVIRONMENT_ROOT}/env-{match.group(1)}/{ENVIRONMENT_ARTIFACT_VERSION}/requirements.lock"
 
 
 @cache
@@ -355,6 +423,10 @@ def grader_infrastructure_reason(*, verifier_reached: bool, verdict: dict | None
     failures; the verdict decides. The identity is one of the judge transport's
     typed tokens (for example ``http_401``) or a grading-failure value; any
     other evidence stays out of the ledger.
+
+    An ``invalid_task`` verdict is deliberately not an infrastructure failure:
+    the task's own grader declared the task unsatisfiable, a task-input
+    condition run_task types separately.
     """
     from verifyit.grade import TRANSPORT_REASON  # noqa: PLC0415
 
@@ -588,6 +660,75 @@ def scored_reward(result, trial: Trial) -> float | None:
     return float(reward)
 
 
+@dataclass(frozen=True)
+class ModelOutputFailure:
+    protocol_id: str
+    request_path: str
+    response_path: str
+    finish_reason: str
+    prompt_tokens: int
+    max_tokens: int
+    completion_tokens: int
+
+
+def model_output_failure(config: CandidateRun, result, trial: Trial, request: Path | None) -> ModelOutputFailure | None:
+    """Qualify a completed empty v2 reply when no grader or infrastructure failure intervened."""
+    policy = config.settings.dynamic_output
+    if policy is None or request is None:
+        return None
+    if (
+        result.finished_at is None
+        or result.completion is None
+        or result.environment_setup is None
+        or result.environment_setup.finished_at is None
+        or result.agent_execution is None
+        or result.agent_execution.finished_at is None
+        or result.verifier_result is not None
+        or result.secondary_exception_info
+        or (result.verifier is not None and result.verifier.started_at is not None)
+        or read_verdict(trial) is not None
+    ):
+        return None
+    if result.exception_info is not None and result.exception_info.exception_type not in {
+        "MalformedModelResponseError",
+        "OutputLengthExceededError",
+    }:
+        return None
+    sent = json.loads((request / "request.json").read_text())
+    response = json.loads((request / "response.json").read_text())
+    if sent.get("dynamic_output") != dataclasses.asdict(policy) or response["status"] != 200:
+        return None
+    prompt_tokens = sent["prompt_tokens"]
+    try:
+        allowance = policy.output_capacity(prompt_tokens)
+    except ValueError:
+        return None
+    if sent["body"].get("max_tokens") != allowance:
+        return None
+    body = response["body"]
+    if not dynamic_usage_matches(body, prompt_tokens, allowance):
+        return None
+    choice = body["choices"][0]
+    message = choice.get("message")
+    if (
+        choice.get("finish_reason") not in {"stop", "length"}
+        or not isinstance(message, dict)
+        or message.get("content") not in (None, "")
+        or message.get("tool_calls")
+        or message.get("function_call")
+    ):
+        return None
+    return ModelOutputFailure(
+        policy.protocol_id,
+        str(request / "request.json"),
+        str(request / "response.json"),
+        choice["finish_reason"],
+        prompt_tokens,
+        allowance,
+        body["usage"]["completion_tokens"],
+    )
+
+
 def math_deadline_phase(trial: Trial) -> str | None:
     """The grading phase whose deadline fired, or None when this is not a math deadline.
 
@@ -717,7 +858,38 @@ def run_task(
         # the task's packages lock and, for the Lean graders, the Lean toolchain the grader
         # probes for. The harness marks the machine lock-satisfied, so both backends run the
         # grader from the digest-pinned image instead of mounting a lock runtime.
-        machine_image = pinned_registry_reference(machine_image, config.environment_options.get("registry_authfile"))
+        try:
+            machine_image = pinned_registry_reference(machine_image, config.environment_options.get("registry_authfile"))
+        except ValueError as error:
+            # A missing environment tag is an artifact gap, not a batch crash: type the
+            # attempt as ENVIRONMENT_ARTIFACT_MISSING with the environment's regional
+            # artifact URI so the planner holds the cell and plans the rebuild (the same
+            # machinery as relocated lock artifacts) instead of crash-looping the batch.
+            artifact_uri = missing_machine_image_artifact_uri(machine_image, str(error))
+            if artifact_uri is None:
+                raise
+            LOGGER.warning(
+                "Grader machine image %s is missing from the registry; typing task %s ENVIRONMENT_ARTIFACT_MISSING (%s)",
+                machine_image,
+                task.task_id,
+                artifact_uri,
+            )
+            construction_reason = difficulty_gap_reason(DifficultyGap.ENVIRONMENT_ARTIFACT_MISSING, artifact_uri)
+            write_json_evidence(
+                destination / "00" / "construction-error.json",
+                {
+                    "task_id": task.task_id,
+                    "runtime_sha256": task.runtime_sha256,
+                    "backend": task.backend,
+                    "exception_type": type(error).__name__,
+                    "reason": construction_reason,
+                    "message": str(error)[:400],
+                },
+            )
+            return TaskOutcome(
+                [DifficultyAttempt(task_id=task.task_id, status="pending", reward=None, reason=construction_reason)],
+                construction_reason,
+            )
         LOGGER.info("Grader machine for %s runs from the composed toolchain image %s", task.task_id, machine_image)
     if (
         task.backend == "local"
@@ -738,6 +910,7 @@ def run_task(
         local.mkdir(parents=True, exist_ok=False)
         endpoint = f"{base_url}/{root.name}-{key}-{number}/v1"
         parameters = request_parameters(config.settings)
+        dynamic_output = config.settings.dynamic_output
         common = {"api_base": endpoint}
         if task.workload == "task_spec":
             kwargs = {
@@ -745,6 +918,7 @@ def run_task(
                 "max_turns": 50,
                 "max_tokens": config.settings.output_tokens,
                 "request_parameters": parameters,
+                **({"request_read_timeout": config.provider_limits.request_timeout} if dynamic_output else {}),
             }
             agent_name = "task-spec-chat"
         else:
@@ -753,6 +927,18 @@ def run_task(
                 "max_turns": 50,
                 "temperature": config.settings.temperature,
                 "proactive_summarization_threshold": config.settings.context_tokens - config.settings.input_tokens,
+                **(
+                    {
+                        "enable_summarize": False,
+                        "minimum_free_tokens": (
+                            dynamic_output.minimum_output_tokens + dynamic_output.safety_margin_tokens
+                        ),
+                        "incomplete_output_policy": "stop",
+                        "request_read_timeout": config.provider_limits.request_timeout,
+                    }
+                    if dynamic_output
+                    else {}
+                ),
                 "model_info": {
                     "max_input_tokens": config.settings.context_tokens,
                     "max_output_tokens": config.settings.output_tokens,
@@ -835,6 +1021,7 @@ def run_task(
         copy(str(archive), str(archive_target), no_clobber=True)
         raw_receipt = {
             "task_id": task.task_id,
+            **({"solver_protocol_id": config.solver_protocol_id} if config.solver_protocol_id != PROTOCOL_ID else {}),
             **(
                 {"resource_deviation": dataclasses.asdict(task.resource_deviation)}
                 if task.resource_deviation is not None
@@ -850,6 +1037,7 @@ def run_task(
         provider_wait = False
         model_request_failed = False
         candidate_served = False
+        candidate_last_request = None
         route = f"/{root.name}-{key}-{number}"
         for traffic in (root.parent / "model-requests", root.parent / "judge" / "model-requests"):
             requests = sorted((traffic / hashlib.sha256(route.encode()).hexdigest()).glob("*"))
@@ -863,6 +1051,8 @@ def run_task(
             if not requests:
                 continue
             last = requests[-1]
+            if traffic == root.parent / "model-requests":
+                candidate_last_request = last
             if not (last / "response.json").exists():
                 model_request_failed = True
                 provider_wait |= (
@@ -877,6 +1067,17 @@ def run_task(
                 provider_wait |= error.get("code") == "provider_wait"
         if result.exception_info is not None and not candidate_served:
             model_request_failed = True
+        if (
+            dynamic_output is not None
+            and result.exception_info is not None
+            and result.exception_info.exception_type == "ContextBudgetExceededError"
+        ):
+            unserved = True
+        failure = None
+        if reward is None and not (unserved or provider_wait or model_request_failed):
+            failure = model_output_failure(config, result, trial, candidate_last_request)
+            if failure is not None:
+                reward = 0.0
         if reward is not None and reward != 0 and candidate_served:
             provider_wait = False
             model_request_failed = False
@@ -907,19 +1108,34 @@ def run_task(
         math_deadlines = math_deadlines + 1 if reference_deadline else 0
         terminal_deadline = reference_deadline and math_deadlines >= MATH_DEADLINE_LIMIT
         grader_infra_reason = None
+        invalid_task_reason = None
         if reward is None and not unserved and not provider_wait and deadline_phase is None:
+            verdict = read_verdict(trial)
             grader_infra_reason = grader_infrastructure_reason(
                 verifier_reached=result.verifier is not None and result.verifier.started_at is not None,
-                verdict=read_verdict(trial),
+                verdict=verdict,
             )
             if grader_infra_reason is None:
                 grader_infra_reason = actor_phase_gap_reason(task, result)
+            if (
+                grader_infra_reason is None
+                and verdict is not None
+                and verdict.get("status") == "invalid_task"
+                and result.verifier is not None
+                and result.verifier.started_at is not None
+            ):
+                # A task's own grader declared the task invalid; the missing-module set
+                # (or contract defect) is fixed in the task bytes, so one confirmed
+                # verdict holds the task instead of re-planning it forever.
+                invalid_task_reason = difficulty_gap_reason(DifficultyGap.INVALID_TASK, verdict_identity(verdict))
         if deadline_phase is not None:
             reason = difficulty_gap_reason(DifficultyGap.MATH_VERIFIER_DEADLINE, deadline_phase)
         elif reward is not None:
             reason = None
         elif grader_infra_reason is not None:
             reason = grader_infra_reason
+        elif invalid_task_reason is not None:
+            reason = invalid_task_reason
         else:
             reason = pending_reason
         attempt = DifficultyAttempt(
@@ -927,7 +1143,11 @@ def run_task(
             status=(
                 "pending"
                 if unserved or provider_wait
-                else "scored" if reward is not None else "blocked" if terminal_deadline else "infrastructure"
+                else (
+                    "scored"
+                    if reward is not None
+                    else "blocked" if invalid_task_reason is not None or terminal_deadline else "infrastructure"
+                )
             ),
             reward=reward,
             reason=reason,
@@ -938,11 +1158,12 @@ def run_task(
                 **attempt.model_dump(mode="json"),
                 **raw_receipt,
                 "judge_temperature": JUDGE_TEMPERATURE if task.judge_model is not None else None,
+                **({"model_output_failure": dataclasses.asdict(failure)} if failure is not None else {}),
             },
         )
         if record_attempt is not None:
             record_attempt(destination / f"{number:02d}" / "attempt.json")
         attempts.append(attempt)
-        if reward is not None or unserved or provider_wait or terminal_deadline:
+        if reward is not None or unserved or provider_wait or terminal_deadline or invalid_task_reason is not None:
             break
     return TaskOutcome(attempts, pending_reason)

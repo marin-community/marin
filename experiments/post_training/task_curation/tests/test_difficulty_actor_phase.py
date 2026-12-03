@@ -6,6 +6,7 @@
 import base64
 import hashlib
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -13,7 +14,9 @@ import pytest
 pytest.importorskip("harbor")
 
 from finestore.rl.difficulty import Solver
+from harbor.host_capabilities import HostCapabilities
 
+from experiments.post_training.task_curation import difficulty_trials
 from experiments.post_training.task_curation.difficulty import run_action
 from experiments.post_training.task_curation.difficulty.importer import receipt_row
 from experiments.post_training.task_curation.difficulty.planner import AttemptBatch, SourceAttempts
@@ -28,8 +31,11 @@ from experiments.post_training.task_curation.difficulty_prepared import (
 from experiments.post_training.task_curation.difficulty_trials import (
     DEFECTIVE_ACTOR_IMAGES,
     actor_phase_gap_reason,
+    missing_machine_image_artifact_uri,
     pinned_registry_reference,
+    run_task,
 )
+from experiments.post_training.task_curation.tests.test_difficulty_runtime_protocols import candidate
 
 FULL_INDEX_PIN = (
     "ghcr.io/marin-community/rl-data-openresearcher@sha256:"
@@ -178,7 +184,7 @@ def test_registry_reference_pins_its_digest(monkeypatch):
 
     calls = []
 
-    def fake_run(command, check, capture_output, text):
+    def fake_run(command, check, capture_output, text, timeout):
         calls.append(command)
         return SimpleNamespace(stdout="sha256:" + "e" * 64 + "\n", returncode=0, stderr="")
 
@@ -197,7 +203,7 @@ def test_registry_reference_pins_its_digest(monkeypatch):
 def test_registry_reference_reports_the_skopeo_failure(monkeypatch):
     pinned_registry_reference.cache_clear()
 
-    def fake_run(command, check, capture_output, text):
+    def fake_run(command, check, capture_output, text, timeout):
         return SimpleNamespace(stdout="", returncode=1, stderr='time="..." level=fatal msg="boom"')
 
     monkeypatch.setattr("subprocess.run", fake_run)
@@ -207,6 +213,72 @@ def test_registry_reference_reports_the_skopeo_failure(monkeypatch):
         raise AssertionError("expected the digest lookup to raise")
     except ValueError as error:
         assert "rc=1" in str(error) and "boom" in str(error)
+
+
+def test_registry_lookup_recovers_from_transient_failure_and_caches_only_success(monkeypatch):
+    pinned_registry_reference.cache_clear()
+    responses = iter(
+        [
+            SimpleNamespace(
+                stdout="", returncode=1, stderr="received unexpected HTTP status: 500 Internal Server Error"
+            ),
+            SimpleNamespace(stdout="sha256:" + "a" * 64, returncode=0, stderr=""),
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: next(responses))
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    reference = "ghcr.io/marin-community/rollout-images:transient-test"
+    expected = reference + "@sha256:" + "a" * 64
+    assert pinned_registry_reference(reference) == expected
+    # A cached success must not invoke the exhausted registry fixture again.
+    assert pinned_registry_reference(reference) == expected
+
+
+@pytest.mark.parametrize("failure", ["http_500", "timeout"])
+def test_registry_lookup_exhausts_transient_failures_without_caching_them(monkeypatch, failure):
+    pinned_registry_reference.cache_clear()
+    requests = []
+    delays = []
+
+    def run(command, **kwargs):
+        requests.append(kwargs["timeout"])
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return SimpleNamespace(
+            stdout="", returncode=1, stderr="received unexpected HTTP status: 500 Internal Server Error"
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("time.sleep", delays.append)
+    reference = "ghcr.io/marin-community/rollout-images:unavailable-test"
+    with pytest.raises(ValueError, match="Registry digest lookup"):
+        pinned_registry_reference(reference)
+    assert requests == [30, 30, 30]
+    assert delays == [1, 2]
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="sha256:" + "b" * 64, returncode=0, stderr="")
+    )
+    assert pinned_registry_reference(reference) == reference + "@sha256:" + "b" * 64
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_registry_lookup_does_not_retry_permanent_errors(monkeypatch, status):
+    pinned_registry_reference.cache_clear()
+    responses = iter([SimpleNamespace(stdout="", returncode=1, stderr=f"received unexpected HTTP status: {status}")])
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: next(responses))
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("Permanent registry errors must not retry"))
+    with pytest.raises(ValueError, match=f"HTTP status: {status}"):
+        pinned_registry_reference("ghcr.io/marin-community/rollout-images:permanent-test")
+
+
+def test_registry_lookup_rejects_malformed_success_without_retry(monkeypatch):
+    pinned_registry_reference.cache_clear()
+    monkeypatch.setattr(
+        subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout="sha256:not-a-digest", returncode=0, stderr="")
+    )
+    monkeypatch.setattr("time.sleep", lambda _: pytest.fail("Malformed successful output must fail closed"))
+    with pytest.raises(ValueError, match="sha256:not-a-digest"):
+        pinned_registry_reference("ghcr.io/marin-community/rollout-images:malformed-test")
 
 
 def _spec_with_verifier_resources(*contents: str) -> dict:
@@ -241,3 +313,79 @@ def test_grader_tier_backend_routes_a_privilege_dropping_grader_to_daytona():
     assert grader_tier_backend("local", native=False, requires_multi_uid=False) == "local"
     assert grader_tier_backend("daytona", native=False, requires_multi_uid=True) == "daytona"
     assert grader_tier_backend("local", native=True, requires_multi_uid=True) == "local"
+
+
+def test_missing_machine_image_hold_types_the_artifact_gap(monkeypatch, tmp_path):
+    """A manifest-unknown grader machine tag holds the task, never crash-loops the batch."""
+    tag = "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475"
+    directory = tmp_path / "task"
+    directory.mkdir()
+    (directory / "task-spec.json").write_text(
+        json.dumps({"grader": {"environment": {"packages_lock": "memory://declared/requirements.lock"}}})
+    )
+    task = PreparedTask(
+        task_id="lean-task",
+        runtime_sha256="a" * 64,
+        path=str(directory),
+        workload="task_spec",
+        backend="local",
+        reason=None,
+        judge_model=None,
+    )
+    config = candidate().model_copy(update={"environment_options": {}})
+
+    monkeypatch.setattr(difficulty_trials, "task_spec_grader_machine_image", lambda prepared: tag)
+    monkeypatch.setattr(difficulty_trials, "declared_grader_machine_image", lambda lock_url: tag)
+    pinned_registry_reference.cache_clear()
+
+    def fake_run(command, check, capture_output, text, timeout):
+        return SimpleNamespace(
+            stdout="",
+            returncode=1,
+            stderr='time="..." level=fatal msg="reading manifest: manifest unknown"',
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    outcome = run_task(
+        task,
+        config,
+        "http://model.invalid/v1",
+        tmp_path / "local",
+        str(tmp_path / "run/trials"),
+        None,
+        0,
+        host_capabilities=HostCapabilities(),
+    )
+    (attempt,) = outcome.attempts
+    assert attempt.status == "pending"
+    assert attempt.reward is None
+    uri = "s3://marin-us-east-02a/marin/images/env-4cdb3e1082f1d475/2026.10.08/requirements.lock"
+    assert attempt.reason == f"environment_artifact_missing:{uri}"
+    assert outcome.pending_reason == attempt.reason
+    evidence = tmp_path / "run/trials" / hashlib.sha256(b"lean-task").hexdigest() / "00" / "construction-error.json"
+    written = json.loads(evidence.read_text())
+    assert written["reason"] == attempt.reason
+    assert written["exception_type"] == "ValueError"
+
+
+def test_missing_machine_image_maps_to_regional_artifact_uri():
+    """A manifest-unknown failure for a composed task-curation environment tag maps to the
+    environment's regional requirements.lock artifact, which the planner holds and rebuilds."""
+    tag = "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475"
+    error = (
+        "ValueError: Registry digest lookup failed for "
+        "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475 (rc=2): "
+        'level=fatal msg="Error parsing image name "docker://ghcr.io/marin-community/rollout-images:'
+        'task-curation-env-4cdb3e1082f1d475": reading manifest: manifest unknown"'
+    )
+    uri = missing_machine_image_artifact_uri(tag, error)
+    assert uri == ("s3://marin-us-east-02a/marin/images/env-4cdb3e1082f1d475/2026.10.08/requirements.lock")
+    assert missing_machine_image_artifact_uri(tag, error) == uri
+
+
+def test_missing_machine_image_ignores_other_failures():
+    """Transport errors and other images must stay loud, not become artifact gaps."""
+    tag = "ghcr.io/marin-community/rollout-images:task-curation-env-4cdb3e1082f1d475"
+    assert missing_machine_image_artifact_uri(tag, "Connection reset by peer") is None
+    assert missing_machine_image_artifact_uri("ghcr.io/marin-community/other:latest", "manifest unknown") is None

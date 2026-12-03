@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from typing import Protocol
 
 from finestore.rl.curation import SourceUse
-from finestore.rl.difficulty import Solver
+from finestore.rl.difficulty import PROTOCOL_ID, Solver
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import Backend
 
@@ -24,6 +24,7 @@ from experiments.post_training.task_curation.difficulty.state import (
     LedgerRow,
 )
 from experiments.post_training.task_curation.difficulty_config import DATA_ACCOUNT, SNOWBALL_VLLM_RELEASE_TAG
+from experiments.post_training.task_curation.difficulty_output_budget import require_solver_protocol
 
 MAX_TASKS_PER_JOB = 20
 MAX_GPU_HOURS_PER_JOB = 40.0
@@ -49,6 +50,10 @@ class AttemptBatch:
     max_gpu_hours: float = MAX_GPU_HOURS_PER_JOB
     vllm_release_tag: str | None = None
     daytona_account: str | None = None
+    solver_protocol_id: str = PROTOCOL_ID
+
+    def __post_init__(self) -> None:
+        require_solver_protocol(self.solver, self.solver_protocol_id)
 
 
 @dataclass(frozen=True)
@@ -128,6 +133,8 @@ def action_payload(action: Action) -> dict:
         del payload["vllm_release_tag"]
     if isinstance(action, AttemptBatch) and action.daytona_account is None:
         del payload["daytona_account"]
+    if isinstance(action, AttemptBatch) and action.solver_protocol_id == PROTOCOL_ID:
+        del payload["solver_protocol_id"]
     if isinstance(action, FreezeSamplePanel) and action.inventory_revision is None:
         del payload["inventory_revision"]
     return payload
@@ -200,6 +207,7 @@ class AttemptRemediation:
                         sum(n for _, _, n in tasks),
                         vllm_release_tag=release,
                         daytona_account=DATA_ACCOUNT if cell.source.backend == Backend.DAYTONA else None,
+                        solver_protocol_id=cell.solver_protocol_id,
                     )
                 )
         return actions
@@ -355,6 +363,42 @@ class EscalationRemediation:
         ]
 
 
+@dataclass(frozen=True)
+class InvalidTaskRemediation:
+    def plan(self, cells: Sequence[CellState]) -> list[Action]:
+        """Hold only the tasks a grader declared invalid; a source's other tasks stay live.
+
+        The escalation's identity covers exactly the held tasks and the attempts that
+        established their holds, so it stays stable while the source's remaining tasks
+        drain and changes only when a new task is confirmed invalid.
+        """
+        actions: list[Action] = []
+        for cell in cells:
+            assert cell.held, "Invalid-task remediation requires held tasks"
+            shas = dict(cell.source.tasks)
+            held = tuple((task_id, shas[task_id], 1) for task_id in sorted(cell.held))
+            identities = sorted(
+                {gap.error_identity for gap in cell.gaps if gap.reason == GapReason.INVALID_TASK and gap.error_identity}
+            )
+            actions.append(
+                Escalate(
+                    GapReason.INVALID_TASK,
+                    cell.held_evidence,
+                    SourceAttempts(
+                        cell.source.source_id,
+                        cell.source.registry_revision,
+                        held,
+                        cell.source.queue_uri,
+                        cell.source.queue_sha256,
+                        cell.held_evidence,
+                    ),
+                    cell.solver,
+                    "; ".join(identities) if identities else None,
+                )
+            )
+        return actions
+
+
 REMEDIATIONS: dict[GapReason, Remediation] = {
     GapReason.COVERAGE_SHORTFALL: AttemptRemediation(),
     GapReason.NO_MEASUREMENT_ROW: AttemptRemediation(),
@@ -368,6 +412,7 @@ REMEDIATIONS: dict[GapReason, Remediation] = {
     GapReason.PROTOCOL_INPUT_BUDGET_EXCEEDED: EscalationRemediation(GapReason.PROTOCOL_INPUT_BUDGET_EXCEEDED),
     GapReason.NETWORK_POLICY_VIOLATION: EscalationRemediation(GapReason.NETWORK_POLICY_VIOLATION),
     GapReason.UNSUPPORTED_COMPOSE_DOCUMENT: EscalationRemediation(GapReason.UNSUPPORTED_COMPOSE_DOCUMENT),
+    GapReason.INVALID_TASK: InvalidTaskRemediation(),
     GapReason.EXECUTABILITY_ADMISSION_PENDING: AdmissionRemediation(),
     GapReason.SERVING_RELEASE_MISMATCH: EscalationRemediation(GapReason.SERVING_RELEASE_MISMATCH),
     GapReason.SERVING_PROBE_MISMATCH: EscalationRemediation(GapReason.SERVING_PROBE_MISMATCH),
@@ -417,9 +462,21 @@ def plan(
             gap
             for gap in remaining
             if gap.reason
-            not in {GapReason.COVERAGE_SHORTFALL, GapReason.PROVIDER_CAPACITY_WAIT, GapReason.NO_MEASUREMENT_ROW}
+            not in {
+                GapReason.COVERAGE_SHORTFALL,
+                GapReason.PROVIDER_CAPACITY_WAIT,
+                GapReason.NO_MEASUREMENT_ROW,
+                # A confirmed invalid_task hold escalates its own tasks; it must not
+                # gate the cell's remaining tasks out of the shortfall backlog.
+                GapReason.INVALID_TASK,
+            }
         )
-        for gap in hard or remaining or (Gap(GapReason.COVERAGE_SHORTFALL),):
+        reasons = list(hard or remaining or (Gap(GapReason.COVERAGE_SHORTFALL),))
+        if cell.missing and all(gap.reason == GapReason.INVALID_TASK for gap in reasons):
+            # The hold consumed the cell's gaps; its remaining tasks still need
+            # attempts under the ordinary shortfall backlog.
+            reasons.append(Gap(GapReason.COVERAGE_SHORTFALL))
+        for gap in reasons:
             grouped.setdefault(gap.reason, []).append(cell)
     actions: dict[str, tuple[GapReason, Action]] = {}
     for reason, selected in sorted(grouped.items()):
@@ -477,6 +534,7 @@ def action_from_payload(payload: dict) -> Action:
             payload["max_gpu_hours"],
             payload.get("vllm_release_tag"),
             payload.get("daytona_account"),
+            payload.get("solver_protocol_id", PROTOCOL_ID),
         )
     if kind == "RebuildEnvironmentArtifact":
         return RebuildEnvironmentArtifact(
