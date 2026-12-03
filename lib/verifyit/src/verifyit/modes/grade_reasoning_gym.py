@@ -12,6 +12,7 @@ library does not know, or an entry file that is missing or not an entry, is a ta
 
 import json
 import re
+import string
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -45,6 +46,7 @@ AB_DATASET = "ab"
 ANSWER_TAG_OPEN = "<answer>"
 ANSWER_TAG_CLOSE = "</answer>"
 CODE_FENCE = "```"
+SENTENCE_SUFFIX = string.whitespace + ".!?"
 ANSWER_LABEL = r"(?:final[ \t]+(?:answer|state|result)|answer)[ \t]*:"
 ANSWER_MARKER = re.compile(
     rf"{ANSWER_HEADING.pattern}|{ANSWER_TAG_OPEN}|{re.escape(BOXED)}"
@@ -172,11 +174,13 @@ def _explicit_answer(dataset: str, text: str, marker: re.Match[str]) -> str | No
     if prefix.rpartition("\n")[2].strip():
         return None
     value = text[marker.end() :].strip()
-    if ANSWER_HEADING.fullmatch(marker[0]) and not value.lower().startswith((CODE_FENCE, ANSWER_TAG_OPEN, BOXED)):
+    if ANSWER_HEADING.fullmatch(marker[0]):
         if ANSWER_HEADING.search(value):
             return None
         boundary = NEXT_SECTION.search(value)
         if boundary:
+            if boundary[0] == CODE_FENCE:
+                return value
             suffix = value[boundary.start() :]
             if CODE_FENCE in suffix or ANSWER_MARKER.search(suffix) or _contains_answer_syntax(dataset, suffix):
                 return None
@@ -193,10 +197,11 @@ def _unwrap_answer_wrappers(text: str) -> str | None:
             text = answer
         elif text.lower().startswith(ANSWER_TAG_OPEN):
             answer, closing, suffix = text[len(ANSWER_TAG_OPEN) :].partition(ANSWER_TAG_CLOSE)
-            if not closing or suffix.strip():
+            if not closing or suffix.strip().strip(SENTENCE_SUFFIX):
                 return None
             text = answer.strip()
         elif text.startswith(BOXED):
+            text = text.rstrip(SENTENCE_SUFFIX).rstrip()
             boxed = extract_boxed(text)
             if boxed is None or not text.endswith("}") or text[len(BOXED) : -1].strip() != boxed:
                 return None
