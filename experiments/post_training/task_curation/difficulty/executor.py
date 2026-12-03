@@ -71,8 +71,14 @@ ATTEMPT_JOBS_PER_SOLVER = MappingProxyType(
         Solver.HOSTED: 2,
     }
 )
-# Reserve 16 provider workers; split the remaining 112 in the 128/64/64-chip ratio.
-TPU_ATTEMPT_JOBS_PER_SOLVER = MappingProxyType({Solver.SMALL: 7, Solver.LARGE: 14, Solver.SNOWBALL: 7, Solver.HOSTED: 4})
+# Reserve 16 provider workers; split the remaining 112 in the 128/64/64-chip ratio,
+# except LARGE: its children must match the pool's admitted request slots, not its
+# chip share. Four slices admit ~8 concurrent requests each (~32 pool-wide) and each
+# child runs 4 provider workers, so 8 children saturate the pool exactly; the former
+# 14 ran ~56 requests in flight — about 2x the ceiling — which queued for tens of
+# minutes per request and amplified the vLLM crash cadence under saturation
+# (observed 2026-12-03, r21 pool wipeout).
+TPU_ATTEMPT_JOBS_PER_SOLVER = MappingProxyType({Solver.SMALL: 7, Solver.LARGE: 8, Solver.SNOWBALL: 7, Solver.HOSTED: 4})
 TPU_ATTEMPT_SLOT_CAP = sum(TPU_ATTEMPT_JOBS_PER_SOLVER.values()) * ATTEMPT_JOB_SLOTS
 TPU_CONCURRENT_JOB_CAP = TPU_ATTEMPT_SLOT_CAP + REPAIR_JOB_SLOT_CAP
 LOGGER = logging.getLogger(__name__)

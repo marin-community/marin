@@ -153,7 +153,10 @@ class ModelRelay:
             )
             url = self.endpoint.rstrip("/") + route
         try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=300) as client:
+            # Keep caller patience at the serving router's 1800s stream timeout so a
+            # queued-but-alive request is not abandoned (and re-dispatched) at 300s
+            # while the pool is merely saturated (observed 2026-12-03, r21).
+            async with httpx.AsyncClient(follow_redirects=False, timeout=1800) as client:
                 async with client.stream(
                     "POST",
                     url,

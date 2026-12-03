@@ -345,17 +345,17 @@ def test_tpu_batches_fill_shared_pools_without_exceeding_attempt_or_repair_slots
     ]
     assert {solver: accepted.count(solver) for solver in ("small", "large", "snowball", "hosted")} == {
         "small": 7,
-        "large": 14,
+        "large": 8,
         "snowball": 7,
         "hosted": 4,
     }
-    assert len(accepted) * 4 == 128
-    assert len(result["submitted"]) == 40
-    assert result["active_job_slots"] == 136
+    assert len(accepted) * 4 == 104
+    assert len(result["submitted"]) == 34
+    assert result["active_job_slots"] == 112
     assert action_id(repairs[-1]) in result["deferred"]
     restarted = execute_plan(actions, read_rows(ledger), catalog, ledger, backend, EscalationLog(ledger))
     assert restarted["submitted"] == []
-    assert restarted["active_job_slots"] == 136
+    assert restarted["active_job_slots"] == 112
 
 
 @pytest.mark.parametrize(
@@ -363,13 +363,13 @@ def test_tpu_batches_fill_shared_pools_without_exceeding_attempt_or_repair_slots
     [
         (
             frozenset({Solver.SMALL, Solver.SNOWBALL, Solver.HOSTED}),
-            {Solver.SMALL: 14, Solver.SNOWBALL: 14, Solver.HOSTED: 4},
+            {Solver.SMALL: 11, Solver.SNOWBALL: 11, Solver.HOSTED: 4},
             Solver.LARGE,
         ),
-        (frozenset({Solver.SMALL, Solver.HOSTED}), {Solver.SMALL: 28, Solver.HOSTED: 4}, Solver.LARGE),
+        (frozenset({Solver.SMALL, Solver.HOSTED}), {Solver.SMALL: 22, Solver.HOSTED: 4}, Solver.LARGE),
         (
             frozenset({Solver.LARGE, Solver.SMALL, Solver.HOSTED}),
-            {Solver.LARGE: 19, Solver.SMALL: 9, Solver.HOSTED: 4},
+            {Solver.LARGE: 12, Solver.SMALL: 10, Solver.HOSTED: 4},
             Solver.SNOWBALL,
         ),
     ],
@@ -404,8 +404,8 @@ def test_tpu_reconcile_lends_unavailable_pool_slots_without_changing_grader_ceil
     )
     assert {solver: sum(job.solver == solver for job in backend.jobs()) for solver in ready} == expected
     assert all(job.solver in ready for job in backend.jobs())
-    assert sum(job.slots for job in backend.jobs()) == 128
-    assert result["active_attempt_slots"] == 128
+    assert sum(job.slots for job in backend.jobs()) == 104
+    assert result["active_attempt_slots"] == 104
     # Readiness recovery changes admission, while existing borrowed batches keep running.
     (pools / (recovering.value + ".json")).write_text(
         json.dumps(
@@ -431,7 +431,7 @@ def test_tpu_reconcile_lends_unavailable_pool_slots_without_changing_grader_ceil
     )
     assert len(result["submitted"]) == 1
     assert backend.existing[-1].solver == recovering
-    assert sum(job.slots for job in backend.jobs() if job.active) == 128
+    assert sum(job.slots for job in backend.jobs() if job.active) == 104
 
 
 def test_rolling_controllers_share_the_lease_without_duplicate_submission(tmp_path):

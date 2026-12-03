@@ -19,7 +19,10 @@ from verifyit.grade import transient_model_auth
 LOGGER = logging.getLogger(__name__)
 RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 ADMISSION_POLL_SECONDS = 1.0
-MODEL_REQUEST_TIMEOUT = 600
+# Caller patience must not fall below the serving router's 1800s stream timeout: a
+# queued-but-alive request the caller abandons earlier is re-dispatched while the
+# original keeps decoding, amplifying pool saturation (observed 2026-12-03, r21).
+MODEL_REQUEST_TIMEOUT = 1800
 DECLARED_JUDGE_REQUEST_TIMEOUT = 30
 
 
