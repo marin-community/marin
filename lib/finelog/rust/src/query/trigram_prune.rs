@@ -357,9 +357,10 @@ fn substring_needles(filters: &[Expr], column: &str) -> Vec<Vec<[u8; 3]>> {
 }
 
 /// Substring needles grouped by the column each constrains, from every top-level
-/// `contains(col, lit)` / `col LIKE '%lit%'` / `regexp_matches(col, pattern)`
-/// conjunct, keeping the literals long enough to decompose into at least one
-/// trigram (`>= MIN_TRIGRAM_LEN`).
+/// `col = 'lit'` / `contains(col, lit)` / `prefix(col, lit)` /
+/// `col LIKE '%lit%'` / `regexp_matches(col, pattern)` conjunct, keeping the
+/// literals long enough to decompose into at least one trigram
+/// (`>= MIN_TRIGRAM_LEN`).
 ///
 /// Same-column AND/OR structure is preserved. An unsupported alternative
 /// declines the whole disjunction, retaining rows that satisfy that branch.
