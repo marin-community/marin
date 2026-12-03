@@ -205,10 +205,9 @@ _DEFAULT_EXPERT_PSPECS = MoEExpertMlpPspecs(hidden=_FSDP_AXES)
 class SnowballConfig(HFCompatConfig):
     """Pinned snapshot of the June 67B A2B GrugMoE architecture.
 
-    Only shape/size knobs are configurable; the architectural switches (QB-routed MoE, GatedNorm,
-    XSA, half-RoPE on short layers, NoPE + full-causal on long layers, PKO disabled) are pinned to
-    the June recipe. All fields are defaulted so the config is no-arg constructible, which the HF
-    discovery path (``HFCheckpointConverter.from_hf``) requires.
+    The June recipe fixes QB-routed MoE, GatedNorm, XSA, half-RoPE on short layers,
+    and NoPE with full-causal attention on long layers. It disables PKO.
+    ``HFCheckpointConverter.from_hf`` requires a no-argument constructor, so every field has a default.
     """
 
     vocab_size: int = 128256
