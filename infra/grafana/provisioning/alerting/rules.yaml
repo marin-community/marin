@@ -516,8 +516,9 @@ groups:
         annotations:
           summary: >-
             {{ $labels.cluster }} has {{ printf "%.1f" $values.A.Value }}% of its
-            {{ $values.E.Value }} {{ $labels.chip_type }} chips idle or held by Batch or Scavenger
-            ({{ $values.B.Value }} idle, {{ $values.C.Value }} Batch, {{ $values.D.Value }} Scavenger).
+            {{ $values.E.Value }} {{ $labels.chip_type }} chips counted as idle or preemptible for this alert.
+            Cluster breakdown is {{ $values.B.Value }} idle, {{ $values.C.Value }} Batch,
+            and {{ $values.D.Value }} Scavenger.
           related_label: Cluster capacity
           related_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
         data:

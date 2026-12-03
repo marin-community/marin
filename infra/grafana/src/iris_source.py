@@ -34,6 +34,7 @@ _CAPACITY_MAX_AGE_MS = 120_000
 _CAPACITY_VERSIONS_WITH_BANDS = (2, 3)
 _BATCH_BAND = "PRIORITY_BAND_BATCH"
 _SCAVENGER_BAND = "PRIORITY_BAND_SCAVENGER"
+_IDLE_AND_SCAVENGER_ONLY_PEERS = frozenset({"cw-rno2a", "cw-us-east-02a"})
 
 # Job states, tracking lib/iris/src/iris/rpc/job.proto. Unknown ints render as state_N.
 JOB_STATE_NAMES: dict[int, str] = {
@@ -212,11 +213,13 @@ class IrisSource:
             availability = backends[0].get("availability", {})
             if int(availability.get("observationEpochMs", 0)) < cutoff_ms:
                 continue
+            cluster = peer["peerId"]
             version = availability.get("version")
             if version not in _CAPACITY_VERSIONS_WITH_BANDS:
                 raise UpstreamError(
-                    "iris", f"{peer['peerId']}: unsupported capacity snapshot version {version}", status_code=502
+                    "iris", f"{cluster}: unsupported capacity snapshot version {version}", status_code=502
                 )
+            count_batch = cluster not in _IDLE_AND_SCAVENGER_ONLY_PEERS
             held = {entry["band"]: entry.get("amounts", {}) for entry in availability.get("heldByBand", [])}
             for chip_type, raw_total in availability.get("totalAmounts", {}).items():
                 total = int(raw_total)
@@ -225,15 +228,16 @@ class IrisSource:
                 idle = int(availability["amounts"][chip_type])
                 batch = int(held.get(_BATCH_BAND, {}).get(chip_type, 0))
                 scavenger = int(held.get(_SCAVENGER_BAND, {}).get(chip_type, 0))
+                alert_chips = idle + scavenger + (batch if count_batch else 0)
                 rows.append(
                     PeerPreemptibleCapacity(
-                        cluster=peer["peerId"],
+                        cluster=cluster,
                         chip_type=chip_type,
                         idle=idle,
                         batch=batch,
                         scavenger=scavenger,
                         total=total,
-                        idle_or_preemptible_percent=100 * min(total, idle + batch + scavenger) / total,
+                        idle_or_preemptible_percent=100 * min(total, alert_chips) / total,
                     )
                 )
         return rows
