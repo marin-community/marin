@@ -41,14 +41,6 @@ class Resources:
         if self.verifiers is not None:
             await self.verifiers.close()
 
-    async def close_workpiece(self) -> None:
-        """Release round verifiers and idle pooled sandboxes without permanently disabling the pool."""
-        try:
-            await self.close_round()
-        finally:
-            if self.env_pool is not None:
-                await self.env_pool.drain()
-
     async def close(self) -> None:
         try:
             await self.close_round()

@@ -128,7 +128,7 @@ def _runtime() -> MachineRuntimeSpec:
     )
 
 
-async def test_pool_reuses_resets_and_drains_without_disabling() -> None:
+async def test_pool_resets_reused_machines_and_closes_them_on_shutdown() -> None:
     factory = FakeMachineFactory()
     pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
     reqs = _clean_requirements()
@@ -146,15 +146,8 @@ async def test_pool_reuses_resets_and_drains_without_disabling() -> None:
     await env2.close()
     assert not factory.created[0].closed
 
-    await pool.drain()
-    assert factory.created[0].closed
-    assert pool.is_poolable(reqs, rt, ())
-
-    env3 = await pool.acquire(factory, rt, reqs)
-    assert len(factory.created) == 2
-    await env3.close()
     await pool.close()
-    assert factory.created[1].closed
+    assert factory.created[0].closed
 
 
 async def test_pool_discards_poisoned_machine_on_error_and_outside_reset_root_write() -> None:

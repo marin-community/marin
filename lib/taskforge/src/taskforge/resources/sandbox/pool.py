@@ -37,8 +37,9 @@ class EnvMachinePool:
 
     Reuse relies on ``ResettableMachine.reset()``, which kills post-baseline processes and clears
     task roots (``/app``, ``/workspace``, ``/tests``, ``/tmp``, the workdir, and new top-level
-    entries). ``ShellboxEnv`` poisons itself whenever a file is written outside those reset roots
-    or an operation fails unexpectedly, so only unpoisoned machines return to the pool.
+    entries). ``ShellboxEnv`` marks the machine for disposal on writes through ``write`` or
+    ``write_many`` outside those roots and on unexpected operation failures. Shell commands
+    can leave changes in existing directories outside the reset roots.
     """
 
     def __init__(
@@ -153,13 +154,9 @@ class EnvMachinePool:
             raise
         return machine, machine_owned
 
-    async def drain(self) -> None:
-        """Close all currently idle machines while keeping the pool usable for subsequent workpieces."""
+    async def close(self) -> None:
+        self._closed = True
         entries = [entry for bucket in self._idle.values() for entry in bucket]
         self._idle.clear()
         for _, machine_owned in entries:
             await close_resource(machine_owned.aclose, self.notify, timeout=self.cleanup_timeout)
-
-    async def close(self) -> None:
-        self._closed = True
-        await self.drain()

@@ -245,9 +245,11 @@ ShellSim, and the one pinned python container (`GRADER_BASE_IMAGE`). Any other i
 at the author's `validate`/`submit` with a message naming the fix. The author works in
 the pinned container, and the adversary in the task's own machine when it has one, with the task's
 resources hydrated. Within a workpiece, `EnvMachinePool` reuses clean `GRADER_BASE_IMAGE` containers
-across author and adversary visits by calling `ResettableMachine.reset()` between leases (clearing
-`/app`, `/workspace`, `/tests`, `/tmp`, and the workdir), discarding and replacing any machine that
-fails or writes outside those reset roots. Source-task containers are never pooled.
+across author and adversary visits. Between leases, `ResettableMachine.reset()` clears
+`/app`, `/workspace`, `/tests`, `/tmp`, the workdir, and new top-level entries. The pool discards
+machines after unexpected operation failures or file-tool writes outside the reset roots. Changes
+made by shell commands in existing directories outside those roots can survive into the next
+lease. Source-task containers are never pooled.
 
 A task from another source usually brings its own containers: a SWE-rebench task names the
 image that holds its repository and tests, and often a separate grader image. The driver admits
