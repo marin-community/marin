@@ -27,10 +27,14 @@ from rolloutengine.agents.pi.agent import (
     CONNECTION_FAILURE_MARKER,
     MCP_INTERFACE,
     AgentKilledBySignalError,
+    ContextLengthExceededError,
+    ModelAuthenticationError,
     NonZeroAgentExitCodeError,
     PiAgent,
     PiOptions,
+    PiThinking,
     PiThinkingFormat,
+    mcp_servers,
     pi_harness,
 )
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
@@ -59,6 +63,7 @@ from rolloutengine.test_support import (
 FIXTURES = Path(__file__).parent / "fixtures" / "pi"
 RELAY_REPLAY = replay_scenarios(FIXTURES / "harbor_relay_replay.json")
 MODEL = REPLAY_MODEL
+INSTALLED_PI_VERSION = "0.87.0"
 CONTEXT_REJECTION = (
     "This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens. "
     "Please reduce the length of the input messages."
@@ -73,12 +78,8 @@ def mcp_provider(transport: str, url: str) -> ProviderRequirement:
     return ProviderRequirement(action_interface=MCP_INTERFACE, initial_state={"transport": transport, "url": url})
 
 
-@pytest.mark.skipif(
-    shutil.which("node") is None or shutil.which("stdbuf") is None, reason="Pi's launch command needs Node and coreutils"
-)
-async def test_pi_passes_dash_led_instructions_and_disables_the_http_idle_timeout(tmp_path, monkeypatch):
-    version = "0.87.0"
-
+@pytest.fixture
+def local_pi_environment(tmp_path, monkeypatch):
     class LocalPi:
         async def run(self, command: Command) -> Result:
             result = await asyncio.to_thread(
@@ -89,7 +90,7 @@ async def test_pi_passes_dash_led_instructions_and_disables_the_http_idle_timeou
                     **command.env,
                     "HOME": str(tmp_path),
                     "PATH": f"{tmp_path}:{os.environ['PATH']}",
-                    "PI_TEST_VERSION": version,
+                    "PI_TEST_VERSION": INSTALLED_PI_VERSION,
                 },
                 capture_output=True,
                 timeout=10,
@@ -110,20 +111,41 @@ while (( $# )); do
   case "$1" in
     --print|--no-session) shift ;;
     --mode|--provider|--model|--extension) shift 2 ;;
+    --thinking) printf '%s' "$2" > thinking.txt; shift 2 ;;
     --) shift; break ;;
     *) exit 2 ;;
   esac
 done
 [[ $# == 1 ]] || exit 2
 printf '%s' "$1" > instruction.txt
-echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"Connection error."}}'
+cat pi-events.jsonl
 """
     )
     pi.chmod(0o755)
-    logs = tmp_path / "logs"
-    monkeypatch.setattr(pi_agent, "AGENT_LOGS_DIR", str(logs))
+    monkeypatch.setattr(pi_agent, "AGENT_LOGS_DIR", str(tmp_path / "logs"))
     monkeypatch.setattr(pi_agent, "INSTALLED_AGENT_DIR", str(tmp_path / "installed-agent"))
+    monkeypatch.setattr(pi_agent, "MCP_CONFIGURE_PATH", str(tmp_path / "installed-agent" / "pi_configure_mcp.cjs"))
     monkeypatch.setattr(pi_agent, "STAGING_DIR_TEMPLATE", str(tmp_path / "pi.XXXXXXXX"))
+    return MachineEnvironment(LocalPi(), "fixture")
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None or shutil.which("stdbuf") is None, reason="Pi's launch command needs Node and coreutils"
+)
+@pytest.mark.parametrize(
+    ("error", "failure"),
+    [
+        pytest.param("Connection error.", NonZeroAgentExitCodeError, id="transport"),
+        pytest.param("Authentication required", ModelAuthenticationError, id="authentication"),
+        pytest.param("Maximum context length exceeded", ContextLengthExceededError, id="context-length"),
+    ],
+)
+async def test_pi_launch_and_error_classification(local_pi_environment, tmp_path, monkeypatch, error, failure):
+    mcp_extension = tmp_path / "mcp-extension.js"
+    mcp_extension.touch()
+    monkeypatch.setattr(pi_agent, "MCP_EXTENSION_PATH", str(mcp_extension))
+    server_url = "http://127.0.0.1:8000/sse"
+    servers = mcp_servers({"search": mcp_provider("sse", server_url)})
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
     settings_path.write_text(
@@ -134,18 +156,28 @@ echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","
         thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
         max_input_tokens=32768,
         max_output_tokens=4096,
-        version=version,
+        version=INSTALLED_PI_VERSION,
+        thinking=PiThinking.HIGH,
     )
-    agent = PiAgent(options, MachineEnvironment(LocalPi(), "fixture"), {})
+    output = {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": error}}
+    (tmp_path / "pi-events.jsonl").write_text(json.dumps(output) + "\n")
+    agent = PiAgent(options, local_pi_environment, servers)
     instruction = "- Preserve the 'state dictionary'.\n- Say done."
 
     await agent.setup()
-    with pytest.raises(NonZeroAgentExitCodeError) as failed:
+    with pytest.raises(failure) as failed:
         await agent.run(instruction)
 
+    assert type(failed.value) is failure
+    if failure is NonZeroAgentExitCodeError:
+        assert failed.value.result.stderr.splitlines() == [CONNECTION_FAILURE_MARKER]
     assert (tmp_path / "instruction.txt").read_text() == instruction
-    assert failed.value.result.stderr.splitlines() == [CONNECTION_FAILURE_MARKER]
+    assert (tmp_path / "thinking.txt").read_text() == "high"
+    assert json.loads((settings_path.parent / "mcp.json").read_text()) == {
+        "mcpServers": {"search": {"transport": "sse", "lifecycle": "eager", "url": server_url}},
+    }
     assert json.loads(settings_path.read_text()) == {
+        "extensions": [str(mcp_extension)],
         "theme": "dark",
         "compaction": {
             "enabled": True,
@@ -155,6 +187,20 @@ echo '{"type":"message_end","message":{"role":"assistant","stopReason":"error","
         },
         "httpIdleTimeoutMs": 0,
     }
+
+
+async def test_pi_setup_rejects_a_mismatched_image_version(local_pi_environment):
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        version="0.87.1",
+    )
+    agent = PiAgent(options, local_pi_environment, {})
+
+    with pytest.raises(RuntimeError, match="Image provides Pi"):
+        await agent.setup()
 
 
 def answer_view(status: int, content_type: str, body: str) -> dict[str, Any]:
