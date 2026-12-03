@@ -87,7 +87,9 @@ class TrainLmConfig:
     data_seed: Optional[int] = None  # if provided, will override the data seed from the trainer
     token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
     """Weight each microbatch by its loss-weighted token count when accumulating gradients, so the step
-    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally."""
+    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally.
+    Not for models that add an auxiliary loss, such as an MoE router loss: that loss covers all tokens
+    but would be weighted by supervised tokens too."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
