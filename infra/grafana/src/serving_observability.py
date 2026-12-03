@@ -95,7 +95,8 @@ WITH samples AS (
       AND timestamp_ms < {end_ms}
 ), counted AS (
     SELECT job_id, name, timestamp_ms, value, finished_reason,
-           CASE WHEN name = {sql_string(RUNNING)} THEN concat(execution_uid, attributes_json) END AS engine,
+           CASE WHEN name = {sql_string(RUNNING)}
+                THEN timestamp_ms - timestamp_ms % {VLLM_SCRAPE_INTERVAL_MS} END AS scrape_slot,
            CASE WHEN step < 0 THEN value ELSE step END AS increment
     FROM samples
     WHERE timestamp_ms >= {start_ms}
@@ -109,7 +110,7 @@ SELECT job_id AS job,
        {_metric_sum(PREFIX_HITS)} AS prefix_hits,
        {_metric_sum(PREFIX_QUERIES)} AS prefix_queries,
        {_metric_count(RUNNING)} AS running_samples,
-       COUNT(DISTINCT engine) AS engines,
+       COUNT(DISTINCT scrape_slot) AS scrape_slots,
        {_metric_count(RUNNING, "value > 0")} AS busy_samples,
        {_metric_sum(RUNNING, "value")} AS running_sum,
        {_metric_count(WAITING)} AS waiting_samples,
@@ -190,12 +191,13 @@ LIMIT {SERVING_MAX_JOBS + 1}
 def _summary_sql(end_ms: int, bucket_ms: int) -> str:
     """One row per job: served volume over held chip-hours, beside scrape coverage.
 
-    Observed hours are scrape-covered time: each engine's scrapes count one
-    interval each, capped at the bucket width. Held hours are the Iris attempts'
+    Observed hours are scrape-covered time: the scrape-interval slots in which
+    any engine reported, so concurrent engines share a slot and sequential
+    attempts each add their own. Held hours are the Iris attempts'
     chip-hours divided by the newest incarnation's chips, so a gap between held
     and observed hours is time the chips were allocated without vLLM reporting.
     """
-    observed_ms = f"LEAST({bucket_ms}, running_samples * {VLLM_SCRAPE_INTERVAL_MS}.0 / NULLIF(engines, 0))"
+    observed_ms = f"LEAST({bucket_ms}, scrape_slots * {VLLM_SCRAPE_INTERVAL_MS})"
     return f"""
 WITH per_job AS (
     SELECT job,

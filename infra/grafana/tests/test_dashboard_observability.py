@@ -711,6 +711,53 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     assert [row["value"] for row in generated] == pytest.approx([100 / 60, 100 / 60, 100 / 60, 50 / 60, 100 / 60])
 
 
+def test_serving_coverage_counts_sequential_attempts_and_concurrent_engines_once_per_minute() -> None:
+    database = duckdb.connect()
+    database.execute(
+        """CREATE TABLE "telemetry_v1.vllm"(
+               service VARCHAR, job_id VARCHAR, execution_uid VARCHAR, name VARCHAR,
+               attributes_json VARCHAR, timestamp_ms BIGINT, value DOUBLE)"""
+    )
+    database.execute(
+        """CREATE TABLE "iris.controller_db__job_config"(
+               job_id VARCHAR, submitted_at_ms BIGINT, accelerator_type VARCHAR, accelerators_per_task BIGINT,
+               ts TIMESTAMP)"""
+    )
+    database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, submitted_at_ms BIGINT, num_tasks BIGINT)')
+    database.execute(
+        """CREATE TABLE "iris.controller_db__task_attempts"(
+               job_id VARCHAR, submitted_at_ms BIGINT, task_id VARCHAR, attempt_id BIGINT,
+               created_at TIMESTAMP, finished_at TIMESTAMP, ts TIMESTAMP)"""
+    )
+    database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
+    minute = 60_000
+    rows = []
+    # One ten-minute bucket: attempt a scrapes minutes 0-4 with two concurrent
+    # engines, then attempt b scrapes minutes 5-9 with one engine, a few seconds late.
+    for index in range(10):
+        execution, engines, offset = ("a", ("0", "1"), 0) if index < 5 else ("b", ("0",), 7_000)
+        for engine in engines:
+            rows.append(
+                (
+                    "vllm",
+                    "/u/serve",
+                    execution,
+                    "num_requests_running",
+                    json.dumps({"engine": engine}),
+                    index * minute + offset,
+                    0.0,
+                )
+            )
+    database.executemany('INSERT INTO "telemetry_v1.vllm" VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
+    source, _, _ = _source_and_queries(database)
+    params = {"jobs": "/u/serve", "from": 0, "to": 10 * minute, "bucket_ms": 10 * minute, "view": "summary"}
+
+    with TestClient(_app(source)) as client:
+        (summary,) = client.get("/finelog/marin/v1/serving/overview", params=params).json()
+
+    assert summary["observed_hours"] == pytest.approx(10 / 60)
+
+
 def test_serving_job_picker_offers_no_more_jobs_than_the_endpoint_accepts() -> None:
     dashboard = stitch_all(ROOT / "dashboards", ROOT / "dashboards" / "panels")["serving.json"]
     (picker,) = [variable for variable in dashboard["templating"]["list"] if variable["name"] == "job"]
