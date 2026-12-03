@@ -2654,7 +2654,7 @@ mod tests {
         let needles = HashMap::from([(
             "data".to_string(),
             crate::query::trigram_prune::SubstringPredicate::Contains(vec![
-                crate::query::trigram_prune::Needle::new("DEBUG".to_string()).unwrap(),
+                crate::query::trigram_prune::TrigramNeedle::new("DEBUG").unwrap(),
             ]),
         )]);
         let pruning = crate::query::trigram_prune::plan_segments(

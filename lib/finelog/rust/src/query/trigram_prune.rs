@@ -54,7 +54,7 @@ pub struct StringRange {
 /// Eliminate whole segments whose advertised trigram bundle proves that no row
 /// can satisfy the required string predicates. Missing or uncached artifacts
 /// keep the segment, so this remains a fail-open optimization.
-pub fn plan_segments(
+pub(crate) fn plan_segments(
     segment_paths: &[String],
     needles: &HashMap<String, SubstringPredicate>,
     key_ranges: &HashMap<String, StringRange>,
@@ -194,32 +194,27 @@ pub(crate) fn ordered_trigram_needles<'a>(
     columns
 }
 
-/// A literal a column must contain, with its distinct trigrams. The query
-/// decomposes it once, and each segment only checks the trigrams against its
-/// blooms.
+/// A substring literal from a query filter, kept as its distinct trigrams. A
+/// span can hold the literal only if its bloom holds every one of them.
 #[derive(Debug, Clone)]
-pub struct Needle {
-    text: String,
+pub(crate) struct TrigramNeedle {
     trigrams: Vec<[u8; 3]>,
 }
 
-impl Needle {
+impl TrigramNeedle {
     /// `None` for a literal shorter than
     /// [`MIN_TRIGRAM_LEN`](crate::indices::trigram::MIN_TRIGRAM_LEN), which cannot prune.
-    pub fn new(text: String) -> Option<Self> {
-        let trigrams = needle_trigrams(&text)?;
-        Some(Self { text, trigrams })
-    }
-
-    pub fn text(&self) -> &str {
-        &self.text
+    pub(crate) fn new(literal: &str) -> Option<Self> {
+        Some(Self {
+            trigrams: needle_trigrams(literal)?,
+        })
     }
 }
 
 /// Required substrings, preserving conjunction and disjunction on one column.
 #[derive(Debug, Clone)]
-pub enum SubstringPredicate {
-    Contains(Vec<Needle>),
+pub(crate) enum SubstringPredicate {
+    Contains(Vec<TrigramNeedle>),
     And(Vec<Self>),
     Or(Vec<Self>),
 }
@@ -349,14 +344,14 @@ fn apply_bound(range: &mut StringRange, op: Operator, value: Vec<u8>) {
     }
 }
 
-/// The needles [`substring_needles_by_column`] would apply to `column`.
+/// The trigrams of each needle [`substring_needles_by_column`] would apply to
+/// `column`.
 #[cfg(test)]
-fn substring_needles(filters: &[Expr], column: &str) -> Vec<String> {
+fn substring_needles(filters: &[Expr], column: &str) -> Vec<Vec<[u8; 3]>> {
     match substring_needles_by_column(filters).remove(column) {
-        Some(SubstringPredicate::Contains(needles)) => needles
-            .iter()
-            .map(|needle| needle.text().to_string())
-            .collect(),
+        Some(SubstringPredicate::Contains(needles)) => {
+            needles.into_iter().map(|needle| needle.trigrams).collect()
+        }
         _ => Vec::new(),
     }
 }
@@ -374,7 +369,7 @@ fn substring_needles(filters: &[Expr], column: &str) -> Vec<String> {
 /// when segment indexes are enabled and the scan has segments to prune. A column
 /// a given segment's bundle does not index is ignored when that segment is
 /// pruned.
-pub fn substring_needles_by_column(filters: &[Expr]) -> HashMap<String, SubstringPredicate> {
+pub(crate) fn substring_needles_by_column(filters: &[Expr]) -> HashMap<String, SubstringPredicate> {
     let mut out = HashMap::new();
     for filter in filters {
         collect_substrings(filter, &mut out);
@@ -403,7 +398,7 @@ fn substring_predicate(expr: &Expr) -> Option<(String, SubstringPredicate)> {
     if let Expr::BinaryExpr(binary) = expr {
         if binary.op == Operator::Eq {
             let (column, _, value) = col_literal_comparison(binary)?;
-            let needle = Needle::new(String::from_utf8(value).ok()?)?;
+            let needle = TrigramNeedle::new(std::str::from_utf8(&value).ok()?)?;
             return Some((column, SubstringPredicate::Contains(vec![needle])));
         }
         if matches!(binary.op, Operator::And | Operator::Or) {
@@ -424,7 +419,10 @@ fn substring_predicate(expr: &Expr) -> Option<(String, SubstringPredicate)> {
         }
     }
     let (column, needles) = substring_column_needles(expr)?;
-    let needles: Vec<_> = needles.into_iter().filter_map(Needle::new).collect();
+    let needles: Vec<_> = needles
+        .iter()
+        .filter_map(|needle| TrigramNeedle::new(needle))
+        .collect();
     if needles.is_empty() {
         return None;
     }
@@ -684,6 +682,14 @@ mod tests {
         Expr::ScalarFunction(ScalarFunction::new_udf(udf, vec![col(column), lit(value)]))
     }
 
+    /// The trigrams [`substring_needles`] reports for these literals.
+    fn trigrams_of(literals: &[&str]) -> Vec<Vec<[u8; 3]>> {
+        literals
+            .iter()
+            .map(|literal| needle_trigrams(literal).unwrap())
+            .collect()
+    }
+
     /// `contains(data, 'x')` built as a logical expr, mirroring how the planner
     /// represents the UDF call.
     fn contains_expr(column: &str, needle: &str) -> Expr {
@@ -714,7 +720,7 @@ mod tests {
         ];
         assert_eq!(
             substring_needles(&filters, "data"),
-            vec!["Bootstrap completed".to_string()]
+            trigrams_of(&["Bootstrap completed"])
         );
     }
 
@@ -729,11 +735,11 @@ mod tests {
     fn regex_extracts_only_literals_required_by_every_match() {
         assert_eq!(
             substring_needles(&[regex_expr("data", r"rank0.*train/loss")], "data"),
-            vec!["rank0", "train/loss"]
+            trigrams_of(&["rank0", "train/loss"])
         );
         assert_eq!(
             substring_needles(&[regex_expr("data", r"start(?:middle)+end")], "data"),
-            vec!["start", "middle", "end"]
+            trigrams_of(&["start", "middle", "end"])
         );
 
         // Optional text and branch-specific text are not guaranteed. The common
@@ -744,7 +750,7 @@ mod tests {
                 &[regex_expr("data", r"(?:foo|bar)(?:optional)?tail")],
                 "data"
             ),
-            vec!["tail"]
+            trigrams_of(&["tail"])
         );
         assert!(substring_needles(&[regex_expr("data", r"(?i)needle")], "data").is_empty());
         assert!(substring_needles(&[regex_expr("data", r"foo|bar")], "data").is_empty());
@@ -761,7 +767,7 @@ mod tests {
         ] {
             assert_eq!(
                 substring_needles(&[like_expr("data", pattern, false, false)], "data"),
-                vec!["Bootstrap completed".to_string()],
+                trigrams_of(&["Bootstrap completed"]),
                 "pattern {pattern:?}"
             );
         }
@@ -781,7 +787,7 @@ mod tests {
         for (pattern, expected) in cases {
             assert_eq!(
                 substring_needles(&[like_expr("data", pattern, false, false)], "data"),
-                expected,
+                trigrams_of(&expected),
                 "pattern {pattern:?}"
             );
         }
@@ -935,10 +941,9 @@ mod tests {
         let paths = vec![path];
         let needles = HashMap::from([(
             "data".to_string(),
-            SubstringPredicate::Contains(vec![Needle::new(
-                "Bootstrap completed for TPU".to_string(),
-            )
-            .unwrap()]),
+            SubstringPredicate::Contains(vec![
+                TrigramNeedle::new("Bootstrap completed for TPU").unwrap()
+            ]),
         )]);
         let indices = crate::indices::test_index_registry();
         let artifacts = crate::indices::sidecar_artifacts(&paths);
@@ -1006,11 +1011,11 @@ mod tests {
         let needles = HashMap::from([
             (
                 "key".to_string(),
-                SubstringPredicate::Contains(vec![Needle::new("/middle".to_string()).unwrap()]),
+                SubstringPredicate::Contains(vec![TrigramNeedle::new("/middle").unwrap()]),
             ),
             (
                 "data".to_string(),
-                SubstringPredicate::Contains(vec![Needle::new("Model".to_string()).unwrap()]),
+                SubstringPredicate::Contains(vec![TrigramNeedle::new("Model").unwrap()]),
             ),
         ]);
         let ranges = HashMap::from([(
@@ -1062,10 +1067,9 @@ mod tests {
         let paths = vec![path];
         let needles = HashMap::from([(
             "data".to_string(),
-            SubstringPredicate::Contains(vec![Needle::new(
-                "Bootstrap completed for TPU".to_string(),
-            )
-            .unwrap()]),
+            SubstringPredicate::Contains(vec![
+                TrigramNeedle::new("Bootstrap completed for TPU").unwrap()
+            ]),
         )]);
         let indices = crate::indices::test_index_registry();
 
@@ -1278,7 +1282,7 @@ mod tests {
         let index = read_column_from_bytes(&bytes, COLUMN).unwrap();
 
         for needle in ["TPU", "wö", "aaaaaa", long.as_str()] {
-            let predicate = SubstringPredicate::Contains(vec![Needle::new(needle.into()).unwrap()]);
+            let predicate = SubstringPredicate::Contains(vec![TrigramNeedle::new(needle).unwrap()]);
             assert_eq!(
                 predicate.keep_mask(&index, index.len()),
                 [true, false],
@@ -1288,8 +1292,8 @@ mod tests {
 
         // Assumes span 0's blooms give no false positive for the trigrams of "heartbeat".
         let both = SubstringPredicate::Contains(vec![
-            Needle::new("TPU".into()).unwrap(),
-            Needle::new("heartbeat".into()).unwrap(),
+            TrigramNeedle::new("TPU").unwrap(),
+            TrigramNeedle::new("heartbeat").unwrap(),
         ]);
         assert_eq!(both.keep_mask(&index, index.len()), [false, false]);
     }
