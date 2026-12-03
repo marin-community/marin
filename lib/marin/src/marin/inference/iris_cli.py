@@ -47,7 +47,7 @@ import click
 import requests
 from click.core import ParameterSource
 from fray.iris_backend import FrayIrisClient, convert_constraints, convert_resources, resolve_coscheduling
-from fray.types import ANY_REGION, GpuConfig, ResourceConfig, create_environment
+from fray.types import ANY_REGION, GpuConfig, JobTags, ResourceConfig, create_environment
 from iris.cli.connect import connect_controller
 from iris.cli.job import build_tpu_alternatives, parse_gpu_spec
 from iris.cli.tracking import description_option, tracking_options
@@ -241,6 +241,7 @@ def _prepared_direct_service(
     workspace_dir: Path | None,
     client: IrisClient,
     secrets: dict[str, str],
+    tags: JobTags,
 ) -> IrisServiceConfig:
     regions = placement.regions
     if not placement.target_cluster and (
@@ -266,6 +267,7 @@ def _prepared_direct_service(
             replace(service.iris, worker_resources=placement),
             client=FrayIrisClient.from_iris_client(client),
             environment=environment,
+            tags=tags,
         )
     except ModelPreparationError as exc:
         raise click.ClickException(str(exc)) from exc
@@ -748,6 +750,8 @@ def main(
         click.echo(f"ports (Iris allocates values per host): {ports}")
         return
 
+    # The preparation jobs and the service job are all root jobs, so each is given the launch's tags.
+    tags = JobTags(category=tracking_category or JobCategory.INFERENCE, gh_issue=tracking_gh_issue)
     endpoint_cluster = cluster if controller is None else None
     with connect_controller(cluster_name=endpoint_cluster, controller_url=controller) as endpoint_info:
         controller_url = endpoint_info.url
@@ -755,7 +759,7 @@ def main(
         click.echo(f"Using controller {controller_url}")
         with IrisClient.remote(controller_url, workspace=workspace_dir, credentials=endpoint_info.credentials) as client:
             if not brokered:
-                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets)
+                service = _prepared_direct_service(service, submission_resources, workspace_dir, client, secrets, tags)
             job = client.submit(
                 entrypoint=Entrypoint.from_callable(run_iris_service, service),
                 name=job_name,
@@ -768,7 +772,7 @@ def main(
                 max_retries_failure=0,
                 max_retries_preemption=max_retries_preemption,
                 task_image=None if brokered else task_image,
-                tags=job_pb2.JobTags(category=tracking_category or JobCategory.INFERENCE, gh_issue=tracking_gh_issue),
+                tags=job_pb2.JobTags(category=tags.category, gh_issue=tags.gh_issue),
                 description=description,
             )
             proxy_url = client.resolve_endpoint(endpoint)
