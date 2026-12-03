@@ -345,6 +345,7 @@ user_budgets:
   - user_ids:
       - tim
       - eczech
+      - ryan
     budget_limit: 150000
     max_band: PRIORITY_BAND_INTERACTIVE
   # Collaborator Batch ceiling.
@@ -363,7 +364,6 @@ user_budgets:
       - moojink
       - michaelryan
       - kaiyue
-      - ryan
       - marinazh
       - morrisy
       - loom
