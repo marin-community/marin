@@ -203,9 +203,9 @@ def run_provider_warm(registry: str) -> None:
     configure_coreweave_s3()
     model = HOSTED_MODEL
     base_url = hosted_solver_endpoint()
-    response = hosted_liveness_response(base_url, None, model)
+    response = hosted_liveness_response(base_url, model)
     response.raise_for_status()
-    measurement = asyncio.run(warm_throughput(base_url, model, 0, None, concurrency=32))
+    measurement = asyncio.run(warm_throughput(base_url, model, 0, concurrency=32))
     receipt = {
         "solver": Solver.HOSTED,
         "model": model,
