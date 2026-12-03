@@ -860,7 +860,7 @@ class LocalMachine:
         if command.output_limit_bytes < 0:
             raise ValueError("Output limit must be nonnegative")
         if self.image is not None:
-            if command.user not in (None, "0", "0:0"):
+            if command.user not in (None, "0", "0:0", "root"):
                 raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             account = None
         else:
@@ -1453,7 +1453,7 @@ class LocalMachineFactory:
         preparation = asyncio.create_task(prepare())
         try:
             image = await asyncio.shield(preparation)
-            if image.user not in (None, "", "0", "0:0"):
+            if image.user not in (None, "", "0", "0:0", "root"):
                 raise UnsupportedMachineSpec("Prepared local images currently support only root USER")
             effective = replace(spec, workdir=spec.workdir or image.workdir)
             machine = LocalMachine(
