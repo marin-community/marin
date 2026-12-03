@@ -104,14 +104,13 @@ but share the same generators. Fixed paths and small answer spaces limit diversi
 Reward measures the artifact; clean termination is a separate metric.
 
 The [release manifest](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542/release.json)
-records 5,066 passing Docker reference programs and 30,396 rejected invalid-answer
-checks. Those checks are direct checker calls, not complete agent episodes.
+records 5,066 passing Docker reference programs and 30,396 invalid answers rejected
+by direct checker calls.
 The [training integration record](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/blob/8c031fe9f495fd251b2f25c83a8c04c0f6163542/metadata/training-integration.json)
 adds 48 scripted agent episodes on 12 training tasks: 12 reference solutions pass
 and 36 chat-only, wrong-path or literal-tool-markup submissions fail the private
-verifier. DeepSeek's
-60/60 success rate applies only to the held-out evaluation split; no model accuracy
-has been measured on the 5,000 training tasks.
+verifier. DeepSeek's 60/60 success rate applies only to the held-out evaluation
+split. The 5,000 training tasks have no model accuracy measurement.
 
 These entries can publish now as **Inventory** with external QC and no Atlas
 admission or Atlas-run sampled quality assessment. Merging the declarations does
