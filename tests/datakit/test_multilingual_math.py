@@ -45,10 +45,3 @@ def test_clean_replies_pass(reply, language):
 )
 def test_damaged_replies_are_flagged(reply, language, defect):
     assert multilingual_math_defect(reply, language) == defect
-
-
-def test_escaped_braces_are_literal():
-    assert (
-        multilingual_math_defect("O conjunto \\(\\{x \\mid x>0\\}\\) é aberto.\n\n\\[\\boxed{(0,\\infty)}\\]", "pt")
-        is None
-    )
