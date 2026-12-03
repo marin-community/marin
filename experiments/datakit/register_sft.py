@@ -106,7 +106,7 @@ def _register(
             variant_id=request.variant_id,
             repository=request.repository,
             revision=request.revision,
-            data_sha256=prepared.input_manifest.sha256,
+            data_sha256=prepared.input.data_sha256,
             task_specs_sha256=request.task_specs_sha256,
         ),
         registry_source=request.registry_source,

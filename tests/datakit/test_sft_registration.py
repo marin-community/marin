@@ -18,13 +18,17 @@ from finestore.sft import (
     SftPreparationReceipt,
     SftStage,
 )
-from marin.datakit.chat_normalize import ChatChannel, _normalize_chat_record
+from marin.datakit.chat_normalize import CHAT_SCHEMA, ChatChannel, _normalize_chat_record
 from marin.datakit.chat_render import render_chat_record
 from marin.datakit.normalize import _make_normalize_fn
 from marin.datakit.sft_registration import (
+    TRAINING_SCHEMA,
     SftEvalRequirement,
+    SftFileManifest,
     SftPreparationInput,
     SftRegistrationPlan,
+    _append_training_batch,
+    dataset_digest,
     prepare_sft_training,
     qualify_sft_variant,
 )
@@ -32,6 +36,7 @@ from marin.execution.artifact import ArtifactRecord
 from marin.execution.step_status import StatusFile
 from openai_harmony import Message, Role
 from rigging.filesystem.step_status import STATUS_FAILED, STATUS_SUCCESS
+from rigging.filesystem.storage_path import StoragePath
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.normalizers import Lowercase
@@ -49,9 +54,9 @@ def json_file(path: Path, value) -> SftEvidenceReference:
     return pin(path)
 
 
-def parquet(path: Path, rows: list[dict]) -> SftEvidenceReference:
+def parquet(path: Path, rows: list[dict], schema: pa.Schema | None = None) -> SftEvidenceReference:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pq.write_table(pa.Table.from_pylist(rows), path)
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), path)
     return pin(path)
 
 
@@ -148,7 +153,7 @@ def registration(tmp_path, request):
         variant_id="chat-v1",
         repository="fixture/source",
         revision="a" * 40,
-        data_sha256=input_manifest.sha256,
+        data_sha256=dataset_digest(SftFileManifest(files=(raw,), rows=3), StoragePath(str(tmp_path / "download"))),
         task_specs_sha256="b" * 64,
     )
     chats = []
@@ -158,7 +163,7 @@ def registration(tmp_path, request):
             Message.from_role_and_content(Role.ASSISTANT, answer).with_channel(ChatChannel.FINAL),
         ]
         chats.append(_normalize_chat_record({"messages": [m.to_dict() for m in messages]}, "messages", "id"))
-    parquet(tmp_path / "chat/outputs/main/part-000.parquet", chats)
+    parquet(tmp_path / "chat/outputs/main/part-000.parquet", chats, schema=CHAT_SCHEMA)
     normalized = [_make_normalize_fn("text", "id")(render_chat_record(row)) for row in chats]
     parquet(tmp_path / "normalize/outputs/main/part-000.parquet", normalized)
     parquet(
@@ -169,7 +174,7 @@ def registration(tmp_path, request):
         ],
     )
     prepared = {**chats[0], "normalized_id": normalized[0]["id"], "input_ids": [1, 2], "assistant_masks": [0, 1]}
-    training_file = parquet(tmp_path / "training/part-000.parquet", [prepared])
+    training_file = parquet(tmp_path / "training/part-000.parquet", [prepared], schema=TRAINING_SCHEMA)
     output = json_file(tmp_path / "output.json", {"files": [training_file.model_dump()], "rows": 1})
     tokenizer_manifest, template = _tokenizer_fixture(tmp_path)
     evals = _eval_fixtures(tmp_path)
@@ -375,7 +380,7 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
             prepared["assistant_masks"] = [1, 0]
         else:
             prepared["normalized_id"] = "unmeasured-text-id"
-        parquet(root / "training/part-000.parquet", [prepared])
+        parquet(root / "training/part-000.parquet", [prepared], schema=TRAINING_SCHEMA)
         output = json_file(
             root / "output.json", {"files": [pin(root / "training/part-000.parquet").model_dump()], "rows": 1}
         )
@@ -409,6 +414,25 @@ def test_incomplete_or_changed_preparation_never_writes_receipt(registration, de
     with pytest.raises(ValueError, match=expected):
         qualify_sft_variant(plan, str(root / "receipt.json"))
     assert not (root / "receipt.json").exists()
+
+
+def test_dataset_digest_is_independent_of_the_storage_prefix(registration):
+    """Identical download bytes at another prefix keep one variant digest."""
+    plan, root = registration.plan, registration.root
+    moved = root / "another-region" / "download"
+    moved.mkdir(parents=True)
+    for path in sorted((root / "download").iterdir()):
+        path.replace(moved / path.name)
+    manifest = SftFileManifest.model_validate_json(Path(plan.input_manifest.uri).read_text())
+    re_pinned = SftFileManifest(
+        files=tuple(
+            SftEvidenceReference(uri=str(moved / Path(ref.uri).name), sha256=ref.sha256) for ref in manifest.files
+        ),
+        rows=manifest.rows,
+    )
+    assert dataset_digest(re_pinned, StoragePath(str(moved))) == plan.input.data_sha256
+    tampered = SftFileManifest(files=re_pinned.files, rows=manifest.rows + 1)
+    assert dataset_digest(tampered, StoragePath(str(moved))) != plan.input.data_sha256
 
 
 @pytest.mark.parametrize("status", [DeconReceiptStatus.CLEAN, DeconReceiptStatus.REMEDIATED])
@@ -448,3 +472,38 @@ def test_preparation_produces_training_selection_and_qualifies_it(registration, 
     assert (receipt.chat_rows, receipt.training_rows, receipt.dropped_rows, receipt.duplicate_dropped_rows) == (
         (3, 2, 0, 1) if status is DeconReceiptStatus.CLEAN else (3, 1, 1, 1)
     )
+
+
+def test_training_batches_keep_nullable_chat_fields_across_batches(tmp_path):
+    """A nullable chat field set only after the first 256 rows keeps a stable schema."""
+    rows = []
+    for index in range(300):
+        row = {
+            "id": f"chat-{index}",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": f"question {index}"}]}],
+            "source": "fixture",
+            "source_id": "Fixture:source",
+            "normalized_id": f"norm-{index}",
+            "input_ids": [index],
+            "assistant_masks": [1],
+        }
+        if index >= 256:
+            row["chat_template_kwargs"] = '{"enable_thinking": false}'
+        rows.append(row)
+    destination = tmp_path / "training.parquet"
+    with destination.open("wb") as stream:
+        writer = None
+        batch = []
+        for row in rows:
+            batch.append(row)
+            if len(batch) == 256:
+                writer = _append_training_batch(writer, stream, batch)
+        if batch:
+            writer = _append_training_batch(writer, stream, batch)
+        writer.close()
+    table = pq.read_table(destination)
+    assert table.schema.equals(TRAINING_SCHEMA)
+    assert table.num_rows == 300
+    assert table.column("chat_template_kwargs")[256].as_py() == '{"enable_thinking": false}'
+    assert table.column("chat_template_kwargs")[0].as_py() is None
+    assert set(table.column_names) == set(CHAT_SCHEMA.names) | {"normalized_id", "input_ids", "assistant_masks"}

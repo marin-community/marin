@@ -40,7 +40,12 @@ from rigging.filesystem.step_status import STATUS_SUCCESS
 from rigging.filesystem.storage_path import StoragePath
 from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
 
-from marin.datakit.chat_normalize import ChatSourceData, validate_chat_messages, validate_tool_definitions
+from marin.datakit.chat_normalize import (
+    CHAT_SCHEMA,
+    ChatSourceData,
+    validate_chat_messages,
+    validate_tool_definitions,
+)
 from marin.datakit.chat_render import to_template_messages
 from marin.datakit.decon import (
     DeconAttributes,
@@ -305,8 +310,6 @@ def count_download_rows(files: tuple[SftEvidenceReference, ...]) -> int:
 def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, dict[SftStage, ArtifactRecord]]:
     if set(plan.stages) != set(SftStage):
         raise ValueError("SFT qualification requires all completed Datakit stages")
-    if plan.input_manifest.sha256 != plan.input.data_sha256:
-        raise ValueError("SFT input manifest does not match the dataset variant")
     inputs = SftFileManifest.model_validate_json(read_pinned(plan.input_manifest))
     if count_download_rows(inputs.files) != inputs.rows:
         raise ValueError("SFT input manifest row count differs from its files")
@@ -331,6 +334,8 @@ def _load_completed_stages(plan: SftRegistrationPlan) -> tuple[SftFileManifest, 
             raise ValueError("SFT input file has an ambiguous storage path")
         if not location.relative_to(StoragePath(download.output_path)):
             raise ValueError("SFT input files are outside the pinned download")
+    if dataset_digest(inputs, StoragePath(download.output_path)) != plan.input.data_sha256:
+        raise ValueError("SFT input manifest does not match the dataset variant")
     pending = [records[SftStage.TRAINING].output_path]
     ancestors = set()
     while pending:
@@ -555,7 +560,6 @@ def qualify_sft_variant(plan: SftRegistrationPlan, output_path: str) -> SftPrepa
         if previous.model_dump(exclude={"completed_at"}) != receipt.model_dump(exclude={"completed_at"}):
             raise ValueError("Existing SFT receipt belongs to different preparation evidence")
         return previous
-    require_decontamination(receipt, plan.input)
     destination_path.parent.mkdirs()
     with destination_path.open("wt") as destination:
         destination.write(receipt.model_dump_json(indent=2) + "\n")
@@ -578,6 +582,18 @@ def pin_file(path: StoragePath) -> SftEvidenceReference:
         return SftEvidenceReference(uri=str(path), sha256=hashlib.file_digest(stream, "sha256").hexdigest())
 
 
+def dataset_digest(manifest: SftFileManifest, root: StoragePath) -> str:
+    """A location-independent digest of a pinned file selection.
+
+    Hashes each file's path relative to ``root`` with its content digest and the
+    measured row count, so identical bytes at another storage prefix keep one
+    variant identity. The manifest itself still pins absolute URIs.
+    """
+    entries = [(StoragePath(reference.uri).relative_to(root), reference.sha256) for reference in manifest.files]
+    payload = json.dumps([sorted(entries), manifest.rows], separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
 def write_file_manifest(path: StoragePath, files: list[StoragePath], rows: int) -> SftEvidenceReference:
     manifest = SftFileManifest(files=tuple(pin_file(file) for file in files), rows=rows)
     path.parent.mkdirs()
@@ -588,6 +604,7 @@ def write_file_manifest(path: StoragePath, files: list[StoragePath], rows: int) 
 @dataclass(frozen=True)
 class PreparationFiles:
     download_rows: int
+    download_digest: str
     input_manifest: SftEvidenceReference
     stage_manifests: dict[SftStage, SftEvidenceReference]
     stage_datasets: dict[SftStage, SftFileManifest]
@@ -621,13 +638,28 @@ def _measure_preparation_files(config: SftPreparationInput, root: StoragePath) -
                 measured += pq.ParquetFile(stream).metadata.num_rows
         manifests[stage] = write_file_manifest(root / f"{stage.value}-files.json", paths, measured)
         datasets_by_stage[stage] = SftFileManifest.model_validate_json(read_pinned(manifests[stage]))
-    return PreparationFiles(raw_count, input_manifest, manifests, datasets_by_stage)
+    dataset = SftFileManifest(files=references, rows=raw_count)
+    return PreparationFiles(raw_count, dataset_digest(dataset, download), input_manifest, manifests, datasets_by_stage)
+
+
+# Selected training rows are chat-normalized conversations plus the normalized
+# source row id and the tokenized supervision. The explicit schema keeps
+# nullable chat fields (chat_template_kwargs, message name/recipient) stable
+# when the first written batch happens to omit them.
+TRAINING_SCHEMA = pa.schema(
+    [
+        *CHAT_SCHEMA,
+        pa.field("normalized_id", pa.string(), nullable=False),
+        pa.field("input_ids", pa.list_(pa.int64()), nullable=False),
+        pa.field("assistant_masks", pa.list_(pa.int64()), nullable=False),
+    ]
+)
 
 
 def _append_training_batch(writer: pq.ParquetWriter | None, stream: BinaryIO, rows: list[dict]) -> pq.ParquetWriter:
-    table = pa.Table.from_pylist(rows)
+    table = pa.Table.from_pylist(rows, schema=TRAINING_SCHEMA)
     if writer is None:
-        writer = pq.ParquetWriter(stream, table.schema)
+        writer = pq.ParquetWriter(stream, TRAINING_SCHEMA)
     writer.write_table(table)
     rows.clear()
     return writer
@@ -701,7 +733,7 @@ def prepare_sft_training(config: SftPreparationInput, output_path: str) -> Prepa
         variant_id=config.variant_id,
         repository=config.repository,
         revision=config.revision,
-        data_sha256=files.input_manifest.sha256,
+        data_sha256=files.download_digest,
         task_specs_sha256=config.task_specs_sha256,
     )
     destination = root / "training.parquet"

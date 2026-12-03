@@ -17,7 +17,6 @@ from marin.datakit.decon import (
     EvalBloom,
     NGramConfig,
     RequiredEvalManifest,
-    RequiredEvalSuite,
     build_eval_bloom,
     decon_to_parquet,
 )
@@ -34,10 +33,6 @@ from experiments.datakit.decontam.pinned_references import (
     reference_catalog,
     reference_records,
     reference_sources_sha256,
-)
-from experiments.datakit.decontam.prepare_eval_corpus import (
-    AA_BENCHMARK_NAMES,
-    UNCHEATABLE_BENCHMARK_NAMES,
 )
 
 SAMPLES = json.loads(Path(__file__).with_name("fixtures").joinpath("reference_samples.json").read_text())
@@ -177,7 +172,7 @@ def test_bloom_fetches_missing_atlas_release_from_another_region(tmp_path, monke
     monkeypatch.setattr(reference_pipeline, "marin_prefix", lambda: regional_prefix)
     monkeypatch.setattr(required_binding, "marin_prefix", lambda: regional_prefix)
     monkeypatch.setattr(required_binding, "reference_catalog", lambda: (source,))
-    monkeypatch.setattr(reference_pipeline, "ESTIMATED_DOC_COUNT", 1000)
+    monkeypatch.setattr(required_binding, "BLOOM_ESTIMATED_DOC_COUNT", 1000)
 
     base_evals = local / "base-evals"
     monkeypatch.setattr(reference_pipeline, "eval_corpus_root", lambda: str(base_evals))

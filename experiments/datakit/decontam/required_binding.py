@@ -34,6 +34,15 @@ class BloomBindingOptions(TypedDict):
     required_eval_corpus_version: str
     best_effort_eval_suite: BestEffortEvalSuite
     additional_required_eval_manifests: tuple[RequiredEvalManifest, ...]
+    estimated_doc_count: int
+    false_positive_rate: float
+
+
+# Bloom capacity -- unique ngram hashes the filter must hold: ~21.78M unique
+# hashes across the AA + LMH corpus, with 2.3x headroom. At FPR=1e-9 this is a
+# ~270 MB filter.
+BLOOM_ESTIMATED_DOC_COUNT = 50_000_000
+BLOOM_FALSE_POSITIVE_RATE = 1e-9
 
 
 @dataclass(frozen=True)
@@ -50,6 +59,8 @@ class RequiredDatakitEvals:
             "required_eval_corpus_version": self.version,
             "best_effort_eval_suite": self.lmh,
             "additional_required_eval_manifests": self.additional,
+            "estimated_doc_count": BLOOM_ESTIMATED_DOC_COUNT,
+            "false_positive_rate": BLOOM_FALSE_POSITIVE_RATE,
         }
 
 

@@ -229,11 +229,8 @@ TOKENIZER_BACKEND = TokenizerBackend.HF
 SPLIT = "train"
 
 # Decontam. Mandatory AA and best-effort lm-eval artifacts use one versioned root.
-# Bloom capacity -- unique ngram hashes the filter must hold: ~21.78M unique
-# hashes across the AA + LMH corpus, with 2.3x headroom. At FPR=1e-9 this is a
-# ~270 MB filter.
-ESTIMATED_DOC_COUNT = 50_000_000
-FALSE_POSITIVE_RATE = 1e-9
+# Bloom capacity comes from the shared required-eval binding so the PT and SFT
+# blooms over the same corpus share one sizing.
 NGRAM_LENGTH = 13
 OVERLAP_THRESHOLD = 0.5
 MIN_MATCHED_FEATURES = 2
@@ -794,8 +791,6 @@ def decontamination_steps(
         ngram_length=NGRAM_LENGTH,
         overlap_threshold=OVERLAP_THRESHOLD,
         min_matched_features=MIN_MATCHED_FEATURES,
-        estimated_doc_count=ESTIMATED_DOC_COUNT,
-        false_positive_rate=FALSE_POSITIVE_RATE,
         exclude_eval_dirs=DECON_EXCLUDED_EVAL_TASKS,
         **required_eval_binding().bloom_options(),
         worker_resources=worker_resources,
@@ -836,8 +831,6 @@ def decontamination_steps(
             ngram_length=NGRAM_LENGTH,
             overlap_threshold=OVERLAP_THRESHOLD,
             min_matched_features=MIN_MATCHED_FEATURES,
-            estimated_doc_count=ESTIMATED_DOC_COUNT,
-            false_positive_rate=FALSE_POSITIVE_RATE,
             flagged_sample_size=FLAGGED_SAMPLE_SIZE,
             worker_resources=worker_resources,
             zephyr_context=zephyr_context,
