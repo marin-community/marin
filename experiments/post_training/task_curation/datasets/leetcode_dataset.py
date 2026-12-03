@@ -26,7 +26,15 @@ HERE = Path(__file__).parent
 REPO = "newfacade/LeetCodeDataset"
 REVISION = "215604aeed660029df7de2fea5a4d7b6ed476a08"
 SOURCE_ID = "Newfacade:LeetCodeDataset"
-VERSION = "leetcode-harness-grader-v3"
+VERSION = "leetcode-harness-grader-v2"
+"""The converter identity of the retained release's measurement.
+
+#12588 shipped the v3 grader in a child process but bumped this version without
+the reconversion its own message requires, so the retained 2,639-task release
+kept its v2-measured qualification and every ``all_sources()`` path refused the
+intake. The pin stays v2 until the v3 reconversion lands with fresh
+qualification; the harness code below is version-agnostic.
+"""
 TRAIN_COUNT = 2641
 GRADER_REQUIREMENTS = ("sortedcontainers==2.4.0",)
 """The source's own eval environment provides sortedcontainers; the grader pins it hash-locked."""
