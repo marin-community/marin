@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
@@ -68,9 +69,22 @@ class _RecordingController:
         pass
 
 
+@dataclass
+class _WorkspaceSubmit:
+    """Submits through a RemoteClusterClient with a workspace, recording the bundles built and requests sent."""
+
+    cluster: RemoteClusterClient
+    bundles: list[Path]
+    requests: list[controller_pb2.Controller.LaunchJobRequest]
+
+    def submit(self, tags: job_pb2.JobTags | None = None, description: str | None = None) -> None:
+        IrisClient(self.cluster).submit(
+            Entrypoint.from_callable(_noop), "job", ResourceSpec(cpu=1, memory="1g"), tags=tags, description=description
+        )
+
+
 @pytest.fixture
 def workspace_submit(monkeypatch, tmp_path):
-    """Submits through a RemoteClusterClient with a workspace; returns the bundles built and requests sent."""
     monkeypatch.delenv("IRIS_TASK_ID", raising=False)
     monkeypatch.setenv("RIGGING_SECRETS_DIR", str(tmp_path / "secrets"))
     set_job_info(None)
@@ -84,41 +98,33 @@ def workspace_submit(monkeypatch, tmp_path):
     controller = _RecordingController()
     cluster = RemoteClusterClient("http://controller.example:8080/", workspace=tmp_path)
     cluster._client = controller
-
-    def submit(tags: job_pb2.JobTags | None = None, description: str | None = None) -> None:
-        IrisClient(cluster).submit(
-            Entrypoint.from_callable(_noop), "job", ResourceSpec(cpu=1, memory="1g"), tags=tags, description=description
-        )
-
-    yield submit, bundles, controller.requests
+    yield _WorkspaceSubmit(cluster, bundles, controller.requests)
     cluster.shutdown()
 
 
 @pytest.mark.parametrize(
     "tags, description, error",
     [
+        (job_pb2.JobTags(category="post-training"), None, "'post-training'"),
         (
-            job_pb2.JobTags(category="post-training"),
             None,
-            "Job tag category 'post-training' is not one of pre-training,",
+            "d" * (MAX_JOB_DESCRIPTION_CHARS + 1),
+            f"{MAX_JOB_DESCRIPTION_CHARS + 1} characters.*{MAX_JOB_DESCRIPTION_CHARS}",
         ),
-        (None, "d" * (MAX_JOB_DESCRIPTION_CHARS + 1), "Job description has 1001 characters; the limit is 1000"),
     ],
     ids=["unknown-category", "long-description"],
 )
 def test_submit_refuses_what_the_controller_would_before_bundling(workspace_submit, tags, description, error):
-    submit, bundles, requests = workspace_submit
     with pytest.raises(ValueError, match=error):
-        submit(tags=tags, description=description)
-    assert bundles == []
-    assert requests == []
+        workspace_submit.submit(tags=tags, description=description)
+    assert workspace_submit.bundles == []
+    assert workspace_submit.requests == []
 
 
 def test_submit_bundles_and_sends_a_listed_category_and_a_description_at_the_limit(workspace_submit):
-    submit, bundles, requests = workspace_submit
     description = "d" * MAX_JOB_DESCRIPTION_CHARS
-    submit(tags=job_pb2.JobTags(category="data-processing"), description=description)
-    assert len(bundles) == 1
-    [request] = requests
+    workspace_submit.submit(tags=job_pb2.JobTags(category="data-processing"), description=description)
+    assert len(workspace_submit.bundles) == 1
+    [request] = workspace_submit.requests
     assert request.tags.category == "data-processing"
     assert request.description == description
