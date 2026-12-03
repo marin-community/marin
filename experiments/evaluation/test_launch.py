@@ -336,6 +336,28 @@ def test_daytona_launch_uses_the_eval_org_key_not_an_exported_daytona_key(tmp_pa
     assert submitted_env[0]["DAYTONA_API_KEY"] == "eval-org-key"
 
 
+@pytest.mark.parametrize(("args", "expected"), [([], None), (["--timeout-hours", "2.5"], 9000.0)])
+def test_timeout_hours_sets_the_orchestrator_job_timeout(tmp_path, monkeypatch, args, expected):
+    monkeypatch.setattr(launch_module, "_capability_origin", lambda _cluster: "https://iris.example")
+    timeouts = []
+
+    class Client:
+        def submit(self, *, timeout=None, **_kwargs):
+            timeouts.append(None if timeout is None else timeout.to_seconds())
+            return SimpleNamespace(job_id="/test/eval")
+
+    @contextmanager
+    def client(**_kwargs):
+        yield Client()
+
+    monkeypatch.setattr("experiments.evaluation.cli.open_iris_client", client)
+
+    result = CliRunner().invoke(cli, [*_command(tmp_path), *args])
+
+    assert result.exit_code == 0, result.output
+    assert timeouts == [expected]
+
+
 @pytest.mark.parametrize("explicit_run_id", [True, False])
 def test_relaunch_reuses_completed_steps_and_preserves_partial_archive(tmp_path, submitted_batches, explicit_run_id):
     runner = CliRunner()

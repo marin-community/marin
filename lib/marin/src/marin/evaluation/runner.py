@@ -265,6 +265,8 @@ class EvaluationBatch:
     """Egress rules the orchestrator job and its children need beyond the cluster allowlist."""
     source_model_config: ModelConfigRef | None = None
     rl_attempt: RLAttemptRef | None = None
+    timeout_seconds: float | None = None
+    """Iris timeout of the orchestrator job; its serving and evaluation children end with it."""
 
 
 @dataclass(frozen=True)

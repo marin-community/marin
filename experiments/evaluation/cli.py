@@ -159,7 +159,8 @@ def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
         f"controller_cluster={EVALUATION_CONTROLLER_CLUSTER}  "
         f"target_cluster={batch.accelerator.target_cluster or 'none'}  "
         f"priority={priority_band_name(batch.priority_band)}  instances={batch.instances}  "
-        f"max_concurrent={batch.max_concurrent}"
+        f"max_concurrent={batch.max_concurrent}  "
+        f"timeout={'none' if batch.timeout_seconds is None else f'{batch.timeout_seconds / 3600:g}h'}"
     )
     if batch.judge is not None:
         click.echo(
@@ -325,6 +326,13 @@ def cli() -> None:
     help="Iris priority band for the orchestrator and serve jobs; defaults to inherit.",
 )
 @click.option(
+    "--timeout-hours",
+    type=click.FloatRange(min=0, min_open=True),
+    default=None,
+    help="Wall-clock limit of the batch: Iris ends the orchestrator job and its children after this. "
+    "Finished attempts stay in the results archive and are scored. Default: no limit.",
+)
+@click.option(
     "--policy-finalization-config",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="Frozen judge configuration; enabled by the policy campaign launcher.",
@@ -359,6 +367,7 @@ def launch(
     records_prefix: str | None,
     federated_cluster: str | None,
     priority: str | None,
+    timeout_hours: float | None,
 ) -> None:
     """Submit evaluations against a shared candidate endpoint for MODEL."""
     selected_model = resolve_model_config(model, model_config, checkpoint, checkpoint_name)
@@ -408,6 +417,7 @@ def launch(
         resume_results_path=resume_results_path,
         run_id=run_id,
         policy_finalization=load_policy_finalization(policy_finalization_config) if policy_finalization_config else None,
+        timeout_hours=timeout_hours,
     )
     try:
         batch = prepare_evaluation_batch(spec)

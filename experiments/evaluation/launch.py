@@ -81,6 +81,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import SecretSpec, resolve_secret_spec
+from rigging.timing import Duration
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.curated import (
@@ -199,6 +200,8 @@ class LaunchSpec:
     rl_attempt: RLAttemptRef | None = None
     task_machine_backend: TaskMachineBackend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
+    timeout_hours: float | None = None
+    """Wall-clock limit of the orchestrator job, and so of the whole batch; None means no limit."""
 
 
 # EvalDash scans these record roots (`DEFAULT_SCAN_PREFIXES` adds read-only legacy roots).
@@ -598,6 +601,7 @@ def build_evaluation_batch(
         evaluations=tuple(evaluations),
         provenance=provenance,
         submission_cluster=spec.submission_cluster,
+        timeout_seconds=None if spec.timeout_hours is None else spec.timeout_hours * 3600,
         max_concurrent=spec.max_concurrent,
         instances=spec.instances,
         judge=judge,
@@ -783,6 +787,7 @@ def launch_group(batch: EvaluationBatch, client: IrisClient) -> SubmittedEvaluat
         egress_allow=batch.egress_allow,
         max_retries_failure=0,
         priority_band=batch.priority_band,
+        timeout=None if batch.timeout_seconds is None else Duration.from_seconds(batch.timeout_seconds),
     )
     logger.info("submitted eval batch %s (%d evals) as job %s", batch.group_id, len(batch.evaluations), job)
     return SubmittedEvaluationBatch(
