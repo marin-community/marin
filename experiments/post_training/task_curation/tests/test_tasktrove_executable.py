@@ -7,7 +7,6 @@ import base64
 import io
 import json
 import tarfile
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
@@ -202,11 +201,10 @@ class ControlMachines:
     def identity(self) -> dict:
         return {"backend": "fixture"}
 
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int):
+    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
         assert environment.docker_image is not None
         spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        yield Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))
+        return Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))
 
 
 def without_oracle(task: TaskSpec) -> TaskSpec:

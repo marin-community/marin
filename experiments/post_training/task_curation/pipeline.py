@@ -402,15 +402,14 @@ class CampaignMachines:
             )
         )
 
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[Sandbox]:
-        with machine_spec(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
-            simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
-            if simulated and environment.working_directory is None:
-                spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)
-            image = environment.docker_image is not None or environment.docker_build is not None
-            cpus = self.image_cpus if image else None
-            yield Sandbox(self._context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))
+    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
+        spec = machine_spec(environment, package_workspace=DEFAULT_WORKSPACE)
+        simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
+        if simulated and environment.working_directory is None:
+            spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)
+        image = environment.docker_image is not None or environment.docker_build is not None
+        cpus = self.image_cpus if image else None
+        return Sandbox(self._context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))
 
 
 def _reviewer(

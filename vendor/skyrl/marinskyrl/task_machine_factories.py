@@ -62,5 +62,6 @@ def task_machine_deployments(
     training = {name: factory for name, factory in factories.items() if name != DAYTONA_EVAL_BACKEND}
     if DAYTONA_EVAL_BACKEND not in factories:
         return training, training
-    evaluation = {name: factory for name, factory in factories.items() if name != Backend.DAYTONA}
+    evaluation = {DAYTONA_EVAL_BACKEND: factories[DAYTONA_EVAL_BACKEND]}
+    evaluation.update({name: factory for name, factory in training.items() if name != Backend.DAYTONA})
     return training, evaluation

@@ -5,7 +5,6 @@
 
 import json
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -230,8 +229,7 @@ class FixtureGradingMachines:
     def identity(self) -> dict[str, Any]:
         return {"backend": "fixture", "network": "deny"}
 
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int):
+    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
         assert environment.docker_image is not None
         spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        yield Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))
+        return Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))

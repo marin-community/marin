@@ -21,21 +21,24 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
+from shellbox.image import (
+    DOCKERFILE as DOCKERFILE,
+)
+from shellbox.image import (
+    DockerBuildContext as DockerBuildContext,
+)
+from shellbox.image import (
+    InlineFile as InlineFile,
+)
+from shellbox.image import (
+    TaskResource as TaskResource,
+)
 from shellbox.machine import CommandSemantics as CommandSemantics
 from shellbox.requirements import (
     DOCKER_IMAGE_PATTERN as DOCKER_IMAGE_PATTERN,
 )
 from shellbox.requirements import (
-    DOCKERFILE as DOCKERFILE,
-)
-from shellbox.requirements import (
-    DockerBuildContext as DockerBuildContext,
-)
-from shellbox.requirements import (
     EndpointRequirement as EndpointRequirement,
-)
-from shellbox.requirements import (
-    InlineFile as InlineFile,
 )
 from shellbox.requirements import (
     MachineRequirements,
@@ -45,9 +48,6 @@ from shellbox.requirements import (
 )
 from shellbox.requirements import (
     ServiceRequirement as ServiceRequirement,
-)
-from shellbox.requirements import (
-    TaskResource as TaskResource,
 )
 from shellbox.requirements import (
     validate_workspace_path as validate_workspace_path,

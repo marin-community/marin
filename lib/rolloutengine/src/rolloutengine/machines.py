@@ -6,7 +6,7 @@
 import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -44,9 +44,8 @@ async def _install_resources(machine: Machine, resources: tuple[TaskResource, ..
             await machine.upload(source, f"/{resource.path}")
 
 
-async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup, startup_inputs: ExitStack) -> None:
-    with startup_inputs:
-        machine = await creation
+async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup) -> None:
+    machine = await creation
     await _Cleanup(cleanup.timeout).run("late_machine_close", machine.close)
 
 
@@ -56,7 +55,6 @@ async def _acquire_machine(
     factory: MachineFactory,
     cleanup: _Cleanup,
     owned: AsyncExitStack,
-    startup_inputs: ExitStack,
 ) -> Machine:
     """Create a machine closed by ``owned``, retaining ownership if creation outlives cancellation."""
     machine_cleanup = cleanup
@@ -66,7 +64,7 @@ async def _acquire_machine(
     try:
         machine = await asyncio.shield(creation)
     except asyncio.CancelledError:
-        _retain_task(asyncio.create_task(_discard_machine(creation, machine_cleanup, startup_inputs.pop_all())))
+        _retain_task(asyncio.create_task(_discard_machine(creation, machine_cleanup)))
         raise
     owned.push_async_callback(machine_cleanup.run, "machine_close", machine.close)
     return machine
@@ -120,14 +118,13 @@ async def _prepare_machine(
     user = requirements.execution_user
 
     async with asyncio.timeout(runtime.startup_timeout):
-        with ExitStack() as startup_inputs:
-            spec = startup_inputs.enter_context(machine_spec(requirements, runtime))
+        spec = machine_spec(requirements, runtime)
+        spec = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
 
-            async def start(factory: MachineFactory, request: MachineSpec) -> Machine:
-                prepared = await asyncio.to_thread(prepare_machine_spec, requirements, request, dict(os.environ))
-                return await _acquire_machine(runtime, prepared, factory, cleanup, owned, startup_inputs)
+        async def start(factory: MachineFactory, request: MachineSpec) -> Machine:
+            return await _acquire_machine(runtime, request, factory, cleanup, owned)
 
-            machine = with_user(await machines.allocate_machine(spec, start), user)
+        machine = with_user(await machines.allocate_machine(spec, start), user)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
             result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))

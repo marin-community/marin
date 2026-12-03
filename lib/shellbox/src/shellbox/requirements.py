@@ -3,20 +3,12 @@
 
 """Portable declarations of the machine a task requires."""
 
-import base64
-import binascii
-import os
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
 from dataclasses import replace
-from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
-from typing import Literal
+from pathlib import PurePosixPath
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.image import DockerBuildContext, DockerfileSource, RegistryImage
 from shellbox.machine import (
     DEFAULT_MACHINE_WORKDIR,
     CommandSemantics,
@@ -29,66 +21,6 @@ from shellbox.machine import (
 )
 
 DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
-
-
-class InlineFile(BaseModel):
-    """File bytes encoded as canonical base64, including UTF-8 text files."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal["inline_file"] = "inline_file"
-    content_base64: str
-
-    @field_validator("content_base64")
-    @classmethod
-    def validate_base64(cls, value: str) -> str:
-        try:
-            payload = base64.b64decode(value, validate=True)
-        except (ValueError, binascii.Error) as error:
-            raise ValueError("Invalid base64 resource content") from error
-        if base64.b64encode(payload).decode("ascii") != value:
-            raise ValueError("Base64 resource content must be canonical")
-        return value
-
-
-class TaskResource(BaseModel):
-    """One inline regular file in a workspace or build context."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    path: str
-    source: InlineFile
-    mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
-    mtime_ns: int | None = Field(default=None, strict=True)
-
-    @field_validator("path")
-    @classmethod
-    def validate_path(cls, value: str) -> str:
-        validate_relative_file_path(value)
-        return value
-
-
-DOCKERFILE = "Dockerfile"
-"""The path of a Docker build context's Dockerfile."""
-
-
-class DockerBuildContext(BaseModel):
-    """Unresolved Docker build inputs, preserved as data without executing the recipe.
-
-    Paths are relative to the context root, including ``Dockerfile``. Retaining the
-    recipe does not pin mutable base images or downloads made during a build.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    files: tuple[TaskResource, ...]
-
-    @model_validator(mode="after")
-    def validate_files(self) -> "DockerBuildContext":
-        validate_relative_file_paths(resource.path for resource in self.files)
-        if not any(resource.path == DOCKERFILE for resource in self.files):
-            raise ValueError("A Docker build context requires Dockerfile")
-        return self
 
 
 def validate_workspace_path(path: str) -> PurePosixPath:
@@ -221,7 +153,7 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
     """Translate a task environment into a Shellbox request."""
     if requirements.services or requirements.readiness is not None:
         raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
-    if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
+    if requirements.docker_build is not None and not isinstance(spec.source, DockerBuildContext | DockerfileSource):
         raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
     if requirements.command_semantics is None:
         raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
@@ -235,52 +167,37 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
     )
 
 
-@contextmanager
 def machine_spec(
     requirements: MachineRequirements,
     runtime: MachineRuntimeSpec | None = None,
     *,
     package_workspace: str = DEFAULT_MACHINE_WORKDIR,
-) -> Iterator[MachineSpec]:
-    """Resolve declared software and keep any Docker build context alive for admission and startup."""
-    with ExitStack() as stack:
-        if requirements.docker_image is not None:
-            source = RegistryImage(requirements.docker_image)
-        elif requirements.docker_build is not None:
-            context = Path(stack.enter_context(TemporaryDirectory(prefix="task-build-")))
-            source = DockerfileSource(context, write_build_context(requirements.docker_build, context))
-        elif requirements.packages_lock is not None:
-            source = HostImage()
-        elif requirements.package_spec is not None:
-            source = requirements.package_spec
-        elif requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            source = PackageSpec()
-        else:
-            raise UnsupportedMachineSpec("Machine execution requires explicit semantics and native dependencies")
-        workdir = requirements.working_directory
-        if workdir is None:
-            workdir = "" if isinstance(source, RegistryImage | DockerfileSource) else package_workspace
-        spec = apply_machine_requirements(requirements, MachineSpec(source=source, workdir=workdir))
-        if runtime is not None:
-            spec = replace(
-                spec,
-                network=runtime.network,
-                memory_mb=runtime.memory_mb,
-                cpus=runtime.cpus,
-                storage_mb=runtime.storage_mb,
-                gpus=runtime.gpus,
-                startup_timeout=runtime.startup_timeout,
-            )
-        yield spec
-
-
-def write_build_context(context: DockerBuildContext, directory: Path) -> Path:
-    """Write a build context's files under ``directory`` with their modes and timestamps; return its Dockerfile."""
-    for resource in context.files:
-        target = directory / resource.path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(base64.b64decode(resource.source.content_base64))
-        target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
-        if resource.mtime_ns is not None:
-            os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))
-    return directory / DOCKERFILE
+) -> MachineSpec:
+    """Bind the task requirements and deployment settings into one request."""
+    if requirements.docker_image is not None:
+        source = RegistryImage(requirements.docker_image)
+    elif requirements.docker_build is not None:
+        source = requirements.docker_build
+    elif requirements.packages_lock is not None:
+        source = HostImage()
+    elif requirements.package_spec is not None:
+        source = requirements.package_spec
+    elif requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR:
+        source = PackageSpec()
+    else:
+        raise UnsupportedMachineSpec("Machine execution requires explicit semantics and native dependencies")
+    workdir = requirements.working_directory
+    if workdir is None:
+        workdir = "" if isinstance(source, RegistryImage | DockerBuildContext) else package_workspace
+    spec = apply_machine_requirements(requirements, MachineSpec(source=source, workdir=workdir))
+    if runtime is not None:
+        spec = replace(
+            spec,
+            network=runtime.network,
+            memory_mb=runtime.memory_mb,
+            cpus=runtime.cpus,
+            storage_mb=runtime.storage_mb,
+            gpus=runtime.gpus,
+            startup_timeout=runtime.startup_timeout,
+        )
+    return spec

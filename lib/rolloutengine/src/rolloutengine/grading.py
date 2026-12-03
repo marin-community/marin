@@ -6,7 +6,7 @@
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack, ExitStack
+from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 
@@ -145,20 +145,19 @@ async def _grade_rollout(
     selection = spec.verifier_machine
     assert selection is not None
 
-    with ExitStack() as startup_inputs:
-        request = startup_inputs.enter_context(machine_spec(placement.environment, selection))
+    request = machine_spec(placement.environment, selection)
 
-        async def create(factory: MachineFactory, machine_spec: MachineSpec) -> Machine:
-            if verifier is not None:
-                return await verifier(factory, machine_spec)
-            return await _acquire_machine(selection, machine_spec, factory, cleanup, resources, startup_inputs)
+    async def create(factory: MachineFactory, request: MachineSpec) -> Machine:
+        if verifier is not None:
+            return await verifier(factory, request)
+        return await _acquire_machine(selection, request, factory, cleanup, resources)
 
-        return await grade_in_sandbox(
-            task,
-            attempt,
-            Sandbox(machines, request),
-            task_machine=machine,
-            timeout=spec.limits.verifier_timeout,
-            judge_connection=judge,
-            create=create,
-        )
+    return await grade_in_sandbox(
+        task,
+        attempt,
+        Sandbox(machines, request),
+        task_machine=machine,
+        timeout=spec.limits.verifier_timeout,
+        judge_connection=judge,
+        create=create,
+    )

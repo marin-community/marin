@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import ClassVar, Protocol, runtime_checkable
 
-from shellbox.image import DockerfileSource, PreparedImage, RegistryImage
+from shellbox.image import DockerBuildContext, DockerfileSource, PreparedImage, RegistryImage
 
 DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
 DEFAULT_MACHINE_WORKDIR = "/workspace"
@@ -176,7 +176,16 @@ class MachineSpec:
     deadline for the complete create operation.
     """
 
-    source: QemuBundle | DockerImage | PreparedImage | RegistryImage | DockerfileSource | PackageSpec | HostImage
+    source: (
+        QemuBundle
+        | DockerImage
+        | PreparedImage
+        | RegistryImage
+        | DockerfileSource
+        | DockerBuildContext
+        | PackageSpec
+        | HostImage
+    )
     workdir: str = DEFAULT_MACHINE_WORKDIR
     env: dict[str, str] = field(default_factory=dict)
     network: NetworkPolicy = NetworkPolicy.DENY

@@ -4,6 +4,7 @@
 """Run the machine contract on a Daytona sandbox."""
 
 import asyncio
+import base64
 import errno
 import json
 import logging
@@ -46,11 +47,12 @@ from shellbox.backends.daytona.snapshot import (
     daytona_image,
     ensure_snapshot,
     snapshot_request_for_spec,
+    validate_dockerfile,
     validate_source,
 )
 from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
-from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.image import DOCKERFILE, DockerBuildContext, DockerfileSource, RegistryImage, stage_image
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -780,14 +782,9 @@ class DaytonaMachineFactory:
             raise ValueError("Daytona requires an explicit host connection")
         return self.client_factory
 
-    def _check_spec(self, spec: MachineSpec) -> DockerfileSource | RegistryImage:
-        source: DockerfileSource | RegistryImage
-        if isinstance(spec.source, DockerfileSource):
-            # Reject a build context Daytona cannot use when the spec is checked, before any machine starts.
-            source = validate_source(spec.source)
-        elif isinstance(spec.source, RegistryImage):
-            source = spec.source
-        else:
+    def _check_spec(self, spec: MachineSpec) -> DockerfileSource | DockerBuildContext | RegistryImage:
+        source = spec.source
+        if not isinstance(source, DockerfileSource | DockerBuildContext | RegistryImage):
             raise UnsupportedMachineSpec("Daytona requires a registry image or Docker build context")
         if self.network_policy is not None:
             self.network_policy.parameters()
@@ -796,6 +793,11 @@ class DaytonaMachineFactory:
     def matches(self, spec: MachineSpec) -> bool:
         try:
             source = self._check_spec(spec)
+            if isinstance(source, DockerBuildContext):
+                dockerfile = next(resource for resource in source.files if resource.path == DOCKERFILE)
+                validate_dockerfile(base64.b64decode(dockerfile.source.content_base64).decode())
+            elif isinstance(source, DockerfileSource):
+                validate_source(source)
         except UnsupportedMachineSpec:
             return False
         reference = source.reference if isinstance(source, RegistryImage) else None
@@ -821,10 +823,11 @@ class DaytonaMachineFactory:
             raise ValueError(f"{self.image_build} image builds create no snapshot to prepare")
         client_factory = self._clients()
         timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-        self._check_spec(spec)
-        request = snapshot_request_for_spec(spec)
-        async with _open_client(client_factory) as client, asyncio.timeout(timeout):
-            return await ensure_snapshot(client, request)
+        source = self._check_spec(spec)
+        with stage_image(source) as staged:
+            request = snapshot_request_for_spec(replace(spec, source=staged))
+            async with _open_client(client_factory) as client, asyncio.timeout(timeout):
+                return await ensure_snapshot(client, request)
 
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
         network = (
@@ -835,9 +838,9 @@ class DaytonaMachineFactory:
         async with AsyncExitStack() as lifetime:
             client = await lifetime.enter_async_context(_open_client(self._clients()))
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-            async with asyncio.timeout(timeout):
-                self._check_spec(spec)
-                request = snapshot_request_for_spec(spec)
+            async with asyncio.timeout(timeout), AsyncExitStack() as build:
+                source = build.enter_context(stage_image(self._check_spec(spec)))
+                request = snapshot_request_for_spec(replace(spec, source=source))
                 name = f"shellbox-{uuid.uuid4().hex}"
                 sandbox_fields = dict(
                     name=name,

@@ -5,8 +5,6 @@
 
 import json
 import tarfile
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -243,12 +241,11 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
     local = LocalMachineFactory(bwrap=tmp_path / "missing-bwrap")
 
     class Pools(FixtureGradingMachines):
-        @contextmanager
-        def context(self, environment, _memory_mb):
+        def sandbox(self, environment, _memory_mb):
             image = environment.docker_image
             assert image is not None
             spec = apply_machine_requirements(environment, MachineSpec(RegistryImage(image)))
-            yield Sandbox(ShellboxContext((local, remote, unused)), spec)
+            return Sandbox(ShellboxContext((local, remote, unused)), spec)
 
     task = script_graded(answer_task(), b"test -f answer.txt && test ! -s answer.txt\n")
     assert checks(task, Controls(), Pools()) == {"empty": DEFECT}
@@ -279,11 +276,10 @@ def test_oracle_runs_in_the_agent_image_and_otherwise_in_the_grader_image(agent_
 class OracleMachines(FixtureGradingMachines):
     """Provide image machines and a simulator, leaving lock preparation unsupported."""
 
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int):
+    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
         source = PackageSpec() if environment.docker_image is None else DockerImage(environment.docker_image)
         spec = apply_machine_requirements(environment, MachineSpec(source, memory_mb=memory_mb))
-        yield Sandbox(ShellboxContext((ShellSimMachineFactory(), self.factory)), spec)
+        return Sandbox(ShellboxContext((ShellSimMachineFactory(), self.factory)), spec)
 
 
 def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeypatch):
@@ -311,10 +307,8 @@ def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_mach
         def identity(self) -> dict[str, str]:
             return local_grader_identity()
 
-        @contextmanager
-        def context(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[Sandbox]:
-            with machine_spec(requirements, package_workspace=DEFAULT_WORKSPACE) as spec:
-                yield Sandbox(ShellboxContext((factory,)), spec)
+        def sandbox(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> Sandbox:
+            return Sandbox(ShellboxContext((factory,)), machine_spec(requirements, package_workspace=DEFAULT_WORKSPACE))
 
     task = answer_task()
     task = task.model_copy(

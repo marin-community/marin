@@ -39,6 +39,7 @@ from pathlib import Path
 import pyarrow.parquet as pq
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.image import DockerBuildContext, stage_image
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, Machine, MachineFactory, MachineSpec, NetworkPolicy
 from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -135,14 +136,19 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
         if factory.backend is Backend.DAYTONA:
             from shellbox.backends.daytona.snapshot import snapshot_request_for_spec  # noqa: PLC0415
 
-            snapshot = snapshot_request_for_spec(request).name
+            source = request.source
+            if isinstance(source, DockerBuildContext):
+                with stage_image(source) as staged:
+                    snapshot = snapshot_request_for_spec(replace(request, source=staged)).name
+            else:
+                snapshot = snapshot_request_for_spec(request).name
         machine = await factory.create(request)
         lifetime.push_async_callback(machine.close)
         return machine
 
     try:
         async with AsyncExitStack() as lifetime:
-            declared = lifetime.enter_context(machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR))
+            declared = machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR)
             request = replace(
                 declared,
                 network=NetworkPolicy.ALLOW,

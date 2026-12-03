@@ -492,6 +492,11 @@ def _refuse_judged(summary: dict, filename: str) -> None:
 def _training_selection(selection: ArtifactStep, summary: dict, authored: dict) -> ArtifactStep:
     legacy = set(summary.get("harness_graded_datasets", ()))
     if not legacy:
+        if selection.name.endswith("-pi") and summary.get("selection_strata", {}).get("parent"):
+            raise click.BadParameter(
+                "This SWESmith Pi selection predates the required execution user. "
+                "Use its parent selection to regenerate it."
+            )
         return selection
     if unsupported := legacy - {SWESMITH_DATASET}:
         raise click.BadParameter(f"Unsupported training datasets with harness graders: {', '.join(sorted(unsupported))}")

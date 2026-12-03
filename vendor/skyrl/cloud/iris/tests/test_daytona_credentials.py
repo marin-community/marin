@@ -1,7 +1,7 @@
 """Credential selection for task backends and remote graders."""
 
 import pytest
-from marinskyrl.task_machine_factories import task_machine_factories
+from marinskyrl.task_machine_factories import task_machine_deployments, task_machine_factories
 from omegaconf import OmegaConf
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.daytona.machine import DaytonaImageBuild, DaytonaMachineFactory
@@ -48,6 +48,22 @@ def test_evaluation_provisioning_can_share_training_credentials(monkeypatch):
     assert isinstance(training, DaytonaMachineFactory) and isinstance(evaluation, DaytonaMachineFactory)
     assert (training.image_build, evaluation.image_build) == (DaytonaImageBuild.SNAPSHOT, DaytonaImageBuild.DECLARATIVE)
     assert evaluation.client_factory().api_key == "shared-test-key"
+
+
+def test_configured_daytona_evaluation_takes_priority_over_docker(monkeypatch):
+    monkeypatch.setenv("TRAINING_KEY", "training-test-key")
+    monkeypatch.setenv("EVALUATION_KEY", "evaluation-test-key")
+    monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/docker")
+    sessions = OmegaConf.create(
+        {
+            "factory_order": ["docker", "daytona"],
+            "daytona": {"api_key_env": "TRAINING_KEY", "eval_api_key_env": "EVALUATION_KEY", "ttl_minutes": 90},
+        }
+    )
+
+    training, evaluation = task_machine_deployments(task_machine_factories(sessions))
+    assert tuple(training) == (Backend.DOCKER, Backend.DAYTONA)
+    assert tuple(evaluation) == (DAYTONA_EVAL_BACKEND, Backend.DOCKER)
 
 
 @pytest.mark.parametrize("export", [False, True])

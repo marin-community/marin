@@ -15,8 +15,28 @@ from pathlib import Path
 import pytest
 from shellbox.backends.docker.machine import DockerCommandResult, DockerMachine, DockerMachineFactory, docker
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
+from shellbox.context import ShellboxContext
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import Command, DockerImage, ExitReason, MachineSpec
+
+
+@pytest.mark.parametrize("daemon_present", [False, True], ids=["missing_cli", "daemon_unreachable"])
+async def test_unavailable_docker_allows_the_next_matching_factory(monkeypatch, daemon_present):
+    async def unreachable(*args, **_kwargs):
+        assert args[0] == "run"
+        if daemon_present:
+            return DockerCommandResult(125, b"", b"Cannot connect to the Docker daemon at unix:///var/run/docker.sock")
+        raise FileNotFoundError("docker")
+
+    class Fallback(DockerMachineFactory):
+        async def create(self, spec):
+            return DockerMachine("fallback", spec)
+
+    monkeypatch.setattr("shellbox.backends.docker.machine.docker", unreachable)
+    context = ShellboxContext((DockerMachineFactory(), Fallback()))
+    spec = MachineSpec(RegistryImage("example.invalid/image"))
+    machine = await context.allocate_machine(spec, lambda factory, request: factory.create(request))
+    assert machine.name == "fallback"
 
 
 @pytest.mark.parametrize(

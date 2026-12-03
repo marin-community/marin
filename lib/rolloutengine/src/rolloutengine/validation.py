@@ -80,8 +80,7 @@ def validate_spec(
     for selection, requirements, resources in selections:
         if selection is None:
             continue
-        with machine_spec(requirements, selection) as request:
-            machines.check(request)
+        machines.check(machine_spec(requirements, selection))
         if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
             resource.mtime_ns is not None for resource in resources
         ):

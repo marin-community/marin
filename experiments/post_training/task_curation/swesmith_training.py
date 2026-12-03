@@ -182,7 +182,8 @@ def _derive_selection(
 
 def native_swesmith_selection(selection: ArtifactStep) -> ArtifactStep:
     """Build a native Pi selection with the parent selection's exact membership and task IDs."""
-    name = f"{selection.name}-pi"
+    # The old -pi output omitted the execution user from its task rows.
+    name = f"{selection.name}-pi-native"
     step = apply(
         name,
         _derive_selection,

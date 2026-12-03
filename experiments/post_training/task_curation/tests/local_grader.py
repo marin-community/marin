@@ -18,7 +18,6 @@ root with::
 import asyncio
 import shutil
 import subprocess
-from contextlib import contextmanager
 from dataclasses import dataclass, replace
 
 import pytest
@@ -87,12 +86,11 @@ class LocalGraderMachines:
             DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
         )
 
-    @contextmanager
-    def context(self, environment: EnvironmentRequirements, memory_mb: int):
+    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
         factory, spec = self.machine(environment, memory_mb)
         if environment.package_spec is not None:
             spec = replace(spec, source=environment.package_spec)
-        yield Sandbox(ShellboxContext((factory,)), apply_machine_requirements(environment, spec))
+        return Sandbox(ShellboxContext((factory,)), apply_machine_requirements(environment, spec))
 
 
 def local_grader_machines(image: str = LOCAL_GRADER_IMAGE) -> LocalGraderMachines:
@@ -116,7 +114,7 @@ def grade(
         attempt = GradingAttempt(trace, dict(submission.files))
     environment = grader_environment(task.grader)
     assert environment is not None
-    return asyncio.run(sandbox_grade(task, attempt, machines.context(environment, memory_mb)))
+    return asyncio.run(sandbox_grade(task, attempt, machines.sandbox(environment, memory_mb)))
 
 
 def with_verifier_file(task: TaskSpec, replacement: TaskResource) -> TaskSpec:

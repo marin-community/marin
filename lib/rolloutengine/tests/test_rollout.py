@@ -20,7 +20,7 @@ from shellbox.backends.local.machine import matches_local_environment
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.http_service import HttpResponse, serve_http
-from shellbox.image import DockerfileSource
+from shellbox.image import DockerfileSource, stage_image
 from shellbox.machine import (
     Backend,
     Command,
@@ -964,16 +964,17 @@ BUILD_ENVIRONMENT = EnvironmentRequirements(
 )
 
 
-def test_build_context_is_a_dockerfile_source_while_the_spec_is_open():
-    with machine_spec(BUILD_ENVIRONMENT, package_workspace="/workspace") as spec:
-        assert isinstance(spec.source, DockerfileSource)
-        context = spec.source.context
-        assert spec.source.dockerfile == context / "Dockerfile"
+def test_image_build_stages_files_with_their_modes():
+    spec = machine_spec(BUILD_ENVIRONMENT, package_workspace="/workspace")
+    assert isinstance(spec.source, DockerBuildContext)
+    # Like a registry image, a built image starts in its own working directory.
+    assert spec.workdir == ""
+    with stage_image(spec.source) as staged:
+        assert isinstance(staged, DockerfileSource)
+        context = staged.context
         assert (context / "Dockerfile").read_bytes().endswith(b"COPY tools /opt/tools\n")
         assert (context / "tools" / "run.sh").read_bytes() == b"echo run\n"
         assert (context / "tools" / "run.sh").stat().st_mode & 0o777 == 0o755
-        # Like a registry image, a built image starts in its own working directory.
-        assert spec.workdir == ""
     assert not context.exists()
 
 
@@ -985,12 +986,14 @@ class BuildRecordingFactory(RecordingShellSimFactory):
     contexts: list[Path] = field(default_factory=list)
 
     def matches(self, spec) -> bool:
-        return isinstance(spec.source, DockerfileSource) and super().matches(spec)
+        return isinstance(spec.source, DockerBuildContext) and super().matches(spec)
 
     async def create(self, spec):
-        assert isinstance(spec.source, DockerfileSource)
-        self.dockerfiles.append(spec.source.dockerfile.read_bytes())
-        self.contexts.append(spec.source.context)
+        assert isinstance(spec.source, DockerBuildContext)
+        with stage_image(spec.source) as staged:
+            assert isinstance(staged, DockerfileSource)
+            self.dockerfiles.append(staged.dockerfile.read_bytes())
+            self.contexts.append(staged.context)
         return await super().create(spec)
 
 
@@ -2301,11 +2304,12 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
         backend = Backend.DOCKER
 
         async def create(self, spec):
-            assert isinstance(spec.source, DockerfileSource)
-            dockerfile = spec.source.dockerfile
-            entered.set()
-            await release.wait()
-            inputs_after_cancellation.append(dockerfile.read_bytes())
+            assert isinstance(spec.source, DockerBuildContext)
+            with stage_image(spec.source) as staged:
+                assert isinstance(staged, DockerfileSource)
+                entered.set()
+                await release.wait()
+                inputs_after_cancellation.append(staged.dockerfile.read_bytes())
             return LateMachine()
 
     spec = rollout_spec(

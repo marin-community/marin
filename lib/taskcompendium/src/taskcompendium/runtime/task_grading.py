@@ -4,7 +4,6 @@
 """Grade a captured attempt with whatever grader the task declares."""
 
 import asyncio
-from contextlib import AbstractContextManager, nullcontext
 
 from verifyit.modes.grade_judge import JudgeConnection
 
@@ -45,22 +44,21 @@ def grade_task(
         return GradeResult(Outcome.INFRA_ERROR, None, "Grading in the agent's machine requires the live task machine")
     if sandbox is None:
         return GradeResult(Outcome.INFRA_ERROR, None, "Sandbox grading requires a sandbox")
-    return asyncio.run(sandbox_grade(task, attempt, nullcontext(sandbox), judge_connection=judge_connection))
+    return asyncio.run(sandbox_grade(task, attempt, sandbox, judge_connection=judge_connection))
 
 
 async def sandbox_grade(
     task: TaskSpec,
     attempt: GradingAttempt | None,
-    machines: AbstractContextManager[Sandbox],
+    sandbox: Sandbox,
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
     """Grade a submission or run the empty control, reporting machine failures as infrastructure errors."""
     try:
-        with machines as context:
-            if attempt is None:
-                return await grade_empty_in_sandbox(task, context, timeout=timeout, judge_connection=judge_connection)
-            return await grade_in_sandbox(task, attempt, context, timeout=timeout, judge_connection=judge_connection)
+        if attempt is None:
+            return await grade_empty_in_sandbox(task, sandbox, timeout=timeout, judge_connection=judge_connection)
+        return await grade_in_sandbox(task, attempt, sandbox, timeout=timeout, judge_connection=judge_connection)
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))

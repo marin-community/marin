@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from shellbox.image import DockerfileSource, RegistryImage
+from shellbox.image import DockerBuildContext, DockerfileSource, RegistryImage, stage_image
 from shellbox.machine import (
     LINUX_PROCESS_CAPABILITIES,
     Backend,
@@ -318,9 +318,9 @@ class DockerMachineFactory:
     def __init__(self, *, runtime: str | None = None):
         self.runtime = runtime
 
-    def _check_spec(self, spec: MachineSpec) -> DockerImage | RegistryImage | DockerfileSource:
-        if not isinstance(spec.source, (DockerImage, RegistryImage, DockerfileSource)):
-            raise UnsupportedMachineSpec("Docker requires a DockerImage, RegistryImage or DockerfileSource")
+    def _check_spec(self, spec: MachineSpec) -> DockerImage | RegistryImage | DockerfileSource | DockerBuildContext:
+        if not isinstance(spec.source, DockerImage | RegistryImage | DockerfileSource | DockerBuildContext):
+            raise UnsupportedMachineSpec("Docker requires an image or a Docker build context")
         return spec.source
 
     def matches(self, spec: MachineSpec) -> bool:
@@ -342,16 +342,12 @@ class DockerMachineFactory:
         if isinstance(source, RegistryImage):
             pull = "missing"
             image = DockerImage(source.reference)
-        elif isinstance(source, DockerfileSource):
-            built = await docker(
-                "build",
-                "--quiet",
-                "--platform",
-                IMAGE_PLATFORM,
-                "-f",
-                str(source.dockerfile),
-                str(source.context),
-            )
+        elif isinstance(source, DockerfileSource | DockerBuildContext):
+            with stage_image(source) as staged:
+                assert isinstance(staged, DockerfileSource)
+                built = await _docker_startup(
+                    "build", "--quiet", "--platform", IMAGE_PLATFORM, "-f", str(staged.dockerfile), str(staged.context)
+                )
             if built.exit_code:
                 raise RuntimeError(built.stderr.decode(errors="replace"))
             image = DockerImage(built.stdout.decode().strip())
@@ -384,7 +380,7 @@ class DockerMachineFactory:
             args.extend(("-e", f"{key}={value}"))
         args.extend(("--entrypoint", "/bin/sh", image.reference, "-c", "while :; do sleep 3600; done"))
         try:
-            result = await docker(*args)
+            result = await _docker_startup(*args)
             if result.exit_code:
                 detail = result.stderr.decode(errors="replace")
                 if spec.storage_mb is not None and (
@@ -402,7 +398,32 @@ class DockerMachineFactory:
                     raise RuntimeError(
                         f"Cannot create workdir {spec.workdir}: {created.stderr.decode(errors='replace')}"
                     )
-        except BaseException:
-            await docker("rm", "-f", name)
+        except MachineStartupRefused:
+            raise
+        except BaseException as error:
+            try:
+                await docker("rm", "-f", name)
+            except OSError as cleanup_error:
+                error.add_note(f"Docker cleanup failed ({type(cleanup_error).__name__})")
             raise
         return DockerMachine(name, spec)
+
+
+async def _docker_startup(*args: str) -> DockerCommandResult:
+    try:
+        result = await docker(*args)
+    except (FileNotFoundError, PermissionError) as error:
+        raise MachineStartupRefused("The Docker executable is unavailable") from error
+    if result.exit_code:
+        detail = result.stderr.decode(errors="replace")
+        normalized = detail.lower()
+        if any(
+            message in normalized
+            for message in (
+                "cannot connect to the docker daemon",
+                "permission denied while trying to connect to the docker daemon",
+                "error during connect:",
+            )
+        ):
+            raise MachineStartupRefused(detail)
+    return result

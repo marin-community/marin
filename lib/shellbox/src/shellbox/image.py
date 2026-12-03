@@ -3,6 +3,8 @@
 
 """Resolve registry images and Dockerfiles into local, pinned OCI layouts."""
 
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -11,10 +13,15 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
 
 OCI_TAG = "image"
 
@@ -32,6 +39,86 @@ class DockerfileSource:
 
     context: Path
     dockerfile: Path
+
+
+class InlineFile(BaseModel):
+    """File bytes encoded as canonical base64, including UTF-8 text files."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["inline_file"] = "inline_file"
+    content_base64: str
+
+    @field_validator("content_base64")
+    @classmethod
+    def validate_base64(cls, value: str) -> str:
+        try:
+            payload = base64.b64decode(value, validate=True)
+        except (ValueError, binascii.Error) as error:
+            raise ValueError("Invalid base64 resource content") from error
+        if base64.b64encode(payload).decode("ascii") != value:
+            raise ValueError("Base64 resource content must be canonical")
+        return value
+
+
+class TaskResource(BaseModel):
+    """One inline regular file in a workspace or build context."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    path: str
+    source: InlineFile
+    mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
+    mtime_ns: int | None = Field(default=None, strict=True)
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        validate_relative_file_path(value)
+        return value
+
+
+DOCKERFILE = "Dockerfile"
+"""The path of a Docker build context's Dockerfile."""
+
+
+class DockerBuildContext(BaseModel):
+    """Unresolved Docker build inputs, preserved as data without executing the recipe.
+
+    Paths are relative to the context root, including ``Dockerfile``. Retaining the
+    recipe does not pin mutable base images or downloads made during a build.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    files: tuple[TaskResource, ...]
+
+    @model_validator(mode="after")
+    def validate_files(self) -> "DockerBuildContext":
+        validate_relative_file_paths(resource.path for resource in self.files)
+        if not any(resource.path == DOCKERFILE for resource in self.files):
+            raise ValueError("A Docker build context requires Dockerfile")
+        return self
+
+
+@contextmanager
+def stage_image(
+    source: RegistryImage | DockerfileSource | DockerBuildContext,
+) -> Iterator[RegistryImage | DockerfileSource]:
+    """Keep inline build inputs on disk for the duration of a build."""
+    if not isinstance(source, DockerBuildContext):
+        yield source
+        return
+    with tempfile.TemporaryDirectory(prefix="task-build-") as directory:
+        root = Path(directory)
+        for resource in source.files:
+            target = root / resource.path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(base64.b64decode(resource.source.content_base64))
+            target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
+            if resource.mtime_ns is not None:
+                os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))
+        yield DockerfileSource(root, root / DOCKERFILE)
 
 
 @dataclass(frozen=True)

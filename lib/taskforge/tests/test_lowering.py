@@ -157,10 +157,10 @@ def test_missing_workdir_resolves_before_machine_creation(directory: str | None)
     spec = lower_with_settings(task, lowering_settings(policy), {"gvisor": AvailableFactory(Backend.GVISOR)})
     assert spec.task.environment_requirements.working_directory == (directory or "/workspace")
     assert spec.task_machine is not None
-    with machine_spec(spec.task.environment_requirements, package_workspace="/workspace") as runtime:
-        assert runtime.workdir == (directory or "/workspace")
-    with machine_spec(declared, package_workspace="/workspace") as runtime:
-        assert runtime.workdir == (directory or "")
+    assert machine_spec(spec.task.environment_requirements, package_workspace="/workspace").workdir == (
+        directory or "/workspace"
+    )
+    assert machine_spec(declared, package_workspace="/workspace").workdir == (directory or "")
 
 
 def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs() -> None:

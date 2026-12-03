@@ -29,12 +29,14 @@ class ShellboxContext:
         start: Callable[[MachineFactory, MachineSpec], Awaitable[T]],
     ) -> T:
         """Start the first matching factory that accepts the request."""
-        refused = False
+        refusal = None
         for factory in self._matching_factories(spec):
             try:
                 return await start(factory, spec)
-            except (UnsupportedMachineSpec, MachineStartupRefused):
-                refused = True
-        if refused:
-            raise MachineStartupRefused(f"Could not start a suitable machine for {type(spec.source).__name__}")
+            except (UnsupportedMachineSpec, MachineStartupRefused) as error:
+                refusal = error
+        if refusal is not None:
+            raise MachineStartupRefused(
+                f"Could not start a suitable machine for {type(spec.source).__name__}"
+            ) from refusal
         raise UnsupportedMachineSpec(f"Could not find a suitable machine for {type(spec.source).__name__}")

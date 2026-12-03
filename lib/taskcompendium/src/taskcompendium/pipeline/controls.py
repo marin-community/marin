@@ -5,7 +5,6 @@
 
 import asyncio
 import os
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial
 from typing import Any, Protocol
@@ -15,7 +14,7 @@ from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
 
-from taskcompendium.grading_result import Outcome
+from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
     AgentMachine,
@@ -62,8 +61,8 @@ class GradingMachines(Protocol):
         """Backends, worker image and other settings that can change a control's outcome."""
         ...
 
-    def context(self, environment: EnvironmentRequirements, memory_mb: int, /) -> AbstractContextManager[Sandbox]:
-        """Deployment pools for ``environment``, with network access denied."""
+    def sandbox(self, environment: EnvironmentRequirements, memory_mb: int, /) -> Sandbox:
+        """Build the control's machine request with network access denied."""
         ...
 
 
@@ -170,34 +169,21 @@ async def _control_checks(
         raise ValueError("Judge controls require an explicit remote connection")
     sandbox = None
     if not grades_in_process(grader) and not (judge_task and isinstance(grader, VerifyitGrader)):
-        environment = grader_environment(grader)
-        assert environment is not None
         if machines is None:
             raise ValueError("Sandbox controls require grading machines")
-        sandbox = _Sandbox(machines, controls.memory_mb, environment)
+        sandbox = machines
     golden = controls.golden(task) if controls.golden is not None else None
     if golden is not None:
-        check = await _control(task, "golden", golden, 1.0, sandbox, judge_connection)
+        check = await _control(task, "golden", golden, 1.0, sandbox, controls.memory_mb, judge_connection)
     elif controls.negative is not None and (negative := controls.negative(task)) is not None:
         expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
-        check = await _control(task, "negative", negative, expected, sandbox, judge_connection)
+        check = await _control(task, "negative", negative, expected, sandbox, controls.memory_mb, judge_connection)
     elif sandbox is not None:
-        check = await _empty_sandbox_control(task, sandbox, judge_connection)
+        grade = await _sandbox_grade(task, None, sandbox, controls.memory_mb, judge_connection)
+        check = control_result(grade, "empty", 0.0)
     else:
-        check = await _control(task, "empty", _empty_submission(task), 0.0, None, judge_connection)
+        check = await _control(task, "empty", _empty_submission(task), 0.0, None, controls.memory_mb, judge_connection)
     return VerificationReport([check])
-
-
-@dataclass(frozen=True)
-class _Sandbox:
-    """Where a sandbox-graded task's controls run."""
-
-    machines: GradingMachines
-    memory_mb: int
-    grader: EnvironmentRequirements
-
-    def context(self) -> AbstractContextManager[Sandbox]:
-        return self.machines.context(self.grader, self.memory_mb)
 
 
 def _oracle_environment(task: TaskSpec) -> EnvironmentRequirements:
@@ -215,7 +201,8 @@ async def _control(
     name: str,
     submission: ControlSubmission,
     expected: float,
-    sandbox: _Sandbox | None,
+    sandbox: GradingMachines | None,
+    memory_mb: int,
     judge_connection: JudgeConnection | None,
 ) -> CheckResult:
     if isinstance(submission, OracleCommand):
@@ -223,8 +210,8 @@ async def _control(
             raise ValueError("An oracle command requires a sandbox grader")
         environment = _oracle_environment(task)
         try:
-            with sandbox.machines.context(environment, sandbox.memory_mb) as context:
-                attempt = await _oracle_attempt(task, submission, context, environment)
+            request = sandbox.sandbox(environment, memory_mb)
+            attempt = await _oracle_attempt(task, submission, request, environment)
         except OracleFailed as error:
             return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
         except (RuntimeError, OSError) as error:
@@ -238,7 +225,7 @@ async def _control(
     if sandbox is None:
         grade = grade_task(task, attempt, judge_connection=judge_connection)
     else:
-        grade = await sandbox_grade(task, attempt, sandbox.context(), judge_connection=judge_connection)
+        grade = await _sandbox_grade(task, attempt, sandbox, memory_mb, judge_connection)
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -252,15 +239,20 @@ async def _control(
     return control_result(grade, name, expected)
 
 
-async def _empty_sandbox_control(
-    task: TaskSpec, sandbox: _Sandbox, judge_connection: JudgeConnection | None
-) -> CheckResult:
-    """Run the grader on an empty answer in a fresh grader machine; it must run cleanly.
-
-    A zero reward or a rejected submission passes; a positive reward marks the task defective.
-    """
-    grade = await sandbox_grade(task, None, sandbox.context(), judge_connection=judge_connection)
-    return control_result(grade, "empty", 0.0)
+async def _sandbox_grade(
+    task: TaskSpec,
+    attempt: GradingAttempt | None,
+    machines: GradingMachines,
+    memory_mb: int,
+    judge_connection: JudgeConnection | None,
+) -> GradeResult:
+    environment = grader_environment(task.grader)
+    assert environment is not None
+    try:
+        sandbox = machines.sandbox(environment, memory_mb)
+    except (RuntimeError, OSError) as error:
+        return GradeResult(Outcome.INFRA_ERROR, None, str(error))
+    return await sandbox_grade(task, attempt, sandbox, judge_connection=judge_connection)
 
 
 @dataclass(frozen=True)
