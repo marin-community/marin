@@ -16,7 +16,7 @@ import binascii
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import PurePosixPath
 from typing import Annotated, Any, ClassVar, Literal, NoReturn
@@ -1140,31 +1140,6 @@ class TaskSpec(BaseModel):
             if self.grader.conversation_path in installed:
                 raise ValueError("The conversation path collides with a verifier resource")
         return self
-
-
-def task_verifyit_spec(task: TaskSpec) -> Spec:
-    """Build a task's runnable Verifyit spec with its declared Python outputs."""
-    grader = task.grader
-    if not isinstance(grader, VerifyitGrader):
-        raise TypeError(f"Expected a Verifyit grader, got {grader.kind}")
-    spec = verifyit_spec(grader)
-    if not isinstance(spec, PytestSpec) or not task.output_paths:
-        return spec
-
-    workspace = PurePosixPath(spec.workspace)
-    modules = dict.fromkeys(spec.candidate_modules)
-    for output in map(PurePosixPath, task.output_paths):
-        if not output.is_relative_to(workspace):
-            continue
-        relative = output.relative_to(workspace)
-        if relative.suffix != ".py":
-            continue
-        parts = relative.with_suffix("").parts
-        if parts[-1] == "__init__":
-            parts = parts[:-1] or (workspace.name,)
-        if all(part.isidentifier() for part in parts):
-            modules[".".join(parts)] = None
-    return replace(spec, candidate_modules=tuple(modules))
 
 
 def task_subset(task: TaskSpec) -> str:

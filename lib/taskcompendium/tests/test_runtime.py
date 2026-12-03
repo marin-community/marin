@@ -41,6 +41,7 @@ from verifyit.spec import (
     spec_from_table,
 )
 
+from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradingFailure, Outcome
 from taskcompendium.identity import canonical_sha256
@@ -71,6 +72,8 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
     TextMessage,
+    VerifyitGrader,
+    verifyit_spec,
 )
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
@@ -438,39 +441,48 @@ async def test_sandbox_verifyit_honors_the_declared_empty_text_policy(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "output_path, unrelated_import, status",
+    "output_path, candidate_modules, unrelated_import, expected_modules, status",
     [
-        pytest.param("/app/calculator.py", False, Outcome.GRADED, id="declared-module"),
-        pytest.param("/app", False, Outcome.INVALID_TASK, id="workspace-capture"),
-        pytest.param("/app/calculator.py", True, Outcome.INVALID_TASK, id="mixed-missing-imports"),
+        pytest.param(
+            "/app/calculator.py", ("helpers",), False, ("helpers", "calculator"), Outcome.GRADED, id="declared-module"
+        ),
+        pytest.param("/app", (), False, (), Outcome.INVALID_TASK, id="workspace-capture"),
+        pytest.param("/app", ("calculator",), False, ("calculator",), Outcome.GRADED, id="declared-workspace-module"),
+        pytest.param("/app/calculator.py", (), True, ("calculator",), Outcome.INVALID_TASK, id="mixed-missing-imports"),
     ],
 )
 @pytest.mark.asyncio
 async def test_sandbox_pytest_empty_submission_uses_declared_outputs(
-    shell_task, tmp_path, output_path, unrelated_import, status
+    shell_task, tmp_path, output_path, candidate_modules, unrelated_import, expected_modules, status
 ):
     tests = [
         inline_resource("test_calculator.py", b"from calculator import add\n\ndef test_add(): assert add(2, 3) == 5\n")
     ]
     if unrelated_import:
         tests.append(inline_resource("test_dependency.py", b"import missing_fixture_dependency\n"))
-    package = verifyit_package(
-        PytestSpec(paths=tuple(f"../tests/{test.path}" for test in tests), python=sys.executable),
-        tuple(tests),
-        placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+    task = workspace_task(
+        RawRow(shell_task.id, shell_task.source, {}),
+        instruction="Implement add in calculator.py.",
+        spec=PytestSpec(
+            paths=tuple(f"../tests/{test.path}" for test in tests),
+            python=sys.executable,
+            candidate_modules=candidate_modules,
+        ),
+        environment=GRADER_ENVIRONMENT,
+        grader_environment=GRADER_ENVIRONMENT,
+        output_paths=(output_path,),
+        verifier=tuple(tests),
     )
-    task = shell_task.model_copy(
-        update={
-            "grader": package.grader,
-            "output_paths": (output_path,),
-            "resources": ResourceGroups(verifier=package.resources),
-        }
-    )
+    task = TaskSpec.model_validate_json(task.model_dump_json())
+    assert isinstance(task.grader, VerifyitGrader)
+    spec = verifyit_spec(task.grader)
+    assert isinstance(spec, PytestSpec)
+    assert spec.candidate_modules == expected_modules
 
     empty = await grade_empty_in_sandbox(task, LocalGradingMachines(tmp_path / "empty"), GRADER_MACHINE)
     assert (empty.status, empty.reward) == (status, 0.0 if status is Outcome.GRADED else None), empty.error
     if status is Outcome.GRADED:
-        attempt = GradingAttempt(finished(task), {output_path: b"def add(a, b): return a + b\n"})
+        attempt = GradingAttempt(finished(task), {"/app/calculator.py": b"def add(a, b): return a + b\n"})
         complete = await grade_in_sandbox(task, attempt, LocalGradingMachines(tmp_path / "complete"), GRADER_MACHINE)
         assert (complete.status, complete.reward) == (Outcome.GRADED, 1.0), complete.error
 
