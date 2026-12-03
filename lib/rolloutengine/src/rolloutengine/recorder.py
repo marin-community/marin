@@ -545,25 +545,14 @@ class _Recorder:
         conversations = list(self.earlier)
         if self.conversation is not None:
             conversations.append(self.conversation.record(self._incomplete()))
-        if (request := self.rejected_request) is not None:
-            conversations.append(
-                ConversationRecord(
-                    messages=request.messages,
-                    prompt_token_ids=request.prompt_token_ids or (),
-                    response_token_ids=(),
-                    loss_mask=(),
-                    logprobs=None,
-                    initial_options=request.options,
-                    unanswered_request=request,
-                    context_rejected=True,
-                )
-            )
         # The metrics of the last step, also when a new conversation failed before its first turn.
         steps = next((record.steps for record in reversed(conversations) if record.steps), ())
         metrics = dict(steps[-1].transition.metrics) if steps else {}
         if self.mode == TraceMode.MESSAGES:
             metrics[TRACE_METRIC] = TraceMode.MESSAGES.value
-        return Rollout(rollout_id, tuple(conversations), self.stop_reason, metrics, outputs)
+        return Rollout(
+            rollout_id, tuple(conversations), self.stop_reason, metrics, outputs, rejected_request=self.rejected_request
+        )
 
 
 async def _run_harness(

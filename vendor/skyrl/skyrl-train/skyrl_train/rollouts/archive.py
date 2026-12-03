@@ -112,6 +112,21 @@ class RolloutArchive:
             conversation, message_grades = _conversation(item, index)
             conversations.append(conversation)
             grades.extend(message_grades)
+        if (request := rollout.rejected_request) is not None:
+            tokens = request.prompt_token_ids
+            options = _json(request.options)
+            conversations.append(
+                RolloutConversation(
+                    messages=[_message(message) for message in request.messages],
+                    default_request_options_json=options,
+                    token_ids=list(tokens or ()),
+                    unanswered_request=UnansweredRequest(
+                        message_count=len(request.messages),
+                        prompt=None if tokens is None else TokenSpan(start=0, end=len(tokens)),
+                        context_rejected=True,
+                    ),
+                )
+            )
         return RolloutRecord(
             attempt_id=self.attempt_id,
             rollout_id=rollout.rollout_id,
@@ -318,8 +333,7 @@ def _conversation(item: ConversationRecord, index: int) -> tuple[RolloutConversa
             prompt=None
             if request.prompt_token_ids is None
             else _append_prompt(tokens, request.prompt_token_ids, prompt_start),
-            request_options_json=_json(request.options),
-            context_rejected=item.context_rejected,
+            request_options_json=None if request.options == item.initial_options else _json(request.options),
         )
     conversation = RolloutConversation(
         messages=messages,

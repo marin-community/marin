@@ -207,8 +207,7 @@ def test_a_marker_penalty_charges_the_violation_token_when_it_has_one(tokens, lo
         (ReasoningViolation.STRAY_END, [0, 2], [0.0, 0.8], [[0.0, 0.0], [0.0, 0.0]]),
     ],
 )
-@pytest.mark.parametrize("rejected_reset", [False, True])
-def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rewards, loop_advantages, rejected_reset):
+def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rewards, loop_advantages):
     def turn(violation, token=None):
         return ModelTurn(
             message={"role": "assistant", "content": "4"},
@@ -225,9 +224,6 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         return ConversationRecord((), (3,), (4,) * 2 * len(turns), (1,) * 2 * len(turns), None, steps)
 
     optimized = (turn(None), turn(ReasoningViolation.SECOND_SPAN, token=1))
-    conversations = (conversation(turn(earlier_violation)), conversation(*optimized))
-    if rejected_reset:
-        conversations += (ConversationRecord((), (), (), (), None, context_rejected=True),)
     rollout = TrainingRollout(
         task_id="task",
         messages=(),
@@ -240,7 +236,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         steps=tuple(
             TrainingStep(t, TrainingTransition(done=index == 1), 2 * index + 1, ()) for index, t in enumerate(optimized)
         ),
-        conversations=conversations,
+        conversations=(conversation(turn(earlier_violation)), conversation(*optimized)),
     )
     output = {
         "response_ids": [[4, 4], [4, 4]],

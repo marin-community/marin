@@ -3209,9 +3209,8 @@ async def test_a_reply_answer_rejected_for_its_context_before_any_response_has_n
         Outcome.UNAVAILABLE,
         "The model rejected the first request for its context",
     )
-    [conversation] = record.rollout.conversations
-    assert conversation.context_rejected
-    assert conversation.unanswered_request.prompt_token_ids == (70, 71)
+    assert not record.rollout.conversations
+    assert record.rollout.rejected_request.prompt_token_ids == (70, 71)
 
 
 async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_sample():
@@ -3230,10 +3229,8 @@ async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_
     result = await RolloutEngine({}, {"agent": AgentHarness(agent)}).run_task(
         rollout_spec(arithmetic_task(), harness="agent"), model
     )
-    served, rejected = result.rollout.conversations
-    assert rejected.context_rejected and not rejected.steps
-    assert rejected.unanswered_request.prompt_token_ids == (70, 71)
-    assert result.rollout.sample_conversation == served
+    [served] = result.rollout.conversations
+    assert result.rollout.rejected_request.prompt_token_ids == (70, 71)
     assert served.steps[-1].transition.done
     assert result.grade.reward == 1.0
 

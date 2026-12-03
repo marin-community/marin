@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from rigging.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, TaskGradeSource, TaskRolloutSpec
+from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
 from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, StepReward, fold_grades
 from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
@@ -62,12 +62,13 @@ class TrainingRollout:
     rollout_id: str | None = None
     task_grade: tuple[TaskGradeSource, GradeResult] | None = None
     group_grade: GradeResult | None = None
+    rejected_request: ModelRequest | None = None
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
     """Select the last conversation for optimization and keep the full attempt for audit."""
     rollout = result.rollout
-    conversation = rollout.sample_conversation
+    conversation = rollout.conversations[-1] if rollout.conversations else None
     steps: tuple[TrainingStep, ...] = ()
     if conversation is not None:
         steps = tuple(
@@ -113,6 +114,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         conversations=rollout.conversations,
         rollout_id=rollout.rollout_id,
         task_grade=None if result.grade_source is None else (result.grade_source, result.grade),
+        rejected_request=rollout.rejected_request,
     )
 
 

@@ -282,9 +282,8 @@ def _sample(
     case: EvaluationCase, protocol: EvaluationProtocol, task: TaskSpec, rollout: Rollout, grade: GradeResult
 ) -> EvalSample:
     output = ""
-    conversation = rollout.sample_conversation
-    if conversation is not None and conversation.steps:
-        turn = conversation.steps[-1].turn
+    if rollout.conversations and rollout.conversations[-1].steps:
+        turn = rollout.conversations[-1].steps[-1].turn
         output = completion_text(turn.metadata.get("evaluation_raw_message", turn.message), turn.stop_reason, "combine")
     detail = grade.detail or {}
     extracted = detail.get("extracted")

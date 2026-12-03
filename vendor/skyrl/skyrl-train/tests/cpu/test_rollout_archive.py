@@ -388,6 +388,9 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         outputs={"/workspace/result.txt": b"42\n"},
         conversations=(conversation,),
         rollout_id="rollout",
+        rejected_request=ModelRequest(
+            ({"role": "user", "content": "A terminal reset"},), {"temperature": 0.25}, prompt_token_ids=(20, 21)
+        ),
     )
     archive = RolloutArchive(str(tmp_path), "attempt", "run")
     task_row = task_input(lowered_task(task, verifier_backend="shellsim"))
@@ -413,7 +416,7 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         [0.25],
         MessageRef(conversation_index=0, message_index=1),
     )
-    [chat] = stored.conversations
+    chat, rejected = stored.conversations
     assert chat.token_ids == [1, 2, 3, 4, 5]
     system, call, tool, reply, _ = chat.messages
     assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
@@ -431,6 +434,9 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     assert json.loads(chat.request_options_json(reply.generation)) == options | {"temperature": 0}
     assert chat.unanswered_request.message_count == 5
     assert chat.tokens(chat.unanswered_request.prompt) == [1, 2, 3, 4, 5]
+    assert rejected.unanswered_request.context_rejected
+    assert rejected.tokens(rejected.unanswered_request.prompt) == [20, 21]
+    assert json.loads(rejected.request_options_json(rejected.unanswered_request)) == {"temperature": 0.25}
     [artifact] = stored.artifacts
     assert artifact.path == "/workspace/result.txt"
     assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"

@@ -4,7 +4,7 @@
 """The core types: model requests and turns, rollout records and events, exceptions, and the task rollout spec."""
 
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -208,7 +208,6 @@ class ConversationRecord:
     """Options sent with the conversation's first request, including tool definitions."""
     unanswered_request: ModelRequest | None = None
     """The last sent model request when the conversation ended without its response."""
-    context_rejected: bool = False
 
 
 @dataclass(frozen=True)
@@ -233,20 +232,8 @@ class Rollout:
     """For an interrupted attempt: the failure identity with its exception name, category, cause,
     operation, provider status, and retry disposition."""
 
-    @property
-    def sample_conversation(self) -> ConversationRecord | None:
-        """Select the conversation used for a sample after accounting for a rejected reset."""
-        return rollout_sample_conversation(self.conversations)
-
-
-def rollout_sample_conversation(conversations: Sequence[ConversationRecord]) -> ConversationRecord | None:
-    """Skip a terminal rejected request when selecting the sampled conversation."""
-    if not conversations:
-        return None
-    last = conversations[-1]
-    if last.context_rejected and not last.steps:
-        return next((item for item in reversed(conversations) if item.steps), None)
-    return last
+    rejected_request: ModelRequest | None = None
+    """The terminal rejected request when the harness could have recovered but ended instead."""
 
 
 class TaskGradeSource(StrEnum):

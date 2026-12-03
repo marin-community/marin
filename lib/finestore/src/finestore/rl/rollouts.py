@@ -139,7 +139,7 @@ class UnansweredRequest(BaseModel):
 
     message_count: int
     prompt: TokenSpan | None = None
-    request_options_json: str
+    request_options_json: str | None = None
     context_rejected: bool = False
 
 
@@ -154,9 +154,9 @@ class RolloutConversation(BaseModel):
     def tokens(self, span: TokenSpan) -> list[int]:
         return self.token_ids[span.start : span.end]
 
-    def request_options_json(self, generation: ModelGeneration) -> str:
-        """Return the generation's JSON options or the conversation defaults."""
-        options = generation.request_options_json
+    def request_options_json(self, request: ModelGeneration | UnansweredRequest) -> str:
+        """Return the request's JSON options or the conversation defaults."""
+        options = request.request_options_json
         return self.default_request_options_json if options is None else options
 
 
