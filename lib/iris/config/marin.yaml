@@ -341,12 +341,13 @@ user_budgets:
       - dml
       - betsy
       - muchanem
+      - amysartran
+      - tim
+      - eczech
     budget_limit: 150000
     max_band: PRIORITY_BAND_PRODUCTION
   # Employee Interactive budget.
   - user_ids:
-      - tim
-      - eczech
       - ryan
     budget_limit: 150000
     max_band: PRIORITY_BAND_INTERACTIVE
