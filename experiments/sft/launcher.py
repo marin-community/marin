@@ -401,7 +401,7 @@ class HFModel(_LevanterModelSource):
 class PreparedModel(_LevanterModelSource):
     """Init from a base checkpoint produced by a preparation :class:`ArtifactStep` (Levanter backend).
 
-    ``step`` builds the base (e.g. the Delphi reserved-slot rename + special-token row init); ``sft_step``
+    ``step`` builds the base (e.g. the Delphi reserved-slot rename + embedding reinit); ``sft_step``
     adds it as a dependency and resolves both ``initialize_from_hf`` and the tokenizer to its output
     directory. Otherwise identical to :class:`HFModel` (verbatim ``initialize_from_hf`` +
     ``use_hf_model_config``).

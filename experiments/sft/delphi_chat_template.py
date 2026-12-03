@@ -57,9 +57,8 @@ sft/delphi/canonicalize_warmup_think.py), so the template's reasoning-extraction
 
 # The reserved Llama-3 slots repurposed as single-id think/tool tokens (id -> canonical string).
 # The raw laion/delphi-* checkpoints ship these as ``<|reserved_special_token_N|>``; the SFT
-# checkpoint preparation renames them so the canonical strings above tokenize to one id each and,
-# because pretraining rarely or never predicted them, reinitializes their embedding and LM-head
-# rows. Native Llama-3 control tokens (bos/eot/header ids) are
+# checkpoint preparation renames them so the canonical strings above tokenize to one id each and
+# reinitializes their embedding rows. Native Llama-3 control tokens (bos/eot/header ids) are
 # already single ids and are left untouched. Verified against laion/delphi-{3e18,1e22}-* on
 # 2026-07-09; see the TOKEN PROTOCOL block above.
 DELPHI_RESERVED_TOKEN_RENAMES = {

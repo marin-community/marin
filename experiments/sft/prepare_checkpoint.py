@@ -152,10 +152,9 @@ class PrepareCheckpointConfig:
 def _reinit_rows(matrix: np.ndarray, ids: Sequence[int], rng: np.random.Generator) -> np.ndarray:
     """Reseed rows ``ids`` from the matrix's per-column mean/std (truncated normal in [-3, 3]).
 
-    Mirrors :func:`levanter.utils.token_init.reinitialize_some_tokens`: a control token that
-    pretraining rarely or never predicted starts from the matrix's pretrained row distribution.
-    Statistics are taken over the whole matrix (the handful of reseeded rows are a negligible
-    fraction).
+    Mirrors :func:`levanter.utils.token_init.reinitialize_some_tokens`: a reserved slot's untrained
+    row starts from the pretrained embedding distribution instead of noise. Statistics are taken
+    over the whole matrix (the handful of reserved rows are a negligible fraction).
     """
     mu = matrix.mean(axis=0)
     std = matrix.std(axis=0)
