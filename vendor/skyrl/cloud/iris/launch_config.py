@@ -277,6 +277,7 @@ def _compose_source_recipe(config: DictConfig) -> DictConfig:
             ),
             "resume_checkpoint_count": int(config.artifacts.resume_checkpoint_count),
             "trajectory_root": join_resource_path(str(config.artifacts.attempts_root), "trajectories"),
+            "judge_trace_root": join_resource_path(str(config.artifacts.attempts_root), "loop-judge-traces"),
             "export_hf_artifact": bool(config.run.export_hf),
             "seed": int(config.run.seed),
         },

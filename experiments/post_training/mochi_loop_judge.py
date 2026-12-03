@@ -61,7 +61,10 @@ _ROLE_PLAN = SkyRLRolePlan(
     policy_mini_batch_size=64,
     micro_train_batch_size_per_gpu=1,
     n_samples_per_prompt=8,
-    entrypoint="standard",
+    # The .131 baseline trained through the taskcompendium entrypoint; the
+    # dspark speculator serves without draft training, which that entrypoint
+    # supports.
+    entrypoint="taskcompendium",
 )
 
 # The five-release selection (#105): one family per pinned release, built by the
@@ -95,11 +98,25 @@ _TASK_SESSIONS = RecipePatch(
             "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
             "local": {},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
+            # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
+            "max_verifier_workers": 256,
+            "nemotron_ultra": {"genrm": {"max_concurrent_comparisons": 64}},
             "remote_judge": {
                 "base_url": "https://api.together.xyz/v1",
                 "api_key_env": "TOGETHER_API_KEY",
             },
             "task_spec": {
+                # .131's session limits for canonical TaskSpec rows: the multi-turn
+                # budget of the context window (128 turns) and the timeouts that
+                # bound one attempt. Main's default session caps max_turns at 1,
+                # which would clamp every agentic task in the selection.
+                "session": {
+                    "max_turns": 128,
+                    "model_turn_timeout": 1800,
+                    "total_turn_timeout": 1800,
+                    "attempt_timeout": 2280,
+                    "cleanup_timeout": 120,
+                },
                 "task_machine_by_dataset": {
                     "open-thoughts/TaskTrove": {
                         "backend": "daytona",
@@ -123,7 +140,7 @@ _TASK_SESSIONS = RecipePatch(
                         "startup_timeout": 600,
                         "cleanup_timeout": 60,
                     },
-                }
+                },
             },
         }
     )
@@ -134,13 +151,17 @@ _JUDGE_LAYOUT = Layout(
     workload=Training(_ROLE_PLAN),
     megatron=MegatronGeometry(1, 24, 4, 4, 1),
     cluster="cw-us-east-08a",
-    host_memory="900GB",
+    # The .131 baseline requested 704GiB per coordinator pod.
+    host_memory="704GiB",
     gpu_variant="GB200",
     host_cpu=120,
     host_disk="2TB",
     priority="production",
     coordinator_timeout_hours=96,
     job_timeout_seconds=48 * 3600,
+    # .131 bound roles to one NVL72 domain because its PP12/48-GPU model fits a
+    # single 64-GPU domain; the qualified PP24/96-GPU model spans two domains and
+    # must schedule freely.
 )
 
 # The shared protocol: .715/.131 optimizer (MuonH 1e-5 / Adam 2.307692307692308e-6,
@@ -151,7 +172,21 @@ _JUDGE_LAYOUT = Layout(
 # non-termination 1; outcome-gated joint cap max(1,1)=1) plus the
 # #10625/#10626 marker-token penalty (0.1, marker) and .744's explicit
 # all-fail RLOO positive-advantage clamp, all identically in both arms.
+# The trajectory-runner shape and group admission follow .131 (16 rollout
+# workers at 2 CPUs, a 12-hour progress deadline, and a 5-hour admission
+# stall timeout), as do the vLLM engine settings (prefix caching, chunked
+# prefill, the triton MoE backend, hermes tool parsing, and expert-block
+# weight sync).
 _SHARED_PROTOCOL = RecipePatch(
+    data=sections.Data(kind="parquet", shuffle=True),
+    trajectory_runner=sections.TrajectoryRunner(
+        rollout_workers=sections.RolloutWorkers(
+            num_workers=16,
+            cpus_per_worker=2,
+            executor_threads=256,
+            progress_timeout_seconds=43200,
+        )
+    ),
     context_budget=ContextBudget(
         request_window_tokens=131_072,
         max_new_tokens_per_turn=24_576,
@@ -160,6 +195,7 @@ _SHARED_PROTOCOL = RecipePatch(
         overlong_cache_fraction=1 / 6,
     ),
     trainer=sections.Trainer(
+        strategy="megatron",
         flash_attn=True,
         use_sample_packing=True,
         epochs=50,
@@ -173,6 +209,7 @@ _SHARED_PROTOCOL = RecipePatch(
                 physical_group_size=8,
                 minimum_group_size=2,
             ),
+            group_admission=sections.GroupAdmission(stall_timeout=18000),
             use_kl_loss=False,
             eps_clip_low=0.2,
             eps_clip_high=0.2,
@@ -210,11 +247,29 @@ _SHARED_PROTOCOL = RecipePatch(
         ),
     ),
     generator=sections.Generator(
+        backend="vllm",
+        run_engines_locally=True,
         model_dtype="bfloat16",
+        # .131's serving engine settings.
+        vllm_attention_backend="FLASH_ATTN",
+        weight_sync_backend="nccl",
+        weight_sync_transport="expert_block",
+        expert_block_sync=sections.ExpertBlockSync(timeout_seconds=600, verify=False),
+        enable_prefix_caching=True,
+        enable_chunked_prefill=True,
+        max_num_batched_tokens=8192,
+        engine_init_kwargs={
+            "moe_backend": "triton",
+            "enable_auto_tools": True,
+            "tool_parser": "hermes",
+        },
         gpu_memory_utilization=0.775,
         max_num_seqs=64,
         chat_template_kwargs={"enable_thinking": True},
         sampling_params=sections.SamplingParams(
+            temperature=0.7, top_p=1.0, logprobs=0, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
+        ),
+        eval_sampling_params=sections.EvalSamplingParams(
             temperature=0.7, top_p=1.0, logprobs=0, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
         ),
         trajectory_reward_shaping=sections.TrajectoryRewardShaping(
@@ -249,7 +304,12 @@ _JUDGE_PATCH = RecipePatch(
             penalty=1.0,
             reward_floor=-2.0,
             max_concurrent=4,
-            trace_root="${oc.env:SKYRL_RUN_ID,${trainer.run_name}}/loop-judge-traces",
+            # The launch composer derives the trace root inside the run's output
+            # tree (rl_config_translation._apply_loop_judge_trace_path): an
+            # authored recipe cannot name the run's output path, and no
+            # interpolation resolves at both config roots. The rollout worker
+            # still rejects judging without a trace root.
+            trace_root="",
         ),
     ),
 )

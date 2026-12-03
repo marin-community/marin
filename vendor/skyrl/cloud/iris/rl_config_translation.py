@@ -261,6 +261,21 @@ def _apply_trajectory_retention_path(generator: Dict[str, Any], experiments_dir:
         generator["trajectory_retention"] = retention
 
 
+def _apply_loop_judge_trace_path(generator: Dict[str, Any], experiments_dir: str, job_name: str) -> None:
+    """Derive the judge trace root inside the run's output tree.
+
+    An authored recipe cannot name the run's output path — it is known only at
+    launch composition — and no interpolation resolves at both the launch-document
+    and SkyRL-config roots. An empty ``trace_root`` therefore means "derive it
+    here"; the rollout worker rejects judging that still has no trace root.
+    """
+    judge = dict(generator.get("loop_judge", {}))
+    if judge.get("enabled") and not judge.get("trace_root") and experiments_dir and job_name:
+        judge["trace_root"] = join_resource_path(experiments_dir, job_name, "loop-judge-traces")
+    if judge:
+        generator["loop_judge"] = judge
+
+
 def _skyrl_config_sections(
     parsed: ParsedRLConfig,
     exp_args: Mapping[str, Any],
@@ -290,8 +305,14 @@ def _skyrl_config_sections(
     elif not trainer.get("ckpt_path") and experiments_dir and job_name:
         trainer["ckpt_path"] = join_resource_path(experiments_dir, job_name, "checkpoints")
     _apply_trajectory_retention_path(generator, experiments_dir, job_name)
+    _apply_loop_judge_trace_path(generator, experiments_dir, job_name)
     if exp_args.get("trajectory_root"):
         generator.setdefault("trajectory_retention", {})["output_path"] = exp_args["trajectory_root"]
+    if exp_args.get("judge_trace_root"):
+        judge = dict(generator.get("loop_judge", {}))
+        if judge.get("enabled"):
+            judge["trace_root"] = exp_args["judge_trace_root"]
+            generator["loop_judge"] = judge
     if exp_args.get("resume_checkpoint_count") is not None:
         trainer["max_ckpts_to_keep"] = int(exp_args["resume_checkpoint_count"])
     if exp_args.get("seed") is not None:

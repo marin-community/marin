@@ -74,6 +74,41 @@ def test_iris_derives_durable_training_trajectory_path(math_rl_config_path):
     )
 
 
+def _judged_config(math_rl_config_path: Path, tmp_path: Path, loop_judge: dict) -> Path:
+    document = yaml.safe_load(math_rl_config_path.read_text())
+    document.setdefault("generator", {})["loop_judge"] = loop_judge
+    judged = tmp_path / "judged.yaml"
+    judged.write_text(yaml.safe_dump(document))
+    return judged
+
+
+def test_iris_derives_loop_judge_trace_root(math_rl_config_path, tmp_path):
+    judged = _judged_config(
+        math_rl_config_path, tmp_path, {"enabled": True, "penalty": 2.0, "trace_root": ""}
+    )
+    parsed = parse_rl_config(OmegaConf.load(judged))
+    cfg = compose_skyrl_config(
+        parsed,
+        {"job_name": "judged-run", "experiments_dir": "s3://bucket/iris/", "num_nodes": 4},
+        _HPCStub(),
+    ).config
+    assert cfg.generator.loop_judge.trace_root == "s3://bucket/iris/judged-run/loop-judge-traces"
+    assert cfg.generator.loop_judge.penalty == 2.0
+
+
+def test_iris_preserves_authored_loop_judge_trace_root(math_rl_config_path, tmp_path):
+    judged = _judged_config(
+        math_rl_config_path, tmp_path, {"enabled": True, "trace_root": "s3://authored/root"}
+    )
+    parsed = parse_rl_config(OmegaConf.load(judged))
+    cfg = compose_skyrl_config(
+        parsed,
+        {"job_name": "judged-run", "experiments_dir": "s3://bucket/iris/", "num_nodes": 4},
+        _HPCStub(),
+    ).config
+    assert cfg.generator.loop_judge.trace_root == "s3://authored/root"
+
+
 def test_parse_rejects_bad_tp_against_declared_heads(tmp_path):
     bad = tmp_path / "bad.yaml"
     bad.write_text(

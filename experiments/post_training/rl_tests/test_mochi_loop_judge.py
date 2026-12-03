@@ -44,14 +44,16 @@ def test_arms_share_one_protocol_and_differ_only_in_the_judge():
     control = _generator_config("mochi-loop-judge-control")
     treatment = _generator_config("mochi-loop-judge-treatment")
 
-    # The judge is the only generator difference between the arms.
+    # The judge is the only generator difference between the arms. The authored
+    # trace_root is the derive sentinel; launch composition fills the run's
+    # output path into the composed config.
     assert control.pop("loop_judge", None) is None
     assert treatment.pop("loop_judge", None) == {
         "enabled": True,
         "penalty": 1.0,
         "reward_floor": -2.0,
         "max_concurrent": 4,
-        "trace_root": "${oc.env:SKYRL_RUN_ID,${trainer.run_name}}/loop-judge-traces",
+        "trace_root": "",
     }
     assert control == treatment
 
