@@ -518,10 +518,11 @@ groups:
           description: "{{ $values.B.Value }} idle, {{ $values.C.Value }} Batch, {{ $values.D.Value }} Scavenger. Iris reports scheduler capacity."
           dashboard_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
         data:
-          - refId: A
+          - &iris_capacity_query
+            refId: A
             relativeTimeRange: { from: 300, to: 0 }
             datasourceUid: iris-marin
-            model:
+            model: &iris_capacity_model
               refId: A
               datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
               type: json
@@ -531,72 +532,44 @@ groups:
               url: /alerts/preemptible_capacity
               url_options: { method: GET }
               columns:
-                - { selector: cluster, text: cluster, type: string }
-                - { selector: chip_type, text: chip_type, type: string }
-                - { selector: available_percent, text: value, type: number }
-          - refId: B
-            relativeTimeRange: { from: 300, to: 0 }
-            datasourceUid: iris-marin
+                - &iris_capacity_cluster { selector: cluster, text: cluster, type: string }
+                - &iris_capacity_chip_type { selector: chip_type, text: chip_type, type: string }
+                - { selector: idle_or_preemptible_percent, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: B
             model:
+              <<: *iris_capacity_model
               refId: B
-              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
-              type: json
-              source: url
-              parser: backend
-              format: table
-              url: /alerts/preemptible_capacity
-              url_options: { method: GET }
               columns:
-                - { selector: cluster, text: cluster, type: string }
-                - { selector: chip_type, text: chip_type, type: string }
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
                 - { selector: idle, text: value, type: number }
-          - refId: C
-            relativeTimeRange: { from: 300, to: 0 }
-            datasourceUid: iris-marin
+          - <<: *iris_capacity_query
+            refId: C
             model:
+              <<: *iris_capacity_model
               refId: C
-              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
-              type: json
-              source: url
-              parser: backend
-              format: table
-              url: /alerts/preemptible_capacity
-              url_options: { method: GET }
               columns:
-                - { selector: cluster, text: cluster, type: string }
-                - { selector: chip_type, text: chip_type, type: string }
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
                 - { selector: batch, text: value, type: number }
-          - refId: D
-            relativeTimeRange: { from: 300, to: 0 }
-            datasourceUid: iris-marin
+          - <<: *iris_capacity_query
+            refId: D
             model:
+              <<: *iris_capacity_model
               refId: D
-              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
-              type: json
-              source: url
-              parser: backend
-              format: table
-              url: /alerts/preemptible_capacity
-              url_options: { method: GET }
               columns:
-                - { selector: cluster, text: cluster, type: string }
-                - { selector: chip_type, text: chip_type, type: string }
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
                 - { selector: scavenger, text: value, type: number }
-          - refId: E
-            relativeTimeRange: { from: 300, to: 0 }
-            datasourceUid: iris-marin
+          - <<: *iris_capacity_query
+            refId: E
             model:
+              <<: *iris_capacity_model
               refId: E
-              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
-              type: json
-              source: url
-              parser: backend
-              format: table
-              url: /alerts/preemptible_capacity
-              url_options: { method: GET }
               columns:
-                - { selector: cluster, text: cluster, type: string }
-                - { selector: chip_type, text: chip_type, type: string }
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
                 - { selector: total, text: value, type: number }
           - refId: F
             datasourceUid: __expr__

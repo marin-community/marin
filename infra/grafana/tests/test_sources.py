@@ -300,7 +300,7 @@ def test_preemptible_capacity_counts_idle_and_low_priority_chips_from_fresh_peer
             "batch": 25,
             "scavenger": 10,
             "total": 100,
-            "available_percent": 45.0,
+            "idle_or_preemptible_percent": 45.0,
         }
     ]
 

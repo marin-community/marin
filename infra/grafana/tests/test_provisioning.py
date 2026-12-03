@@ -23,6 +23,7 @@ from dashboard_stitch import stitch_all
 from errors import FinelogUnavailableError
 from finelog_health import FinelogHealth, FinelogRole
 from github_source import GithubSource
+from iris_source import PeerPreemptibleCapacity
 from k8s_source import K8sFleet
 from relay_health import RelaySenderStatus
 from server import create_app
@@ -170,17 +171,17 @@ class _FakeIris:
             }
         ]
 
-    def peer_preemptible_capacity(self) -> list[dict]:
+    def peer_preemptible_capacity(self) -> list[PeerPreemptibleCapacity]:
         return [
-            {
-                "cluster": "cw-a",
-                "chip_type": "gb200",
-                "idle": 1,
-                "batch": 2,
-                "scavenger": 1,
-                "total": 8,
-                "available_percent": 50.0,
-            }
+            PeerPreemptibleCapacity(
+                cluster="cw-a",
+                chip_type="gb200",
+                idle=1,
+                batch=2,
+                scavenger=1,
+                total=8,
+                idle_or_preemptible_percent=50.0,
+            )
         ]
 
 

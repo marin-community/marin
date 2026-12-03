@@ -1297,7 +1297,9 @@ def create_app(
         return iris_endpoint(request, "peers", lambda s: s.peers())
 
     def iris_preemptible_capacity(request: Request) -> JSONResponse:
-        return iris_endpoint(request, "preemptible_capacity", lambda s: s.peer_preemptible_capacity())
+        return iris_endpoint(
+            request, "preemptible_capacity", lambda s: [asdict(row) for row in s.peer_preemptible_capacity()]
+        )
 
     def iris_query(request: Request) -> JSONResponse:
         # Ad-hoc SELECT: not cached (arbitrary SQL) and not used by any committed panel.

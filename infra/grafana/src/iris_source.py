@@ -16,6 +16,7 @@ without a restart. Calls carry no token (null-auth admits the VPC as admin).
 import json
 import logging
 import time
+from dataclasses import dataclass
 
 import httpx
 from config import CONTROLLER_PORT, ClusterTarget
@@ -25,6 +26,7 @@ from errors import UpstreamError
 logger = logging.getLogger(__name__)
 
 _RPC_BASE = "iris.cluster.ControllerService"
+_LIST_PEERS_RPC = "ListPeers"
 _LIST_JOBS_LIMIT = 1000
 _LIST_WORKERS_PAGE = 1000
 _MAX_WORKER_PAGES = 50
@@ -64,6 +66,19 @@ GROUP BY state
 
 def _state_name(state: int) -> str:
     return JOB_STATE_NAMES.get(state, f"state_{state}")
+
+
+@dataclass(frozen=True)
+class PeerPreemptibleCapacity:
+    """Scheduler capacity for one peer and accelerator type."""
+
+    cluster: str
+    chip_type: str
+    idle: int
+    batch: int
+    scavenger: int
+    total: int
+    idle_or_preemptible_percent: float
 
 
 class IrisSource:
@@ -165,7 +180,7 @@ class IrisSource:
 
     def peers(self) -> list[dict]:
         """Federation reachability as observed by this controller's heartbeat loop."""
-        result = self._post_rpc("ListPeers", {})
+        result = self._post_rpc(_LIST_PEERS_RPC, {})
         now_ms = time.time_ns() // 1_000_000
         rows = []
         for peer in result.get("peers", []):
@@ -182,9 +197,9 @@ class IrisSource:
             )
         return rows
 
-    def peer_preemptible_capacity(self) -> list[dict]:
+    def peer_preemptible_capacity(self) -> list[PeerPreemptibleCapacity]:
         """Return free and low-priority GPU counts from fresh federation snapshots."""
-        result = self._post_rpc("ListPeers", {})
+        result = self._post_rpc(_LIST_PEERS_RPC, {})
         cutoff_ms = time.time_ns() // 1_000_000 - _CAPACITY_MAX_AGE_MS
         rows = []
         for peer in result.get("peers", []):
@@ -209,15 +224,15 @@ class IrisSource:
                 batch = int(held.get(_BATCH_BAND, {}).get(chip_type, 0))
                 scavenger = int(held.get(_SCAVENGER_BAND, {}).get(chip_type, 0))
                 rows.append(
-                    {
-                        "cluster": peer["peerId"],
-                        "chip_type": chip_type,
-                        "idle": idle,
-                        "batch": batch,
-                        "scavenger": scavenger,
-                        "total": total,
-                        "available_percent": 100 * min(total, idle + batch + scavenger) / total,
-                    }
+                    PeerPreemptibleCapacity(
+                        cluster=peer["peerId"],
+                        chip_type=chip_type,
+                        idle=idle,
+                        batch=batch,
+                        scavenger=scavenger,
+                        total=total,
+                        idle_or_preemptible_percent=100 * min(total, idle + batch + scavenger) / total,
+                    )
                 )
         return rows
 
