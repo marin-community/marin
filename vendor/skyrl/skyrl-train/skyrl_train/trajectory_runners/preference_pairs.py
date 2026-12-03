@@ -196,31 +196,38 @@ class PreferencePairTrajectoryRunner:
             "pair_roles": pair_roles,
         }
         batch = finalize_trajectory_batch(input_batch, batch, self.generator_config)
-        if self._pair_log is not None and (metadata := input_batch.batch_metadata) is not None:
-            with rollout_phase("retain"):
-                pair_id = lease_id or uuid4().hex
-                step = EVAL_ONLY_STEP if metadata.global_step is None else metadata.global_step
-                self._pair_log.write(
-                    [
-                        PreferencePairRow(
-                            attempt_id=self.attempt_id,
-                            pair_id=f"{pair_id}:{index // 2}",
-                            phase=metadata.training_phase,
-                            step=step,
-                            evaluation=metadata.evaluation,
-                            dataset_uid=input_batch.metadata[index].uid,
-                            data_source=input_batch.metadata[index].data_source,
-                            prompt_messages_json=(
-                                json.dumps(prompts[index]) if self.data_format is PreferencePairFormat.TEXT else None
-                            ),
-                            prompt_token_ids=prompt_token_ids[index],
-                            chosen=self._completion(response_ids[index], loss_masks[index]),
-                            rejected=self._completion(response_ids[index + 1], loss_masks[index + 1]),
-                        )
-                        for index in range(0, len(prompts), 2)
-                    ]
-                )
+        self._archive_pairs(input_batch, batch, lease_id)
         return batch
+
+    def _archive_pairs(self, request: PreferenceRequestBatch, batch: TrajectoryBatch, lease_id: str | None) -> None:
+        metadata = request.batch_metadata
+        if self._pair_log is None or metadata is None:
+            return
+        pair_id_prefix = lease_id or uuid4().hex
+        step = EVAL_ONLY_STEP if metadata.global_step is None else metadata.global_step
+        response_ids = batch["response_ids"]
+        loss_masks = batch["loss_masks"]
+        with rollout_phase("retain"):
+            self._pair_log.write(
+                [
+                    PreferencePairRow(
+                        attempt_id=self.attempt_id,
+                        pair_id=f"{pair_id_prefix}:{index // 2}",
+                        phase=metadata.training_phase,
+                        step=step,
+                        evaluation=metadata.evaluation,
+                        dataset_uid=request.metadata[index].uid,
+                        data_source=request.metadata[index].data_source,
+                        prompt_messages_json=(
+                            json.dumps(request.prompts[index]) if self.data_format is PreferencePairFormat.TEXT else None
+                        ),
+                        prompt_token_ids=batch["prompt_token_ids"][index],
+                        chosen=self._completion(response_ids[index], loss_masks[index]),
+                        rejected=self._completion(response_ids[index + 1], loss_masks[index + 1]),
+                    )
+                    for index in range(0, len(request.prompts), 2)
+                ]
+            )
 
     def _completion(self, token_ids: list[int], loss_mask: list[int]) -> PreferenceCompletion:
         return PreferenceCompletion(text=self.tokenizer.decode(token_ids), token_ids=token_ids, loss_mask=loss_mask)
