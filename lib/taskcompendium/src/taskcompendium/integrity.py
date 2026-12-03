@@ -28,7 +28,7 @@ class SharedDependencyState(StrEnum):
 
 
 class DeliveredVerifierFile(BaseModel):
-    """One private verifier file with the mode its delivery must preserve."""
+    """Recorded name, mode, and digest of a private verifier file."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -38,12 +38,11 @@ class DeliveredVerifierFile(BaseModel):
 
 
 class MultiSweDeliveryContract(BaseModel):
-    """The typed integrity contract for Multi-SWE delivered-pipeline sources.
+    """Read-only provenance for Multi-SWE delivered-pipeline sources.
 
-    Captured ``/home`` artifacts retain their bytes, modes and mtimes. The pinned
-    upstream parser reads the reward from those artifacts. ``archive_sha256`` pins
-    the delivered capture archive bytes; ``undeclared_deadline`` records sources
-    with no verifier deadline.
+    ``archive_sha256`` identifies the archive of captured ``/home`` artifacts that
+    the upstream parser uses to read the reward. ``undeclared_deadline`` records
+    sources with no verifier deadline.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -61,11 +60,10 @@ class MultiSweDeliveryContract(BaseModel):
 
 
 class RootDeliveryContract(BaseModel):
-    """Private verifier delivery with the source image's original root actor.
+    """Read-only provenance for private verifier files in a root-actor source.
 
-    Verifier files keep their original modes and remain absent during the actor
-    phase. ``undeclared_deadline`` records that the source supplies no verifier
-    deadline.
+    ``verifier_files`` records source modes and digests. ``undeclared_deadline``
+    records that the source supplies no verifier deadline.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -74,7 +72,7 @@ class RootDeliveryContract(BaseModel):
     id: Literal["root-delivery"] = "root-delivery"
     dependency_state: SharedDependencyState
     agent_user: str | None = None
-    """The image's own agent identity; None keeps the source's default user."""
+    """The source image's agent identity, if specified."""
     verifier_files: tuple[DeliveredVerifierFile, ...] = Field(min_length=1)
     undeclared_deadline: bool = False
     known_open_gaps: tuple[str, ...] = (
