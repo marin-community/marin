@@ -200,8 +200,12 @@ def _with_run_options(
     export: presets.CheckpointPolicy | None,
     priority: str | None,
 ) -> presets.Preset:
-    if preset.gated and any(value is not None for value in (checkpoints, checkpoint_every, export)):
-        raise click.BadParameter("gated presets do not accept --checkpoints, --checkpoint-every, or --export")
+    owns_retention = preset.gated or preset.training_holdout is not None
+    if owns_retention and any(value is not None for value in (checkpoints, checkpoint_every, export)):
+        raise click.BadParameter(
+            f"{preset.name} owns its checkpoint policy and does not accept "
+            "--checkpoints, --checkpoint-every, or --export"
+        )
     retention = checkpoints if checkpoints is not None else preset.checkpoints
     export_policy = export if export is not None else preset.export
     cadence = preset.checkpoint_every if checkpoint_every is None else checkpoint_every or None
@@ -282,7 +286,7 @@ def build_experiment(
     evaluation_inputs = [
         (evaluation.name, source.name, source.version)
         for evaluation in preset.evaluations
-        for source in (recipe.evaluation_source(evaluation, selection, default, preset),)
+        for source in (recipe.evaluation_source(evaluation, selection, default, preset.held_out_tasks),)
     ]
     changes = {
         "tasks": (selection.name, selection.version),
@@ -1055,15 +1059,8 @@ def command(
             micro210 or any(value is not None for value in (checkpoints, checkpoint_every, export, priority))
         ):
             raise click.BadParameter("controls use only the preset's default run options")
-        declared = table.by_name[preset_name]
-        if (
-            declared.evaluations
-            and declared.evaluations[0].training_holdout is not None
-            and any(value is not None for value in (checkpoints, checkpoint_every, export))
-        ):
-            raise click.BadParameter(f"{declared.name} owns best-checkpoint retention and export")
         preset = _with_run_options(
-            declared,
+            table.by_name[preset_name],
             checkpoints=checkpoints,
             checkpoint_every=checkpoint_every,
             export=export,

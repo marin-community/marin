@@ -48,6 +48,7 @@ from experiments.post_training.rl_checkpoint_eval import (
 from experiments.post_training.task_curation.selection import TRAIN_FILENAME, VALIDATION_FILENAME, TrainingHoldout
 
 UPDATE_SECONDS_METRIC = "speed/update_seconds"
+_HOLDOUT_FILE = Path(VALIDATION_FILENAME).stem
 GENERATE_WALL_SECONDS_METRIC = "generate/wall_seconds"
 MINIMUM_TASK_COVERAGE = 0.99
 
@@ -116,7 +117,6 @@ class Evaluation:
     sample: int | None = None
     every: int | None = None
     at_start: bool = False
-    training_holdout: TrainingHoldout | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not self.name.isidentifier():
@@ -433,6 +433,7 @@ class Preset:
     gaps: tuple[str, ...] = ()
     budget: str = "hours to days"
     best_window: int = 1
+    training_holdout: TrainingHoldout | None = None
 
     def __post_init__(self) -> None:
         if not set(self.measured).issubset(self.recipe.layout.workload.planned_steps(self.updates)):
@@ -444,6 +445,12 @@ class Preset:
             raise ValueError("checkpoint_every must be positive")
         if self.keep_every is not None and self.keep_every <= 0:
             raise ValueError("keep_every must be positive")
+        if self.best_window < 1 or (self.best_window > 1 and self.checkpoints != "best"):
+            raise ValueError('best_window must be positive and needs checkpoints="best" above 1')
+        if self.training_holdout is not None:
+            primary = self.evaluations[0] if len(self.evaluations) == 1 else None
+            if primary is None or (primary.source, primary.file, primary.sample) != ("tasks", _HOLDOUT_FILE, None):
+                raise ValueError(f"a training holdout requires exactly one unsampled tasks/{_HOLDOUT_FILE} evaluation")
         if self.export not in ("none", self.checkpoints):
             raise ValueError("export must be none or match checkpoints")
         if isinstance(self.recipe.layout.workload, Generation) and self.checkpoints != "none":
@@ -507,17 +514,14 @@ def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, wi
     """
     if not preset.evaluations:
         raise ValueError(f"curriculum preset {name} requires a base preset with an evaluation")
-    if holdout < 1 or every < 1 or window < 1:
-        raise ValueError(f"curriculum preset {name} requires positive holdout, cadence and window")
     evaluation = replace(
         preset.evaluations[0],
         name="curriculum",
-        file=Path(VALIDATION_FILENAME).stem,
+        file=_HOLDOUT_FILE,
         source="tasks",
         sample=None,
         every=every,
         at_start=False,
-        training_holdout=TrainingHoldout(holdout, preset.seed),
         profile=preset.evaluations[0].profile.replace(n_samples_per_prompt=1),
     )
     return replace(
@@ -531,8 +535,8 @@ def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, wi
         checkpoints="best",
         export="best",
         checkpoint_every=every,
-        keep_every=every,
         best_window=window,
+        training_holdout=TrainingHoldout(holdout, preset.seed),
         temporary_output=False,
         retention=replace(preset.retention, checkpoints_in_run_output=True),
         budget=f"{preset.updates} RL updates",

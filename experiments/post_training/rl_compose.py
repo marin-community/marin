@@ -144,8 +144,6 @@ def selection_summary(selection: ArtifactStep) -> dict:
 
 
 def evaluation_answer_count(evaluation: Evaluation, tasks: ArtifactStep) -> int:
-    if evaluation.training_holdout is not None:
-        return evaluation.training_holdout.count * evaluation.answers
     key = "training_rows" if not evaluation.held_out else f"{evaluation.file}_rows"
     return (evaluation.sample or selection_summary(tasks)[key]) * evaluation.answers
 
@@ -450,11 +448,7 @@ def _training_config(
     trainer = sections.Trainer(
         max_steps=preset.updates or 1,
         micro_forward_batch_size_per_gpu=micro_batch,
-        eval_interval=(
-            preset.evaluations[0].every
-            if preset.evaluations and preset.evaluations[0].training_holdout is not None
-            else max(1, preset.updates) if preset.evaluations else -1
-        ),
+        eval_interval=max(1, preset.updates) if preset.evaluations else -1,
         resume_mode="latest" if preset.checkpoints != "none" else "none",
         ckpt_interval=0,
         hf_save_interval=-1,
@@ -579,6 +573,9 @@ def run_spec(
     summary = selection_summary(selection)
     _refuse_judged(summary, "train")
     training_selection = _training_selection(selection, summary, authored)
+    holdout = preset.training_holdout
+    if holdout is not None:
+        training_selection = curriculum_holdout_step(training_selection, holdout)
     chosen = preset.evaluations
     if preset.batch_mix is not None:
         assert isinstance(workload, presets.Training)
@@ -601,12 +598,12 @@ def run_spec(
     profiles = {}
     expected_tasks = 0
     for index, evaluation in enumerate(chosen):
-        evaluation_tasks = evaluation_source(evaluation, selection, default, preset, training_source=training_selection)
-        if evaluation.training_holdout is not None:
-            assert index == 0
-            training_selection = evaluation_tasks
-        else:
+        if holdout is None:
+            evaluation_tasks = evaluation_source(evaluation, selection, default, preset.held_out_tasks)
             _refuse_judged(selection_summary(evaluation_tasks), evaluation.file)
+        else:
+            # The holdout publishes at run time from the training rows refused above.
+            evaluation_tasks = training_selection
         tasks_for_evaluation = evaluation_tasks
         if evaluation.sample is not None:
             tasks_for_evaluation = sampled_tasks_step(
@@ -620,7 +617,11 @@ def run_spec(
         sampling = evaluation.profile.sampling_params
         if index == 0:
             validation_data = sources
-            answer_count = evaluation_answer_count(evaluation, evaluation_tasks)
+            answer_count = (
+                holdout.count * evaluation.answers
+                if holdout is not None
+                else evaluation_answer_count(evaluation, evaluation_tasks)
+            )
             expected_tasks = answer_count // evaluation.answers
             config = config.merge(
                 RecipePatch(
@@ -735,23 +736,11 @@ def run_step(
 
 
 def evaluation_source(
-    evaluation: Evaluation,
-    selection: ArtifactStep,
-    default: ArtifactStep,
-    preset: Preset,
-    *,
-    training_source: ArtifactStep | None = None,
+    evaluation: Evaluation, selection: ArtifactStep, default: ArtifactStep, held_out_tasks: str | None
 ) -> ArtifactStep:
-    if evaluation.training_holdout is not None:
-        source = (
-            training_source
-            if training_source is not None
-            else _training_selection(selection, selection_summary(selection), preset.recipe.config.to_skyrl())
-        )
-        return curriculum_holdout_step(source, evaluation.training_holdout)
     if evaluation.source == "default":
         return default
     if evaluation.source == "tasks":
         return selection
-    assert preset.held_out_tasks is not None
-    return selection_artifact(preset.held_out_tasks)
+    assert held_out_tasks is not None
+    return selection_artifact(held_out_tasks)

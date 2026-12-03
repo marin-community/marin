@@ -114,10 +114,11 @@ It samples 200 prompts uniformly from the `--tasks` training selection with the 
 removes every task that shares a task or prompt identity with them. The derived selection records
 its parent, seed, population and held-out task IDs, and both training and validation read it.
 
-The preset evaluates the held-out prompts every 3 updates with one answer per prompt and keeps
-each evaluation's checkpoint. The best checkpoint maximizes the arithmetic mean of the last three
+The preset evaluates the held-out prompts every 3 updates with one answer per prompt and saves a
+checkpoint at each evaluation. The best checkpoint maximizes the arithmetic mean of the last three
 evaluations; every evaluation in the window must meet the 99% coverage requirement, the earlier
-checkpoint wins ties, and the window survives a restart. The run exports that checkpoint.
+checkpoint wins ties, and the window survives a restart. The run keeps the best checkpoint and the
+rolling resume checkpoints, and exports the best one.
 
 Because the holdout comes from each run's own selection, scores are comparable only between runs
 on the same `--tasks` selection. Training also drops the agentic family-balanced batch mix: the
