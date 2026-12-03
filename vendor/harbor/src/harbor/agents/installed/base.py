@@ -2,12 +2,13 @@ import functools
 import json
 import shlex
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 from uuid import uuid4
 
-from rigging.redaction import redact_string
+from rigging.redaction import redact_prefixed_secrets
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.utils.artifact_writer import write_required
@@ -35,11 +36,47 @@ class CommandFailureEvidence:
 def _redact_diagnostic_text(
     text: str | None, *, protected_values: frozenset[str]
 ) -> str:
+    """Redact known secrets and token-prefixed secrets from command output.
+
+    Deliberately skips the entropy heuristic: pip resolver paths and wheel
+    URLs — the bulk of install-failure evidence — look key-like to it. The
+    prefixed-secret patterns still cover leaked ``sk-``, ``hf_``, AKIA, JWT
+    and PEM tokens.
+    """
     value = text or ""
     for secret in protected_values:
         if secret:
             value = value.replace(secret, "<redacted>")
-    return redact_string(value)
+    return redact_prefixed_secrets(value)
+
+
+def _command_output_tail(text: str | None, max_chars: int = COMMAND_ERROR_TAIL) -> str:
+    """Keep the tail of a command's captured output, bounded before redaction."""
+    value = text or ""
+    if len(value) > max_chars:
+        return value[-max_chars:]
+    return value
+
+
+def _render_failure_evidence(
+    return_code: int,
+    command: str,
+    stdout: str | None,
+    stderr: str | None,
+    redact: Callable[[str], str],
+) -> str:
+    """Serialize command-failure evidence, redacting on the writer thread.
+
+    Redaction of the full captured output happens here, inside the artifact
+    writer's render callable, so the trial event loop never pays for it.
+    """
+    evidence = CommandFailureEvidence(
+        return_code=return_code,
+        command=command,
+        stdout=redact(stdout or ""),
+        stderr=redact(stderr or ""),
+    )
+    return json.dumps(asdict(evidence))
 
 
 SERVER_TIMEOUT_GRACE = 15.0
@@ -410,36 +447,52 @@ class BaseInstalledAgent(BaseAgent, ABC):
             timeout_sec=timeout_sec,
         )
         if result.return_code != 0:
-            diagnostics = CommandFailureEvidence(
-                return_code=result.return_code,
-                command=redact_diagnostic(command),
-                stdout=redact_diagnostic(result.stdout),
-                stderr=redact_diagnostic(result.stderr),
-            )
+            redacted_command = redact_diagnostic(command)
+            # Bounded tails keep the exception cheap; the full output is
+            # redacted inside the writer thread (see _render_failure_evidence)
+            # and only the tails are redacted here for the message.
+            redacted_tail = redact_diagnostic(_command_output_tail(result.stdout))
+            redacted_err_tail = redact_diagnostic(_command_output_tail(result.stderr))
             failure_dir = self.logs_dir / "command-failures"
             failure_path = failure_dir / f"{uuid4().hex}.json"
             evidence_error = None
             try:
                 await write_required(
                     failure_path,
-                    lambda: json.dumps(asdict(diagnostics)),
+                    functools.partial(
+                        _render_failure_evidence,
+                        result.return_code,
+                        redacted_command,
+                        result.stdout,
+                        result.stderr,
+                        redact_diagnostic,
+                    ),
                     description="redacted installed-agent command failure",
                 )
-            except OSError as error:
+            except Exception as error:
+                # Anything the writer raises (upload helper RuntimeErrors,
+                # provider errors, timeout errors) must not replace the
+                # command's own exit error, which trial runners match on.
                 evidence_error = error
             self.logger.debug(
                 "Command failed",
                 extra={
                     "return_code": result.return_code,
-                    "stdout": self._truncate_output(diagnostics.stdout),
-                    "stderr": self._truncate_output(diagnostics.stderr),
+                    "stdout": self._truncate_output(redacted_tail),
+                    "stderr": self._truncate_output(redacted_err_tail),
                 },
             )
+            # Report the evidence path relative to the agent logs directory:
+            # multi-step trials move everything under agent/ into the step's
+            # agent directory after the step, so an absolute path (or one
+            # including the agent/ prefix) no longer exists by the time
+            # someone reads the exception.
+            failure_relpath = failure_path.relative_to(self.logs_dir).as_posix()
             message = (
-                f"Command failed (exit {result.return_code}): {diagnostics.command}\n"
-                f"stdout tail: {diagnostics.stdout[-COMMAND_ERROR_TAIL:]}\n"
-                f"stderr tail: {diagnostics.stderr[-COMMAND_ERROR_TAIL:]}\n"
-                f"Full redacted output: {failure_path}"
+                f"Command failed (exit {result.return_code}): {redacted_command}\n"
+                f"stdout tail: {redacted_tail[-COMMAND_ERROR_TAIL:]}\n"
+                f"stderr tail: {redacted_err_tail[-COMMAND_ERROR_TAIL:]}\n"
+                f"Full redacted output: {failure_relpath}"
             )
             if evidence_error is not None:
                 message += f"\nEvidence publication failed: {redact_diagnostic(str(evidence_error))}"
@@ -459,8 +512,12 @@ class BaseInstalledAgent(BaseAgent, ABC):
         self.logger.debug(
             "Command outputs captured",
             extra={
-                "stdout": self._truncate_output(redact_diagnostic(result.stdout)),
-                "stderr": self._truncate_output(redact_diagnostic(result.stderr)),
+                "stdout": self._truncate_output(
+                    redact_diagnostic(_command_output_tail(result.stdout))
+                ),
+                "stderr": self._truncate_output(
+                    redact_diagnostic(_command_output_tail(result.stderr))
+                ),
             },
         )
         return result

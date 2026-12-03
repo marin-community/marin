@@ -181,7 +181,7 @@ def redact_string(value: str) -> str:
     return KEY_LIKE_RE.sub(_redact_key_like_match, redacted)
 
 
-def _redact_string_prefix_only(value: str) -> str:
+def redact_prefixed_secrets(value: str) -> str:
     """Strip prefixed secrets only; skip the entropy heuristic.
 
     Used for string values under safe identifier keys, where the entropy
@@ -201,7 +201,7 @@ def _redact_under_safe_key(value: object) -> object:
     payload, not to arbitrary nested structures.
     """
     if isinstance(value, str):
-        return _redact_string_prefix_only(value)
+        return redact_prefixed_secrets(value)
     if isinstance(value, list):
         return [_redact_under_safe_key(child) for child in value]
     if isinstance(value, tuple):
