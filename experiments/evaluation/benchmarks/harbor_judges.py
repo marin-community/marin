@@ -193,8 +193,9 @@ def simpleqa_answer(directory: Path) -> AnswerFile:
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
         api="responses",
-        # The script's low effort; temperature and top-p are still to be chosen.
-        sampling=JudgeSamplingParams(reasoning_effort=ReasoningEffort.LOW),
+        # The script sends low effort and leaves temperature and top-p to the endpoint; top-p 1 is
+        # gpt-oss-120b's endpoint value.
+        sampling=JudgeSamplingParams(temperature=None, top_p=1.0, reasoning_effort=ReasoningEffort.LOW),
         parse_attempts=1,
         max_completion_tokens=1024,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
@@ -229,7 +230,8 @@ def financeagent_answer(directory: Path) -> AnswerFile:
         label_field="judgment",
         label_case="upper",
         candidate_steps=(StripOuterWhitespace(),),
-        sampling=JudgeSamplingParams(),
+        # The script sends no sampling options.
+        sampling=JudgeSamplingParams(temperature=None, top_p=None, reasoning_effort=None),
         parse_attempts=1,
         max_completion_tokens=FINANCEAGENT_MAX_OUTPUT_TOKENS,
         request_timeout=JUDGE_REQUEST_TIMEOUT,
@@ -268,6 +270,7 @@ def bixbench_answer(directory: Path) -> AnswerFile:
         candidate_steps=(ExtractGroup(r"<answer>(.*)</answer>"),),
         system_role="developer",
         response_format=BIXBENCH_RESPONSE_FORMAT,
-        sampling=JudgeSamplingParams(),
+        # The script sends no sampling options.
+        sampling=JudgeSamplingParams(temperature=None, top_p=None, reasoning_effort=None),
     )
     return AnswerFile(BIXBENCH_ANSWER, verifyit_package(judge).grader)

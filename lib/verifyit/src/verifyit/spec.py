@@ -375,8 +375,8 @@ class ReasoningEffort(StrEnum):
 class JudgeSamplingParams:
     """Sampling options sent with every judge request; every judge states all three.
 
-    ``None`` leaves a member to the endpoint and is omitted from requests. Only judges stored before
-    judges stated their sampling carry it, when ``upgrade_judge_table`` cannot name the value.
+    ``None`` leaves a member to the endpoint and is omitted from requests, as for a judge that
+    reproduces a script sending no such option, or a stored judge whose value is unknown.
     """
 
     temperature: float | None

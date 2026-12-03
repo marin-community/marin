@@ -115,7 +115,8 @@ def test_simpleqa_sends_harbors_judge_request_and_credits_only_grade_a(judge_ser
     result = grade(SIMPLEQA, rule, {rule.path: b"Michio Sugeno\n"}, judge_server)
 
     assert (result.status, result.reward) == (status, reward)
-    assert judge_server.requests[0] == harbor_request("simpleqa-0")
+    # The script leaves top-p to the endpoint; the judge states the endpoint's value.
+    assert judge_server.requests[0] == {**harbor_request("simpleqa-0"), "top_p": 1.0}
     assert len(judge_server.requests) == (2 if status is Outcome.INFRA_ERROR else 1)
 
 
