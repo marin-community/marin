@@ -161,3 +161,22 @@ def test_compressed_records_keep_original_record_offsets(tmp_path, monkeypatch, 
     assert [(row["file_index"], row["file_row"]) for row in matches.to_pylist()] == [(4, 0), (4, 2)]
     assert bytes_read == size
     assert raw_rows == 3
+
+
+def test_materialized_parquet_requires_original_file_digest(tmp_path, monkeypatch):
+    monkeypatch.setattr(workflow, "provider_snapshot", lambda fs, key: {"size": fs.size(key)})
+    plan, ids, _ = _inputs(tmp_path, "canonical-content")
+    spec = plan["provider_files"][0]
+    raw = Path(spec["uri"]).read_bytes()
+    spec.update(read_mode="verified-local-parquet", original_pin={"sha256": sha256(raw)})
+    matches, bytes_read, rows = workflow.provider_matches(plan, spec, None)
+    assert [(row["provider_uuid"].hex(), row["file_row"]) for row in matches.to_pylist()[:3]] == [
+        (ids[0], 0),
+        (ids[0], 1),
+        (ids[1], 2),
+    ]
+    assert bytes_read == len(raw)
+    assert rows == 4
+    spec["original_pin"]["sha256"] = "0" * 64
+    with pytest.raises(ValueError, match="digest"):
+        workflow.provider_matches(plan, spec, None)

@@ -49,6 +49,7 @@ class ProviderTransform(StrEnum):
     NUMINAMATH_TIR = "numinamath_tir"
     SUPERIOR_REASONING = "superior_reasoning"
     SWE_OPENHANDS = "swe_openhands"
+    NEMOTRON_TERMINAL = "nemotron_terminal"
     SOFTWARE_HERITAGE = "software_heritage"
     SOFTWARE_HERITAGE_EMPTY = "software_heritage_audited_empty"
     FINETRANSLATIONS = "finetranslations"

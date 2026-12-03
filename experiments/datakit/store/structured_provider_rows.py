@@ -12,6 +12,7 @@ from types import ModuleType
 
 from marin.datakit.download import (
     molmo2_cap,
+    nemotron_terminal,
     numinamath_tir,
     numinamath_v1_5,
     rollout_transforms,
@@ -43,6 +44,12 @@ ADAPTERS = {
         ("merged_caption", "frame_timestamps", "frame_captions"),
         molmo2_cap.row_to_doc,
         (molmo2_cap, rollout_transforms),
+    ),
+    "nemotron-terminal": OriginalRowAdapter(
+        "nemotron_terminal",
+        ("conversations",),
+        nemotron_terminal.row_to_doc,
+        (nemotron_terminal, rollout_transforms),
     ),
     "numinamath-1.5": OriginalRowAdapter(
         "numinamath_v1_5",

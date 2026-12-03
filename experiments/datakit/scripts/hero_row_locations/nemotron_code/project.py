@@ -88,6 +88,15 @@ PROVIDER_LAYOUTS = {
     "nemotron_sft/sft_code": ProviderLayout(
         "s3://marin-na/marin/raw/nemotron_pretraining_sft_v1-10f77e/Nemotron-SFT-Code", 78, 6, "id"
     ),
+    "nemotron_sft/sft_general": ProviderLayout(
+        "s3://marin-na/marin/raw/nemotron_pretraining_sft_v1-10f77e/Nemotron-SFT-General", 68, 6, "id"
+    ),
+    "nemotron_specialized/infinibyte_reasoning": ProviderLayout(
+        "s3://marin-na/marin/raw/nemotron_pretraining_specialized_v1-a31fae/Nemotron-Pretraining-InfiniByte-Reasoning",
+        30,
+        6,
+        "uuid",
+    ),
     "nemotron_specialized_v1_1/code_concepts": ProviderLayout(
         "s3://marin-na/marin/raw/nemotron_pretraining_specialized_v1_1-b12f71/Nemotron-Pretraining-Code-Concepts",
         61,

@@ -98,6 +98,7 @@ def audit_task(plan: dict, digest: str, base: str, rank: int, replicas: int, art
 
 def seal(plan: dict, digest: str, base: str, replicas: int, artifact: dict, artifact_sha: str) -> None:
     """Bind actual all-sidecar sharding evidence to the selected key inputs."""
+    duplicate_count = artifact["counters"].get("normalize/duplicate_records_out", 0)
     observed: dict[int, dict] = {}
     for rank in range(replicas):
         audit = original_rows.control(f"{base}/sidecar-placement/task={rank:05d}", digest)
@@ -112,8 +113,7 @@ def seal(plan: dict, digest: str, base: str, replicas: int, artifact: dict, arti
     require(
         sorted(row["shard"] for row in observed.values()) == list(range(count))
         and sum(row["selected_rows"] for row in observed.values()) == plan["selected_occurrences"]
-        and sum(row["duplicate_rows"] for row in observed.values())
-        == artifact["counters"]["normalize/duplicate_records_out"],
+        and sum(row["duplicate_rows"] for row in observed.values()) == duplicate_count,
         "Sidecar placement audit differs from frozen normalized output counts",
     )
     expected = {}
@@ -129,7 +129,7 @@ def seal(plan: dict, digest: str, base: str, replicas: int, artifact: dict, arti
         "plan_sha256": digest,
         "normalized_artifact_sha256": artifact_sha,
         "duplicate_shards_audited": count,
-        "duplicate_rows_audited": artifact["counters"]["normalize/duplicate_records_out"],
+        "duplicate_rows_audited": duplicate_count,
         "selected_rows_audited": plan["selected_occurrences"],
         "all_sidecar_rows_in_exact_id_shard": True,
         "all_selected_rows_in_exact_id_shard": True,
@@ -200,6 +200,7 @@ def main() -> None:
     )
     artifact_uri = plan["normalized_main_output_dir"].removesuffix("/outputs/main") + "/.artifact.json"
     artifact = pinned_json(artifact_uri, args.normalized_artifact_sha256)
+    artifact = artifact.get("result", artifact)
     require(
         artifact["main_output_dir"] == plan["normalized_main_output_dir"]
         and artifact["dup_output_dir"] == plan["normalized_duplicate_output_dir"],

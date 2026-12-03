@@ -15,7 +15,7 @@ import json
 import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from io import TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -49,6 +49,7 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_v21.provider_locato
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     GIB,
     MIB,
+    download,
     pinned_json,
     publish_marker,
     read_bytes,
@@ -75,6 +76,7 @@ MAX_PART = 512 * MIB
 MAX_TASK_BINDINGS = 64 * MIB
 MAX_FILE_WITNESSES = 32 * MIB
 MAX_PROVIDER_BYTES = GIB
+MAX_VERIFIED_PARQUET_BYTES = 4 * GIB
 MAX_NORMALIZED_SHARD = 128 * MIB
 PRIVATE = "s3://marin-us-east-02a/marin/user/"
 SOURCE_PREFIXES = ("s3://marin-na/", "s3://marin-us-east-02a/")
@@ -117,7 +119,18 @@ def load_plan(path: str, digest: str, route: Path) -> dict:
                     plan["kind"] == "canonical-content" and file["uri"].endswith((".json.gz", ".jsonl.gz", ".jsonl.zst"))
                 )
             )
-            and 0 < file["max_bytes"] <= MAX_PROVIDER_BYTES
+            and (
+                (file.get("read_mode") is None and 0 < file["max_bytes"] <= MAX_PROVIDER_BYTES)
+                or (
+                    file.get("read_mode") == "verified-local-parquet"
+                    and plan["kind"] == "canonical-content"
+                    and hub is None
+                    and file["uri"].endswith(".parquet")
+                    and 0 < file["pin"]["size"] <= MAX_VERIFIED_PARQUET_BYTES
+                    and len(file["original_pin"]["sha256"]) == 64
+                    and 0 < file["max_bytes"] <= file["pin"]["size"] + MIB
+                )
+            )
             and (
                 (file["rows"] is not None and file["rows"] > 0)
                 or (
@@ -386,11 +399,19 @@ def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | N
     else:
         recipe = _recipe(plan["recipe"])
         replay = provider_normalizer(recipe)
-        columns = PROVIDER_COLUMNS.get(recipe.transform, [recipe.text_field, recipe.id_field])
+        columns = PROVIDER_COLUMNS.get(recipe.transform, [recipe.text_field])
         if not spec["uri"].endswith(".parquet"):
             return compressed_record_matches(spec, replay, columns)
     ranges = nullcontext(None) if hub is None else bound_provider_ranges(hub, spec)
-    with ranges as transport, fs.open(key, "rb", block_size=64 * 1024, cache_type="none") as stream:
+    materialized = spec.get("read_mode") == "verified-local-parquet"
+    with ranges as transport, ExitStack() as stack:
+        if materialized:
+            directory = Path(stack.enter_context(TemporaryDirectory(prefix="hero-original-parquet-")))
+            local = directory / "original.parquet"
+            download(spec["uri"], local, spec["pin"]["size"], spec["original_pin"]["sha256"], MAX_VERIFIED_PARQUET_BYTES)
+            stream = stack.enter_context(local.open("rb"))
+        else:
+            stream = stack.enter_context(fs.open(key, "rb", block_size=64 * 1024, cache_type="none"))
         with BoundedRemoteFile(stream, spec["pin"]["size"], FOOTER_CAP) as reader:
             footer = parquet_footer(reader)
             require(footer.num_rows == spec["rows"], "Original provider footer row count changed")
@@ -431,7 +452,11 @@ def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | N
         )
     else:
         matched = pa.concat_tables(parts) if parts else pa.Table.from_batches([], schema=PROVIDER_SCHEMA)
-    return matched, bytes_read if transport is None else transport["provider_range_response_body_bytes"], raw_rows
+    if materialized:
+        bytes_read = spec["pin"]["size"]
+    elif transport is not None:
+        bytes_read = transport["provider_range_response_body_bytes"]
+    return matched, bytes_read, raw_rows
 
 
 def scan_provider(plan: dict, digest: str, root: str, rank: int, work: Path) -> list[dict]:
