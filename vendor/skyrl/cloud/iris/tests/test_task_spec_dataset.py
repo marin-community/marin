@@ -32,7 +32,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.models import RawRow
 from taskcompendium.runtime.resources import inline_resource
-from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, machine_runtime, text_task
+from tests.cpu.task_specs import NATIVE_ENVIRONMENT, SHELL_ENVIRONMENT, MachineRuntimeSpec, machine_runtime, text_task
 from tokenizers import Tokenizer, models
 from transformers import PreTrainedTokenizerFast
 
@@ -181,3 +181,49 @@ def test_curated_structure_closure_row_keeps_its_prefix_last(tmp_path: Path):
     assert task_messages(spec)[-1] == {"role": "assistant", "content": '{"a":[1'}
     assert spec.harness == ASSISTANT_PREFIX_HARNESS
     validate_spec(spec, {})
+
+
+def test_required_backend_routes_task_and_verifier_machines(tmp_path: Path):
+    local = text_task("local-task", source="math-tir-release").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="fixture@sha256:" + "1" * 64,
+                required_backend="local",
+            ),
+            "grader": ScriptGrader(
+                argv=("sh", "/tests/grade.sh"),
+                placement=GraderMachine(environment=EnvironmentRequirements(
+                    command_semantics=CommandSemantics.LINUX_PROCESS,
+                    docker_image="fixture@sha256:" + "1" * 64,
+                )),
+            ),
+        }
+    )
+    unpinned = text_task("unpinned-task", source="math-tir-release")
+    inputs = _load(tmp_path, (local, unpinned))
+    loaded = [item.spec for item in inputs]
+    # The declared backend selects both the task machine and the verifier machine,
+    # overriding the image_verifier template that an undeclared task would use.
+    template = OmegaConf.to_container(get_default_config().environment.task_sessions, resolve=True)["task_spec"][
+        "task_machine_by_backend"
+    ]["local"]
+    assert loaded[0].task_machine == MachineRuntimeSpec.model_validate(template)
+    assert loaded[0].verifier_machine == MachineRuntimeSpec.model_validate(template)
+    assert loaded[1].task_machine is None
+    for spec in loaded:
+        validate_spec(spec, FACTORIES)
+
+
+def test_required_backend_without_a_template_is_refused(tmp_path: Path):
+    local = text_task("local-task", source="math-tir-release").model_copy(
+        update={
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="fixture@sha256:" + "1" * 64,
+                required_backend="local",
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="No task_machine_by_backend template serves the required local backend"):
+        _load(tmp_path, (local,), task_machine_by_backend={})
