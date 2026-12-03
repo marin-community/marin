@@ -35,9 +35,9 @@ class FakeRelay:
     def __init__(self, *, source_idx=1, verdict=None, tail=False):
         self.source_idx, self.tail = source_idx, tail
         self.verdict = verdict or {c: True for c in worker.CRITERIA}
-        self.calls = []
+        self.calls, self.temperatures, self.judge_payloads = [], [], []
 
-    def chat(self, model, messages, *, json_mode=False, max_tokens=16384):
+    def chat(self, model, messages, *, json_mode=False, max_tokens=16384, temperature=0.7):
         assert model in worker.MODELS
         assert all(m["role"] in ("system", "user", "assistant") for m in messages), "relay must never see role tool"
         text = messages[0]["content"]
@@ -46,8 +46,11 @@ class FakeRelay:
             return dict(usable=True, question="Which colour did we pick for the first logo?", source_turn_idx=self.source_idx,
                         expected_answer="teal"), ""
         if json_mode and text.startswith(TAIL_JUDGE[:40]):
+            self.temperatures.append(temperature)
             return dict(tail_sufficient=self.tail, reason="r"), ""
         if json_mode and text.startswith(JUDGE[:40]):
+            self.temperatures.append(temperature)
+            self.judge_payloads.append(json.loads(text[len(JUDGE) + 1:]))
             return dict(self.verdict, reason="r"), ""
         return "It was teal.", "The user asks about the first logo; early on we chose teal."
 
@@ -340,3 +343,43 @@ def test_cw_fs_client_builds_in_pod_and_locally(tmp_path, monkeypatch, pod):
     fs.connect()  # builds the aiobotocore client; this is where the endpoint_url clash raised
     assert fs.endpoint_url == ("http://cwlota.com" if pod else "https://cwobject.com")
     assert (fs.key, fs.secret) == ("kid", "ks")
+
+
+def test_judge_sees_full_reasoning_and_answer_at_t0(tok, guard):
+    fake = FakeRelay(source_idx=2)
+    rec = worker.make(fake, tok, guard, item(convo()), 0)
+    assert "drop" not in rec
+    (payload,) = fake.judge_payloads
+    assert payload["reasoning"] == rec["messages"][-1]["reasoning_content"]  # untruncated
+    assert payload["answer"] == rec["messages"][-1]["content"]
+    assert len(payload["conversation"]) == rec["query_turn_idx"]  # the whole history
+    assert fake.temperatures == [worker.JUDGE_TEMPERATURE] * 2 == [0.0, 0.0]  # judge and tail judge
+    bad = FakeRelay(source_idx=2, verdict={c: c != "reasoning_faithful" for c in worker.CRITERIA})
+    assert worker.make(bad, tok, guard, item(convo()), 0)["drop"] == "judge"
+
+
+def test_rejudge_stratum_is_persisted_apart_from_kept_rows(tok):
+    import job
+    import pack
+    SCRATCH.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
+        tmp = Path(tmp)
+        old = dict(id="A-00042", judge="glm-5.3", query_turn_idx=2,
+                   messages=[dict(role="user", content="We picked teal."), dict(role="assistant", content="Noted."),
+                             dict(role="user", content="Which colour?"),
+                             dict(role="assistant", content="Teal.", reasoning_content="Early on: teal.")])
+        write_pool(tmp / "pool", {"A_chat": [dict(row_id="a0", tokens_est=9000, messages=convo()[1:])], "rejudge": [old]})
+        pack.pack(tmp / "pool", tmp / "root")
+        for name in ("tokenizer", "b2", "word-index", "decontam.py"):
+            (tmp / "root" / name).symlink_to(BASE / name)
+        (tmp / "root/job.py").write_bytes((HERE / "job.py").read_bytes())
+        fs = fsspec.filesystem("file")
+        fake = FakeRelay(source_idx=1, verdict={c: c != "reasoning_faithful" for c in worker.CRITERIA})
+        out = str(tmp / "out")
+        with pytest.raises(RuntimeError, match="No kept rows"):  # the strict verdict also rejects the new item
+            job.main(tmp / "root", out, relay=fake, fs=fs)
+        r = json.loads(Path(out, "items/R-A-00042.json").read_text())
+        assert r["record"]["rejudge"] == "reject" and r["record"]["source_id"] == "A-00042" and "row" not in r
+        done = json.loads(Path(out, "DONE.json").read_text())
+        assert done["counts"]["rejudge_reject"] == 1 and done["counts"]["kept"] == 0
+        assert fake.judge_payloads[0]["reasoning"] == "Early on: teal."

@@ -13,11 +13,11 @@ import json
 import time
 from pathlib import Path
 
-OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run1"
-BATCH = "mrcr-real-trace-run1"
+OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run2"
+BATCH = "mrcr-real-trace-run2"
 SLOTS_PER_ENDPOINT = 1  # paca's s1 holds 2 per endpoint; no measured headroom for more
 WORKERS = 6
-KEPT_TARGET = 2000
+KEPT_TARGET = 4000  # no early stop at the planned ~3,000 items
 HOURS = 13.0
 
 
@@ -50,7 +50,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
     from transformers import AutoTokenizer
     from decontam import Guard
     from rigging.secrets import require_secret
-    from worker import Relay, load_pool, plan_items, relay_smoke, run, viewer_row
+    from worker import Relay, load_pool, plan_items, plan_rejudge, relay_smoke, run, viewer_row
 
     if output.startswith("s3://") and not output.startswith("s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/"):
         raise ValueError("Unexpected output prefix")
@@ -68,10 +68,13 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
     tok = AutoTokenizer.from_pretrained(root / "tokenizer", local_files_only=True)
     guard = Guard(root / "b2/index")
     decontam_smoke(guard)
-    items = plan_items(load_pool(root / "pool"))
+    pool = load_pool(root / "pool")
+    items = plan_items(pool)
     if max_items is not None:
         items = items[:max_items]
-    print(json.dumps({"event": "plan", "items": len(items), "mode_a": sum(i["mode"] == "A" for i in items)}), flush=True)
+    items = plan_rejudge(pool.get("rejudge", [])) + items  # the re-judge stratum runs first (one judge call each)
+    print(json.dumps({"event": "plan", "items": len(items), "mode_a": sum(i["mode"] == "A" for i in items),
+                      "rejudge": sum(i["mode"] == "R" for i in items)}), flush=True)
 
     if fs.exists(f"{prefix}/DONE.json"):
         raise RuntimeError("Run already finished")
@@ -82,7 +85,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
         if obj["run_id"] != run_id:
             raise ValueError("Resume fingerprint mismatch")
         done_ids.add(obj["record"]["id"])
-        kept += "drop" not in obj["record"]
+        kept += obj["record"]["mode"] != "R" and "drop" not in obj["record"]
     print(json.dumps({"event": "resume", "done": len(done_ids), "kept": kept}), flush=True)
 
     if relay is None:
@@ -96,7 +99,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
 
     def persist(rec):
         body = dict(run_id=run_id, record=rec)
-        if "drop" not in rec:
+        if rec["mode"] != "R" and "drop" not in rec:
             body["row"] = viewer_row(rec, BATCH)
         with fs.open(f"{prefix}/items/{rec['id']}.json", "xb") as stream:
             stream.write(json.dumps(body, ensure_ascii=False).encode())
@@ -104,7 +107,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
     counts = run(items, relay, tok, guard, done_ids=done_ids, persist=persist, workers=WORKERS,
                  deadline=time.time() + hours * 3600, kept_target=kept_target, kept_already=kept,
                  log=lambda line: print(line, flush=True))
-    finished = len(done_ids) + sum(v for k, v in counts.items() if k not in ("relay_error",)) - kept
+    finished = len(done_ids) + sum(v for k, v in counts.items() if k != "relay_error") - kept
     summary = dict(run_id=run_id, items_planned=len(items), items_finished=finished, counts=counts)
     with fs.open(f"{prefix}/DONE.json", "xb") as stream:
         stream.write(json.dumps(summary).encode())

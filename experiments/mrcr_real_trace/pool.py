@@ -7,7 +7,7 @@ Reads random rows from the pinned V10.2 release cache catalog, decodes them, str
 Rows are prefiltered by raw token length from the cache offsets, then drawn at random; buckets that share a
 leaf take disjoint rows. Output: <out>/<bucket>.jsonl.gz plus manifest.json.
 """
-import argparse, asyncio, gzip, hashlib, json, os, random, re, threading
+import argparse, asyncio, gzip, hashlib, importlib.util, json, os, random, re, threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -20,27 +20,24 @@ CATALOG = Path("/mnt/storage/karan-scratchpad/v10-2-survival-check/evidence/cach
 CATALOG_SHA = "41a52e338ab3b68c84632e9fc6174b1fa3e1d161d325b746618f8d899e8946fc"
 CATALOG_URI = "s3://marin-us-east-08a/marin/users/benfeuer/exp3-data-mix/2026.11.25-v10-1-balanced-toolconv/release-v10.2/cache_catalog.json"
 TOKENIZER = Path("/mnt/storage/karan-scratchpad/task-12675-agent-traces/tokenizer.json")
-SEED = "mrcr-real-trace-pool-20261203"
+SEED = "mrcr-real-trace-pool-run2-20261203"
 READERS = 6
 # raw (pre-strip) token windows used to prefilter rows from the cache offsets before download
-RAW_LENGTH = {"A_chat": (10000, 120000), "A_swe": (8000, 90000), "A_opencode": (8000, 90000),
-              "thread": (1500, 25000), "filler": (1500, 25000)}
+RAW_LENGTH = {"A_chat": (10000, 120000), "thread": (1500, 25000), "filler": (1500, 25000)}
+# V10.3 IF filter (#650), applied to the original rendered row (reasoning included) before parsing: rows V10.3 drops
+# are not used as sources.
+IF_FILTER = Path("/mnt/storage/karan-scratchpad/burndown-v10-2-if-finance/if_v10_3_filter.py")
+IF_FILTER_SHA = "1bfd2670eea374399868d0d4167c0967c2b3741910395c94096596a1e9dabc82"
 S = "sft/source/"
-# leaf -> (bucket, quota, max rows to read)
+CHAT = S + "nemotron_sft_v3/instruction_following_chat_v3/chat"
+# leaf -> (bucket, quota, max rows to read). run2 sizes: ~1,600 Mode A and ~1,400 Mode B items after screening
+# (decontamination ~9% and the V10.3 IF filter ~24% of IF v3 chat rows); read budgets scale run1's yields.
 PLAN = [
-    (S + "nemotron_sft_v3/instruction_following_chat_v3/chat", "A_chat", 1000, 30000),
-    (S + "nemotron_sft_v3/swe_v1/r2e_gym", "A_swe", 80, 2000),
-    (S + "nemotron_sft_v3/swe_v2/openhands_swe", "A_swe", 80, 2000),
-    (S + "open_swe_traces/v1_0/openhands/minimax_m25/swe_rebench_v2", "A_swe", 60, 2000),
-    (S + "open_swe_traces/v1_0/openhands/qwen35_122b/swe_rebench_v2", "A_swe", 50, 2000),
-    (S + "open_swe_traces/v1_0/sweagent/minimax_m25/swe_rebench_v2", "A_swe", 60, 2000),
-    (S + "open_swe_traces/v1_0/sweagent/qwen35_122b/swe_rebench_v2", "A_swe", 40, 2000),
-    (S + "open_swe_traces/v1_1/sweagent/qwen36_27b/scale_swe", "A_swe", 50, 2000),
-    (S + "nemotron_sft_v3/opencode_v1/question_tool", "A_opencode", 150, 6000),
-    (S + "nemotron_sft_v3/instruction_following_chat_v3/chat", "thread", 1300, 30000),
-    (S + "nemotron_sft_v3/instruction_following_chat_v3/chat", "filler", 5000, 40000),
-    (S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off", "filler", 2500, 40000),
-    (S + "ultrachat-persona-conversations", "filler", 1500, 40000),
+    (CHAT, "A_chat", 2400, 20000),
+    (CHAT, "thread", 2000, 14000),
+    (CHAT, "filler", 10000, 40000),
+    (S + "nemotron_sft_v3/instruction_following_chat_v2/reasoning_off", "filler", 6000, 12000),
+    (S + "ultrachat-persona-conversations", "filler", 4000, 6000),
 ]
 HDR = re.compile(r"<\|start_header_id\|>(\w+)<\|end_header_id\|>")
 THINK = re.compile(r"<\|start_think\|>.*?<\|end_think\|>", re.S)
@@ -81,13 +78,10 @@ def clean_row(row):
 
 def eligible(bucket, msgs, ntok):
     users = sum(m["role"] == "user" for m in msgs)
-    assistants = sum(m["role"] == "assistant" for m in msgs)
     if msgs[-1]["role"] != "assistant" or not any(m["role"] == "user" for m in msgs):
         return False
     if bucket == "A_chat":
         return 8000 <= ntok <= 60000 and users >= 3
-    if bucket.startswith("A_"):
-        return 8000 <= ntok <= 60000 and assistants >= 2
     text = "".join(m["content"] for m in msgs)
     if sum(c.isascii() for c in text) < .99 * len(text) or any(m["role"] == "tool" for m in msgs):
         return False
@@ -96,9 +90,34 @@ def eligible(bucket, msgs, ntok):
     return 1500 <= ntok <= 12000
 
 
+def load_if_filter():
+    if hashlib.sha256(IF_FILTER.read_bytes()).hexdigest() != IF_FILTER_SHA:
+        raise ValueError("V10.3 IF filter differs from the spec")
+    spec = importlib.util.spec_from_file_location("if_v10_3_filter", IF_FILTER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def select_row(text, bucket, tok, if_filter):
+    """The sampler's whole per-row decision on the raw rendered row: (status, messages, tokens).
+
+    The V10.3 IF filter runs on the raw text (reasoning included) before any parsing or stripping.
+    """
+    if if_filter.drop_reasons(text):
+        return "v10_3_if", None, 0
+    msgs = parse(text)
+    if not msgs:
+        return "unparsed", None, 0
+    ntok = sum(len(tok.encode(m["content"], add_special_tokens=False).ids) + 5 for m in msgs)
+    return ("ok" if eligible(bucket, msgs, ntok) else "ineligible"), msgs, ntok
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
+    ap.add_argument("--exclude", type=Path, action="append", default=[],
+                    help="earlier pool directory; none of its row_ids is sampled again")
     args = ap.parse_args()
     os.umask(0o077)
     from dotenv import dotenv_values
@@ -110,6 +129,12 @@ def main():
     assert hashlib.sha256(blob).hexdigest() == CATALOG_SHA
     cat = CacheCatalog.from_json(blob.decode()).splits["train"]
     tok = Tokenizer.from_file(str(TOKENIZER))
+    if_filter = load_if_filter()
+    excluded = set()
+    for folder in args.exclude:
+        for path in sorted(folder.glob("*.jsonl.gz")):
+            excluded.update(json.loads(line)["row_id"] for line in gzip.open(path, "rt"))
+    print(json.dumps(dict(excluded_row_ids=len(excluded))), flush=True)
     args.out.mkdir(parents=True, exist_ok=True)
     streams = {b: gzip.open(args.out / f"{b}.jsonl.gz.part", "wt") for b in {p[1] for p in PLAN}}
     manifest, lock = [], threading.Lock()
@@ -128,10 +153,10 @@ def main():
         candidates = np.flatnonzero((lengths >= lo_len) & (lengths <= hi_len))
         # buckets sharing a leaf take disjoint candidates (row index modulo the number of such buckets)
         k, n = slots[leaf].index(bucket), len(slots[leaf])
-        candidates = [int(i) for i in candidates if i % n == k]
+        candidates = [int(i) for i in candidates if i % n == k and f"v10.2/{leaf[len(S):]}/{i}" not in excluded]
         rng = random.Random(f"{SEED}/{leaf}/{bucket}")
         order = rng.sample(candidates, min(len(candidates), budget))
-        kept, read = [], 0
+        kept, read, if_drops = [], 0, [0]
 
         def fetch(rows):
             return rows, asyncio.run(store.get_batch(rows))
@@ -145,17 +170,16 @@ def main():
                 rows, data = fut.result()
                 for idx, rec in zip(rows, data):
                     read += 1
-                    msgs = parse(tok.decode(rec["input_ids"].tolist(), skip_special_tokens=False))
-                    if not msgs:
-                        continue
-                    ntok = sum(len(tok.encode(m["content"], add_special_tokens=False).ids) + 5 for m in msgs)
-                    if eligible(bucket, msgs, ntok) and len(kept) < quota:
+                    status, msgs, ntok = select_row(tok.decode(rec["input_ids"].tolist(), skip_special_tokens=False),
+                                                    bucket, tok, if_filter)
+                    if_drops[0] += status == "v10_3_if"
+                    if status == "ok" and len(kept) < quota:
                         kept.append(dict(row_id=f"v10.2/{leaf[len(S):]}/{idx}", bucket=bucket, tokens_est=ntok, messages=msgs))
                 print(json.dumps(dict(progress=bucket, leaf=leaf[len(S):], read=read, kept=len(kept))), flush=True)
         with lock:
             for row in kept:
                 streams[bucket].write(json.dumps(row, ensure_ascii=False) + "\n")
-            manifest.append(dict(leaf=leaf, bucket=bucket, quota=quota, kept=len(kept), read=read,
+            manifest.append(dict(leaf=leaf, bucket=bucket, quota=quota, kept=len(kept), read=read, v10_3_if_drops=if_drops[0],
                                  candidates=len(candidates), raw_length=[lo_len, hi_len]))
             print(json.dumps(manifest[-1]), flush=True)
 
@@ -164,7 +188,9 @@ def main():
     for b, s in streams.items():
         s.close()
         (args.out / f"{b}.jsonl.gz.part").replace(args.out / f"{b}.jsonl.gz")
-    (args.out / "manifest.json").write_text(json.dumps(dict(seed=SEED, catalog=CATALOG_URI, catalog_sha256=CATALOG_SHA, leaves=manifest), indent=1))
+    (args.out / "manifest.json").write_text(json.dumps(dict(seed=SEED, catalog=CATALOG_URI, catalog_sha256=CATALOG_SHA,
+                                                            excluded_from=[str(f) for f in args.exclude],
+                                                            excluded_row_ids=len(excluded), leaves=manifest), indent=1))
 
 
 if __name__ == "__main__":

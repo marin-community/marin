@@ -24,7 +24,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 MODELS = ("deepseek-v4.1-flash", "glm-5.3")
-SEED = "mrcr-real-trace-run1-20261203"
+SEED = "mrcr-real-trace-run2-20261203"
 MIN_A_DISTANCE = 4000
 # Mode A uses real multi-turn chat only. SWE/terminal traces: human follow-ups inside automated agent loops read
 # unnaturally and replies were incomplete (blinded smoke review 0/2). opencode: mostly system prompt, so the early
@@ -56,8 +56,8 @@ If nothing early is worth asking about, set usable to false.
 Return JSON: {{"usable": bool, "question": str, "source_turn_idx": int (index of the message that holds the answer),
 "expected_answer": str (short)}}."""
 
-JUDGE = """You are reviewing a candidate training example: a real conversation, a final user follow-up and the assistant's
-answer. Judge six things. no_leak: the follow-up does not state, quote, paraphrase or hint at the specific answer it
+JUDGE = """You are reviewing a candidate training example: a real conversation, a final user follow-up, the assistant's
+private reasoning and its answer. Judge seven things. no_leak: the follow-up does not state, quote, paraphrase or hint at the specific answer it
 asks for. requires_early: the follow-up genuinely asks about the early part of the conversation and cannot be answered
 correctly from the last third alone. unambiguous: the follow-up refers clearly to one thing in the conversation, even
 though other topics or similar items appear elsewhere. faithful: the answer is correct and consistent with what the
@@ -65,9 +65,24 @@ conversation actually says. Every detail the answer presents as recalled from th
 explanations or rationale for earlier content) must actually appear there; an invented explanation of why something
 was named or chosen makes the answer unfaithful. complete: the answer actually answers the follow-up now; it does not
 end with an unfinished plan, a promise to check or verify, or a pending tool call. natural: the follow-up reads like something this user would
-really ask, and the answer reads like a natural assistant reply. Return JSON: {"no_leak": bool,
-"requires_early": bool, "unambiguous": bool, "faithful": bool, "complete": bool, "natural": bool, "reason": str}."""
-CRITERIA = ("no_leak", "requires_early", "unambiguous", "faithful", "complete", "natural")
+really ask, and the answer reads like a natural assistant reply. reasoning_faithful: the reasoning makes no false claim
+about what the conversation says (who said what, which message, what was chosen or stated), and it invents no fact or
+detail that it treats as coming from the conversation. Planning, general knowledge used as such, and self-corrections
+that end in the correct conclusion are fine. Return JSON: {"no_leak": bool, "requires_early": bool,
+"unambiguous": bool, "faithful": bool, "complete": bool, "natural": bool, "reasoning_faithful": bool, "reason": str}."""
+JUDGE_TEMPERATURE = 0.0  # judges run at T=0 to reduce verdict flips (proposer and solver keep 0.7)
+CRITERIA = ("no_leak", "requires_early", "unambiguous", "faithful", "complete", "natural", "reasoning_faithful")
+
+
+def judge_messages(history, question, answer, reasoning):
+    """The judge's single user message: the full conversation, follow-up, reasoning and answer (no truncation)."""
+    return [dict(role="user", content=JUDGE + "\n" + json.dumps(dict(
+        conversation=json.loads(indexed(history)), follow_up=question, reasoning=reasoning, answer=answer),
+        ensure_ascii=False))]
+
+
+def judge_passes(verdict):
+    return isinstance(verdict, dict) and all(verdict.get(c) is True for c in CRITERIA)
 
 TAIL_JUDGE = """Two assistants answered the same final user follow-up. The FULL assistant saw the whole conversation;
 the TAIL assistant saw only the last third of it plus the follow-up. Using the whole conversation as ground truth,
@@ -87,10 +102,10 @@ class Relay:
         self.calls, self.lock = 0, threading.Lock()
         self.slots = [threading.BoundedSemaphore(slots_per_endpoint) for _ in self.urls]
 
-    def chat(self, model, messages, *, json_mode=False, max_tokens=16384):
+    def chat(self, model, messages, *, json_mode=False, max_tokens=16384, temperature=0.7):
         if model not in MODELS:
             raise ValueError("Disallowed model")
-        body = dict(model=model, temperature=.7, max_tokens=max_tokens, messages=messages)
+        body = dict(model=model, temperature=temperature, max_tokens=max_tokens, messages=messages)
         if json_mode:
             body.update(response_format={"type": "json_object"}, reasoning_effort="low")
         for _ in range(4):
@@ -162,7 +177,7 @@ def load_pool(pool_dir):
         rows = [json.loads(line) for line in gzip.open(path, "rt")]
         for row in rows:
             if any(SPECIAL.search(m["content"]) for m in row["messages"]):
-                raise ValueError(f"Special-token text in pool row {row['row_id']}")
+                raise ValueError(f"Special-token text in pool row {row.get('row_id', row.get('id'))}")
         pool[path.name[:-len(".jsonl.gz")]] = rows
     return pool
 
@@ -240,15 +255,15 @@ def make(relay, tok, guard, item, k):
     answer, reasoning = answer.strip(), reasoning.strip()
     if not answer or not reasoning or re.search(r"</?think|think>", reasoning + answer, re.I):
         return dict(rec, drop="solver_output")
-    verdict, _ = relay.chat(judge_model, [dict(role="user", content=JUDGE + "\n" + json.dumps(dict(
-        conversation=json.loads(indexed(history)), follow_up=question, answer=answer), ensure_ascii=False))], json_mode=True)
+    verdict, _ = relay.chat(judge_model, judge_messages(history, question, answer, reasoning), json_mode=True,
+                            temperature=JUDGE_TEMPERATURE)
     rec["judge_verdict"] = verdict
-    if not isinstance(verdict, dict) or not all(verdict.get(c) is True for c in CRITERIA):
+    if not judge_passes(verdict):
         return dict(rec, drop="judge")
     tail_answer, _ = relay.chat(solver, solver_view(tail_view(history)) + [dict(role="user", content=question)])
     tail, _ = relay.chat(judge_model, [dict(role="user", content=TAIL_JUDGE + "\n" + json.dumps(dict(
         conversation=json.loads(indexed(history)), follow_up=question, full_answer=answer, tail_answer=tail_answer),
-        ensure_ascii=False))], json_mode=True)
+        ensure_ascii=False))], json_mode=True, temperature=JUDGE_TEMPERATURE)
     rec.update(tail_check=tail, tail_answer=tail_answer)
     if not isinstance(tail, dict) or tail.get("tail_sufficient") is not False:
         return dict(rec, drop="tail_sufficient")
@@ -273,6 +288,20 @@ def viewer_row(rec, batch):
                 query_turn=rec["query_turn_idx"], decontam="pass", total_tokens=rec["total_tokens"], **extra)
 
 
+def plan_rejudge(rows):
+    """Re-judge items for already kept rows (an earlier run's final pool): one reasoning-aware judge call each."""
+    return [dict(id=f"R-{r['id']}", mode="R", row=r) for r in sorted(rows, key=lambda r: r["id"])]
+
+
+def rejudge(relay, item):
+    r = item["row"]
+    m, q = r["messages"], r["query_turn_idx"]
+    verdict, _ = relay.chat(r["judge"], judge_messages(m[:q], m[q]["content"], m[-1]["content"], m[-1]["reasoning_content"]),
+                            json_mode=True, temperature=JUDGE_TEMPERATURE)
+    return dict(id=item["id"], mode="R", source_id=r["id"], judge=r["judge"], judge_verdict=verdict,
+                rejudge="pass" if judge_passes(verdict) else "reject")
+
+
 def run(items, relay, tok, guard, *, done_ids, persist, workers, deadline, kept_target, kept_already, log=print):
     """Process items not yet persisted; stop scheduling at the deadline or kept target. Returns drop counts."""
     counts = {"kept": kept_already}
@@ -282,7 +311,7 @@ def run(items, relay, tok, guard, *, done_ids, persist, workers, deadline, kept_
     def one(k_item):
         k, item = k_item
         try:
-            rec = make(relay, tok, guard, item, k)
+            rec = rejudge(relay, item) if item["mode"] == "R" else make(relay, tok, guard, item, k)
             relay_failures[0] = 0
             return rec
         except RelayError as exc:
@@ -308,7 +337,7 @@ def run(items, relay, tok, guard, *, done_ids, persist, workers, deadline, kept_
                     if relay_failures[0] >= 60:
                         raise RuntimeError("Relays failing repeatedly; stopping so the run can resume later")
                 else:
-                    key = rec.get("drop", "kept")
+                    key = f"rejudge_{rec['rejudge']}" if rec["mode"] == "R" else rec.get("drop", "kept")
                     counts[key] = counts.get(key, 0) + 1
                     persist(rec)
                 log(json.dumps(dict(event="item", id=rec["id"], drop=rec.get("drop"), relay_error=rec.get("relay_error"),
