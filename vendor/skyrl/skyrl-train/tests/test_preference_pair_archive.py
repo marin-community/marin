@@ -70,7 +70,7 @@ async def test_static_dpo_archives_both_training_branches_in_fine_store(tmp_path
         await runner.shutdown()
 
     (pair,) = iter_preference_pairs(records_uri, attempt_id="attempt")
-    assert (pair.phase, pair.step, pair.dataset_uid, pair.data_source) == ("train", 11, "row-7", "fixture")
+    assert (pair.phase, pair.step, pair.native_uid, pair.data_source) == ("train", 11, "row-7", "fixture")
     assert pair.prompt_token_ids == [1]
     assert (pair.chosen.token_ids, pair.chosen.loss_mask) == (chosen_ids, chosen_mask)
     assert (pair.rejected.token_ids, pair.rejected.loss_mask) == ([3], [1])

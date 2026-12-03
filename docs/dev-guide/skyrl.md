@@ -163,7 +163,7 @@ runtime buffer.
 
 Static DPO training replays chosen and rejected completions from the dataset.
 SkyRL buffers each pair as one row in the same FineStore. The row holds the
-dataset UID, leased policy step, prompt token IDs, and both completions with their
+dataset UID (`native_uid`), leased policy step, prompt token IDs, and both completions with their
 exact token IDs and loss masks. Read the rows with
 `finestore.rl.preference_pairs.iter_preference_pairs(records_uri, attempt_id=...)`.
 Set `trainer.dump_preference_pairs: false` to disable the export.

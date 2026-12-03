@@ -216,7 +216,7 @@ class PreferencePairTrajectoryRunner:
                         phase=metadata.training_phase,
                         step=step,
                         evaluation=metadata.evaluation,
-                        dataset_uid=request.metadata[index].uid,
+                        native_uid=request.metadata[index].uid,
                         data_source=request.metadata[index].data_source,
                         prompt_messages_json=(
                             json.dumps(request.prompts[index]) if self.data_format is PreferencePairFormat.TEXT else None

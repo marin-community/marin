@@ -28,7 +28,7 @@ class PreferencePairRow(BaseModel):
     phase: Literal["train", "eval"]
     step: int
     evaluation: str | None = None
-    dataset_uid: str
+    native_uid: str
     data_source: str | None = None
     prompt_messages_json: str | None = None
     prompt_token_ids: list[int]

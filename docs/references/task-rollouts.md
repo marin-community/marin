@@ -677,12 +677,11 @@ task attempt has all of its content or none, and the events table has every task
 written, and `content_rows` how many rows, so a captured event with fewer message rows lost some. A message
 longer than 1 MiB is cut and marked `truncated`.
 
-The messages table repeats content that other stores hold after the fact. The FineStore archive of an evaluation
-has the transcript of each finished attempt, and SkyRL trajectory retention keeps a sample of the trajectories of
-an RL run. This table has the turns of a task attempt while it runs, for every producer, in one place that SQL
-reads across runs. Finelog is telemetry here, and the returned `Rollout` stays the record: a retry can repeat a
-row, so remove duplicates on `(rollout_id, event_index, message_index)`, and rows are lost when the engine's
-event queue or a table's buffer is full, or when the process dies.
+The messages table provides live turns from every producer for SQL queries across runs. FineStore stores completed
+SkyRL rollouts in `rollout_attempts` and `rollout_conversations`, and static DPO inputs in `preference_pairs`.
+The returned `Rollout` stays the record for task attempts. Retries can repeat a Finelog row, so remove duplicates
+on `(rollout_id, event_index, message_index)`. Rows are lost when the engine's event queue or a table's buffer fills
+or when the process dies.
 
 Each table buffers its rows in the process, up to 200,000 rows and 64 MiB of events or 128 MiB of messages by
 the client's size estimate. While Finelog is slow or down, a process with both buffers full held 132 MiB of event
