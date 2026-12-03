@@ -15,6 +15,14 @@ Answers, from artifacts alone (never a hand-edited status log):
   root was never written;
 * one source across solvers with ``--source``.
 
+For a reconciler campaign ledger (``--ledger``) the report additionally answers
+over that ledger's frozen population, reusing the maintained readers:
+
+* per solver — population, measured, pending and not_measured cells with the
+  top gap reasons, the scored attempts and GPU-hours inside ``--since``, and
+  the pool cost recorded by the controller's accounting;
+* per source — a solver coverage matrix, with the same ``--source`` drill-down.
+
 Every number names its evidence. When an artifact a number needs was never
 written — a run killed before its completion.json, per-run GPU-hours predating
 the run-seal, a selection size requiring prepared.json — the report says so
@@ -30,18 +38,43 @@ import logging
 import re
 import subprocess
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 from finestore.reader import ReadView
-from finestore.rl.difficulty import MEASUREMENTS, Solver
+from finestore.rl.difficulty import MEASUREMENTS, PROTOCOL_ID, Solver
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 
+from experiments.post_training.task_curation.difficulty.campaign import campaign_record
+from experiments.post_training.task_curation.difficulty.catalog import published_panel_sources
+from experiments.post_training.task_curation.difficulty.importer import catalog_sources
+from experiments.post_training.task_curation.difficulty.ledger import LEDGER_VERSION, read_rows
+from experiments.post_training.task_curation.difficulty.protocols import (
+    activation_path,
+    require_protocol_activation,
+)
+from experiments.post_training.task_curation.difficulty.report import cells_for_catalog
+from experiments.post_training.task_curation.difficulty.state import (
+    CatalogSource,
+    CellState,
+    CellStatus,
+    CoveragePolicy,
+    GapReason,
+    LedgerRow,
+    Outcome,
+    TerminalRuling,
+)
+from experiments.post_training.task_curation.difficulty_output_budget import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID
+
 DIFFICULTY_ROOT = "s3://marin-rno2a/marin/rl-data/atlas/difficulty/"
+RECONCILER_LEDGER = (
+    "gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/"
+    "d7cb5dc7f21b1584dfc849aa646aaac7bb1b37ba8d9dbd6aa45f530e974fb579/ledger"
+)
 IRIS_CLUSTER = "marin"
 IRIS_JOB_PREFIX = "/benfeuer/atlas-difficulty"
 CATALOG_COLUMNS = (
@@ -474,6 +507,293 @@ def load_queue_population(queue_path: str, expected_sha256: str | None) -> tuple
 
 
 # ---------------------------------------------------------------------------
+# reconciler campaign section
+
+
+def campaign_record_or_note(ledger: str) -> tuple[dict | None, list[str]]:
+    """The campaign record, or the drift note that replaces it.
+
+    ``campaign_record`` fail-closes a controller whose checkout no longer matches
+    the deployed campaign identity. A report may still read drifted counts, so the
+    failure becomes an explicit basis note instead of a crashed report.
+    """
+    path = StoragePath(ledger) / LEDGER_VERSION / "campaign.json"
+    if not path.exists():
+        return None, [f"no {LEDGER_VERSION}/campaign.json under {ledger}"]
+    try:
+        return campaign_record(ledger), []
+    except ValueError as error:
+        return json.loads(path.read_text()), [f"campaign identity differs from this checkout: {error}"]
+
+
+def campaign_population(ledger: str, record: dict | None) -> tuple[list[CatalogSource], dict[str, Any]]:
+    """The frozen population from ledger artifacts, byte-verified.
+
+    The campaign queues are the staged frozen panels; ``v1/panels`` holds the
+    re-freezes the controller published for sources whose served release moved.
+    Both are digest-verified queue files, so the population is exact per
+    (source, registry revision) without a served-catalog query. Which revision
+    the live controller serves for a source is resolved against Marina at
+    reconcile time and is not durable in the ledger; the report says so instead
+    of guessing, and controller quarantines are runtime flags, not artifacts.
+    """
+    if record is None:
+        return [], {"basis": f"no campaign record; nothing to report over {ledger}"}
+    panels: dict[tuple[str, str], CatalogSource] = {}
+    queue_rows = 0
+    for uri, sha in record["queues"]:
+        for source in catalog_sources(uri, sha):
+            queue_rows += 1
+            panels.setdefault((source.source_id, source.registry_revision), source)
+    panel_rows = 0
+    for source in published_panel_sources(ledger):
+        key = (source.source_id, source.registry_revision)
+        if key not in panels:
+            panels[key] = source
+            panel_rows += 1
+    population = sorted(panels.values(), key=lambda source: source.source_id)
+    return population, {
+        "basis": (
+            "campaign queues plus v1/panels re-freezes, each queue digest-verified; one cell per "
+            "(source, registry revision). The served-catalog resolution and controller quarantines "
+            "are runtime state, not ledger artifacts."
+        ),
+        "queues": len(record["queues"]),
+        "queue_rows": queue_rows,
+        "panel_rows_beyond_queues": panel_rows,
+        "cells": len(population),
+        "sources": len({source.source_id for source in population}),
+        "tasks": sum(len(source.tasks) for source in population),
+    }
+
+
+def campaign_coverage_policy(ledger: str, record: dict | None) -> tuple[CoveragePolicy, list[str]]:
+    """The controller's own coverage policy: hold rulings plus the activated Large protocol."""
+    notes: list[str] = []
+    rulings: tuple[TerminalRuling, ...] = ()
+    if record is not None:
+        rulings = tuple(
+            TerminalRuling(
+                hold["source_id"],
+                solver,
+                GapReason(hold["reason"]),
+                hold["registry_revision"],
+                record["parent_seal"]["uri"],
+            )
+            for hold in record["holds"]
+            for solver in Solver
+        )
+    # Mirror the controller's fail-closed selection: an activated v2 record forces
+    # the v2 protocol; its absence means the frozen default.
+    target = activation_path(ledger)
+    if target.exists():
+        activation = require_protocol_activation(ledger, LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID)
+        assert activation is not None
+        large_protocol = activation.solver_protocol_id
+        notes.append(
+            f"large protocol {large_protocol} (activated {activation.activated_at}; "
+            "qualification and native cleanup verified)"
+        )
+    else:
+        large_protocol = PROTOCOL_ID
+        notes.append(f"large protocol {PROTOCOL_ID} (no v1/protocol-activations/large record)")
+    return CoveragePolicy(terminal_rulings=rulings, large_protocol_id=large_protocol), notes
+
+
+def campaign_solver_section(
+    cells: Sequence[CellState],
+    rows: Sequence[LedgerRow],
+    prior_cells: Sequence[CellState] | None,
+    policy: CoveragePolicy,
+    since: dt.datetime | None,
+) -> dict[str, Any]:
+    """Per-solver population/measured/pending/not_measured with top reasons and the delta."""
+    sections: dict[str, Any] = {}
+    window_rows = [
+        row for row in rows if since is None or dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) >= since
+    ]
+    for solver in Solver:
+        selected = [cell for cell in cells if cell.solver == solver]
+        protocol = policy.solver_protocol_id(solver)
+        reasons: Counter[str] = Counter(
+            gap.reason.value for cell in selected if cell.state != CellStatus.MEASURED for gap in cell.gaps
+        )
+        section: dict[str, Any] = {
+            "population_cells": len(selected),
+            "measured": sum(cell.state == CellStatus.MEASURED for cell in selected),
+            "pending": sum(cell.state == CellStatus.NEEDS_ATTEMPTS for cell in selected),
+            "not_measured": sum(cell.state in {CellStatus.BLOCKED, CellStatus.TERMINAL} for cell in selected),
+            "not_measured_states": {
+                state.value: sum(cell.state == state for cell in selected)
+                for state in (CellStatus.BLOCKED, CellStatus.TERMINAL)
+            },
+            "top_reasons": dict(reasons.most_common(5)),
+            "missing_task_attempts": sum(cell.n_missing for cell in selected),
+            "solver_protocol_id": protocol,
+            "scored_attempts_since": sum(
+                row.outcome == Outcome.SCORED and row.solver == solver and row.solver_protocol_id == protocol
+                for row in window_rows
+            ),
+            "gpu_hours_since": round(
+                sum(row.gpu_hours for row in window_rows if row.solver == solver and row.solver_protocol_id == protocol),
+                4,
+            ),
+            "rows_since": sum(row.solver == solver for row in window_rows),
+            "pool_chip_hours_since": round(
+                sum(
+                    row.gpu_hours
+                    for row in window_rows
+                    if row.solver == solver and row.outcome == Outcome.COST and row.source_id.startswith("engine-pool:")
+                ),
+                4,
+            ),
+        }
+        if since is not None:
+            section["since"] = since.isoformat()
+        if prior_cells is not None:
+            prior = [cell for cell in prior_cells if cell.solver == solver]
+            section["measured_delta_since"] = section["measured"] - sum(
+                cell.state == CellStatus.MEASURED for cell in prior
+            )
+        sections[solver.value] = section
+    return sections
+
+
+def campaign_cost_section(ledger: str, rows: Sequence[LedgerRow], since: dt.datetime | None) -> dict[str, Any]:
+    """The budget binding and the recorded pool costs, both named as evidence.
+
+    Reads ``v1/budget.json`` as an artifact rather than ``campaign_budget``,
+    which binds or clears the budget and is a controller write path.
+    """
+    budget_path = StoragePath(ledger) / LEDGER_VERSION / "budget.json"
+    budget = json.loads(budget_path.read_text()) if budget_path.exists() else None
+    window = [
+        row
+        for row in rows
+        if row.outcome == Outcome.COST
+        and row.source_id.startswith("engine-pool:")
+        and (since is None or dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) >= since)
+    ]
+    return {
+        "budget_limit_gpu_hours": budget["limit_gpu_hours"] if budget else None,
+        "budget_started_at": budget["started_at"] if budget else None,
+        "budget_artifact": str(budget_path) if budget else None,
+        "budget_note": None if budget else "no v1/budget.json in this ledger",
+        "cost_basis": "ledger COST rows for engine pools; the tpu-accounting receipt is each row's evidence_uri",
+        "pool_gpu_hours_recorded": round(sum(row.gpu_hours for row in rows if row.outcome == Outcome.COST), 4),
+        "pool_gpu_hours_since": round(sum(row.gpu_hours for row in window), 4),
+        "pool_cost_rows": sum(row.outcome == Outcome.COST for row in rows),
+    }
+
+
+def campaign_source_matrix(cells: Sequence[CellState]) -> dict[str, dict[str, str]]:
+    """One row per source: the cell state for every solver."""
+    by_source: dict[str, dict[str, str]] = defaultdict(dict)
+    for cell in cells:
+        by_source[cell.source.source_id][cell.solver.value] = cell.state.value
+    return by_source
+
+
+def campaign_source_detail(cells: Sequence[CellState], rows: Sequence[LedgerRow], source_ids: Sequence[str]) -> dict:
+    """The drill-down for --source: per-solver state, gaps and the latest evidence."""
+    wanted = set(source_ids)
+    detail: dict[str, Any] = {}
+    for source_id in sorted(wanted):
+        source_cells = [cell for cell in cells if cell.source.source_id == source_id]
+        if not source_cells:
+            detail[source_id] = {"in_population": False, "note": "no campaign panel matches this source id"}
+            continue
+        entry: dict[str, Any] = {"in_population": True}
+        for cell in source_cells:
+            source_rows = [
+                row
+                for row in rows
+                if row.source_id == source_id
+                and row.solver == cell.solver
+                and row.registry_revision == cell.source.registry_revision
+            ]
+            latest = max(source_rows, key=lambda row: (row.recorded_at, row.attempt_id), default=None)
+            entry[cell.solver.value] = {
+                "state": cell.state.value,
+                "n_missing": cell.n_missing,
+                "gaps": [
+                    {
+                        "reason": gap.reason.value,
+                        "artifact_uri": gap.artifact_uri,
+                        "error_identity": gap.error_identity,
+                    }
+                    for gap in cell.gaps
+                ],
+                "attempts_recorded": len(source_rows),
+                "scored_attempts": sum(row.outcome == Outcome.SCORED for row in source_rows),
+                "latest_recorded_at": latest.recorded_at if latest is not None else None,
+                "latest_evidence_uri": latest.evidence_uri if latest is not None else None,
+                "registry_revision": cell.source.registry_revision,
+                "tasks_in_panel": len(cell.source.tasks),
+            }
+        detail[source_id] = entry
+    return detail
+
+
+def build_campaign_report(
+    ledger: str,
+    since: dt.datetime | None = None,
+    source_ids: Sequence[str] = (),
+) -> dict[str, Any]:
+    """The reconciler campaign section, from the ledger's own artifacts."""
+    record, notes = campaign_record_or_note(ledger)
+    if record is None:
+        return {
+            "ledger": ledger,
+            "campaign": None,
+            "notes": notes,
+            "basis": f"no campaign.json under {ledger}; pass the campaign ledger root",
+        }
+    catalog, population_basis = campaign_population(ledger, record)
+    policy, policy_notes = campaign_coverage_policy(ledger, record)
+    rows = read_rows(ledger)
+    cells = cells_for_catalog(rows, catalog, policy)
+    prior_cells = None
+    if since is not None:
+        prior_rows = [row for row in rows if dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) < since]
+        prior_cells = cells_for_catalog(prior_rows, catalog, policy)
+    report: dict[str, Any] = {
+        "generated_at": dt.datetime.now(dt.UTC).isoformat(),
+        "ledger": ledger,
+        "campaign_id": record["campaign_id"],
+        "judge": record["identity"]["judge"]["version"],
+        "carry_forward": record["carry_forward"],
+        "solver_models": {solver: identity["model"] for solver, identity in record["identity"]["solvers"].items()},
+        "holds": record["holds"],
+        "population": population_basis,
+        "policy_notes": policy_notes,
+        "notes": notes,
+        "ledger_rows": len(rows),
+        "row_outcomes": dict(Counter(row.outcome.value for row in rows)),
+        "first_recorded_at": min((row.recorded_at for row in rows), default=None),
+        "last_recorded_at": max((row.recorded_at for row in rows), default=None),
+        "solvers": campaign_solver_section(cells, rows, prior_cells, policy, since),
+        "cost": campaign_cost_section(ledger, rows, since),
+        "source_matrix": campaign_source_matrix(cells),
+        "basis": {
+            "cells": "cells_for_catalog over the frozen population with the controller's own policy",
+            "delta": (
+                (
+                    "scored/gpu-hours: rows recorded in the window and bound to the solver's active protocol; "
+                    "measured delta: cells recomputed over rows recorded before the window start"
+                )
+                if since is not None
+                else "no --since window given; deltas omitted"
+            ),
+            "cost": "v1/budget.json plus ledger COST rows (engine-pool receipts)",
+        },
+    }
+    if source_ids:
+        report["source_detail"] = campaign_source_detail(cells, rows, source_ids)
+    return report
+
+
+# ---------------------------------------------------------------------------
 # report assembly
 
 
@@ -484,6 +804,8 @@ def build_report(
     with_iris: bool = True,
     queue_overrides: dict[str, str] | None = None,
     source_ids: Sequence[str] = (),
+    campaign_ledger: str | None = None,
+    since: dt.datetime | None = None,
 ) -> dict[str, Any]:
     """The full report document; every figure carries its evidence basis."""
     configure_coreweave_s3()
@@ -567,6 +889,8 @@ def build_report(
         "active_runs_by_solver": active_runs_by_solver(jobs) if with_iris else None,
         "active_jobs_without_run_root": [job["job_id"] for job in active_jobs if job["job_id"] not in associated_ids],
     }
+    if campaign_ledger is not None:
+        report["campaign_section"] = build_campaign_report(campaign_ledger, since, source_ids)
     if source_ids:
         rows = collect_source_rows(runs, source_ids)
         report["source_detail"] = {
@@ -695,10 +1019,97 @@ def seal_basis(run: RunArtifacts) -> str:
 # text rendering
 
 
+def render_campaign_section(report: dict[str, Any]) -> list[str]:
+    """The reconciler campaign section: every figure with its basis."""
+    lines: list[str] = []
+    if "campaign_id" not in report:
+        lines.append("== reconciler campaign ==")
+        lines.append(f"  unavailable — {report['basis']}")
+        return lines
+    lines.append("== reconciler campaign ==")
+    lines.append(f"  ledger: {report['ledger']}")
+    lines.append(f"  campaign: {report['campaign_id']}")
+    lines.append(f"  judge: {report['judge']} (carry_forward: {report['carry_forward']})")
+    population = report["population"]
+    lines.append(
+        f"  population: {population['sources']} sources / {population['cells']} panels / "
+        f"{population['tasks']} tasks ({population['queue_rows']} queue rows "
+        f"+ {population['panel_rows_beyond_queues']} panel re-freezes; {population['queues']} queues)"
+    )
+    lines.append(f"  population basis: {population['basis']}")
+    for note in report.get("notes", []):
+        lines.append(f"  note: {note}")
+    for note in report.get("policy_notes", []):
+        lines.append(f"  policy: {note}")
+    for hold in report["holds"]:
+        lines.append(f"  hold: {hold['source_id']} ({hold['reason']})")
+    lines.append(
+        f"  ledger rows: {report['ledger_rows']} ({report['row_outcomes']}) "
+        f"from {report['first_recorded_at']} to {report['last_recorded_at']}"
+    )
+    lines.append("  solver      cells  measured  pending  not_measured  top reasons")
+    for solver, section in report["solvers"].items():
+        reasons = ", ".join(f"{reason} x{count}" for reason, count in section["top_reasons"].items()) or "none"
+        lines.append(
+            f"  {solver:10} {section['population_cells']:6} {section['measured']:9} "
+            f"{section['pending']:8} {section['not_measured']:13} {reasons}"
+        )
+        if "measured_delta_since" in section:
+            lines.append(
+                f"    since {section['since']}: measured_delta={section['measured_delta_since']:+d} "
+                f"scored_attempts={section['scored_attempts_since']} "
+                f"gpu_hours={section['gpu_hours_since']} pool_chip_hours={section['pool_chip_hours_since']}"
+            )
+    cost = report["cost"]
+    budget = (
+        f"{cost['budget_limit_gpu_hours']} (bound {cost['budget_started_at']})"
+        if cost["budget_limit_gpu_hours"] is not None or cost["budget_started_at"] is not None
+        else (cost["budget_note"] or "no budget artifact")
+    )
+    lines.append(
+        f"  cost: pool_gpu_hours_recorded={cost['pool_gpu_hours_recorded']} "
+        f"pool_gpu_hours_since={cost['pool_gpu_hours_since']} budget={budget}; "
+        f"basis: {cost['cost_basis']}"
+    )
+    lines.append(f"  basis: {report['basis']['cells']}; delta: {report['basis']['delta']}")
+    detail = report.get("source_detail")
+    if detail is not None:
+        lines.extend(render_campaign_source_detail(detail))
+    return lines
+
+
+def render_campaign_source_detail(detail: dict[str, Any]) -> list[str]:
+    """The --source drill-down inside the campaign section."""
+    lines: list[str] = []
+    for source_id, entry in detail.items():
+        lines.append(f"  == source {source_id} ==")
+        if not entry.get("in_population"):
+            lines.append(f"    {entry['note']}")
+            continue
+        for solver, cell in entry.items():
+            if solver == "in_population":
+                continue
+            gaps = ", ".join(gap["reason"] for gap in cell["gaps"]) or "none"
+            lines.append(
+                f"    {solver}: {cell['state']} n_missing={cell['n_missing']} "
+                f"scored={cell['scored_attempts']}/{cell['attempts_recorded']} attempts "
+                f"panel_tasks={cell['tasks_in_panel']} gaps=[{gaps}]"
+            )
+            lines.append(f"      latest evidence: {cell['latest_evidence_uri']} at {cell['latest_recorded_at']}")
+            lines.append(f"      registry_revision: {cell['registry_revision']}")
+    return lines
+
+
 def render_text(report: dict[str, Any]) -> str:
     lines = [f"Atlas difficulty report — {report['generated_at']}", ""]
+    campaign = report.get("campaign_section")
+    if campaign is not None:
+        lines.extend(render_campaign_section(campaign))
+        lines.append("")
     if report.get("source_detail") is not None or report.get("sources_without_rows"):
         lines.extend(render_source_section(report))
+    if report["solvers"]:
+        lines.append("== GB200-era history (s3://marin-rno2a run chain; superseded by the campaign above) ==")
     for solver, section in report["solvers"].items():
         lines.append(f"== {solver} ==")
         lines.append(f"  identity: {_identity_line(section['identity'])}")
@@ -832,6 +1243,26 @@ def main() -> None:
     parser.add_argument("--prepared", action="store_true", help="Read prepared.json for exact per-run selections.")
     parser.add_argument("--no-iris", action="store_true", help="Skip the Iris job listing.")
     parser.add_argument(
+        "--ledger",
+        default=RECONCILER_LEDGER,
+        help="Reconciler campaign ledger root to report over (default: the TPU v4 campaign).",
+    )
+    parser.add_argument(
+        "--no-campaign",
+        action="store_true",
+        help="Skip the reconciler campaign section and report only the GB200-era history.",
+    )
+    parser.add_argument(
+        "--since",
+        default="24h",
+        help="Campaign delta window (default 24h): a duration like 24h/7d or an ISO timestamp with timezone.",
+    )
+    parser.add_argument(
+        "--no-history",
+        action="store_true",
+        help="Skip the GB200-era run chain and report only the reconciler campaign.",
+    )
+    parser.add_argument(
         "--queue",
         action="append",
         metavar="SHA256=PATH",
@@ -844,17 +1275,44 @@ def main() -> None:
     for item in args.queue or []:
         sha, _, path = item.partition("=")
         queue_overrides[sha] = path
-    report = build_report(
-        base=args.base,
-        solvers=tuple(args.solver or ()),
-        include_prepared=args.prepared,
-        with_iris=not args.no_iris,
-        queue_overrides=queue_overrides,
-        source_ids=tuple(args.source or ()),
-    )
+    since = _parse_since(args.since)
+    source_ids = tuple(args.source or ())
+    campaign_ledger = None if args.no_campaign else args.ledger
+    if args.no_history:
+        report = {
+            "generated_at": dt.datetime.now(dt.UTC).isoformat(),
+            "campaign_section": build_campaign_report(args.ledger, since, source_ids) if not args.no_campaign else None,
+            "solvers": {},
+            "active_iris_jobs": [],
+            "active_runs_by_solver": None,
+            "active_jobs_without_run_root": [],
+        }
+    else:
+        report = build_report(
+            base=args.base,
+            solvers=tuple(args.solver or ()),
+            include_prepared=args.prepared,
+            with_iris=not args.no_iris,
+            queue_overrides=queue_overrides,
+            source_ids=source_ids,
+            campaign_ledger=campaign_ledger,
+            since=since,
+        )
     print(render_text(report))
     if args.json is not None:
         args.json.write_text(json.dumps(report, indent=2, default=str) + "\n")
+
+
+def _parse_since(value: str) -> dt.datetime:
+    """A duration like 24h, or an ISO timestamp with timezone."""
+    if value.endswith("h"):
+        return dt.datetime.now(dt.UTC) - dt.timedelta(hours=float(value[:-1]))
+    if value.endswith("d"):
+        return dt.datetime.now(dt.UTC) - dt.timedelta(days=float(value[:-1]))
+    parsed = dt.datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise ValueError("--since requires a timezone or a duration such as 24h")
+    return parsed.astimezone(dt.UTC)
 
 
 if __name__ == "__main__":
