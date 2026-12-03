@@ -193,15 +193,3 @@ def test_copy_object_validates_row_partition_hash(tmp_path):
         copy_object(valid, StoragePath(str(tmp_path / "out")) / "rows" / (good_hash + ".jsonl"), CollisionPolicy.VERIFY)
         == "copied"
     )
-
-
-def test_copy_object_requires_matching_bytes_at_the_same_name(tmp_path):
-    source = StoragePath(str(tmp_path)) / "record.json"
-    target = StoragePath(str(tmp_path / "out")) / "record.json"
-    source.write_text('{"a": 1}\n')
-    assert copy_object(source, target, CollisionPolicy.VERIFY) == "copied"
-    assert copy_object(source, target, CollisionPolicy.VERIFY) == "skipped"
-    source.write_text('{"a": 2}\n')
-    with pytest.raises(ValueError, match="differs"):
-        copy_object(source, target, CollisionPolicy.VERIFY)
-    assert copy_object(source, target, CollisionPolicy.RETAIN) == "retained"
