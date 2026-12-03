@@ -77,7 +77,8 @@ from skyrl_train.rollouts.workers import WorkerShard, detached_config
 from skyrl_train.rollouts.loop_judge import LoopJudgeCallback, LoopJudgeConfig
 from skyrl_train.rollouts.finalization import finalize_trajectory_batch, propagate_data_sources
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
-from skyrl_train.rollout_observability import rollout_phase, rollout_waitfrom skyrl_train.trajectory_runners.model_clients import (
+from skyrl_train.rollout_observability import rollout_phase, rollout_wait
+from skyrl_train.trajectory_runners.model_clients import (
     ContextLengthExceededError,
     REASONING_VIOLATION_TOKENS_KEY,
     REASONING_VIOLATIONS_KEY,

@@ -86,7 +86,7 @@ async def test_failed_flag_charges_once_and_persists_exact_judge_input(tmp_path,
     monkeypatch.setattr(loop_judge, "judge_reply", reply)
     request, output = batch([0.0], token_rewards=token_rewards)
     callback = LoopJudgeCallback(LoopJudgeConfig(enabled=True, penalty=0.7, trace_root=str(tmp_path)), Tokenizer())
-    await finalize_trajectory_batch(request, output, {}, None, callback)
+    await finalize_trajectory_batch(request, output, {}, callback)
     assert output["rewards"] == ([[0.0, -0.7]] if token_rewards else [-0.7])
     assert output["unshaped_rewards"] == [0.0]
     assert output["reward_shaping_components"][0]["loop_judge"] == -0.7
