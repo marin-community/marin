@@ -54,7 +54,6 @@ from experiments.post_training.task_curation.images.build import (
     environment_artifact,
 )
 from experiments.post_training.task_curation.pipeline import (
-    CampaignMachines,
     CurationRecipe,
     DownloadRequest,
     HarborHubSource,
@@ -94,7 +93,7 @@ def config() -> SourcePipelineConfig:
         execution=AuditExecution(),
         filter_policy=FilterPolicy(),
         normalized_shards=2,
-        machines=CampaignMachines(),
+        deployment=ShellboxConfig(order=(Backend.SHELLSIM, Backend.LOCAL)),
     )
 
 
@@ -141,10 +140,8 @@ def test_review_settings_enter_identity_only_with_a_rubric(config):
 def test_image_factory_enters_identity_only_with_controls(config):
     iris = replace(
         config,
-        machines=CampaignMachines(
-            ShellboxConfig(
-                order=(Backend.IRIS,), options={Backend.IRIS: {"controller_url": "http://controller.invalid"}}
-            )
+        deployment=ShellboxConfig(
+            order=(Backend.IRIS,), options={Backend.IRIS: {"controller_url": "http://controller.invalid"}}
         ),
     )
     assert step_name(math500(), iris) != step_name(math500(), config)
@@ -277,7 +274,7 @@ def test_recipe_result_omits_skipped_review_and_verification_stages(tmp_path, co
     options = PipelineOptions(
         SourceProcessingMode.SAMPLE,
         runtime,
-        recipe_settings=RecipeSettings(config=replace(config, review=None, execution=AuditExecution(), machines=None)),
+        recipe_settings=RecipeSettings(config=replace(config, review=None, execution=AuditExecution(), deployment=None)),
     )
     step = source_step(pipeline, options)
     # Substitute only the HF transfer boundary; materialize the real declared dependency.
@@ -375,7 +372,7 @@ def test_reviewed_local_inputs_keep_controls_and_invalidate_changed_bytes(
             config=replace(
                 config,
                 review=None,
-                machines=None,
+                deployment=None,
                 quality_policy=SourceQualityPolicy(sample_size=1),
                 verification_policy=SourceVerificationPolicy(10, 0, 1, 1),
             )
@@ -480,7 +477,7 @@ def test_reviewed_input_mutation_fails_instead_of_publishing_under_planned_ident
             files={file.name: file} if changed_input == "file" else {},
             auxiliary={"answers": str(auxiliary)},
         ),
-        recipe_settings=RecipeSettings(config=replace(config, review=None, machines=None)),
+        recipe_settings=RecipeSettings(config=replace(config, review=None, deployment=None)),
     )
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "artifacts"))
     planned = source_step(recipe, options)
@@ -610,7 +607,7 @@ def test_recipe_without_review_uses_its_explicit_connection_for_judge_controls(
                 config,
                 review=None,
                 execution=AuditExecution(),
-                machines=None,
+                deployment=None,
                 verification_policy=SourceVerificationPolicy(10, 0, 1, 1),
             ),
             base_url=f"http://127.0.0.1:{review_server.server_port}/v1",

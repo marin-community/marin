@@ -42,6 +42,11 @@ Exiting the lease closes the machine. If startup finishes after cancellation,
 Shellbox closes that machine too. Closing the context drains outstanding leases.
 Use `context.allocate_task(spec)` for multiple containers that share a lifetime.
 
+Use `await context.create_machine(spec)` when an existing resource owner needs
+to keep the machine across operations. Shellbox owns interrupted startup and
+the caller owns `Machine.close()` after the call returns. Both APIs use the
+same configured factory instances.
+
 Local selects a bubblewrap executable by starting the requested sandbox. The
 factory tries the bundled binary first and can fall back to the binary on
 `PATH`. Local verifies command entry before returning the sandbox. Required

@@ -6,18 +6,20 @@
 import asyncio
 import os
 from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
-from shellbox.context import MachineLease, ShellboxContext
+from shellbox.context import ShellboxContext
 from shellbox.image import TaskResource
 from shellbox.machine import (
     Command,
     ExitReason,
     Machine,
     MachineCapability,
+    MachineSpec,
     Result,
 )
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
@@ -26,7 +28,7 @@ from taskcompendium.models import EnvironmentRequirements, TaskSpec
 from taskcompendium.runtime.environment import resolve_host_environment
 from taskcompendium.runtime.resources import resource_bytes
 
-from rolloutengine.cleanup import _Cleanup, _CleanupError
+from rolloutengine.cleanup import _Cleanup
 
 SETUP_OUTPUT_CHARS = 2000
 """How much of a failed setup command's stdout and stderr the error keeps, from the end."""
@@ -43,26 +45,17 @@ async def _install_resources(machine: Machine, resources: tuple[TaskResource, ..
             await machine.upload(source, f"/{resource.path}")
 
 
-async def _acquire_machine(
+def _attempt_machine(
+    machines: ShellboxContext,
+    spec: MachineSpec,
     runtime: MachineRuntimeSpec,
-    lease: MachineLease,
     cleanup: _Cleanup,
-    owned: AsyncExitStack,
-) -> MachineLease:
-    """Enter a Shellbox lease and apply the attempt's cleanup budget at exit."""
-    machine_cleanup = cleanup
-    if runtime.cleanup_timeout is not None:
-        machine_cleanup = _Cleanup(runtime.cleanup_timeout, cleanup.errors)
-    operation = "machine_close"
-    async with AsyncExitStack() as allocation:
-        try:
-            await allocation.enter_async_context(lease)
-        except (TimeoutError, asyncio.CancelledError):
-            if lease.cleanup_pending:
-                cleanup.errors.append(_CleanupError(operation, "CleanupPending"))
-            raise
-        owned.push_async_callback(machine_cleanup.run, operation, allocation.pop_all().aclose)
-    return lease
+) -> AbstractAsyncContextManager[Machine]:
+    return machines.allocate_machine(
+        spec,
+        cleanup_timeout=runtime.cleanup_timeout or cleanup.timeout,
+        on_cleanup_error=partial(cleanup.record, "machine_close"),
+    )
 
 
 def _output_tail(output: bytes) -> str:
@@ -118,8 +111,7 @@ async def _prepare_machine(
         spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities)
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, dict(os.environ))
 
-        lease = await _acquire_machine(runtime, machines.allocate_machine(spec), cleanup, owned)
-        machine = with_user(lease.machine, user)
+        machine = with_user(await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup)), user)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
             result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))

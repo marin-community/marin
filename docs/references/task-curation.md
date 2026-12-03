@@ -415,16 +415,11 @@ their reasons, the license, and the research-artifact warning. The Atlas entry f
 converted dataset points at that repository and its pinned revision, with the upstream
 source recorded as provenance.
 
-Measurement runs that production path rather than reimplementing it
-(`experiments/post_training/task_curation/daytona_identity.py`): each pinned
-task's environment is materialized to a build context, the `MachineSpec` is
-built through Harbor's own task-config mapping
-(`harbor.environments.daytona.machine_spec`), and the name comes from
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec` — the same
-derivation the Daytona factory uses to name and create snapshots. A task the
-production validation rejects (for example a Dockerfile with `ADD`, which
-Daytona cannot build) counts as a failure and is reported, not treated as safe.
-No Daytona API calls are made. `oracle_validation` separately records how
+For a quota measurement, construct each task's machine request using the execution
+path and count distinct names from
+`shellbox.backends.daytona.snapshot.snapshot_request_for_spec`. Check the
+requirements through a Daytona deployment's Shellbox context and count refusals
+separately. This measurement makes no Daytona API calls. `oracle_validation` records how
 execution was qualified; see
 [Sources without oracle solutions](#sources-without-oracle-solutions). A
 `SourceReference` groups a
@@ -754,9 +749,8 @@ uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
 Pass the resulting JSONL to the offline command with `--liveness /path/to/liveness.jsonl`
 to combine the receipts. That command rejects duplicate and unknown task IDs.
 
-This phase needs a Daytona credential for image-graded tasks. It records each
-sample's outcome and snapshot name in the JSONL file. Hand snapshot names to an
-operator for cleanup as `.agents/ops/daytona.md` describes.
+This phase needs a Daytona credential for image-graded tasks. The JSONL file
+records each sample's verdict, verifier exit status, and executed-test count.
 
 ## Conversion modes
 

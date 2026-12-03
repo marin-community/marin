@@ -36,7 +36,7 @@ from marin.evaluation.runner import (
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
 from marin.inference.iris import RemoteInferenceStartupError
-from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
+from shellbox.deployment import DAYTONA_EGRESS
 from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import PiAgent
 
@@ -46,7 +46,7 @@ from experiments.evaluation.benchmark import fixed_benchmarks
 from experiments.evaluation.catalog import evaluation_benchmarks
 from experiments.evaluation.cli import cli
 from experiments.evaluation.curated import load_evaluations
-from experiments.evaluation.evals import DAYTONA_SECRET_ENV, HarborDefinition, resolve_evaluations
+from experiments.evaluation.evals import DAYTONA_EVAL_SECRET, HarborDefinition, resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, build_evaluation_steps, prepare_evaluation_batch
 from experiments.evaluation.models import models
 from experiments.post_training.task_curation.harbor_hub import REGISTRY_HOST
@@ -846,8 +846,8 @@ def test_agent_launch_binds_daytona_credentials_only_to_daytona_task_machines(ag
         max_output_tokens=4096,
     )
     daytona = backend is None
-    assert (batch.secret_env.get(DAYTONA_API_KEY) == DAYTONA_SECRET_ENV[DAYTONA_API_KEY]) is daytona
-    assert (DAYTONA_API_KEY in evaluation.secret_env_keys) is daytona
+    assert (batch.secret_env.get("DAYTONA_EVAL_API_KEY") == DAYTONA_EVAL_SECRET) is daytona
+    assert ("DAYTONA_EVAL_API_KEY" in evaluation.secret_env_keys) is daytona
     assert set(DAYTONA_EGRESS).issubset(batch.egress_allow) is daytona
 
 

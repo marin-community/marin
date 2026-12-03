@@ -37,20 +37,10 @@ from marin.execution.lazy import ArtifactStep, StepContext
 from marin.inference.openai_batch import OpenAIBatchClient
 from marin.inference.openai_chat import OpenAIChatClient
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import (
-    DEFAULT_MACHINE_WORKDIR,
-    Backend,
-    CommandSemantics,
-    MachineCapability,
-    MachineSpec,
-    NetworkPolicy,
-    UnsupportedMachineSpec,
-)
-from shellbox.requirements import machine_spec
-from taskcompendium.models import DEFAULT_WORKSPACE, EnvironmentRequirements
-from taskcompendium.pipeline.controls import GradingMachines, controls_identity
+from shellbox.machine import CommandSemantics
+from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.pipeline.controls import controls_identity
 from taskcompendium.pipeline.fingerprints import callable_identity, recipe_code_identity
 from taskcompendium.pipeline.inputs import ConversionContext, FileParts, SourceFileOverride, SourceFiles, SourceFormat
 from taskcompendium.pipeline.models import (
@@ -106,7 +96,6 @@ QUICK_VERSION = "2026.10.14.1"
 URL_CHUNK_BYTES = 1024 * 1024
 URL_TIMEOUT = 60
 WEB_SCHEMES = frozenset({"http", "https"})
-IMAGE_MACHINE_CPUS = 4
 INPUT_OVERRIDES_REVISION = "2"
 
 
@@ -350,39 +339,6 @@ class CurationRecipe:
         return self.source.files
 
 
-@dataclass(frozen=True)
-class CampaignMachines:
-    """Configure the deployment that runs curation controls."""
-
-    deployment: ShellboxConfig = field(
-        default_factory=lambda: ShellboxConfig(
-            order=(Backend.SHELLSIM, Backend.LOCAL), options={Backend.LOCAL: {"image_mode": "host_only"}}
-        )
-    )
-    image_cpus: int = IMAGE_MACHINE_CPUS
-
-    def identity(self) -> dict[str, Any]:
-        return {"deployment": self.deployment.model_dump(mode="json"), "image_cpus": self.image_cpus}
-
-    def context(self) -> ShellboxContext:
-        return self.deployment.context()
-
-    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
-        if environment.network is NetworkPolicy.ALLOW:
-            raise UnsupportedMachineSpec("Curation controls run with network access denied")
-        spec = machine_spec(environment, package_workspace=DEFAULT_WORKSPACE)
-        simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
-        if simulated and environment.working_directory is None:
-            spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)
-        image = environment.docker_image is not None or environment.docker_build is not None
-        cpus = self.image_cpus if image else None
-        return replace(
-            spec,
-            cpus=spec.cpus if spec.cpus is not None else cpus,
-            memory_mb=spec.memory_mb if spec.memory_mb is not None else memory_mb if image or simulated else None,
-        )
-
-
 def _reviewer(
     review: ReviewConfig,
     base_url: str,
@@ -413,7 +369,7 @@ def _pipeline_config(
     mode: SourceProcessingMode,
     review: ReviewConfig | None,
     reviewer: Reviewer | None,
-    machines: GradingMachines | None,
+    deployment: ShellboxConfig | None,
     *,
     seed: int,
     quality_sample_size: int,
@@ -438,7 +394,7 @@ def _pipeline_config(
         ),
         filter_policy=FilterPolicy(),
         normalized_shards=normalized_shards,
-        machines=machines,
+        deployment=deployment,
     )
 
 
@@ -458,7 +414,7 @@ def _source_config(
         mode,
         review,
         None,
-        settings.machines if controls is not None else None,
+        settings.deployment if controls is not None else None,
         seed=settings.seed,
         quality_sample_size=settings.quality_sample_size,
         verification_sample_size=settings.verification_sample_size,
@@ -504,7 +460,7 @@ def process_rows(source: RlDataSource[CurationRecipe], options: PipelineOptions)
         raise ValueError(f"Source processing requires recipe settings: {source.name}")
     config = _source_config(options.recipe_settings, options.mode, recipe.controls, recipe.rubric)
     if recipe.controls is None:
-        config = replace(config, machines=None)
+        config = replace(config, deployment=None)
     return cast(ArtifactStep[CampaignArtifact], _reviewed_step(recipe, config, options))
 
 
@@ -709,8 +665,10 @@ def pipeline_identity(
         "rubric": pipeline.rubric,
         "review": asdict(config.review) if pipeline.rubric is not None else None,
         "controls": controls_identity(pipeline.controls) if pipeline.controls is not None else None,
-        "machines": (
-            config.machines.identity() if pipeline.controls is not None and config.machines is not None else None
+        "deployment": (
+            config.deployment.model_dump(mode="json")
+            if pipeline.controls is not None and config.deployment is not None
+            else None
         ),
         "mode": config.mode,
         "review_batch_size": execution.review_batch_size,

@@ -5,12 +5,13 @@
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
-from shellbox.context import MachineLease, ShellboxContext
+from shellbox.context import ShellboxContext
 from shellbox.machine import Machine
 from shellbox.requirements import machine_spec
 from shellbox.users import without_user
@@ -29,12 +30,11 @@ from taskcompendium.models import (
     grades_with_judge,
     judge_spec,
 )
-from taskcompendium.runtime.environment import Sandbox
-from taskcompendium.runtime.grading import EnterVerifierLease, grade_in_agent_machine, grade_in_sandbox
+from taskcompendium.runtime.grading import Verifier, grade_in_agent_machine, grade_in_sandbox
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _acquire_machine
+from rolloutengine.machines import _attempt_machine
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -114,7 +114,7 @@ async def _grade_rollout(
     resources: AsyncExitStack,
     *,
     stop_reason: str,
-    verifier: EnterVerifierLease | None = None,
+    verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -146,15 +146,20 @@ async def _grade_rollout(
 
     request = machine_spec(placement.environment, selection)
 
-    async def enter(lease: MachineLease) -> MachineLease:
-        return await _acquire_machine(selection, lease, cleanup, resources)
+    async def verify_in_attempt(verifier: Verifier) -> GradeResult:
+        async with asyncio.timeout_at(verifier.startup_deadline):
+            sandbox = await resources.enter_async_context(
+                _attempt_machine(machines, verifier.request, selection, cleanup)
+            )
+        return await verifier.grade(sandbox)
 
     return await grade_in_sandbox(
         task,
         attempt,
-        Sandbox(machines, request),
+        machines,
+        request,
         task_machine=machine,
         timeout=spec.limits.verifier_timeout,
         judge_connection=judge,
-        verifier=enter if verifier is None else verifier,
+        verify=verify_in_attempt if verify is None else verify,
     )

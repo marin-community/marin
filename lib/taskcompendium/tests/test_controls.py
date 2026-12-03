@@ -21,12 +21,10 @@ from shellbox.machine import (
     DockerImage,
     Machine,
     MachineSpec,
-    PackageSpec,
     Result,
     UnsupportedMachineSpec,
 )
 from shellbox.machine import Machine as ShellboxMachine
-from shellbox.requirements import apply_machine_requirements, machine_spec
 from verifyit.spec import SchemaFormat
 
 from taskcompendium.convert.answers import (
@@ -34,7 +32,6 @@ from taskcompendium.convert.answers import (
     numeric_answer_task,
 )
 from taskcompendium.models import (
-    DEFAULT_WORKSPACE,
     AnswerType,
     EnvironmentRequirements,
     GraderMachine,
@@ -44,13 +41,12 @@ from taskcompendium.models import (
     Source,
     TaskSpec,
 )
-from taskcompendium.pipeline.controls import answer_reply, control_suite, reference_reply
+from taskcompendium.pipeline.controls import answer_reply, reference_reply, run_controls
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
 from taskcompendium.runtime.resources import inline_resource
 
 from .pipeline_stages import (
     GRADER_IMAGE,
-    FixtureGradingMachines,
     ShellSimImages,
     UnavailableImages,
     script_graded,
@@ -102,8 +98,8 @@ class RecordingImages(DockerMachineFactory):
         return machine
 
 
-def checks(task: TaskSpec, controls: Controls, machines: FixtureGradingMachines | None = None) -> dict[str, CheckStatus]:
-    return {check.check: check.status for check in control_suite(controls, machines).run(task).checks}
+def checks(task: TaskSpec, controls: Controls, machines: ShellboxContext | None = None) -> dict[str, CheckStatus]:
+    return {check.check: check.status for check in run_controls(task, controls=controls, machines=machines).checks}
 
 
 def in_process_task(kind: str) -> TaskSpec:
@@ -162,7 +158,7 @@ def test_task_without_a_golden_is_checked_with_an_empty_submission(controls):
 
 def test_graders_without_offline_grading_have_unsupported_controls():
     task = in_process_task("numeric").model_copy(update={"grader": NoGrader(reason="Source evaluator unavailable")})
-    report = control_suite(REFERENCE_CONTROLS, FixtureGradingMachines()).run(task)
+    report = run_controls(task, controls=REFERENCE_CONTROLS, machines=ShellboxContext((ShellSimImages(),)))
     assert [check.status for check in report.checks] == [CheckStatus.UNSUPPORTED]
 
 
@@ -178,7 +174,7 @@ def test_graders_without_offline_grading_have_unsupported_controls():
     ids=["reply", "oracle_relative_answer_file", "oracle_absolute_answer_file", "workspace_files", "oracle_files"],
 )
 def test_sandbox_golden_is_graded_in_a_fresh_grader_machine(task, golden):
-    assert checks(task, Controls(golden=golden), FixtureGradingMachines()) == {"golden": PASS}
+    assert checks(task, Controls(golden=golden), ShellboxContext((ShellSimImages(),))) == {"golden": PASS}
 
 
 @pytest.mark.parametrize(
@@ -191,7 +187,7 @@ def test_sandbox_golden_is_graded_in_a_fresh_grader_machine(task, golden):
     ids=["oracle_exits_nonzero", "oracle_writes_no_file", "oracle_writes_no_answer_file"],
 )
 def test_oracle_without_a_correct_submission_fails_the_golden_control(task, oracle):
-    assert checks(task, Controls(golden=lambda _: oracle), FixtureGradingMachines()) == {"golden": FAIL}
+    assert checks(task, Controls(golden=lambda _: oracle), ShellboxContext((ShellSimImages(),))) == {"golden": FAIL}
 
 
 @pytest.mark.parametrize(
@@ -212,13 +208,13 @@ def test_empty_control_runs_the_script_grader_on_an_empty_answer_file(script, st
     task = task.model_copy(
         update={"grader": grader.model_copy(update={"placement": GraderMachine(environment=environment)})}
     )
-    assert checks(task, Controls(), FixtureGradingMachines(images)) == {"empty": status}
+    assert checks(task, Controls(), ShellboxContext((images,))) == {"empty": status}
     assert [machine.image for machine in images.created] == [GRADER_IMAGE]
 
 
 def test_grader_that_rewards_an_empty_submission_marks_the_task_defective():
     task = script_graded(file_task(), b"true\n", answer_path=None)
-    assert checks(task, Controls(), FixtureGradingMachines()) == {"empty": DEFECT}
+    assert checks(task, Controls(), ShellboxContext((ShellSimImages(),))) == {"empty": DEFECT}
 
 
 @pytest.mark.parametrize(
@@ -232,7 +228,7 @@ def test_grader_that_rewards_an_empty_submission_marks_the_task_defective():
 )
 def test_unavailable_grading_machines_are_infrastructure_errors(golden, check):
     controls = Controls(golden=golden)
-    assert checks(file_task(), controls, FixtureGradingMachines(UnavailableImages())) == {check: CheckStatus.INFRA_ERROR}
+    assert checks(file_task(), controls, ShellboxContext((UnavailableImages(),))) == {check: CheckStatus.INFRA_ERROR}
 
 
 def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_path):
@@ -240,18 +236,8 @@ def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_
     unused = RecordingImages()
     local = LocalMachineFactory(bwrap=tmp_path / "missing-bwrap")
 
-    class Pools(FixtureGradingMachines):
-        def context(self):
-            return ShellboxContext((local, remote, unused))
-
-        def machine_spec(self, environment, _memory_mb):
-            image = environment.docker_image
-            assert image is not None
-            spec = apply_machine_requirements(environment, MachineSpec(RegistryImage(image)))
-            return spec
-
     task = script_graded(answer_task(), b"test -f answer.txt && test ! -s answer.txt\n")
-    (check,) = control_suite(Controls(), Pools()).run(task).checks
+    (check,) = run_controls(task, controls=Controls(), machines=ShellboxContext((local, remote, unused))).checks
     assert (check.check, check.status) == ("empty", DEFECT)
     assert [machine.image for machine in remote.created] == [GRADER_IMAGE]
     assert unused.created == []
@@ -271,22 +257,10 @@ def test_oracle_runs_in_the_agent_image_and_otherwise_in_the_grader_image(agent_
         task = TaskSpec.model_validate(task.model_copy(update={"environment_requirements": requirements}).model_dump())
     images = RecordingImages()
     controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
-    assert checks(task, controls, FixtureGradingMachines(images)) == {"golden": PASS}
+    assert checks(task, controls, ShellboxContext((images,))) == {"golden": PASS}
     oracles = [machine for machine in images.created if "/solution/solve.sh" in machine.uploads]
     assert [machine.image for machine in oracles] == [oracle_image]
     assert {machine.image for machine in images.created if machine not in oracles} == {GRADER_IMAGE}
-
-
-class OracleMachines(FixtureGradingMachines):
-    """Provide image machines and a simulator, leaving lock preparation unsupported."""
-
-    def context(self) -> ShellboxContext:
-        return ShellboxContext((ShellSimMachineFactory(), self.factory))
-
-    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
-        source = PackageSpec() if environment.docker_image is None else DockerImage(environment.docker_image)
-        spec = apply_machine_requirements(environment, MachineSpec(source, memory_mb=memory_mb))
-        return spec
 
 
 def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeypatch):
@@ -304,21 +278,11 @@ def test_oracle_uses_simulator_directory_and_setup_before_native_grading(monkeyp
     controls = Controls(
         golden=lambda _: OracleCommand('test "$PWD" = /agent && cat ready.txt > answer.out', answer_file="answer.out")
     )
-    assert checks(task, controls, OracleMachines()) == {"golden": PASS}
+    assert checks(task, controls, ShellboxContext((ShellSimMachineFactory(), ShellSimImages()))) == {"golden": PASS}
 
 
 def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_machine_environment):
     environment, factory = local_machine_environment
-
-    class LocalMachines:
-        def identity(self) -> dict[str, str]:
-            return {"backend": "local"}
-
-        def context(self) -> ShellboxContext:
-            return ShellboxContext((factory,))
-
-        def machine_spec(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> MachineSpec:
-            return machine_spec(requirements, package_workspace=DEFAULT_WORKSPACE)
 
     task = answer_task()
     task = task.model_copy(
@@ -339,7 +303,7 @@ def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_mach
     )
     controls = Controls(golden=lambda _: OracleCommand("cat ready.txt > answer.out", answer_file="answer.out"))
 
-    report = control_suite(controls, LocalMachines()).run(task)
+    report = run_controls(task, controls=controls, machines=ShellboxContext((factory,)))
 
     assert {check.check: check.status for check in report.checks} == {"golden": PASS}
 
@@ -353,7 +317,7 @@ def test_lock_backed_oracle_rejects_image_only_provider_before_acquisition():
         }
     )
     images = RecordingImages()
-    suite = control_suite(Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh")), OracleMachines(images))
+    controls = Controls(golden=lambda _: OracleCommand("bash /solution/solve.sh"))
     with pytest.raises(UnsupportedMachineSpec):
-        suite.run(task)
+        run_controls(task, controls=controls, machines=ShellboxContext((ShellSimMachineFactory(), images)))
     assert images.created == []

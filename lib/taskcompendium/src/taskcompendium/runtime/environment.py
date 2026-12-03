@@ -7,9 +7,7 @@ import hashlib
 import re
 from collections.abc import Mapping
 from dataclasses import replace
-from typing import NamedTuple
 
-from shellbox.context import ShellboxContext
 from shellbox.machine import (
     HostImage,
     MachineSpec,
@@ -56,13 +54,6 @@ def resolve_env_vars(environment: Mapping[str, str], host_environment: Mapping[s
         else:
             raise ValueError(f"Environment variable '{name}' not found in host environment")
     return resolved
-
-
-class Sandbox(NamedTuple):
-    """The deployment context and machine request for one task environment."""
-
-    context: ShellboxContext
-    spec: MachineSpec
 
 
 def resolve_host_environment(

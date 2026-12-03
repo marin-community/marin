@@ -11,7 +11,7 @@ import pytest
 from shellbox.machine import CommandSemantics, MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
 from shellbox.requirements import EndpointRequirement, ReadinessRequirement, apply_machine_requirements
 
-from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, TerminusAgent
+from taskcompendium.evaluation.spec import AgentEpisode, EpisodeLimits, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
 from taskcompendium.importers.harbor.package import (
     AnswerFile,
@@ -372,7 +372,6 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
         "tags": "bash,text",
         "harbor_path": "prebuilt-separate",
     }
-    assert lowered.episode == EpisodeInputs(agent_timeout=900, verifier_timeout=300)
     requirements = lowered.task.environment_requirements
     assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb, requirements.network) == (
         2,

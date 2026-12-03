@@ -193,12 +193,10 @@ class QemuEnvironment(BaseEnvironment):
                 }
             },
         )
-        async with AsyncExitStack() as startup:
-            machines = await startup.enter_async_context(deployment.context())
-            machine = await startup.enter_async_context(machines.allocate_machine(spec))
-            self.machine = cast(QemuMachine, machine)
-            self._lifetime = startup.pop_all()
         try:
+            machines = await self._lifetime.enter_async_context(deployment.context())
+            machine = await self._lifetime.enter_async_context(machines.allocate_machine(spec))
+            self.machine = cast(QemuMachine, machine)
             self._validate_image_metadata(self.machine.metadata)
             self.logger.info("QEMU accelerator: %s", self.machine.active_acceleration)
             await self._upload_environment_dir_after_start()

@@ -36,6 +36,8 @@ def factory() -> local.LocalMachineFactory:
     try:
         asyncio.run(check())
     except local.SandboxUnavailable as error:
+        if os.environ.get("CI"):
+            raise
         pytest.skip(str(error))
     return factory
 

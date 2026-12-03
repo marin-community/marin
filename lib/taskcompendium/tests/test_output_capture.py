@@ -22,7 +22,6 @@ from verifyit.spec import StdioSpec
 from taskcompendium.convert.tasks import workspace_task
 from taskcompendium.models import EnvironmentRequirements, GradingAttempt, Source
 from taskcompendium.pipeline.models import RawRow
-from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import inline_resource
 
@@ -92,7 +91,8 @@ async def test_recursive_submission_stages_only_declared_files(executable_task):
     await grade_in_sandbox(
         task,
         GradingAttempt(finished(task), files),
-        Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))),
+        ShellboxContext((machines,)),
+        MachineSpec(DockerImage(IMAGE)),
     )
     uploaded = machines.machines[0].files
     assert uploaded["/app/package/solution.py"] == b"print(7)"
@@ -108,7 +108,8 @@ async def test_private_capture_root_rejected_before_grader_acquisition(executabl
         await grade_in_sandbox(
             task,
             GradingAttempt(finished(task), {root + "/file": b"tampered"}),
-            Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))),
+            ShellboxContext((machines,)),
+            MachineSpec(DockerImage(IMAGE)),
         )
     assert not machines.machines
 
@@ -121,6 +122,7 @@ async def test_submission_traversal_rejected_before_grader_acquisition(executabl
         await grade_in_sandbox(
             task,
             GradingAttempt(finished(task), {"/app/../tests/reference.py": b"tampered"}),
-            Sandbox(ShellboxContext((machines,)), MachineSpec(DockerImage(IMAGE))),
+            ShellboxContext((machines,)),
+            MachineSpec(DockerImage(IMAGE)),
         )
     assert not machines.machines

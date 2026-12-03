@@ -5,6 +5,8 @@
 
 import asyncio
 
+from shellbox.context import ShellboxContext
+from shellbox.machine import MachineSpec
 from verifyit.modes.grade_judge import JudgeConnection
 
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
@@ -17,7 +19,6 @@ from taskcompendium.models import (
     VerifyitGrader,
     grades_with_judge,
 )
-from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_empty_in_sandbox, grade_in_sandbox
 
 
@@ -25,7 +26,8 @@ def grade_task(
     task: TaskSpec,
     attempt: GradingAttempt,
     *,
-    sandbox: Sandbox | None = None,
+    machines: ShellboxContext | None = None,
+    request: MachineSpec | None = None,
     judge_connection: JudgeConnection | None = None,
 ) -> GradeResult:
     """Grade with an explicit judge connection, in process, or in a fresh grading machine.
@@ -42,15 +44,16 @@ def grade_task(
         return grade_answer(task, attempt)
     if isinstance(grader.placement, AgentMachine):
         return GradeResult(Outcome.INFRA_ERROR, None, "Grading in the agent's machine requires the live task machine")
-    if sandbox is None:
-        return GradeResult(Outcome.INFRA_ERROR, None, "Sandbox grading requires a sandbox")
-    return asyncio.run(sandbox_grade(task, attempt, sandbox, judge_connection=judge_connection))
+    if machines is None or request is None:
+        return GradeResult(Outcome.INFRA_ERROR, None, "Sandbox grading requires a deployment and machine request")
+    return asyncio.run(sandbox_grade(task, attempt, machines, request, judge_connection=judge_connection))
 
 
 async def sandbox_grade(
     task: TaskSpec,
     attempt: GradingAttempt | None,
-    sandbox: Sandbox,
+    machines: ShellboxContext,
+    request: MachineSpec,
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
@@ -58,7 +61,11 @@ async def sandbox_grade(
     """Grade a submission or run the empty control, reporting machine failures as infrastructure errors."""
     try:
         if attempt is None:
-            return await grade_empty_in_sandbox(task, sandbox, timeout=timeout, judge_connection=judge_connection)
-        return await grade_in_sandbox(task, attempt, sandbox, timeout=timeout, judge_connection=judge_connection)
+            return await grade_empty_in_sandbox(
+                task, machines, request, timeout=timeout, judge_connection=judge_connection
+            )
+        return await grade_in_sandbox(
+            task, attempt, machines, request, timeout=timeout, judge_connection=judge_connection
+        )
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))

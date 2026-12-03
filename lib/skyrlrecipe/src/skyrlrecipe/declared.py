@@ -13,12 +13,12 @@ from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, Pos
 from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
 
-_DEFAULT_FACTORY_ORDER = ("shellsim", "docker", "daytona", "local")
+_DEFAULT_FACTORY_ORDER = ("shellsim", "docker")
 
 
 class _DeploymentOptions(TypedDict):
     order: tuple[str, ...]
-    options: dict[str, dict[str, Any] | None]
+    options: dict[str, dict[str, Any]]
 
 
 def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _DeploymentOptions]:
@@ -29,7 +29,7 @@ def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _
     evaluation = dict(training)
     for name, options in (settings.get("evaluation_backend_options") or {}).items():
         if name in order:
-            evaluation[name] = None if options is None else {**(training.get(name) or {}), **options}
+            evaluation[name] = {**training.get(name, {}), **options}
     return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 

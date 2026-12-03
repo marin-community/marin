@@ -189,13 +189,11 @@ class LocalEnvironment(BaseEnvironment):
         )
         self._judge = judge
         self._stopping = None
-        async with AsyncExitStack() as startup:
-            machines = await startup.enter_async_context(self.deployment.context())
-            execution = await startup.enter_async_context(machines.allocate_task(task_spec))
-            self._relay = startup.pop_all()
-        self.execution = execution
-        self.machine = cast(LocalMachine, execution.primary)
         try:
+            machines = await self._relay.enter_async_context(self.deployment.context())
+            execution = await self._relay.enter_async_context(machines.allocate_task(task_spec))
+            self.execution = execution
+            self.machine = cast(LocalMachine, execution.primary)
             await start_model_relays(
                 self.machine,
                 self._relay,

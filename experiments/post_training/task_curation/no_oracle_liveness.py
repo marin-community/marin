@@ -40,7 +40,6 @@ from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, NetworkPolicy
 from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import grader_environment
-from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
@@ -134,7 +133,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
             storage_mb=shape.storage_mb,
             startup_timeout=VERIFIER_TIMEOUT,
         )
-        result = await grade_empty_in_sandbox(task, Sandbox(machines, request), timeout=VERIFIER_TIMEOUT)
+        result = await grade_empty_in_sandbox(task, machines, request, timeout=VERIFIER_TIMEOUT)
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, "", str(error))
     except Exception as error:

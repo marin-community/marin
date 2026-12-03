@@ -64,7 +64,6 @@ from experiments.post_training.task_curation.embedding import (
     curation_embedding_pipeline,
 )
 from experiments.post_training.task_curation.local import artifact_prefix, run_local_steps
-from experiments.post_training.task_curation.pipeline import CampaignMachines
 from experiments.post_training.task_curation.selection import (
     SELECTION_INPUT_PREFIX,
     EvalLiteRecipe,
@@ -743,7 +742,7 @@ def main(
         normalized_shards=(
             normalized_shards if normalized_shards is not None else (LOCAL_NORMALIZED_SHARDS if cache_dir else None)
         ),
-        machines=CampaignMachines(_deployment(image_backend, controller_url, simulator_catalog)),
+        deployment=_deployment(image_backend, controller_url, simulator_catalog),
         seed=seed,
         quality_sample_size=quality_sample_size,
         verification_sample_size=verification_sample_size,

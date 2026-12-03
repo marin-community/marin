@@ -113,12 +113,10 @@ class ShellSimEnvironment(BaseEnvironment):
             network=NetworkPolicy.DENY,
             memory_mb=self.memory_mb,
         )
-        async with AsyncExitStack() as startup:
-            machines = await startup.enter_async_context(self.deployment.context())
-            machine = await startup.enter_async_context(machines.allocate_machine(spec))
-            self.machine = cast(ShellSimMachine, machine)
-            self._lifetime = startup.pop_all()
         try:
+            machines = await self._lifetime.enter_async_context(self.deployment.context())
+            machine = await self._lifetime.enter_async_context(machines.allocate_machine(spec))
+            self.machine = cast(ShellSimMachine, machine)
             if self.environment_dir.is_dir():
                 await self.machine.upload(self.environment_dir, workdir)
         except BaseException:

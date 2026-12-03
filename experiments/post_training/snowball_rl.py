@@ -551,7 +551,10 @@ _PRESETS = (
             config=_TRAIN_LONG.recipe.config.merge(
                 RecipePatch(
                     environment=sections.Environment(
-                        task_sessions={"factory_order": ["shellsim", "daytona", "docker", "local"]}
+                        task_sessions={
+                            "factory_order": ["shellsim", "daytona", "docker", "local"],
+                            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+                        }
                     )
                 )
             ),

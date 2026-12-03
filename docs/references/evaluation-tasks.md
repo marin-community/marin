@@ -215,10 +215,12 @@ the Shellbox deployment used by both agents and verifiers.
 The episode's limits replace the run's turn, token, model, agent, verifier, and attempt
 limits; the run still supplies `tool_turn_timeout` and `cleanup_timeout`. Machine
 settings are part of the run identity, so changing the backend requires a new result
-root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments. Daytona uses the eval
-account: the CLI reads its key from `DAYTONA_EVAL_API_KEY` (or `--daytona-api-key-env`),
-then passes the key to the Iris worker as `DAYTONA_API_KEY`
-and installs the Shellbox `daytona` extra. Harness names resolve through
+root. The worker supports `local`, `docker`, `daytona`, and `shellsim` deployments.
+For Daytona evaluations, set `deployment.options.daytona.api_key_env` to the
+credential name. Curated runs use `DAYTONA_EVAL_API_KEY`. The launcher forwards
+credentials declared by the deployment and installs its Shellbox extras. The
+Daytona factory reads the credential when it opens a provider connection.
+Harness names resolve through
 `marin.evaluation.task_worker.episode_harnesses`; library callers pass their own
 `harnesses` mapping to `run_evaluation`.
 

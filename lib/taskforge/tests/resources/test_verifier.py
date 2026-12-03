@@ -176,7 +176,6 @@ async def test_grades_and_solver_share_clean_machine_and_rehydrate_resources() -
         solver = RolloutResource(pool.rollouts, twelve, "test")
         result = await solver.run(SolverRollout(event().spec, 0, 0))
         assert result.grade.reward == 1
-        assert result.grade.diagnostics["verifier_lease"] == 4
         assert len(factory.machines) == 1 and not factory.machines[0].closed
     finally:
         await pool.close()
@@ -259,7 +258,6 @@ async def test_parallel_grades_are_serialized_on_one_machine() -> None:
     try:
         results = await asyncio.gather(*(resource.grade(event()) for _ in range(4)))
         assert all(result.reward == 1 for result in results)
-        assert sorted(result.diagnostics["verifier_lease"] for result in results) == [1, 2, 3, 4]
         assert len(factory.machines) == 1
     finally:
         await pool.close()
@@ -274,7 +272,6 @@ async def test_queued_grades_wait_outside_the_verifier_deadline() -> None:
     try:
         results = await asyncio.gather(*(resource.grade(candidate) for _ in range(4)))
         assert [result.reward for result in results] == [1, 1, 1, 1]
-        assert sorted(result.diagnostics["verifier_lease"] for result in results) == [1, 2, 3, 4]
     finally:
         await pool.close()
 
@@ -391,7 +388,6 @@ async def test_solver_machines_run_concurrently_before_shared_grading() -> None:
         async with asyncio.TaskGroup() as group:
             trials = [group.create_task(pool.rollouts.run_task(spec, model)) for _ in range(3)]
         assert all(trial.result().grade.reward == 1 for trial in trials)
-        assert sorted(trial.result().grade.diagnostics["verifier_lease"] for trial in trials) == [1, 2, 3]
         assert len(factory.machines) == 4
         assert sum(not machine.closed for machine in factory.machines) == 1
     finally:

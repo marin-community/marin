@@ -21,7 +21,6 @@ from taskcompendium.models import (
     TextMessage,
 )
 from taskcompendium.pipeline.models import RawRow
-from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.task_grading import grade_task
 
 from .test_runtime import LocalGradingMachines
@@ -72,6 +71,7 @@ def test_shipped_scorer_reward_is_the_grade(tmp_path: Path, task: TaskSpec, answ
     result = grade_task(
         task,
         GradingAttempt(trace),
-        sandbox=Sandbox(ShellboxContext((LocalGradingMachines(tmp_path / "machine"),)), MachineSpec(DockerImage(IMAGE))),
+        machines=ShellboxContext((LocalGradingMachines(tmp_path / "machine"),)),
+        request=MachineSpec(DockerImage(IMAGE)),
     )
     assert (result.status, result.reward) == (Outcome.GRADED, expected), result.error

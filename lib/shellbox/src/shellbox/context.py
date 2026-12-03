@@ -6,7 +6,8 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Coroutine, Iterable, Iterator
+from collections.abc import Callable, Coroutine, Iterable, Iterator
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any
@@ -22,6 +23,10 @@ from shellbox.process_session import await_cleanup, finish_owned, own_cleanup
 from shellbox.task import MachineFactory, Task, TaskSpec
 
 logger = logging.getLogger(__name__)
+
+
+class CleanupPending(RuntimeError):
+    """An interrupted startup is still being cleaned up by Shellbox."""
 
 
 class ShellboxContext:
@@ -58,13 +63,34 @@ class ShellboxContext:
         if next(self._matching_factories(spec), None) is None:
             raise UnsupportedMachineSpec(f"Could not find a suitable machine for {type(spec.source).__name__}")
 
-    def allocate_machine(self, spec: MachineSpec) -> "MachineLease":
-        """Return a lease that tries matching factories in deployment order on entry."""
-        return MachineLease(self, spec)
+    def allocate_machine(
+        self,
+        spec: MachineSpec,
+        *,
+        cleanup_timeout: float | None = None,
+        on_cleanup_error: Callable[[Exception], None] | None = None,
+    ) -> AbstractAsyncContextManager[Machine]:
+        """Yield a machine and close it on exit.
 
-    def allocate_task(self, spec: TaskSpec) -> "TaskLease":
+        The cleanup timeout bounds the wait. If supplied, the error handler
+        receives close failures and notices of cleanup still pending after startup.
+        """
+        return _MachineLease(self, spec, cleanup_timeout, on_cleanup_error)
+
+    async def create_machine(self, spec: MachineSpec) -> Machine:
+        """Allocate a machine whose caller owns `close()` after a successful return.
+
+        Shellbox owns cleanup if startup is interrupted. Prefer `allocate_machine`
+        when the machine fits a context-managed lifetime.
+        """
+        lease = _MachineLease(self, spec)
+        machine = await lease._enter()
+        self._leases.remove(lease)
+        return machine
+
+    def allocate_task(self, spec: TaskSpec) -> AbstractAsyncContextManager[Task]:
         """Lease a task whose containers share a lifetime."""
-        return TaskLease(self, spec)
+        return _TaskLease(self, spec)
 
     async def close(self, *, timeout: float | None = None) -> None:
         """Stop accepting leases and drain active machines and pending starts."""
@@ -83,6 +109,8 @@ class ShellboxContext:
 class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
     _context: ShellboxContext
     spec: Spec
+    _cleanup_timeout: float | None = None
+    _on_cleanup_error: Callable[[Exception], None] | None = None
     _creation: asyncio.Task[Resource] | None = field(init=False, default=None)
     _closing: asyncio.Task[None] | None = field(init=False, default=None)
 
@@ -92,11 +120,10 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
     @abstractmethod
     def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Resource]]]: ...
 
-    @property
-    def cleanup_pending(self) -> bool:
-        return self._closing is not None and not self._closing.done()
-
     async def __aenter__(self) -> Resource:
+        return await self._enter()
+
+    async def _enter(self) -> Resource:
         if self._context._closing:
             raise MachineStartupRefused("The Shellbox context is closed")
         if self._creation is not None or self._closing is not None:
@@ -108,6 +135,8 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
         except BaseException:
             if self._closing is None:
                 self._context._leases.discard(self)
+            elif not self._closing.done() and self._on_cleanup_error is not None:
+                self._on_cleanup_error(CleanupPending("Shellbox is cleaning up an interrupted startup"))
             raise
 
     async def _start(self) -> Resource:
@@ -117,7 +146,7 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
             try:
                 resource = await asyncio.shield(self._creation)
             except (UnsupportedMachineSpec, MachineStartupRefused) as error:
-                if self._closing is not None:
+                if self._closing is not None or self._context._closing:
                     raise
                 logger.info("Shellbox backend %s declined startup: %s", backend, error)
                 last_refusal = error
@@ -125,6 +154,8 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
                 self._begin_close()
                 raise
             else:
+                if self._context._closing:
+                    self._begin_close()
                 if self._closing is not None:
                     raise asyncio.CancelledError
                 return resource
@@ -135,8 +166,21 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
     async def __aexit__(
         self, _type: type[BaseException] | None, error: BaseException | None, _traceback: TracebackType | None
     ) -> None:
+        async def close() -> None:
+            try:
+                async with asyncio.timeout(self._cleanup_timeout):
+                    await self.close()
+            except Exception as cleanup_error:
+                if self._on_cleanup_error is not None:
+                    self._on_cleanup_error(cleanup_error)
+                else:
+                    raise
+
         try:
-            await self.close()
+            if self._cleanup_timeout is None and self._on_cleanup_error is None:
+                await self.close()
+            else:
+                await await_cleanup(own_cleanup(close()))
         except Exception as cleanup_error:
             if error is None:
                 raise
@@ -168,14 +212,8 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
             self._context._leases.discard(self)
 
 
-class MachineLease(_Lease[Machine, MachineSpec]):
+class _MachineLease(_Lease[Machine, MachineSpec]):
     """Own one machine from startup through cleanup."""
-
-    @property
-    def machine(self) -> Machine:
-        """Return the machine yielded when this lease was entered."""
-        assert self._creation is not None
-        return self._creation.result()
 
     def _startup_timeout(self) -> float | None:
         return self.spec.startup_timeout
@@ -185,7 +223,7 @@ class MachineLease(_Lease[Machine, MachineSpec]):
             yield factory.backend, factory.create(self.spec)
 
 
-class TaskLease(_Lease[Task, TaskSpec]):
+class _TaskLease(_Lease[Task, TaskSpec]):
     """Own all containers in a Shellbox task."""
 
     def _startup_timeout(self) -> float | None:

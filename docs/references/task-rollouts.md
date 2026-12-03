@@ -76,8 +76,9 @@ curation [task-selection artifact](task-curation.md#final-task-selection) end th
 Other tasks use `harness_by_dataset[task.source.dataset]` when configured, or
 `default_harness`, which defaults to Shellbox.
 For each required machine, Shellbox tries the rollout worker's factories in deployment order.
-SkyRL sets that order with `environment.task_sessions.factory_order`.
-Evaluation can override backend options while keeping the deployment order.
+SkyRL sets the enabled backends and their order with
+`environment.task_sessions.factory_order`, which defaults to ShellSim and Docker.
+Evaluation can override settings for those backends.
 The launch supplies resource, network, and timeout settings under `task_machine` and
 `verifier_machine`. Image verifiers take unset CPU, memory, and disk sizes from
 `image_verifier_resources`. The prepared cache carries the task requirements,

@@ -6,7 +6,7 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
@@ -14,7 +14,7 @@ from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
-from taskcompendium.runtime.grading import EnterVerifierLease
+from taskcompendium.runtime.grading import Verifier
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.submission import conversation_messages
 
@@ -75,7 +75,7 @@ class _Attempt:
     events: _EventDelivery
     grade: GradeResult
     outputs: dict[str, bytes]
-    verifier: EnterVerifierLease | None = None
+    verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
 
@@ -113,7 +113,7 @@ class RolloutEngine:
         model: Model,
         *,
         rollout_id: str | None = None,
-        verifier: EnterVerifierLease | None = None,
+        verify: Callable[[Verifier], Awaitable[GradeResult]] | None = None,
         observer: RolloutObserver | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
@@ -124,7 +124,7 @@ class RolloutEngine:
         events go to the observer within the cleanup deadline after the attempt releases its resources, and
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
-        ``verifier``, if supplied, enters the Shellbox lease or reuses an entered lease for the same request.
+        ``verify``, if supplied, runs the staged verifier using its own machine lifetime.
         ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
         self.check(spec)
@@ -140,7 +140,7 @@ class RolloutEngine:
             events,
             GradeResult(Outcome.UNAVAILABLE, None, "Execution has no final grade"),
             {},
-            verifier,
+            verify,
         )
         started = time.monotonic()
         try:
@@ -266,7 +266,7 @@ class RolloutEngine:
                     attempt.cleanup,
                     resources,
                     stop_reason=recorder.stop_reason,
-                    verifier=attempt.verifier,
+                    verify=attempt.verify,
                 )
         except TimeoutError as error:
             attempt.grade = GradeResult(

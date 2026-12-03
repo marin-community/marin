@@ -29,7 +29,6 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import require_secret
 from rigging.timing import Duration
-from shellbox.deployment import DAYTONA_API_KEY
 from verifyit.modes.grade_judge import JudgeConnection
 
 DEFAULT_CLUSTER = "cw-us-east-02a"
@@ -89,11 +88,6 @@ def main() -> None:
     parser.add_argument("--api-key-env", default="OPENAI_API_KEY")
     parser.add_argument("--judge-endpoint", help="Explicit judge endpoint, when the selected tasks use a judge.")
     parser.add_argument("--judge-api-key-env", default="VERIFYIT_JUDGE_API_KEY")
-    parser.add_argument(
-        "--daytona-api-key-env",
-        default="DAYTONA_EVAL_API_KEY",
-        help="Daytona eval-org key, read when the run config selects Daytona machines.",
-    )
     execution = parser.add_mutually_exclusive_group()
     execution.add_argument("--cluster", default=DEFAULT_CLUSTER, help="Iris cluster for the CPU evaluation worker.")
     execution.add_argument(
@@ -118,10 +112,6 @@ def main() -> None:
     base_url = arguments.endpoint_file.read_text().strip() if arguments.endpoint_file else arguments.endpoint
     datasets = tuple(arguments.dataset)
     api_key = require_secret(arguments.api_key_env)
-    credential_names = {DAYTONA_API_KEY: arguments.daytona_api_key_env}
-    machine_secrets = {
-        name: require_secret(credential_names.get(name, name)) for name in config.deployment.credentials()
-    }
     if arguments.local:
         judge = (
             JudgeConnection(arguments.judge_endpoint, require_secret(arguments.judge_api_key_env))
@@ -138,14 +128,13 @@ def main() -> None:
             base_url,
             api_key,
             judge,
-            read_machine_secret=machine_secrets.__getitem__,
             max_attempts=arguments.max_attempts,
             responses_from=arguments.responses_from,
         )
         return
     secrets = {SOLVER_ENDPOINT: base_url, SOLVER_API_KEY: api_key}
     secrets.update({name: require_secret(name) for name in config.task_secrets})
-    secrets.update(machine_secrets)
+    secrets.update({name: require_secret(name) for name in config.deployment.credentials()})
     if arguments.judge_endpoint:
         secrets[JUDGE_ENDPOINT] = arguments.judge_endpoint
         secrets[JUDGE_API_KEY] = require_secret(arguments.judge_api_key_env)

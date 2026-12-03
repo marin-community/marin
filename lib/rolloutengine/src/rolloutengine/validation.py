@@ -18,7 +18,7 @@ from taskcompendium.models import (
     VerifyitGrader,
     grades_with_judge,
 )
-from taskcompendium.runtime.grading import verifier_capabilities
+from taskcompendium.runtime.grading import required_verifier_capabilities
 
 from rolloutengine.grading import judge_connection
 from rolloutengine.models import TaskRolloutSpec
@@ -87,7 +87,7 @@ def validate_spec(
                 spec.verifier_machine,
                 grader_environment,
                 task_resources + task.resources.verifier,
-                verifier_capabilities(grader),
+                required_verifier_capabilities(grader),
             )
         )
     for selection, requirements, resources, capabilities in selections:

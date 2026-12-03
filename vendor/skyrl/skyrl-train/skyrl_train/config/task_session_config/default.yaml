@@ -1,11 +1,11 @@
 # @package environment.task_sessions
-factory_order: null # Use the shared SkyRL deployment order.
-local: null # Explicitly enable with {} on Linux hosts with working bubblewrap.
+factory_order: null # Defaults to ShellSim and Docker. List other backends here to enable them.
+local: {}
 max_verifier_workers: 32 # verifier threads in each rollout worker
 remote_judge: null # Set base_url and api_key_env to grade judge tasks on the rollout host.
 # Set api_key_env, ttl_minutes, and image_build for Daytona tasks. Evaluation can override
 # backend options under evaluation_backend_options to use separate credentials and provisioning.
-daytona: null
+daytona: {}
 evaluation_backend_options: {}
 
 retry: {} # Shared RetrySettings: no retries unless a launch sets max_retries.

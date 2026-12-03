@@ -156,7 +156,6 @@ class _Backend:
     extras: tuple[str, ...] = ()
     egress: tuple[str, ...] = ()
     credentials: Callable[[Mapping[str, object]], tuple[str, ...]] = lambda _options: ()
-    enabled_by_default: bool = True
 
 
 _BACKENDS = MappingProxyType(
@@ -172,19 +171,18 @@ _BACKENDS = MappingProxyType(
             extras=("daytona",),
             egress=DAYTONA_EGRESS,
             credentials=_daytona_secrets,
-            enabled_by_default=False,
         ),
     }
 )
 
 
 class ShellboxConfig(BaseModel):
-    """Ordered backend configuration for a worker. Null options disable a backend."""
+    """Enabled backends in dispatch order and their optional settings."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     order: tuple[Backend, ...] = ()
-    options: dict[Backend, dict[str, Any] | None] = Field(default_factory=dict)
+    options: dict[Backend, dict[str, Any]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_backends(self) -> "ShellboxConfig":
@@ -196,10 +194,7 @@ class ShellboxConfig(BaseModel):
 
     def _configured_backends(self) -> Iterator[tuple[_Backend, Mapping[str, Any]]]:
         for name in self.order:
-            backend = _BACKENDS[name]
-            defaults = {} if backend.enabled_by_default else None
-            if (settings := self.options.get(name, defaults)) is not None:
-                yield backend, settings
+            yield _BACKENDS[name], self.options.get(name, {})
 
     def context(
         self, read_secret: Callable[[str], str] = require_secret, *, cleanup_timeout: float | None = None

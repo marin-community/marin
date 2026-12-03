@@ -5,13 +5,22 @@
 
 import asyncio
 import os
-from collections.abc import Callable
-from contextlib import AsyncExitStack
+from collections.abc import Callable, Mapping
+from contextlib import AsyncExitStack, nullcontext
+from dataclasses import replace
 from functools import partial
-from typing import Any, Protocol
+from typing import Any
 
 from shellbox.context import ShellboxContext
-from shellbox.machine import Command, MachineSpec
+from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
+    Command,
+    MachineCapability,
+    MachineSpec,
+    NetworkPolicy,
+    UnsupportedMachineSpec,
+)
+from shellbox.requirements import machine_spec
 from shellbox.users import setup_user
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
@@ -20,6 +29,7 @@ from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureCl
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
+    DEFAULT_WORKSPACE,
     AgentMachine,
     ConversationTrace,
     EnvironmentRequirements,
@@ -46,7 +56,7 @@ from taskcompendium.pipeline.models import (
     WorkspaceFiles,
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
-from taskcompendium.runtime.environment import Sandbox, resolve_host_environment
+from taskcompendium.runtime.environment import resolve_host_environment
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.shell import upload_resources
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
@@ -54,27 +64,24 @@ from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 CONTROLS_REVISION = "21"
 ORACLE_TIMEOUT = 600.0
 ORACLE_OUTPUT_LIMIT_BYTES = 1_048_576
+CONTROL_IMAGE_CPUS = 4
 FILE_SUBMISSION_MESSAGE = TextMessage(role="assistant", content="The submission is in the workspace.")
 """The final message of a file submission; the grader reads the captured files."""
 
 
-class GradingMachines(Protocol):
-    """Fresh grading machines for a campaign's verification backends."""
-
-    def identity(self) -> dict[str, Any]:
-        """Backends, worker image and other settings that can change a control's outcome."""
-        ...
-
-    def context(self) -> ShellboxContext:
-        """Open the campaign deployment for the control."""
-        ...
-
-    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int, /) -> MachineSpec:
-        """Bind the control's resource budget to its environment."""
-        ...
-
-
-type ControlSandbox = Callable[[EnvironmentRequirements, int], Sandbox]
+def control_machine_spec(environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
+    """Apply curation's offline resource budget to the declared environment."""
+    if environment.network is NetworkPolicy.ALLOW:
+        raise UnsupportedMachineSpec("Curation controls run with network access denied")
+    spec = machine_spec(environment, package_workspace=DEFAULT_WORKSPACE)
+    simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
+    image = environment.docker_image is not None or environment.docker_build is not None
+    return replace(
+        spec,
+        workdir=DEFAULT_MACHINE_WORKDIR if simulated and environment.working_directory is None else spec.workdir,
+        cpus=CONTROL_IMAGE_CPUS if image and spec.cpus is None else spec.cpus,
+        memory_mb=memory_mb if (image or simulated) and spec.memory_mb is None else spec.memory_mb,
+    )
 
 
 class OracleFailed(Exception):
@@ -112,13 +119,16 @@ def controls_identity(controls: Controls) -> dict[str, Any]:
         "negative": callable_identity(controls.negative) if controls.negative is not None else None,
         "negative_reward": callable_identity(controls.negative_reward) if controls.negative_reward is not None else None,
         "memory_mb": controls.memory_mb,
+        "image_cpus": CONTROL_IMAGE_CPUS,
     }
 
 
 def control_suite(
     controls: Controls,
-    machines: GradingMachines | None,
+    open_machines: Callable[[], ShellboxContext] | None,
     judge_connection: JudgeConnection | None = None,
+    *,
+    deployment_parameters: Mapping[str, Any] | None = None,
 ) -> CheckSuite:
     """Check each sampled task with a declared positive or negative submission, falling back to empty."""
     return CheckSuite(
@@ -126,22 +136,37 @@ def control_suite(
         revision=CONTROLS_REVISION,
         parameters=controls_identity(controls),
         runtime_parameters={
-            **(machines.identity() if machines is not None else {}),
+            **(deployment_parameters or {}),
             **({"judge_base_url": judge_connection.base_url} if judge_connection is not None else {}),
         },
         reuse_trials=judge_connection is None,
-        run=partial(run_controls, controls=controls, machines=machines, judge_connection=judge_connection),
+        run=partial(_control_trial, controls=controls, open_machines=open_machines, judge_connection=judge_connection),
     )
+
+
+def _control_trial(
+    task: TaskSpec,
+    *,
+    controls: Controls,
+    open_machines: Callable[[], ShellboxContext] | None,
+    judge_connection: JudgeConnection | None,
+) -> VerificationReport:
+    return asyncio.run(_control_checks(task, controls, open_machines, judge_connection))
 
 
 def run_controls(
     task: TaskSpec,
     *,
     controls: Controls,
-    machines: GradingMachines | None,
+    machines: ShellboxContext | None,
     judge_connection: JudgeConnection | None = None,
 ) -> VerificationReport:
-    return asyncio.run(_control_checks(task, controls, machines, judge_connection))
+    return _control_trial(
+        task,
+        controls=controls,
+        open_machines=None if machines is None else lambda: machines,
+        judge_connection=judge_connection,
+    )
 
 
 def _empty_submission(task: TaskSpec) -> ControlSubmission:
@@ -154,7 +179,7 @@ def _empty_submission(task: TaskSpec) -> ControlSubmission:
 async def _control_checks(
     task: TaskSpec,
     controls: Controls,
-    machines: GradingMachines | None,
+    open_machines: Callable[[], ShellboxContext] | None,
     judge_connection: JudgeConnection | None,
 ) -> VerificationReport:
     grader = task.grader
@@ -179,25 +204,21 @@ async def _control_checks(
     judge_task = grades_with_judge(task.grader)
     if judge_task and judge_connection is None:
         raise ValueError("Judge controls require an explicit remote connection")
-    async with AsyncExitStack() as owned:
-        sandbox: ControlSandbox | None = None
-        if not grades_in_process(grader) and not (judge_task and isinstance(grader, VerifyitGrader)):
-            if machines is None:
-                raise ValueError("Sandbox controls require grading machines")
-            context = await owned.enter_async_context(machines.context())
-
-            def request(environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
-                return Sandbox(context, machines.machine_spec(environment, memory_mb))
-
-            sandbox = request
+    if grades_in_process(grader) or (judge_task and isinstance(grader, VerifyitGrader)):
+        machines = None
+    elif open_machines is None:
+        raise ValueError("Sandbox controls require grading machines")
+    else:
+        machines = open_machines()
+    async with machines if machines is not None else nullcontext():
         golden = controls.golden(task) if controls.golden is not None else None
         if golden is not None:
-            check = await _control(task, "golden", golden, 1.0, sandbox, controls.memory_mb, judge_connection)
+            check = await _control(task, "golden", golden, 1.0, machines, controls.memory_mb, judge_connection)
         elif controls.negative is not None and (negative := controls.negative(task)) is not None:
             expected = controls.negative_reward(task) if controls.negative_reward is not None else 0.0
-            check = await _control(task, "negative", negative, expected, sandbox, controls.memory_mb, judge_connection)
-        elif sandbox is not None:
-            grade = await _sandbox_grade(task, None, sandbox, controls.memory_mb, judge_connection)
+            check = await _control(task, "negative", negative, expected, machines, controls.memory_mb, judge_connection)
+        elif machines is not None:
+            grade = await _sandbox_grade(task, None, machines, controls.memory_mb, judge_connection)
             check = control_result(grade, "empty", 0.0)
         else:
             check = await _control(
@@ -221,17 +242,17 @@ async def _control(
     name: str,
     submission: ControlSubmission,
     expected: float,
-    sandbox: ControlSandbox | None,
+    machines: ShellboxContext | None,
     memory_mb: int,
     judge_connection: JudgeConnection | None,
 ) -> CheckResult:
     if isinstance(submission, OracleCommand):
-        if sandbox is None:
+        if machines is None:
             raise ValueError("An oracle command requires a sandbox grader")
         environment = _oracle_environment(task)
         try:
-            request = sandbox(environment, memory_mb)
-            attempt = await _oracle_attempt(task, submission, request, environment)
+            request = control_machine_spec(environment, memory_mb)
+            attempt = await _oracle_attempt(task, submission, machines, request, environment)
         except OracleFailed as error:
             return CheckResult(check=name, status=CheckStatus.FAIL, detail=str(error))
         except (RuntimeError, OSError) as error:
@@ -242,10 +263,10 @@ async def _control(
         attempt = GradingAttempt(
             ConversationTrace(events=(*task.context.events, FILE_SUBMISSION_MESSAGE)), dict(submission.files)
         )
-    if sandbox is None:
+    if machines is None:
         grade = grade_task(task, attempt, judge_connection=judge_connection)
     else:
-        grade = await _sandbox_grade(task, attempt, sandbox, memory_mb, judge_connection)
+        grade = await _sandbox_grade(task, attempt, machines, memory_mb, judge_connection)
     if (
         grades_with_judge(task.grader)
         and grade.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
@@ -262,32 +283,30 @@ async def _control(
 async def _sandbox_grade(
     task: TaskSpec,
     attempt: GradingAttempt | None,
-    request: ControlSandbox,
+    machines: ShellboxContext,
     memory_mb: int,
     judge_connection: JudgeConnection | None,
 ) -> GradeResult:
     environment = grader_environment(task.grader)
     assert environment is not None
-    try:
-        sandbox = request(environment, memory_mb)
-    except (RuntimeError, OSError) as error:
-        return GradeResult(Outcome.INFRA_ERROR, None, str(error))
-    return await sandbox_grade(task, attempt, sandbox, judge_connection=judge_connection)
+    request = control_machine_spec(environment, memory_mb)
+    return await sandbox_grade(task, attempt, machines, request, judge_connection=judge_connection)
 
 
 async def _oracle_attempt(
     task: TaskSpec,
     command: OracleCommand,
-    context: Sandbox,
+    machines: ShellboxContext,
+    request: MachineSpec,
     environment: EnvironmentRequirements,
 ) -> GradingAttempt:
     """Stage the worker and oracle files and execute the oracle in a fresh machine."""
 
+    machines.check(request)
     async with AsyncExitStack() as lifetime:
-        async with asyncio.timeout(context.spec.startup_timeout):
-            request = await asyncio.to_thread(resolve_host_environment, environment, context.spec, dict(os.environ))
-            lease = context.context.allocate_machine(request)
-            machine = await lifetime.enter_async_context(lease)
+        async with asyncio.timeout(request.startup_timeout):
+            request = await asyncio.to_thread(resolve_host_environment, environment, request, dict(os.environ))
+            machine = await lifetime.enter_async_context(machines.allocate_machine(request))
         workspace = request.workdir
         user = setup_user(request)
         await upload_resources(

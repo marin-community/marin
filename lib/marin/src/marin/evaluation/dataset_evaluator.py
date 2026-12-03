@@ -22,6 +22,7 @@ from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend, NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 
+from marin.evaluation.eval_env import DAYTONA_EVAL_API_KEY_ENV
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.runner import (
     BACKEND_POLL_SECONDS,
@@ -91,6 +92,8 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     if backend not in CURATED_IMAGE_BACKENDS:
         raise ValueError(f"The curated evaluation launcher does not configure the {backend} image backend")
     options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
+    if backend is Backend.DAYTONA:
+        options["api_key_env"] = DAYTONA_EVAL_API_KEY_ENV
     if backend is Backend.LOCAL:
         return ShellboxConfig(order=(backend,), options={backend: options})
     return ShellboxConfig(

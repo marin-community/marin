@@ -42,7 +42,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import FILE_SUBMISSION_MESSAGE
 from taskcompendium.pipeline.models import Reply, WorkspaceFiles
-from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.task_grading import sandbox_grade
 
 LOCAL_GRADER_IMAGE = "local/task-curation-grader:test"
@@ -116,9 +115,7 @@ def grade(
         attempt = GradingAttempt(trace, dict(submission.files))
     environment = grader_environment(task.grader)
     assert environment is not None
-    return asyncio.run(
-        sandbox_grade(task, attempt, Sandbox(machines.context(), machines.machine_spec(environment, memory_mb)))
-    )
+    return asyncio.run(sandbox_grade(task, attempt, machines.context(), machines.machine_spec(environment, memory_mb)))
 
 
 def with_verifier_file(task: TaskSpec, replacement: TaskResource) -> TaskSpec:

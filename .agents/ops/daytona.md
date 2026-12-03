@@ -411,12 +411,11 @@ re-measurement; none changes a task's own instruction, files or grader.
    express the recipe and the image is available to the RL org, build it, pin the
    resulting digest, and count each distinct image as one identity.
 
-Re-measure with the production path, not a reimplementation:
-`experiments/post_training/task_curation/daytona_identity.py` materializes each
-task's environment, builds the `MachineSpec` through Harbor's mapping
-(`harbor.environments.daytona.machine_spec`), names it with
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec`, and checks
-the declared requirements in Shellbox. Record the resulting count, the ten-snapshot
+For each pinned environment, build the `MachineSpec` using the execution path
+and derive its name with
+`shellbox.backends.daytona.snapshot.snapshot_request_for_spec`. Count the distinct
+names and check each request through the Daytona deployment's Shellbox context.
+Record the resulting count, the ten-snapshot
 threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
 procedure creates or deletes a snapshot; cleanup stays with the operator

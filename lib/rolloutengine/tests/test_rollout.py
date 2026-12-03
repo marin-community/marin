@@ -4503,9 +4503,10 @@ async def test_supplied_verifier_remains_caller_owned(fails):
     factory = RecordingShellSimFactory()
     borrowed = []
 
-    async def acquire(lease):
-        assert lease.spec.workdir == "/workspace"
-        machine = await lifetime.enter_async_context(lease)
+    async def verify(verifier):
+        assert verifier.request.workdir == "/workspace"
+        machine = await runner.machines.create_machine(verifier.request)
+        lifetime.push_async_callback(machine.close)
         borrowed.append(machine)
         if fails:
 
@@ -4513,16 +4514,17 @@ async def test_supplied_verifier_remains_caller_owned(fails):
                 raise RuntimeError("borrowed verifier interrupted")
 
             machine.run = fail
-        return lease
+        return await verifier.grade(machine)
 
     runner = engine(model, {"local": factory}).engine
     spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
     async with AsyncExitStack() as lifetime:
-        if fails:
-            with pytest.raises(GradedRolloutInterrupted):
-                await runner.run_task(spec, model.complete, verifier=acquire)
-        else:
-            assert (await runner.run_task(spec, model.complete, verifier=acquire)).grade.reward == 1
+        async with runner.machines:
+            if fails:
+                with pytest.raises(GradedRolloutInterrupted):
+                    await runner.run_task(spec, model.complete, verify=verify)
+            else:
+                assert (await runner.run_task(spec, model.complete, verify=verify)).grade.reward == 1
         assert len(factory.machines) == 2 and borrowed == factory.machines[1:]
         with pytest.raises(RuntimeError):
             await factory.machines[0].run(Command(("true",)))

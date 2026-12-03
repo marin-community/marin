@@ -220,12 +220,10 @@ class DaytonaEnvironment(BaseEnvironment):
         )
         self._judge = judge
         self._stopping = None
-        async with AsyncExitStack() as startup:
-            machines = await startup.enter_async_context(self.deployment.context())
-            machine = await startup.enter_async_context(machines.allocate_machine(spec))
-            self.machine = cast(DaytonaMachine, machine)
-            self._relay = startup.pop_all()
         try:
+            machines = await self._relay.enter_async_context(self.deployment.context())
+            machine = await self._relay.enter_async_context(machines.allocate_machine(spec))
+            self.machine = cast(DaytonaMachine, machine)
             await start_model_relays(
                 self.machine,
                 self._relay,

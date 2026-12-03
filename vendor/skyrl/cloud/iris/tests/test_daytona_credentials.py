@@ -32,7 +32,10 @@ def test_backend_secret_is_resolved_for_training_without_mutating_launch_config(
             },
             "skyrl": {
                 "environment": {
-                    "task_sessions": {"factory_order": ["daytona"], backend: {"api_key_env": "JUDGE_TEST_KEY"}}
+                    "task_sessions": {
+                        "factory_order": ["daytona"] if backend == "daytona" else ["shellsim"],
+                        backend: {"api_key_env": "JUDGE_TEST_KEY"},
+                    }
                 }
             },
         }

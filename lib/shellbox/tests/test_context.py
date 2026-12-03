@@ -24,7 +24,8 @@ from shellbox.requirements import MachineRequirements, MachineRuntimeSpec, machi
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fails", [False, True], ids=["started", "startup_failed"])
-async def test_context_drains_a_machine_start_that_finishes_after_cancellation(fails):
+@pytest.mark.parametrize("managed", [False, True], ids=["caller_owned", "context_managed"])
+async def test_context_drains_a_machine_start_that_finishes_after_cancellation(fails, managed):
     started = asyncio.Event()
     finish_start = asyncio.Event()
     close_count = 0
@@ -43,9 +44,15 @@ async def test_context_drains_a_machine_start_that_finishes_after_cancellation(f
             return LateMachine("fixture", spec)
 
     context = ShellboxContext((Factory(),))
+    request = MachineSpec(DockerImage("fixture"))
 
     async def run() -> None:
-        async with context.allocate_machine(MachineSpec(DockerImage("fixture"))):
+        if managed:
+            async with context.allocate_machine(request):
+                pytest.fail("A cancelled startup must not hand a machine to the caller")
+        else:
+            machine = await context.create_machine(request)
+            await machine.close()
             pytest.fail("A cancelled startup must not hand a machine to the caller")
 
     async with context:

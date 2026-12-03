@@ -4,18 +4,27 @@
 """Fixture sources, converters and grading machines that exercise the curation stages."""
 
 import json
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from pydantic import PrivateAttr
+from rigging.secrets import require_secret
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, CommandSemantics, DockerImage, Machine, MachineSpec, PackageSpec
-from shellbox.requirements import apply_machine_requirements
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import (
+    DEFAULT_MACHINE_WORKDIR,
+    Backend,
+    CommandSemantics,
+    Machine,
+    MachineSpec,
+    PackageSpec,
+)
 from shellbox.task import MachineFactory
 
 from taskcompendium.convert.answers import numeric_answer_task, source_defect
@@ -209,7 +218,9 @@ class ShellSimImages(DockerMachineFactory):
     backend = Backend.DOCKER
 
     async def create(self, spec: MachineSpec) -> Machine:
-        return await ShellSimMachineFactory().create(replace(spec, source=PackageSpec()))
+        return await ShellSimMachineFactory().create(
+            replace(spec, source=PackageSpec(), cpus=None, workdir=spec.workdir or DEFAULT_MACHINE_WORKDIR)
+        )
 
 
 class UnavailableImages(DockerMachineFactory):
@@ -219,19 +230,14 @@ class UnavailableImages(DockerMachineFactory):
         raise RuntimeError("Machine service unavailable")
 
 
-@dataclass
-class FixtureGradingMachines:
-    """Grading machines for a campaign whose machine service is ``factory``."""
+class FixtureDeployment(ShellboxConfig):
+    _factory: MachineFactory = PrivateAttr()
 
-    factory: MachineFactory = field(default_factory=ShellSimImages)
+    def __init__(self, factory: MachineFactory | None = None) -> None:
+        super().__init__(order=(Backend.DOCKER,))
+        self._factory = ShellSimImages() if factory is None else factory
 
-    def identity(self) -> dict[str, Any]:
-        return {"backend": "fixture", "network": "deny"}
-
-    def context(self) -> ShellboxContext:
-        return ShellboxContext((self.factory,))
-
-    def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
-        assert environment.docker_image is not None
-        spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        return apply_machine_requirements(environment, spec)
+    def context(
+        self, read_secret: Callable[[str], str] = require_secret, *, cleanup_timeout: float | None = None
+    ) -> ShellboxContext:
+        return ShellboxContext((self._factory,), cleanup_timeout=cleanup_timeout)

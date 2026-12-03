@@ -5,7 +5,7 @@
 
 import asyncio
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from types import MappingProxyType
 
 from iris.cluster.setup_scripts import default_setup_script
@@ -168,7 +168,6 @@ async def execute(
     api_key: str,
     judge_connection: JudgeConnection | None,
     *,
-    read_machine_secret: Callable[[str], str] = require_secret,
     responses_from: str | None = None,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
@@ -183,7 +182,7 @@ async def execute(
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")
     bos = context_bos_token_id(tokenizer)
     logger.info("Likelihood contexts start with BOS token %s", bos)
-    deployment = config.deployment.context(read_machine_secret, cleanup_timeout=config.limits.cleanup_timeout)
+    deployment = config.deployment.context(cleanup_timeout=config.limits.cleanup_timeout)
     async with deployment as machines, model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
         await run_evaluation(
             datasets,
@@ -209,7 +208,6 @@ def execute_with_retries(
     api_key: str,
     judge_connection: JudgeConnection | None,
     *,
-    read_machine_secret: Callable[[str], str] = require_secret,
     max_attempts: int = DEFAULT_MAX_ATTEMPTS,
     responses_from: str | None = None,
 ) -> None:
@@ -225,7 +223,6 @@ def execute_with_retries(
                 endpoint,
                 api_key,
                 judge_connection,
-                read_machine_secret=read_machine_secret,
                 responses_from=responses_from,
             )
         ),

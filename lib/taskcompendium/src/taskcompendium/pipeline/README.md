@@ -87,7 +87,7 @@ pass `PhaseTelemetry` to the writer to retain counters and the execution ID.
    use the grader environment. Its output files, or the contents of `answer_file`, become the
    submission, which the grader then grades in its own environment. Graders
    that run outside the process get their machines through Shellbox using the
-   campaign's `GradingMachines` context. Shellbox checks the declared requirements
+   campaign's `ShellboxContext`. Shellbox checks the declared requirements
    against each factory and can advance when startup refuses the machine.
    TaskCompendium prepares the environment and evaluates the control result.
    Every control requests denied network access. Without controls the stage is
