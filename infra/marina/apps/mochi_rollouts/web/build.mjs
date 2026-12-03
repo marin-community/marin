@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url";
 import { includeSampledCharts } from "./sampledCharts.mjs";
 
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
+const samples = process.env.MOCHI_SAMPLED_CHARTS_DIR;
+if (process.env.MARINA_PRODUCTION_RELEASE === "1" && !samples) {
+  throw new Error("Use web/release_with_charts.py to carry the private sampled charts forward.");
+}
+
 const evaldash = createRequire(new URL("../../evaldash/web/package.json", import.meta.url));
 const { createRsbuild } = evaldash("@rsbuild/core");
 const { pluginVue } = evaldash("@rsbuild/plugin-vue");
@@ -35,5 +40,4 @@ const builder = await createRsbuild({
 });
 await builder.build();
 
-const samples = process.env.MOCHI_SAMPLED_CHARTS_DIR;
 if (samples) await includeSampledCharts(samples, here("../dist/sampled"));

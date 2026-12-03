@@ -21,10 +21,10 @@ its mix name and version to `web/archives.ts`.
 
 ## Release the viewer
 
-Use the release helper to carry the sampled charts forward from the
-current private revision. It downloads the bundle to a temporary directory,
-checks the bundled asset hashes during the build, and calls `marina release`
-with the observed base revision.
+Use the release helper to carry the sampled charts forward from a retained
+private revision. It downloads the bundle to a temporary directory, checks the
+asset hashes during the build, and calls `marina release` with the observed base
+revision. Publishing requires the chart bundle.
 
 ```bash
 uv run python infra/marina/apps/mochi_rollouts/web/release_with_charts.py
