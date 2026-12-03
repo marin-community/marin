@@ -219,5 +219,4 @@ profile, and slot count. Set `LIBTPU_INIT_ARGS` to
 `--xla_tpu_scoped_vmem_limit_kib=50000 --xla_tpu_use_enhanced_launch_barrier=true`
 before launch. Iris sets those flags in the worker environment. The profile uses
 BF16 weights, four expert shards, and the standard serving log probabilities.
-The native benchmark probe can enable policy log probabilities and expert
-route capture together with `--capture-routes`.
+See the [64K replay and qualification notebook](https://github.com/marin-community/marin-logbooks/blob/9d54b043bb4e67221bc830c505551bcfd9ebc9e8/logbooks/113-snowball-64k-agentx/notebook.md) for benchmark commands and results.
