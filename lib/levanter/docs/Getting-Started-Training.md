@@ -75,18 +75,15 @@ long as the path is accessible from the machine that you are running the trainin
 - The `--trainer.checkpointer.save_interval` argument supports the following units: `s` (seconds), `m` (minutes), `h` (hours), `d` (days).
 - Use `--trainer.load_checkpoint_path` to load a specific checkpoint or search a different root. By default, the
   trainer searches the run's permanent and temporary checkpoint destinations and restores the latest complete checkpoint.
-  Include those destinations in a search list you intend to reuse after the run saves its own checkpoints.
-- With the default search and load settings, `--trainer.initialize_from` restores the full training state from a
-  checkpoint when the run has no checkpoint of its own.
+  Trainer rejects an override if an omitted destination holds a complete checkpoint and the override selects an earlier
+  step or finds no checkpoint. This can happen on retry after the run saves past the original source.
+- To start from another run's checkpoint and resume from your own saves, use `--trainer.initialize_from` with the
+  default search and load settings. The trainer restores the full training state from that source until the run
+  saves a checkpoint of its own.
 
-To roll back to an earlier checkpoint, configure a fresh checkpoint destination and a fresh temporary destination
-if you use one. The Trainer rejects an override that would load an earlier checkpoint or start from scratch when
-a destination outside its search list already holds a complete checkpoint ahead of the starting state. Without fresh
-destinations, a retry could pick up the abandoned run, and a later save could overwrite its state.
-
-Set `trainer.initialize_from` to the original `step-N` checkpoint and leave `trainer.load_checkpoint` and
-`trainer.load_checkpoint_path` unset. Until the recovery run commits a checkpoint, it restores the original step.
-Later retries pick up the recovery run's latest save.
+To roll back to an earlier checkpoint, configure a fresh permanent destination and, if you use one, a fresh temporary
+destination. Set `trainer.initialize_from` to the original `step-N` checkpoint and leave `trainer.load_checkpoint`
+and `trainer.load_checkpoint_path` unset. Fresh destinations preserve the abandoned run's checkpoints.
 
 ### Change Evaluation Parameters
 To change how often the model is evaluated during training, you can use the following command:
