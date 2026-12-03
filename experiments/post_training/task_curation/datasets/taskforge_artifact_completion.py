@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Pinned artifact-completion tasks staged for Atlas qualification."""
+"""RL data for BixBench artifact-completion failures, pending Atlas qualification."""
 
 import json
 from functools import partial
@@ -23,7 +23,7 @@ ORACLE_PATH = "solution/solve.py"
 EVIDENCE_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}"
 EXPERIMENT_URL = (
     "https://github.com/timodonnell/post-training-data-experiments/blob/"
-    "7b2d8222de8fb7c1a8590c56012af70066eb23e9/"
+    "1c954337f53da067fab00fc41207c80d381515ac/"
     "experiments/2026-12-02-taskforge-artifact-completion/README.md"
 )
 RUBRIC = """
@@ -87,10 +87,10 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource[CurationRec
         info=SourceInfo(
             origin=SourceOrigin.TIMODONNELL,
             upstream_dataset=DATASET,
-            upstream_name="Taskforge artifact completion",
+            upstream_name="RL data for BixBench artifact-completion failures",
             subset=split,
             upstream_url=f"https://huggingface.co/datasets/{REPO}/tree/{REVISION}",
-            build_path="Taskforge artifact-completion intake",
+            build_path="BixBench artifact-completion intake",
             data_restriction=DataRestriction.OPEN,
             task_format=TaskFormat.TASKSPEC,
             count=count,
@@ -98,6 +98,9 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource[CurationRec
             tags=("agentic", "multi-turn", "synthetic", "taskforge", "artifact-completion", "license:apache-2.0")
             + (("eval",) if use is IntendedUse.EVAL else ()),
             notes=(
+                "Synthetic tasks targeting missing answer-file submissions and related tool-use and stopping "
+                "problems observed in Mochi's BixBench traces. Contains no BixBench benchmark examples; "
+                "improvement on BixBench after RL has not been measured. "
                 f"{count:,} {split} tasks. Only train is for training; calibration and evaluation are held out. "
                 "DeepSeek V4.1 Flash authored six seeded generators through Taskforge's staged SDK; "
                 "the 5,000-task expansion reused them without additional model calls. Splits have disjoint "

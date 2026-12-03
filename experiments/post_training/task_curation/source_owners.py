@@ -37,7 +37,7 @@ PENDING_ADMISSION_OWNER = SourceOwner(owner="pending-sweep", note="Typed build a
 SOURCE_OWNERS: dict[str, SourceOwner] = {
     **{
         f"timodonnell:taskforge-artifact-completion/{split}": SourceOwner(
-            owner="Taskforge artifact-completion intake",
+            owner="BixBench artifact-completion intake",
             note="Pinned converter and external validation prepared for review; Atlas qualification pending.",
         )
         for split in ("train", "calibration", "evaluation")

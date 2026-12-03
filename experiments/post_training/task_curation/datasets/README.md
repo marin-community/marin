@@ -88,9 +88,9 @@ ones stay out of `final/`.
 | [tasktrove/judged.py](tasktrove/judged.py), [tasktrove/qa.py](tasktrove/qa.py) | Judged responses and open QA (verifyit judge, admitted without controls), and knowledge MCQA. |
 | [tasktrove/calendar.py](tasktrove/calendar.py), [tasktrove/multichallenge.py](tasktrove/multichallenge.py), [tasktrove/puzzles.py](tasktrove/puzzles.py) | Calendar scheduling (the archive's checker), multi-turn challenges (verifyit judge) and puzzles. |
 
-## Taskforge artifact completion
+## RL data for BixBench artifact-completion failures
 
-[Taskforge artifact completion](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/8c031fe9f495fd251b2f25c83a8c04c0f6163542)
+[RL data for BixBench artifact-completion failures](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/8c031fe9f495fd251b2f25c83a8c04c0f6163542)
 is registered in `pending_measurement_sources()` for the Atlas on
 `atlas-env-audit`. It has three separately selectable sources: `train` (5,000,
 TRAIN), `calibration` (6, EVAL), and `evaluation` (60, EVAL). The
@@ -100,9 +100,15 @@ worker files, tools, output paths and private graders, adopts Atlas's task ID an
 pinned row provenance, and installs the published reference program only as a private
 oracle resource. Neither `case_json` nor its answers enter the policy workspace.
 
+These synthetic tasks target missing answer-file submissions and related tool-use
+and stopping problems observed in Mochi's BixBench traces. They contain no BixBench
+benchmark examples. Improvement on BixBench after RL has not been measured.
+The published repository ID, source IDs and data revision retain their original
+`taskforge-artifact-completion` identity so existing runs remain reproducible.
+
 DeepSeek V4.1 Flash authored six generators through Taskforge's staged SDK. The
 5,000-task expansion reused their seeded generation programs without more model
-calls. The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/7b2d8222de8fb7c1a8590c56012af70066eb23e9/experiments/2026-12-02-taskforge-artifact-completion/README.md)
+calls. The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/1c954337f53da067fab00fc41207c80d381515ac/experiments/2026-12-02-taskforge-artifact-completion/README.md)
 describes the proposals, generation and validation. Each of the 5,066 tasks passed
 its reference program in Docker and rejected six invalid-answer checker inputs
 (30,396 calls). Missing-file and chat-only/wrong-path controls share the same
