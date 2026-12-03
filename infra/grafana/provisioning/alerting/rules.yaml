@@ -514,9 +514,12 @@ groups:
           severity: warning
           notification: slack
         annotations:
-          summary: "{{ $labels.cluster }}: {{ printf \"%.1f\" $values.A.Value }}% of {{ $values.E.Value }} {{ $labels.chip_type }} chips are idle or held by Batch or Scavenger"
-          description: "{{ $values.B.Value }} idle, {{ $values.C.Value }} Batch, {{ $values.D.Value }} Scavenger. Iris reports scheduler capacity."
-          dashboard_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
+          summary: >-
+            {{ $labels.cluster }} has {{ printf "%.1f" $values.A.Value }}% of its
+            {{ $values.E.Value }} {{ $labels.chip_type }} chips idle or held by Batch or Scavenger
+            ({{ $values.B.Value }} idle, {{ $values.C.Value }} Batch, {{ $values.D.Value }} Scavenger).
+          related_label: Cluster capacity
+          related_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
         data:
           - &iris_capacity_query
             refId: A
