@@ -81,6 +81,7 @@ class InferenceServerConfig:
     seed: int = 42
 
     batch_timeout: float = 0.1  # seconds to wait for more requests before processing batch
+    shutdown_timeout: float = 30.0  # seconds for the inference and batch workers to exit
 
     host: str = "localhost"
     port: int = 0  # auto-assign port
@@ -177,11 +178,14 @@ class InferenceContext:
         self.batch_thread.start()
 
     def shutdown(self):
-        """Signal shutdown and wait for threads to finish"""
+        """Signal shutdown and give the serving workers a shared deadline."""
         logger.info("Shutting down inference context.")
         self.shutdown_event.set()
-        self.inference_thread.join(timeout=1)
-        self.batch_thread.join(timeout=1)
+        deadline = time.monotonic() + self.config.shutdown_timeout
+        for name, worker in (("admission", self.inference_thread), ("generation", self.batch_thread)):
+            worker.join(timeout=max(0.0, deadline - time.monotonic()))
+            if worker.is_alive():
+                logger.warning("Inference %s worker is still active after the shutdown deadline", name)
 
     def unload(self):
         """Unload the inference model to free up resources."""
