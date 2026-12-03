@@ -10,6 +10,7 @@ from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.difficulty.ledger import append_rows, read_rows
 from experiments.post_training.task_curation.difficulty.ledger_sync import (
+    CollisionPolicy,
     copy_object,
     sync_ledger,
 )
@@ -182,19 +183,25 @@ def test_copy_object_validates_row_partition_hash(tmp_path):
     mismatched = StoragePath(str(tmp_path)) / (good_hash + ".jsonl")
     mismatched.write_text("different bytes\n")
     with pytest.raises(ValueError, match="content hash"):
-        copy_object(mismatched, StoragePath(str(tmp_path / "out")) / "rows" / (good_hash + ".jsonl"))
+        copy_object(
+            mismatched, StoragePath(str(tmp_path / "out")) / "rows" / (good_hash + ".jsonl"), CollisionPolicy.VERIFY
+        )
     valid = StoragePath(str(tmp_path)) / "rows" / (good_hash + ".jsonl")
     valid.parent.mkdirs()
     valid.write_text(payload)
-    assert copy_object(valid, StoragePath(str(tmp_path / "out")) / "rows" / (good_hash + ".jsonl")) == "copied"
+    assert (
+        copy_object(valid, StoragePath(str(tmp_path / "out")) / "rows" / (good_hash + ".jsonl"), CollisionPolicy.VERIFY)
+        == "copied"
+    )
 
 
 def test_copy_object_requires_matching_bytes_at_the_same_name(tmp_path):
     source = StoragePath(str(tmp_path)) / "record.json"
     target = StoragePath(str(tmp_path / "out")) / "record.json"
     source.write_text('{"a": 1}\n')
-    assert copy_object(source, target) == "copied"
-    assert copy_object(source, target) == "skipped"
+    assert copy_object(source, target, CollisionPolicy.VERIFY) == "copied"
+    assert copy_object(source, target, CollisionPolicy.VERIFY) == "skipped"
     source.write_text('{"a": 2}\n')
     with pytest.raises(ValueError, match="differs"):
-        copy_object(source, target)
+        copy_object(source, target, CollisionPolicy.VERIFY)
+    assert copy_object(source, target, CollisionPolicy.RETAIN) == "retained"

@@ -8,23 +8,39 @@ import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from enum import Enum
 
 from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.task_curation.difficulty.ledger import (
+    CLOSURE_MARKER,
     IMPORTS_DIRECTORY,
     LEDGER_VERSION,
     digest,
 )
+from experiments.post_training.task_curation.difficulty.seal import write_immutable_bytes
 
 LOGGER = logging.getLogger(__name__)
 SYNC_WORKERS = 32
+ROW_PARTITION_SUFFIX = ".jsonl"
+
+
+class CollisionPolicy(Enum):
+    """How a pass treats a target that already holds different bytes at a name.
+
+    VERIFY fails closed: content-addressed names promise specific bytes, so a
+    mismatch is corruption or tampering. RETAIN keeps the earlier record:
+    identity-keyed run output legitimately differs across campaigns, and the
+    campaign's own first-writer-wins writers keep the first record at a name.
+    """
+
+    VERIFY = "verify"
+    RETAIN = "retain"
+
+
 # Ledger record directories whose object names are content addresses: the full
 # payload hash for rows, or stable digests of their typed payloads for actions,
 # panels, providers, source-repairs, tpu-accounting and repair verifications.
-# A byte-identical copy is idempotent: an object that already exists with the
-# same bytes is a no-op, and one that exists with different bytes is corruption
-# that fails closed.
 CONTENT_ADDRESSED_DIRECTORIES = (
     "rows",
     "actions",
@@ -37,10 +53,7 @@ CONTENT_ADDRESSED_DIRECTORIES = (
 )
 # Run-output directories whose names are action identities, not content
 # addresses: results and escalations are keyed by action id, and panel-builds
-# directories are keyed by the build action that produced them. Two campaigns
-# can legitimately record different outcomes for the same action identity, and
-# the campaign's own writers keep the first record at a name, exactly as the
-# importer deduplicates receipts: the earlier record stands.
+# directories are keyed by the build action that produced them.
 APPEND_ONLY_DIRECTORIES = (
     "results",
     "escalations",
@@ -50,6 +63,11 @@ APPEND_ONLY_DIRECTORIES = (
 # output: each campaign publishes its own activation under a stable name.
 DESCRIPTIVE_DIRECTORIES = ("protocol-activations",)
 RECORD_DIRECTORIES = CONTENT_ADDRESSED_DIRECTORIES + APPEND_ONLY_DIRECTORIES + DESCRIPTIVE_DIRECTORIES
+COLLISION_POLICIES: dict[str, CollisionPolicy] = {
+    directory: CollisionPolicy.RETAIN for directory in APPEND_ONLY_DIRECTORIES
+}
+COLLISION_POLICIES.update({directory: CollisionPolicy.VERIFY for directory in CONTENT_ADDRESSED_DIRECTORIES})
+COLLISION_POLICIES.update({directory: CollisionPolicy.VERIFY for directory in DESCRIPTIVE_DIRECTORIES})
 
 
 @dataclass(frozen=True)
@@ -69,71 +87,44 @@ class SyncReport:
         return {"copied": self.copied, "skipped": self.skipped, "retained": self.retained}
 
 
-def iter_directory_objects(root: StoragePath, directory: str) -> list[StoragePath]:
-    """List every object under a record directory through one recursive walk.
-
-    Directory traversal uses the filesystem's own listing (one paginated walk),
-    never per-object existence probes: a seed covers hundreds of thousands of
-    objects, and per-object HEAD requests would flood the object store's
-    connection budget the same way from any host.
-    """
-    prefix = root / LEDGER_VERSION / directory
+def directory_objects(root: StoragePath, directory: str) -> list[StoragePath]:
+    """List every object under a record directory through one recursive walk."""
     objects = []
-    for parent, _subdirectories, filenames in prefix.walk():
+    for parent, _subdirectories, filenames in (root / LEDGER_VERSION / directory).walk():
         objects.extend(parent / name for name in filenames)
     return sorted(objects, key=str)
 
 
-def copy_object(source: StoragePath, target: StoragePath, *, retain_existing: bool = False) -> str:
-    """Copy one ledger record; return copied, skipped or retained, or fail closed.
+def copy_object(source: StoragePath, target: StoragePath, policy: CollisionPolicy) -> str:
+    """Copy one record into the target; return copied, skipped or retained.
 
-    Content-addressed records must match byte-for-byte when a target object
-    already exists: a difference is corruption or tampering. Identity-keyed run
-    output instead deduplicates exactly as the campaign's own writers and the
-    importer's receipts do: with ``retain_existing`` the earlier record stands.
+    A row partition's payload must hash to its own name, exactly as the seal
+    machinery's partition reader requires. Every write goes through the
+    immutable writer, which refuses an existing differing object and verifies
+    the readback. The policy only decides what a differing existing object
+    means: corruption (VERIFY) or an earlier record that stands (RETAIN).
     """
     payload = source.read_bytes()
-    name = source.name
-    if name.endswith(".jsonl") and target.parent.name == "rows":
-        # Ledger partitions are content-addressed by their full payload hash.
-        if hashlib.sha256(payload).hexdigest() != name.removesuffix(".jsonl"):
+    if source.name.endswith(ROW_PARTITION_SUFFIX) and target.parent.name == "rows":
+        if hashlib.sha256(payload).hexdigest() != source.name.removesuffix(ROW_PARTITION_SUFFIX):
             raise ValueError(f"Ledger partition content hash differs: {source}")
     if target.exists():
         if target.read_bytes() != payload:
-            if retain_existing:
+            if policy is CollisionPolicy.RETAIN:
                 return "retained"
             raise ValueError(f"Target record differs from its source: {target}")
         return "skipped"
-    target.parent.mkdirs()
-    target.write_bytes(payload)
-    if target.read_bytes() != payload:
-        raise ValueError(f"Target readback differs: {target}")
+    write_immutable_bytes(target, payload)
     return "copied"
 
 
 def sync_records(source: str, target: str, workers: int = SYNC_WORKERS) -> SyncReport:
-    """Copy every record object from a source ledger into an unsealed target.
+    """Copy a ledger's record directories into an unsealed target ledger.
 
-    Content-addressed records are copied byte-for-byte with their hash verified
-    against their name — rows by full payload hash, the rest by stable digests
-    of their typed payloads — exactly as the importer deduplicates immutable
-    receipts: the same evidence lands in the same object, and differing bytes
-    at the same name are corruption that fails closed. Identity-keyed run
-    output (results, escalations, panel-builds) instead deduplicates exactly as
-    the campaign's own first-writer-wins writers do: a colliding name keeps
-    the earlier record, and the pass reports it as retained. Evidence URIs
-    inside the rows keep pointing at their original cloud: no rollout archive
-    or run artifact is copied, only the ledger's own records.
-
-    A sealed source is legal input — the seal forbids appends to that root, not
-    reads — so a closed ledger can seed a fresh consolidated namespace. The
-    closure marker itself is never copied: only the record directories below
-    are ever read, and neither closed.json, budget.json nor the campaign-scoped
-    campaign.json and import receipts belong to them. Each pass instead writes
-    one digest-named sync receipt into the target's imports directory, which
-    also satisfies the controller's imports-present gate.
+    Refuses a sealed target. Copies are keyed by their path below the source
+    root, so passes are idempotent and replay-safe.
     """
-    if (StoragePath(target) / LEDGER_VERSION / "closed.json").exists():
+    if (StoragePath(target) / LEDGER_VERSION / CLOSURE_MARKER).exists():
         raise ValueError(f"Target difficulty ledger is sealed: {target}")
     source_root = StoragePath(source)
     target_root = StoragePath(target)
@@ -144,14 +135,12 @@ def sync_records(source: str, target: str, workers: int = SYNC_WORKERS) -> SyncR
         copied[directory] = 0
         skipped[directory] = 0
         retained[directory] = 0
-        objects = iter_directory_objects(source_root, directory)
-        # Identity-keyed run output keeps the earlier record at a colliding
-        # name, exactly as the campaign's first-writer-wins writers do.
-        retain_existing = directory in APPEND_ONLY_DIRECTORIES
+        policy = COLLISION_POLICIES[directory]
+        objects = directory_objects(source_root, directory)
 
-        def copy_one(path: StoragePath, directory: str = directory, retain: bool = retain_existing) -> tuple[str, str]:
-            relative = str(path).removeprefix(str(source_root) + "/")
-            return copy_object(path, target_root / relative, retain_existing=retain), directory
+        def copy_one(path: StoragePath, directory: str = directory, policy: CollisionPolicy = policy) -> tuple[str, str]:
+            target_path = target_root / path.relative_to(source_root)
+            return copy_object(path, target_path, policy), directory
 
         with ThreadPoolExecutor(max_workers=workers) as pool:
             for state, name in pool.map(copy_one, objects):
@@ -179,21 +168,12 @@ def sync_records(source: str, target: str, workers: int = SYNC_WORKERS) -> SyncR
 
 def sync_receipt(source: str, target: str, report: SyncReport) -> None:
     """Record one idempotent sync pass beside the importer's receipts."""
-    receipt = {
-        "kind": "ledger-sync",
-        "source": source,
-        "target": target,
-        "copied": report.copied,
-        "skipped": report.skipped,
-        "retained": report.retained,
-    }
-    path = StoragePath(target) / LEDGER_VERSION / IMPORTS_DIRECTORY / (digest(receipt) + ".json")
-    payload = json.dumps(receipt, sort_keys=True) + "\n"
-    path.parent.mkdirs()
-    if not path.exists():
-        path.write_text(payload)
-    elif path.read_text() != payload:
-        raise ValueError(f"Sync receipt differs on replay: {path}")
+    receipt = {"kind": "ledger-sync", "source": source, "target": target, **report.payload()}
+    payload = (json.dumps(receipt, sort_keys=True) + "\n").encode()
+    write_immutable_bytes(
+        StoragePath(target) / LEDGER_VERSION / IMPORTS_DIRECTORY / (digest(receipt) + ".json"),
+        payload,
+    )
 
 
 def sync_ledger(source: str, target: str, workers: int = SYNC_WORKERS) -> SyncReport:

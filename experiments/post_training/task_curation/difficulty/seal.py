@@ -23,6 +23,7 @@ from rigging.filesystem.storage_path import StoragePath
 from experiments.post_training.task_curation.difficulty.catalog import DEFAULT_APPLET, served_catalog
 from experiments.post_training.task_curation.difficulty.controller import controller_environment
 from experiments.post_training.task_curation.difficulty.ledger import (
+    CLOSURE_MARKER,
     DEFAULT_LEDGER,
     LEDGER_READ_WORKERS,
     decode_partition_rows,
@@ -181,7 +182,7 @@ def seal_ledger(
     sealed_at: str,
 ) -> ArtifactRef:
     """Hash all partitions, reject a moving inventory, and seal coverage plus provenance."""
-    closure = StoragePath(ledger) / "v1/closed.json"
+    closure = StoragePath(ledger) / f"v1/{CLOSURE_MARKER}"
     if closure.exists():
         raise ValueError(f"Difficulty ledger is already sealed: {ledger}")
     before = ledger_partitions(ledger)
@@ -363,7 +364,7 @@ def snapshot_active_ledger(
         "source_ledger_remains_open": True,
         "selection": "recorded_at < cutoff, in the first captured partition inventory; late arrivals excluded",
     }
-    closure = selected / "v1/closed.json"
+    closure = selected / f"v1/{CLOSURE_MARKER}"
     if closure.exists():
         reference = ArtifactRef.model_validate(json.loads(closure.read_text())["snapshot"])
         verify_snapshot(reference)

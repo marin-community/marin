@@ -33,6 +33,7 @@ RESULTS_DIRECTORY = "results"
 ESCALATIONS_DIRECTORY = "escalations"
 PANELS_DIRECTORY = "panels"
 REPAIR_VERIFICATIONS_DIRECTORY = "repair-verifications"
+CLOSURE_MARKER = "closed.json"
 DEFAULT_LEDGER = "s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger"
 LEDGER_READ_WORKERS = 32
 LOGGER = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ def append_rows(root: str, rows: list[LedgerRow]) -> str | None:
     """
     if not rows:
         return None
-    if (StoragePath(root) / LEDGER_VERSION / "closed.json").exists():
+    if (StoragePath(root) / LEDGER_VERSION / CLOSURE_MARKER).exists():
         raise ValueError(f"Difficulty ledger is sealed: {root}")
     payload = "".join(
         json.dumps(row_payload(row), sort_keys=True) + "\n" for row in sorted(rows, key=lambda row: row.attempt_id)
