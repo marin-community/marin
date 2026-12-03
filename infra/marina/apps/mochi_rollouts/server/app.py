@@ -91,8 +91,7 @@ def bounded_read(source: BinaryIO, limit: int) -> bytes:
 
 
 def document(name: str, source: BinaryIO) -> str:
-    compressed = name.endswith(".gz")
-    if compressed:
+    if name.endswith(".gz"):
         with gzip.GzipFile(fileobj=source) as decoded:
             data = bounded_read(decoded, MAX_RECORD_BYTES)
     else:

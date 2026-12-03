@@ -1,7 +1,6 @@
 // Copyright The Marin Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// Retained archives verified against https://github.com/marin-community/marin-logbooks/issues/91.
 const campaign = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign";
 const runs = [
   ["v2-mix-009", "2026.11.27.712"],
