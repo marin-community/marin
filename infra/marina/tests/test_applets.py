@@ -1368,6 +1368,30 @@ def test_release_dry_run_reports_checks_and_runtime_omissions() -> None:
     ]
 
 
+@pytest.mark.parametrize("release_checkout", ["build"], indirect=True)
+def test_release_build_can_require_publish_only_inputs(release_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    build_script = release_checkout / "build.py"
+    build_script.write_text(
+        "import os\n"
+        "if os.environ.get('MARINA_PRODUCTION_RELEASE') == '1':\n"
+        "    raise SystemExit(12)\n" + build_script.read_text()
+    )
+
+    def http_request(*_args: object, **_kwargs: object) -> RequestsResponse:
+        pytest.fail("An incomplete package must be rejected before upload")
+
+    monkeypatch.setattr("marina.client.requests.request", http_request)
+    runner = CliRunner()
+    args = ["release", str(release_checkout), "--json"]
+    dry_run = runner.invoke(cli, [*args, "--dry-run"])
+    assert dry_run.exit_code == 0, dry_run.output
+    assert "dist/index.html" in json.loads(dry_run.output)["files"]
+
+    publishing = runner.invoke(cli, [*args, "--allow-dirty", "--base-version", "7"])
+    assert publishing.exit_code == 1
+    assert "exit status 12" in publishing.output
+
+
 def test_release_cli_sends_public_mode(release_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests: list[tuple[str, str, dict[str, object] | None]] = []
 
