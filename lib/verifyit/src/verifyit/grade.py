@@ -269,7 +269,13 @@ def positive_candidate(spec: Spec) -> str | None:
     if isinstance(spec, ExactSpec):
         return "\n".join(spec.expected)
     if isinstance(spec, JudgeSpec):
-        gated = spec.rubric == RUBRIC_REFERENCE and spec.exact_gate and spec.references and not spec.constraints
+        gated = (
+            spec.rubric == RUBRIC_REFERENCE
+            and spec.exact_gate
+            and spec.references
+            and not spec.constraints
+            and spec.candidate_schema is None
+        )
         return spec.references[0] if gated else None
     return None
 

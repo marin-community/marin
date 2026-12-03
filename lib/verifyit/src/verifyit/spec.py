@@ -371,7 +371,8 @@ class JudgeSpec:
 
     ``candidate_steps`` rewrite the answer, in order, before the constraints, the exact gates and
     the prompt, for every rubric. ``constraints`` are IFEval checks that must all pass before the
-    judge is consulted.
+    judge is consulted. ``candidate_schema`` adds a JSON Schema gate after candidate rewriting
+    and before any exact-match shortcut or model call; it requires the schema extra.
 
     Rubric ``reference`` asks whether the answer matches any of ``references``, after an exact gate
     that scores verbatim matches 1 without a model call. Rubric ``checklist`` asks one yes/no
@@ -398,6 +399,7 @@ class JudgeSpec:
     question: str = ""
     context: str = ""
     constraints: tuple[Constraint, ...] = ()
+    candidate_schema: dict[str, Any] | None = field(default=None, kw_only=True)
     rubric: str = RUBRIC_REFERENCE
     model: str = ""
     exact_gate: bool = True

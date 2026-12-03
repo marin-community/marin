@@ -168,6 +168,12 @@ and the prompt. They apply to every rubric:
 - `{kind = "extract_group", pattern = "..."}` replaces the answer with the first group of the first
   `re.search` match. Without a match, the answer is unchanged.
 
+An optional `candidate_schema` JSON Schema gates the prepared candidate before IFEval checks,
+exact-match shortcuts, or provider requests. A malformed or schema-invalid candidate scores zero;
+an invalid schema is a task error. Install both the `judge` and `schema` extras to use this gate.
+For native next-action tasks, apply it to the runtime's serialized typed action so literal tool
+markup in a text reply cannot earn semantic tool-action credit.
+
 The rubric decides how the prepared answer is scored:
 
 - `reference`: an answer equal to a reference after normalization (of its `\boxed{}` content, when

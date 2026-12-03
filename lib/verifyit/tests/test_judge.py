@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 import tomli_w
-from verifyit.grade import GradingInfraError, InvalidTask, Status, grade, run, write_reward
+from verifyit.grade import GradingInfraError, InvalidTask, Status, grade, positive_candidate, run, write_reward
 from verifyit.modes import grade_judge
 from verifyit.spec import (
     Constraint,
@@ -1462,3 +1462,20 @@ def test_judge_reply_never_returns_an_incomplete_or_refused_reply(fake_judge, fa
     spec = JudgeSpec(references=("document",), exact_gate=False)
     with pytest.raises(GradingInfraError):
         grade_judge.judge_reply(spec, [{"role": "user", "content": "Check this."}])
+
+
+def test_candidate_schema_rejects_an_exact_match_before_any_provider_or_exact_credit(tmp_path, unconfigured_judge):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "answer.txt").write_text("expected-but-unparsed")
+    spec = JudgeSpec(
+        references=("expected-but-unparsed",),
+        candidate_schema={"type": "object", "required": ["function_call"]},
+    )
+    spec_path = tmp_path / "verifier.toml"
+    spec_path.write_text(render_spec(spec))
+    restored = parse_spec(spec_path.read_text())
+    result = grade(restored, tmp_path, workspace)
+    assert result.reward == 0.0
+    assert result.detail["gate"] == "candidate_schema"
+    assert positive_candidate(restored) is None

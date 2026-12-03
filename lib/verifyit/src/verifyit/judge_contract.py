@@ -3,13 +3,14 @@
 
 """Validate static judge contracts without loading provider transports."""
 
+import json
 import math
 import re
 import string
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from verifyit.grade import InvalidTask, empty_output_policy
+from verifyit.grade import InvalidTask, empty_output_policy, mode_module
 from verifyit.modes.grade_ifeval import resolve_checks
 from verifyit.modes.ifeval import Check
 from verifyit.reasoning_markup import REASONING_DELIMITERS
@@ -46,6 +47,12 @@ class ValidatedJudgeSpec:
 
 def validated_judge_spec(spec: JudgeSpec) -> ValidatedJudgeSpec:
     """Validate the static judge contract and resolve its deterministic gates."""
+    if spec.candidate_schema is not None:
+        try:
+            encoded_schema = json.dumps(spec.candidate_schema)
+        except (TypeError, ValueError) as error:
+            raise InvalidTask("judge candidate schema must be JSON data") from error
+        mode_module("json-schema").parse_schema(encoded_schema, "candidate_schema")
     if type(spec.context_char_limit) is not int or spec.context_char_limit < 1:
         raise InvalidTask("judge context character limit must be positive")
     if type(spec.max_turns) is not int or spec.max_turns != 1:

@@ -46,6 +46,7 @@ from verifyit.grade import (
     Reward,
     aggregate_rewards,
     empty_output_policy,
+    mode_module,
     read_output,
     scored,
 )
@@ -64,6 +65,7 @@ from verifyit.spec import (
     JudgeCompletionPolicy,
     JudgeRuntimeSource,
     JudgeSpec,
+    SchemaFormat,
     Spec,
 )
 
@@ -267,6 +269,11 @@ def grade_judge_candidate(
         candidate = step(candidate)
     if policy is EmptyOutputPolicy.ZERO and not candidate.strip():
         return scored(0.0, reason="no_output")
+    if spec.candidate_schema is not None:
+        schema_grader = mode_module("json-schema")
+        schema_verdict = schema_grader.grade_json_document(spec.candidate_schema, SchemaFormat.JSON, candidate)
+        if schema_verdict.reward != 1.0:
+            return scored(0.0, gate="candidate_schema", schema_verdict=schema_verdict.detail)
     context = context[: spec.context_char_limit]
     failed = [
         constraint.name for constraint, check in validated.checks if not _passes(check, candidate, constraint.params)
