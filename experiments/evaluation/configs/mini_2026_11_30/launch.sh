@@ -2,12 +2,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 # Run the marin-2026-11-30 mini on one model, on two servers:
-#   launch.sh PRIORITY MODEL OPTIONS... [launch options, such as --dry-run or --limit 2]
-# MODEL OPTIONS are the launcher's: --model KEY, or --model KEY --checkpoint PATH --name NAME.
+#   launch.sh PRIORITY (--model KEY | --model-config FILE) [launch options, such as --dry-run or --limit 2]
 set -euo pipefail
 
 if (($# < 3)); then
-    echo "usage: $0 PRIORITY --model KEY [--checkpoint PATH --name NAME] [launch options]" >&2
+    echo "usage: $0 PRIORITY (--model KEY | --model-config FILE) [launch options]" >&2
     exit 2
 fi
 priority=$1

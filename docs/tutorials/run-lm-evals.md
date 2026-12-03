@@ -129,7 +129,9 @@ Shot count configures the benchmark's protocol builder. Curation compiles the
 selected demonstrations before inference. `prompt_format: chat` or `completion`
 selects a supported request format; otherwise planning resolves it for the model
 and records the explicit choice. `protocol` selects a named benchmark-owned preset,
-such as GSM8K's `cot` protocol. Unsupported combinations fail before launch.
+such as GSM8K's `cot` protocol. `trials` selects a trial count the benchmark
+declares, such as `trials: 1` for GPQA Diamond; without it the benchmark runs its
+default count. Unsupported combinations fail before launch.
 MMLU owns its subject partitions; `partitions: [abstract_algebra]` selects one
 without naming a separate smoke dataset. Likelihood evaluations score supplied
 continuations and have no generation output budget.
@@ -208,7 +210,6 @@ request concurrency is not.
 ## Launch controls
 
 - `--model-config`: a model catalog YAML instead of a registry model.
-- `--checkpoint` and `--name`, with `--model`: serve a checkpoint with that registry model's settings under its own name.
 - `--limit`: override the source-row cap for each selected corpus.
 - `--seed`: override the run seed; trial seeds advance from it.
 - `--task-machine-backend`: run curated agent benchmarks on `daytona`, `docker` or `local` task machines.

@@ -12,7 +12,6 @@ records and derived scores of finished runs. Fleet-wide archive sweeps are admin
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
 from pathlib import Path
 
 import click
@@ -75,46 +74,19 @@ def _load_selected_model(
     return catalog[model_key]
 
 
-def resolve_model_config(
-    model_key: str | None,
-    config_path: Path | None,
-    checkpoint: str | None = None,
-    checkpoint_name: str | None = None,
-) -> ModelConfig:
-    """Resolve exactly one model registry key or catalog-schema file.
-
-    With ``checkpoint``, the registry model's serving settings serve that checkpoint under ``checkpoint_name``.
-    """
+def resolve_model_config(model_key: str | None, config_path: Path | None) -> ModelConfig:
+    """Resolve exactly one model registry key or catalog-schema file."""
     if (model_key is None) == (config_path is None):
         raise click.BadParameter(
             "specify exactly one of --model or --model-config",
             param_hint="--model/--model-config",
         )
-    model = _load_selected_model(
+    return _load_selected_model(
         model_key,
         config_path,
         key_hint="--model",
         config_hint="--model-config",
         label="model",
-    )
-    if checkpoint is None and checkpoint_name is None:
-        return model
-    if checkpoint is None or checkpoint_name is None or model_key is None:
-        raise click.BadParameter("give --checkpoint with --name and --model", param_hint="--checkpoint/--name")
-    if checkpoint_name in models():
-        raise click.BadParameter(
-            f"{checkpoint_name} names a catalog model; give the checkpoint its own name", param_hint="--name"
-        )
-    # The checkpoint is tokenized with the catalog entry's pinned tokenizer; the entry's revision and identity pin its
-    # own weights, not the checkpoint's.
-    return replace(
-        model,
-        name=checkpoint_name,
-        location=checkpoint,
-        revision=None,
-        identity=None,
-        tokenizer=model.tokenizer or model.location,
-        tokenizer_revision=model.effective_tokenizer_revision,
     )
 
 
@@ -202,12 +174,6 @@ def cli() -> None:
 
 @cli.command()
 @click.option("--model", default=None, help="Model registry key. Mutually exclusive with --model-config.")
-@click.option(
-    "--checkpoint",
-    default=None,
-    help="Object-store path of a checkpoint to serve with --model's settings and tokenizer under --name.",
-)
-@click.option("--name", "checkpoint_name", default=None, help="Model name of --checkpoint's runs; not a catalog key.")
 @click.option(
     "--model-config",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
@@ -331,8 +297,6 @@ def cli() -> None:
 )
 def launch(
     model: str | None,
-    checkpoint: str | None,
-    checkpoint_name: str | None,
     model_config: Path | None,
     judge_model: str | None,
     judge_model_config: Path | None,
@@ -361,7 +325,7 @@ def launch(
     priority: str | None,
 ) -> None:
     """Submit evaluations against a shared candidate endpoint for MODEL."""
-    selected_model = resolve_model_config(model, model_config, checkpoint, checkpoint_name)
+    selected_model = resolve_model_config(model, model_config)
     selected_judge = resolve_judge_model_config(judge_model, judge_model_config)
     resolved_platform = Platform(platform) if platform else default_platform(selected_model)
     configured = [entry for path in evaluation_config for entry in load_evaluations(path)]

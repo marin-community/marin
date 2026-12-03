@@ -11,14 +11,26 @@ item choice biases.
 ## Running a model
 
 ```bash
-experiments/evaluation/configs/mini_2026_11_30/launch.sh batch --model mochi-sft-step400407 \
-  --checkpoint s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export> --name mochi-sft-step<N>
+experiments/evaluation/configs/mini_2026_11_30/launch.sh batch --model mochi-sft-step400407
 ```
 
-serves a checkpoint with the `mochi-sft-step400407` catalog entry's settings under its own name (not a catalog key);
-`launch.sh batch --model <catalog key>` runs a catalog model. The first argument is the Iris priority: `batch` for
-routine checks, `interactive` when someone is waiting. The rest go to both launches, so `--dry-run` or `--limit 2`
-works too. The script submits two servers without waiting: one runs the chat evaluations and the other the agent
+runs a [catalog model](../../serve/models/README.md). To run a checkpoint that is not in the catalog, copy a catalog
+entry with the same architecture, such as
+[`Mochi-SFT-step400407.yaml`](../../serve/models/open-athena/Mochi-SFT-step400407.yaml), change its `name` and
+`location`, and pass the copy with `--model-config`:
+
+```yaml
+name: mochi-sft-step<N>
+location: s3://marin-us-east-08a/marin/models/mochi-sft/<run>/step-<N>/<export>
+# The rest as in Mochi-SFT-step400407.yaml: tokenizer, apply_chat_template, resource_hint, serve, agent.
+```
+
+```bash
+experiments/evaluation/configs/mini_2026_11_30/launch.sh batch --model-config mochi-sft-step<N>.yaml
+```
+
+The first argument is the Iris priority: `batch` for routine checks, `interactive` when someone is waiting. The rest
+go to both launches, so `--dry-run` or `--limit 2` works too. The script submits two servers without waiting: one runs the chat evaluations and the other the agent
 evaluations, whose episodes have time limits that chat load would eat into. Each server runs all of its evaluations at
 once. On Mochi SFT step 400407 the run took about 2 h 10 min from submission, with each server on 16 GB200s. A model is
 served at its catalog window; the mini's reference runs served every model at 131,072 tokens.
@@ -58,8 +70,8 @@ cap, so EvalDash marks them as capped.
 
 ARC-AGI-2, the IMO sets and FrontierScience let replies run to the window in the full policy, which takes hours; the
 mini caps them at 65,536 tokens, so it does not show gains from reasoning past that. GPQA Diamond, PDBThink and the IMO
-sets run their benchmarks' `one-trial` protocols, one trial instead of the policy's three or four; ARC-AGI-2 keeps
-two for pass@2. An item is a corpus source
+sets select `trials: 1`, one trial instead of the policy's three or four, from variants their benchmarks declare;
+ARC-AGI-2 keeps two for pass@2. An item is a corpus source
 row; ARC-AGI-2's are test inputs, so a task with several test inputs may be partly included. LiveCodeBench sample is
 not decontaminated.
 

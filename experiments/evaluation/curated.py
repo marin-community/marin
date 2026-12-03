@@ -73,7 +73,11 @@ def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat
     if selection.benchmark not in catalog:
         raise ValueError(f"Unknown evaluation benchmark: {selection.benchmark}")
     sources = catalog[selection.benchmark].resolve(
-        selection.protocol, selection.num_fewshot, selection.prompt_format, model_format=model_format
+        selection.protocol,
+        selection.num_fewshot,
+        selection.prompt_format,
+        trials=selection.trials,
+        model_format=model_format,
     )
     dataset = sources[0].config
     assert dataset is not None
@@ -89,6 +93,7 @@ def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat
         benchmark=selection.benchmark,
         protocol=dataset.protocol_name,
         num_fewshot=dataset.protocol.num_fewshot,
+        trials=selection.trials,
         prompt_format=form,
         partitions=selection.partitions,
     )
@@ -100,6 +105,7 @@ def selected_sources(selection: ResolvedEvaluationSelection) -> tuple[RlDataSour
         selection.protocol,
         selection.num_fewshot,
         PromptFormat(selection.prompt_format) if selection.prompt_format is not None else None,
+        trials=selection.trials,
     )
     if selection.partitions:
         available = {source.config.partition for source in sources if source.config is not None}
@@ -120,7 +126,9 @@ def corpus_steps(selection: ResolvedEvaluationSelection, runtime: CampaignRuntim
 def requires_judge(selection: EvaluationSelection) -> bool:
     return any(
         source.config is not None and source.config.protocol.requires_judge
-        for source in evaluation_benchmarks()[selection.benchmark].resolve(selection.protocol, selection.num_fewshot)
+        for source in evaluation_benchmarks()[selection.benchmark].resolve(
+            selection.protocol, selection.num_fewshot, trials=selection.trials
+        )
     )
 
 

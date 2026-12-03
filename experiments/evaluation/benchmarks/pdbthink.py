@@ -3,8 +3,6 @@
 
 """Published PDBThink coordinate panel with pinned prompts and deterministic scoring."""
 
-from dataclasses import replace
-
 from taskcompendium.evaluation.spec import (
     ContextPolicy,
     EvaluationProtocol,
@@ -26,7 +24,7 @@ from taskcompendium.importers.pdbthink import (
 )
 from taskcompendium.pipeline.inputs import SourceFormat
 
-from experiments.evaluation.benchmark import ONE_TRIAL_PROTOCOL, EvaluationBenchmark, fixed_benchmarks
+from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.evaluation.prompt_compilation import evaluation_source
 from experiments.post_training.task_curation.environment import Environment
@@ -36,7 +34,7 @@ from experiments.post_training.task_curation.source import RlDataSource
 VERSION = "2026.11.23.1"
 
 
-def _source(*, trials: int, protocol_name: str) -> RlDataSource[EvaluationCorpusRecipe]:
+def _source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
     protocol = EvaluationProtocol(
         benchmark="pdbthink",
         version=VERSION,
@@ -52,7 +50,7 @@ def _source(*, trials: int, protocol_name: str) -> RlDataSource[EvaluationCorpus
         summary=SummaryKind.WEIGHTED_MEAN,
         context_policy=ContextPolicy(overflow="error", context_reserve=64),
     )
-    source = evaluation_source(
+    return evaluation_source(
         name="pdbthink",
         # Regional caches contain the same checksum-verified immutable bundle.
         source=UrlSource(
@@ -73,10 +71,7 @@ def _source(*, trials: int, protocol_name: str) -> RlDataSource[EvaluationCorpus
             )
         ),
     )
-    return replace(source, config=replace(source.config, protocol_name=protocol_name))
 
 
 def benchmarks() -> list[EvaluationBenchmark]:
-    return fixed_benchmarks(
-        [_source(trials=3, protocol_name="chat"), _source(trials=1, protocol_name=ONE_TRIAL_PROTOCOL)]
-    )
+    return fixed_benchmarks([_source(trials=3), _source(trials=1)], "chat")

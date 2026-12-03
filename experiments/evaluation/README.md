@@ -28,9 +28,6 @@ Choose exactly one model source:
 - `--model <key>`: an entry in [the model catalog](serve/models/README.md).
 - `--model-config <path>`: a YAML or JSON file with the same schema.
 
-`--checkpoint <path> --name <name>` with `--model <key>` serves a checkpoint with that catalog entry's settings under
-its own name; [`configs/mini_2026_11_30`](configs/mini_2026_11_30/README.md) launches its evaluations this way.
-
 Pass a suite name or comma-separated evaluation keys to `--evals`. Suites are
 `smoke`, `core`, `nlp`, `chat`, `math`, `code`, `econevals`, `econevals-o3`, `econevals-sampled`,
 `econevals-sampled-o3`, and `agentic`.
@@ -115,7 +112,7 @@ evaluations:
     num_fewshot: 5
 ```
 
-`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `source_rows` (a fixed item subset: the corpus source rows it runs, every other row excluded), `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
+`prompt_format: chat` or `completion` selects an explicit supported format. Otherwise planning selects the benchmark's supported format for the model and records it. `trials` selects a trial count the benchmark declares, such as `trials: 1` for GPQA Diamond, PDBThink and the IMO sets; without it a benchmark runs its default count. `partitions` selects named dataset-owned partitions, such as MMLU subjects. Each `run` can override `limit`, `source_rows` (a fixed item subset: the corpus source rows it runs, every other row excluded), `max_tokens`, `seed`, judge deployment bindings and, for agent benchmarks, `task_machine` (see [curated agent benchmarks](../../docs/tutorials/run-lm-evals.md#curated-agent-benchmarks)). Protocol sampling, stopping, grading, metrics and population remain in curation. Output caps also respect the model budget and actual server context. `standard-local` excludes external-judge protocols. GraphWalks needs at least 8,192 output tokens even in a bounded smoke.
 
 The driver writes raw attempts, samples, selection decisions and evidence. Evaldash
 computes metadata-driven summaries and selects the latest terminal retry for both

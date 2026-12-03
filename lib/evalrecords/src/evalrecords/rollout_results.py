@@ -286,11 +286,10 @@ def _published_selection(
         benchmark=benchmark, protocol=next(iter(presets)), num_fewshot=protocol.num_fewshot, prompt_format=form
     )
     if selection is not None and (
-        selection.benchmark,
-        selection.protocol,
-        selection.num_fewshot,
-        selection.prompt_format,
-    ) != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format):
+        (selection.benchmark, selection.protocol, selection.num_fewshot, selection.prompt_format)
+        != (published.benchmark, published.protocol, published.num_fewshot, published.prompt_format)
+        or selection.trials not in (None, protocol.trials.count)
+    ):
         raise ValueError("Recorded evaluation selection differs from the published corpus protocol")
     return selection or published
 

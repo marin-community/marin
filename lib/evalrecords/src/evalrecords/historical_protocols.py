@@ -136,6 +136,8 @@ def comparison_column(selection: ResolvedEvaluationSelection) -> str:
     settings = [selection.protocol] if selection.protocol is not None else []
     if selection.num_fewshot is not None:
         settings.append(f"{selection.num_fewshot}-shot")
+    if selection.trials is not None:
+        settings.append(f"{selection.trials}-trial")
     if selection.prompt_format is not None:
         settings.append(selection.prompt_format)
     if selection.partitions:
@@ -152,6 +154,7 @@ def compatible_selection(historical: ResolvedEvaluationSelection, current: Resol
             for before, after in (
                 (historical.protocol, current.protocol),
                 (historical.num_fewshot, current.num_fewshot),
+                (historical.trials, current.trials),
                 (historical.prompt_format, current.prompt_format),
             )
         )

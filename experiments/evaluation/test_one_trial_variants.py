@@ -1,25 +1,38 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The one-trial protocol variants sample each item once and otherwise match their published protocols."""
+"""Benchmarks with a one-trial variant select it by trial count and otherwise keep their published protocol."""
 
 import pytest
+from evalrecords.records import EvaluationSelection, PromptFormat
 
-from experiments.evaluation.benchmark import ONE_TRIAL_PROTOCOL
-from experiments.evaluation.catalog import evaluation_benchmarks
+from experiments.evaluation.curated import corpus_steps, resolve_selection, selection_dataset
+from experiments.post_training.task_curation.campaign import CampaignRuntime
 
 
 @pytest.mark.parametrize("name", ["gpqa-diamond", "pdbthink", "imo-answerbench", "imo-proofbench"])
 def test_one_trial_variant_differs_from_the_default_protocol_only_in_its_trial_count(name):
-    benchmark = evaluation_benchmarks()[name]
-    [published] = benchmark.resolve()
-    [one_trial] = benchmark.resolve(ONE_TRIAL_PROTOCOL)
+    published = selection_dataset(EvaluationSelection(benchmark=name), PromptFormat.CHAT)
+    one_trial = selection_dataset(EvaluationSelection(benchmark=name, trials=1), PromptFormat.CHAT)
 
-    assert published.config.protocol.trials.count > 1
-    assert one_trial.config.protocol.trials.count == 1
-    assert one_trial.config.protocol.trials.seed == published.config.protocol.trials.seed
-    assert one_trial.config.protocol.model_copy(update={"trials": published.config.protocol.trials}) == (
-        published.config.protocol
-    )
-    assert one_trial.config.recipe == published.config.recipe
-    assert one_trial.info == published.info
+    assert published.protocol.trials.count > 1
+    assert one_trial.protocol.trials.count == 1
+    assert one_trial.protocol_name == published.protocol_name
+    assert one_trial.protocol.model_copy(update={"trials": published.protocol.trials}) == published.protocol
+    assert one_trial.recipe == published.recipe
+
+
+def test_a_resolved_one_trial_selection_builds_its_own_corpus():
+    runtime = CampaignRuntime()
+    default = resolve_selection(EvaluationSelection(benchmark="gpqa-diamond"), PromptFormat.CHAT)
+    one_trial = resolve_selection(EvaluationSelection(benchmark="gpqa-diamond", trials=1), PromptFormat.CHAT)
+
+    [default_corpus] = corpus_steps(default, runtime)
+    [one_trial_corpus] = corpus_steps(one_trial, runtime)
+
+    assert one_trial_corpus.name != default_corpus.name
+
+
+def test_an_undeclared_trial_count_fails_at_resolution():
+    with pytest.raises(ValueError):
+        selection_dataset(EvaluationSelection(benchmark="gpqa-diamond", trials=2), PromptFormat.CHAT)

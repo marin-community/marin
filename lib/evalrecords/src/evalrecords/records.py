@@ -443,6 +443,8 @@ class ResolvedEvaluationSelection(BaseModel):
     benchmark: str
     protocol: str
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    """The selected trial count; None runs the benchmark's default, which the corpus protocol records."""
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
 
@@ -456,6 +458,7 @@ class EvaluationSelection(BaseModel):
     label: str | None = None
     protocol: str | None = None
     num_fewshot: int | None = Field(default=None, ge=0)
+    trials: int | None = Field(default=None, gt=0)
     prompt_format: PromptFormat | None = None
     partitions: tuple[str, ...] = ()
     run: EvaluationOverrides = Field(default_factory=EvaluationOverrides)
@@ -469,6 +472,8 @@ class EvaluationSelection(BaseModel):
             parts.append(self.protocol)
         if self.num_fewshot is not None:
             parts.append(f"{self.num_fewshot}shot")
+        if self.trials is not None:
+            parts.append(f"{self.trials}trial")
         if self.prompt_format is not None:
             parts.append(self.prompt_format)
         return "-".join(parts)

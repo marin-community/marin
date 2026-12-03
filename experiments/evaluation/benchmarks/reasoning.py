@@ -32,7 +32,7 @@ from taskcompendium.importers.fewshot import pinned_prompts
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.pipeline.models import Converter, IntendedUse
 
-from experiments.evaluation.benchmark import ONE_TRIAL_PROTOCOL, EvaluationBenchmark, fixed_benchmarks
+from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.environments import BASIC_GRADER
 from experiments.evaluation.preparation import EvaluationCorpusRecipe, prepare_evaluation
 from experiments.evaluation.prompt_compilation import (
@@ -134,7 +134,6 @@ def choice_dataset(
     source: HfSource,
     converter: Converter,
     trials: int,
-    protocol_name: str,
     inputs: dict[str, HfSource],
 ) -> RlDataSource[EvaluationCorpusRecipe]:
     return RlDataSource(
@@ -176,35 +175,32 @@ def choice_dataset(
                 context_window=65536 if benchmark == "MMLUPro" else None,
             ),
             partial(reasoning_item, benchmark=benchmark),
-            protocol_name=protocol_name,
         ),
         pipeline=prepare_evaluation,
     )
 
 
-def gpqa_diamond_source(*, trials: int, protocol_name: str) -> RlDataSource[EvaluationCorpusRecipe]:
+def gpqa_diamond_source(*, trials: int) -> RlDataSource[EvaluationCorpusRecipe]:
     return choice_dataset(
         name="gpqa-diamond",
         benchmark="GPQADiamond",
         source=HfSource("Idavidrein/gpqa", GPQA_REVISION, ("gpqa_diamond.csv",), SourceFormat.CSV),
         converter=convert_gpqa,
         trials=trials,
-        protocol_name=protocol_name,
         inputs={},
     )
 
 
 def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
     return [
-        gpqa_diamond_source(trials=3, protocol_name="evalchemy"),
-        gpqa_diamond_source(trials=1, protocol_name=ONE_TRIAL_PROTOCOL),
+        gpqa_diamond_source(trials=3),
+        gpqa_diamond_source(trials=1),
         choice_dataset(
             name="mmlu-pro",
             benchmark="MMLUPro",
             source=HfSource("TIGER-Lab/MMLU-Pro", MMLU_PRO_REVISION, (MMLU_TEST_FILE,), SourceFormat.PARQUET),
             converter=convert_mmlu,
             trials=1,
-            protocol_name="evalchemy",
             inputs={
                 "fewshot": HfSource(
                     "TIGER-Lab/MMLU-Pro",
