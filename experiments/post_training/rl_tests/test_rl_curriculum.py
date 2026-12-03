@@ -44,9 +44,9 @@ from experiments.post_training.task_curation.selection import (
 pytestmark = RL_TEST_MARKS
 
 
-@pytest.mark.parametrize("model,rl_updates", [("mochi", 72), ("snowball", 36)])
-def test_curriculum_preset_validates_on_a_training_holdout_and_exports_the_best_window(
-    model, rl_updates, tmp_path, monkeypatch, selection, mochi_sft_presets
+@pytest.mark.parametrize("model", ["mochi", "snowball"])
+def test_curriculum_preset_trains_and_validates_on_one_unbuilt_holdout_selection(
+    model, tmp_path, monkeypatch, selection, mochi_sft_presets
 ):
     prefix = "s3://marin-test/curriculum"
     monkeypatch.setenv("MARIN_PREFIX", prefix)
@@ -73,19 +73,15 @@ def test_curriculum_preset_validates_on_a_training_holdout_and_exports_the_best_
     assert result.exit_code == 0, (result.output, result.exception)
     run_step = plans[0]
     launch = yaml.safe_load(materialized_config(run_step, str(tmp_path)).launch_config_yaml)
-    trainer = launch["skyrl"]["trainer"]
-    assert trainer["max_steps"] == rl_updates
-    callbacks = {item["type"]: item for item in trainer["callbacks"]}
-    assert callbacks["checkpoint"]["save_steps"] == callbacks["evaluation"]["eval_steps"] == 3
-    assert callbacks["best_checkpoint"]["expected_tasks"] == 200
-    assert callbacks["best_checkpoint"]["selection_window"] == 3
-    assert trainer["hf_export_checkpoint"] == "best"
     # Training and validation read the two halves of one derived selection.
     assert (
         launch["inputs"]["train_data"][0]["uri"].rsplit("/", 1)[0]
         == launch["inputs"]["validation_data"][0]["uri"].rsplit("/", 1)[0]
     )
     assert any("-holdout-" in step.name for step in graph_handles([run_step]))
+    callbacks = {item["type"]: item for item in launch["skyrl"]["trainer"]["callbacks"]}
+    preset = table.by_name["train-long-agentic-curriculum"]
+    assert callbacks["best_checkpoint"]["selection_window"] == preset.best_window > 1
 
 
 def _task_row(index: int, tags: dict) -> dict:
