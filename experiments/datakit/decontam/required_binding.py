@@ -53,8 +53,13 @@ class RequiredDatakitEvals:
         }
 
 
+def eval_corpus_root() -> str:
+    """Return the evaluation corpus path for the current storage prefix."""
+    return prefix_join(marin_prefix(), EVALS_RELATIVE)
+
+
 def required_eval_binding() -> RequiredDatakitEvals:
-    root = prefix_join(marin_prefix(), EVALS_RELATIVE)
+    root = eval_corpus_root()
     storage_prefix = marin_prefix()
     atlas_root = prefix_join("mirror://" if storage_prefix.startswith("gs://") else storage_prefix, COVERAGE_RELATIVE)
     catalog = reference_catalog()

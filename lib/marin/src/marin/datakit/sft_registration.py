@@ -41,7 +41,7 @@ from rigging.filesystem.storage_path import StoragePath
 from zephyr.readers import SUPPORTED_EXTENSIONS, load_file
 
 from marin.datakit.chat_normalize import ChatSourceData, validate_chat_messages, validate_tool_definitions
-from marin.datakit.chat_render import _inference_messages
+from marin.datakit.chat_render import to_template_messages
 from marin.datakit.decon import (
     DeconAttributes,
     EvalBloom,
@@ -195,7 +195,7 @@ def _encode_chat(row: dict[str, Any], processor: ChatProcessor, template: str) -
     if kwargs.get("chat_template", template) != template:
         raise ValueError("SFT row overrides the pinned chat template")
     validate_tool_definitions(kwargs.get("tools", []), messages)
-    actual = processor([{"messages": list(_inference_messages(messages)), "chat_template_kwargs": kwargs}])[0]
+    actual = processor([{"messages": list(to_template_messages(messages)), "chat_template_kwargs": kwargs}])[0]
     pair = json.dumps([actual["input_ids"].tolist(), actual["assistant_masks"].tolist()], separators=(",", ":")).encode()
     return EncodedChat(actual["input_ids"], actual["assistant_masks"], hashlib.sha256(pair).hexdigest())
 
