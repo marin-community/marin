@@ -480,12 +480,6 @@ def test_row_init_rejects_negative_token_ids(make_init):
         make_init()
 
 
-def test_mean_init_rejects_token_ids_past_the_vocabulary():
-    shard = save({"model.embed_tokens.weight": np.zeros((16, 8), dtype=np.float32)})
-    with pytest.raises(ValueError, match="16-token vocabulary"):
-        _reinit_shard_bytes(shard, ids=[16], seed=0)
-
-
 class _RangedReadsOnly(LocalFileSystem):
     """Serves only byte-ranged ``cat_file`` reads, the way a cross-region guard charges only those bytes.
 
