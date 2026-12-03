@@ -132,10 +132,8 @@ LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/l
 ``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
 
 CURRICULUM_EASY_TEST_IMPORTS = (
-    # curriculum-easy (TaskTrove:DCAgent__exp_rpt_curriculum-easy) hidden tests import these
-    # packages at collection or run time. Pins resolve to releases before the build's
-    # EXCLUDE_NEWER; the lock's hashes cover both linux platforms (verified aarch64 + x86_64
-    # resolve to identical pins), so one lock serves the GB200 workers and x86 sandboxes.
+    # TaskTrove curriculum-easy tests need these imports. The pins predate EXCLUDE_NEWER
+    # and resolve to the same versions on Linux aarch64 and x86_64, so both use one lock.
     "boto3==1.43.108",
     "pyarrow==26.0.0",
     "pytest-asyncio==1.4.0",
@@ -144,10 +142,6 @@ CURRICULUM_EASY_TEST_IMPORTS = (
     "torch==2.14.1",
     "vcrpy==8.3.0",
 )
-"""The packages curriculum-easy tests import that the grader lock lacked. Tasks whose imports
-stay outside this set drop instead: 0151 spacy+medspacy (a source-only C chain on top of an
-already-dropped task's only spacy import), 0276 rasterio+rio-cogeo (never approved), 0111
-pscript (an F3 drop regardless)."""
 
 CURRICULUM_EASY_GRADER_PACKAGES = replace(
     GRADER_PACKAGES,
@@ -156,9 +150,7 @@ CURRICULUM_EASY_GRADER_PACKAGES = replace(
         *CURRICULUM_EASY_TEST_IMPORTS,
     ),
 )
-"""The grader packages for the curriculum-easy v2 release: the catalog's packages plus the
-imports its hidden tests need. Kept separate from GRADER_PACKAGES so other sources' grader
-environments keep their validated identity."""
+"""A separate grader lock preserves the environment identity of the other sources."""
 
 BUILDABLE_ENVIRONMENTS = (
     GRADER_PACKAGES,
