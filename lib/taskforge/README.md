@@ -59,12 +59,12 @@ review isn't charged against `budget.max_modify_rounds`, so a source task gets a
 sessions as a proposal, and when it asks for missing controls it also reports the measured solve rate.
 
 A workpiece's `origin` is `generated`, holding its `proposal`, or `repaired`, holding the task as
-its source delivered it in `source`; `workpiece.json` keeps it beside the latest `submission`. The
-driver sets policy `source.task_id` and `source.task_source` from the source task, and lowering
-refuses a revision that changes either, since they join the task to its source: the author's
-`submit` reports it in the same session. A relaunch whose input file no longer matches the published
-workpiece, or whose published events have no workpiece, fails without publishing, rather than
-resuming another version's event stream; use a new `--output` for a re-converted input.
+its source delivered it in `source`; `workpiece.json` keeps it beside the latest `submission`.
+Lowering derives a repaired task's identity and container-image constraints from its `origin`, so
+`grade`, `submit`, and `validate` refuse any revision that changes the task's `id`, `source`, or
+container images within the same author session. A relaunch whose input file no longer matches the
+published workpiece, or whose published events have no workpiece, fails without publishing, rather
+than resuming another version's event stream; use a new `--output` for a re-converted input.
 
 ## Running on the cluster
 
@@ -210,7 +210,7 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
   the review counts only claims the grader confirms, re-graded on a fresh machine. An adversary
   whose context window or output budget runs out before it reports is `exhausted`: the task can
   still be accepted, and the Accept's reasons say the search budget ran out, not that it validated the task.
-- **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `sandbox.source_images`, `grader.timeout`,
+- **Sandboxes**: `author.image`, `author.workdir`, `sandbox.memory_mb`, `grader.timeout`,
   `solver.*` timeouts (the turn and attempt timeouts are raised to cover `provider.unavailable_wait`).
 - **Provider**: `provider.unavailable_wait` (a busy provider is waited out, with
   `provider.backoff_*`), `provider.stall_timeout`, `provider.max_connections`.
@@ -230,18 +230,18 @@ the pinned container, and the adversary in the task's own machine when it has on
 resources hydrated.
 
 A task from another source usually brings its own containers: a SWE-rebench task names the
-image that holds its repository and tests, and often a separate grader image. The driver admits
-exactly those images: it sets `sandbox.source_images` to the source task's own task and grader
-images before the workpiece runs, and Iris runs them like any other container, with no container
-nested inside another. A policy overlay may not set that key or the `source.task_*` keys. Lowering then refuses any other task
-or grader image for that task, the pinned image included unless the source used it, so a revision
-can't move the task onto another image. The images must
+image that holds its repository and tests, and often a separate grader image. Lowering derives the
+admitted images directly from the workpiece's `origin` (the source task's own task and grader
+images), and Iris runs them like any other container, with no container nested inside another.
+Lowering refuses any other task or grader image for that task, the pinned image included unless
+the source used it, so `grade`, `submit`, and `validate` reject a revision that moves the task
+onto another image. The images must
 already be built and pinned; Taskforge doesn't build images. The author of a task whose image is a
 source image works in that task's environment, setup commands and working directory included,
 instead of `author.image`, with the task's files installed before its setup runs, so it sees what
-the solver and grader see. Its system prompt describes that machine and tells it to keep the source
-images, also when it falls back to `author.image`. A generated task has no source images, so
-nothing changes for generation runs.
+the solver and grader see. Its system prompt derives the source images from `origin`, describes
+that machine, and tells it to keep those images, also when it falls back to `author.image`. A
+generated task has no source images, so nothing changes for generation runs.
 
 A task environment whose own setup commands fail is evidence about the task, not a machine fault to
 retry. Validation records each such trial and control as an invalid task, so review returns it to

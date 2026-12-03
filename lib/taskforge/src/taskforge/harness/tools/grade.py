@@ -19,6 +19,7 @@ from taskforge.lowering import InvalidTaskSpec, LoweringSettings, check_candidat
 from taskforge.model.content_hash import pretty_json
 from taskforge.model.controls import Candidate
 from taskforge.model.verdict import grader_checks
+from taskforge.model.workpiece import Origin
 from taskforge.resources.env import ReadFile
 from taskforge.resources.grading import GradeCandidate, candidate_root
 
@@ -53,6 +54,7 @@ async def read_candidate(ctx: Context, args: CandidateArgs, task: TaskSpec) -> C
 @dataclass(frozen=True, slots=True)
 class GradeTool(ValidatedTool[CandidateArgs]):
     task_path: str
+    origin: Origin
     factories: Mapping[str, MachineFactory]
     settings: LoweringSettings
     name = "grade"
@@ -71,7 +73,7 @@ class GradeTool(ValidatedTool[CandidateArgs]):
         except (ValueError, *FILE_ERRORS) as error:
             return ToolResult(f"Cannot grade draft: {error}")
         try:
-            spec = lower_with_settings(task, self.settings, self.factories)
+            spec = lower_with_settings(task, self.origin, self.settings, self.factories)
         except InvalidTaskSpec as error:
             return ToolResult(f"Cannot grade draft: {error}")
         except (ValueError, NotImplementedError) as error:

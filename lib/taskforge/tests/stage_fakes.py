@@ -16,6 +16,7 @@ from rolloutengine.models import (
     RolloutOperation,
     TaskRolloutSpec,
 )
+from shellbox.machine import Backend, ExecutionRequirements, Machine, MachineFactory, MachineSpec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import EnvironmentRequirements, TaskResource
 
@@ -98,3 +99,20 @@ class CandidateEngine(Engine):
 
 async def solver_model(request: ModelRequest) -> ModelTurn:
     return ModelTurn({"role": "assistant", "content": "12"}, (), (), None, "stop")
+
+
+SWE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
+OTHER_IMAGE = "registry.example.com/other@sha256:" + "c" * 64
+
+
+@dataclass(frozen=True, slots=True)
+class AvailableFactory(MachineFactory):
+    backend: Backend
+
+    @override
+    def check_environment(self, requirements: ExecutionRequirements, spec: MachineSpec) -> None:
+        """This backend supports the fixture; lowering starts no machine."""
+
+    @override
+    async def create(self, spec: MachineSpec) -> Machine:
+        raise AssertionError("Lowering must not create a machine")

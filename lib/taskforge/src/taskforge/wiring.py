@@ -9,7 +9,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import MappingProxyType
 from typing import override
 
@@ -32,7 +32,6 @@ from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import Hold
 from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.tools import adversary_tools, standard_tools
-from taskforge.harness.tools.validate import ValidateTool
 from taskforge.llm.glm_client import EndpointSource, FixedEndpoint, GlmClient, GlmEndpoint, Pool
 from taskforge.llm.policy import LLMPolicy, LLMProviderConfig
 from taskforge.llm.wire import model_turn
@@ -48,7 +47,7 @@ from taskforge.lowering import (
 )
 from taskforge.model.content_hash import digest
 from taskforge.model.review import BandOutcome, BandRules, Budget
-from taskforge.model.workpiece import Submission
+from taskforge.model.workpiece import Origin, Submission
 from taskforge.policy import Policy, load_policy, resolution_lines
 from taskforge.policy import sampling as policy_sampling
 from taskforge.resources.bundle import Resources
@@ -206,12 +205,16 @@ def build_resources(
 
 
 def submit_gate(
-    submission: Submission, *, settings: LoweringSettings, factories: Mapping[str, MachineFactory]
+    submission: Submission,
+    origin: Origin,
+    *,
+    settings: LoweringSettings,
+    factories: Mapping[str, MachineFactory],
 ) -> tuple[str, ...]:
     if not submission.controls:
         return ("Supply at least one control candidate",)
     try:
-        lower_with_settings(submission.task, settings, factories)
+        lower_with_settings(submission.task, origin, settings, factories)
     except InvalidTaskSpec as error:
         return (str(error),)
     except (ValueError, NotImplementedError) as error:
@@ -243,29 +246,10 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
         )
         for name in policy.setting("adversary.roster", tuple)
     }
-    root = PurePosixPath(policy.setting("author.workdir", str))
-    task_path, controls_path = str(root / "task.json"), str(root / "controls.json")
     tools = {
-        "author": standard_tools(
-            task_path=task_path,
-            controls_path=controls_path,
-            policy=policy,
-            factories=factories,
-            settings=settings,
-            gate=gate,
-        )
+        "author": standard_tools(policy),
+        **{name: adversary_tools(policy) for name in adversaries},
     }
-    if arm == "T":
-        tools["author"] = {
-            **tools["author"],
-            "validate": ValidateTool(gate, task_path, controls_path),
-        }
-    tools.update(
-        {
-            name: adversary_tools(task_path=task_path, policy=policy, factories=factories, settings=settings)
-            for name in adversaries
-        }
-    )
     budget = Budget(
         policy.setting("budget.max_modify_rounds", int), policy.setting("budget.max_validation_retries", int)
     )

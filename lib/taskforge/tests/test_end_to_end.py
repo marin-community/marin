@@ -14,13 +14,13 @@ from typing import override
 
 import pytest
 from lib.taskforge.tests.resources.iris_fakes import SITES, Fault, Injection, LocalController, local_iris_machine
-from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solver_model
+from lib.taskforge.tests.stage_fakes import SWE_IMAGE, AvailableFactory, CandidateEngine, SolverEngine, solver_model
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
-from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
+from shellbox.machine import Backend, Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.grading_result import GradeResult, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource
+from taskcompendium.models import EnvironmentRequirements, GraderMachine, ScriptGrader, StdoutReward, TaskResource
 
 from taskforge import checkpoint, driver
 from taskforge.config import TaskforgeConfig
@@ -30,13 +30,14 @@ from taskforge.effects.issues import Restart, Transient
 from taskforge.effects.log import EventLog, JsonlSink, fold
 from taskforge.harness.protocol import Stopped, StopReason
 from taskforge.llm.glm_client import EndpointSource
+from taskforge.lowering import requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, FinishReason, ToolCall
 from taskforge.model.proposal import TASK_PROPOSAL, TaskProposal
 from taskforge.model.review import Abandon, Accept, BandRules, Budget, Cause, Decision, Incomplete, Modify, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Conversation, Generated, Repaired, Submission, Terminal, Workpiece
-from taskforge.policy import Policy, load_policy
+from taskforge.policy import GRADER_BASE_IMAGE, Policy, load_policy
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock
 from taskforge.resources.env import CommandResult, EnvFactory, FakeCommand, FakeEnv, ShellboxEnv
@@ -903,3 +904,82 @@ async def test_run_launches_past_a_malformed_source_task_and_reports_it(
     with pytest.raises(RuntimeError, match=re.escape("broken.task.json")):
         await driver.run(driver_args)
     assert sorted(launched) == ["good.task.json", "slot-3.proposal.json"]
+
+
+async def test_shared_config_and_resources_run_generated_and_repaired_workpieces(proposal: TaskProposal) -> None:
+    source_env = requirements(image=SWE_IMAGE, workdir="/testbed")
+    source_task = arithmetic_task(
+        id="swe-1",
+        environment_requirements=source_env,
+        grader=ScriptGrader(
+            argv=("sh", "-c", "echo 1"),
+            reward=StdoutReward(),
+            placement=GraderMachine(environment=source_env),
+            answer_path=None,
+            timeout=1,
+        ),
+    )
+    controls = (
+        Control(Candidate("12"), RewardBand(Outcome.GRADED, 1, 1), ControlKind.POSITIVE),
+        Control(Candidate("9"), RewardBand(Outcome.GRADED, 0, 0), ControlKind.NEGATIVE),
+    )
+
+    class SharedEnvs(Envs):
+        def __init__(self) -> None:
+            super().__init__()
+            self.requested: list[EnvironmentRequirements] = []
+
+        @override
+        async def create(
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        ) -> RecordingEnv:
+            self.requested.append(requirements)
+            return await super().create(requirements, resources)
+
+    class StatelessSolver(Engine):
+        @override
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, rollout_id: str | None = None) -> GradedRollout:
+            assert rollout_id is not None
+            trial = int(rollout_id.split(":")[-2])
+            return GradedRollout(Rollout(rollout_id, (), "stop"), GradeResult(Outcome.GRADED, float(trial % 2 == 0)))
+
+    root = Path(__file__).parents[1] / "src/taskforge/policy/defaults"
+    policy = load_policy(root).overlaid({"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1})
+    factories = {backend.value: AvailableFactory(backend) for backend in (Backend.GVISOR, Backend.SHELLSIM)}
+    shared_config = build_config(policy, "S", factories)
+    envs = SharedEnvs()
+    ids = iter(("generated-1", "repaired-1"))
+    repaired_script = (
+        call("write_file", {"path": "/workspace/controls.json", "content": CONTROLS.dump_json(controls).decode()}, "c1"),
+        call("grade", {"reply": "12", "files": []}, "g1"),
+        call("submit", {"notes": "repaired"}, "s1"),
+    )
+    shared_resources = Resources(
+        envs,
+        FakeInference((*script("S"), *repaired_script)),
+        RolloutResource(StatelessSolver(), solver_model, "solver"),
+        GradingResource(CandidateEngine(), "grader"),
+        Clock(lambda: 1),
+        Ids(lambda: next(ids)),
+        factories,
+        FakeWeb({}, {}),
+    )
+
+    generated = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)), shared_config, shared_resources, EventLog(), install=install
+    )
+    source_submission = Submission(source_task, (), "source task")
+    repaired = await run_workpiece(
+        Workpiece(source_task.id, Repaired(source_submission), submission=source_submission),
+        shared_config,
+        shared_resources,
+        EventLog(),
+        install=install,
+    )
+
+    assert generated.terminal is Terminal.ACCEPTED
+    assert repaired.terminal is Terminal.ACCEPTED
+    assert [requested.docker_image for requested in envs.requested] == [GRADER_BASE_IMAGE, SWE_IMAGE]
+    assert repaired.submission is not None
+    assert shared_config.submit_gate(repaired.submission, repaired.origin) == ()
+    assert shared_config.submit_gate(repaired.submission, generated.origin) != ()
