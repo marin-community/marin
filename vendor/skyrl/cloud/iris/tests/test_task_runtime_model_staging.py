@@ -189,8 +189,12 @@ def test_model_only_artifact_uses_independently_validated_pinned_tokenizer(
 
 def test_staged_models_are_written_as_structured_config(tmp_path, monkeypatch) -> None:
     identity = "sha256:" + "a" * 64
-    policy = task_runtime.PreparedPolicyModel("s3://models/policy", identity, "/tmp/policy-metadata")
-    tokenizer = task_runtime.PreparedPolicyTokenizer("/tmp/tokenizer-metadata", "org/tokenizer", "b" * 40)
+    policy = task_runtime.PreparedPolicyModel(
+        source_uri="s3://models/policy", source_identity=identity, local_path="/tmp/policy-metadata"
+    )
+    tokenizer = task_runtime.PreparedPolicyTokenizer(
+        source_uri="org/tokenizer", revision="b" * 40, local_path="/tmp/tokenizer-metadata"
+    )
     draft = SpeculatorModelConfig(
         source_uri="s3://models/tmp/ttl=14d/draft",
         source_identity=identity,
