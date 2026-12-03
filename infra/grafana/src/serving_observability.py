@@ -109,7 +109,6 @@ ORDER BY 1, 2
 LIMIT {SERVING_MAX_BUCKET_ROWS + 1}
 """.strip()
 
-    # The controller mirror keeps one row per job state change, so take the latest.
     accelerators_sql = f"""
 WITH config AS (
     SELECT job_id, accelerator_kind, accelerator_type, accelerators_per_task,
