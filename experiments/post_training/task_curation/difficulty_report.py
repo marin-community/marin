@@ -39,7 +39,7 @@ import re
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -606,6 +606,7 @@ def campaign_solver_section(
     prior_cells: Sequence[CellState] | None,
     policy: CoveragePolicy,
     since: dt.datetime | None,
+    tpu_receipts: Mapping[str, tuple[float, bool]],
 ) -> dict[str, Any]:
     """Per-solver population/measured/pending/not_measured with top reasons and the delta."""
     sections: dict[str, Any] = {}
@@ -618,12 +619,14 @@ def campaign_solver_section(
         reasons: Counter[str] = Counter(
             gap.reason.value for cell in selected if cell.state != CellStatus.MEASURED for gap in cell.gaps
         )
-        solver_pool_rows = [
-            row
-            for row in window_rows
-            if row.solver == solver and row.outcome == Outcome.COST and row.source_id.startswith("engine-pool:")
-        ]
-        solver_pool = _pool_hours(solver_pool_rows)
+        solver_pool = _pool_hours(
+            [
+                row
+                for row in window_rows
+                if row.solver == solver and row.outcome == Outcome.COST and row.source_id.startswith("engine-pool:")
+            ],
+            tpu_receipts,
+        )
         section: dict[str, Any] = {
             "population_cells": len(selected),
             "measured": sum(cell.state == CellStatus.MEASURED for cell in selected),
@@ -645,7 +648,8 @@ def campaign_solver_section(
                 4,
             ),
             "rows_since": sum(row.solver == solver for row in window_rows),
-            "pool_chip_hours_since": round(solver_pool["gpu_hours"] + solver_pool["chip_hours"], 4),
+            "pool_gpu_hours_since": round(solver_pool["gpu_hours"], 4),
+            "pool_chip_hours_since": round(solver_pool["chip_hours"], 4),
         }
         if since is not None:
             section["since"] = since.isoformat()
@@ -658,7 +662,12 @@ def campaign_solver_section(
     return sections
 
 
-def campaign_cost_section(ledger: str, rows: Sequence[LedgerRow], since: dt.datetime | None) -> dict[str, Any]:
+def campaign_cost_section(
+    ledger: str,
+    rows: Sequence[LedgerRow],
+    since: dt.datetime | None,
+    tpu_receipts: Mapping[str, tuple[float, bool]],
+) -> dict[str, Any]:
     """The budget binding, the recorded engine-pool spend, and where it came from.
 
     Reads ``v1/budget.json`` as an artifact rather than ``campaign_budget``,
@@ -666,8 +675,8 @@ def campaign_cost_section(ledger: str, rows: Sequence[LedgerRow], since: dt.date
 
     Engine-pool COST rows carry ``gpu_hours`` computed from the pool receipt's
     ``gpu_count`` — 0 on TPU pools, where the spend is recorded as
-    ``chip_hours`` in each row's ``tpu-accounting`` receipt. The report sums
-    the receipts' own hours so the number names its real evidence.
+    ``chip_hours`` in each row's ``tpu-accounting`` receipt. The totals sum
+    the receipts' own hours, each unique receipt read once.
     """
     budget_path = StoragePath(ledger) / LEDGER_VERSION / "budget.json"
     budget = json.loads(budget_path.read_text()) if budget_path.exists() else None
@@ -677,7 +686,8 @@ def campaign_cost_section(ledger: str, rows: Sequence[LedgerRow], since: dt.date
         for row in pool_rows
         if since is None or dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) >= since
     ]
-    totals = _pool_hours(pool_rows, since)
+    totals = _pool_hours(pool_rows, tpu_receipts)
+    window_totals = _pool_hours(window, tpu_receipts)
     return {
         "budget_limit_gpu_hours": budget["limit_gpu_hours"] if budget else None,
         "budget_started_at": budget["started_at"] if budget else None,
@@ -686,7 +696,7 @@ def campaign_cost_section(ledger: str, rows: Sequence[LedgerRow], since: dt.date
         "cost_basis": (
             "engine-pool COST rows' own gpu_hours (GPU pools) plus their tpu-accounting receipts' "
             "chip_hours (TPU pools, where the row's gpu_hours is 0 by construction); "
-            "the tpu-accounting receipt is each row's evidence_uri"
+            "each unique tpu-accounting receipt (each row's evidence_uri) read once"
         ),
         "pool_gpu_hours_recorded": round(totals["gpu_hours"], 4),
         "pool_chip_hours_recorded": round(totals["chip_hours"], 4),
@@ -695,60 +705,50 @@ def campaign_cost_section(ledger: str, rows: Sequence[LedgerRow], since: dt.date
             if totals["unreadable_receipts"]
             else None
         ),
-        "pool_gpu_hours_since": round(totals.get("gpu_hours_since", 0.0), 4),
-        "pool_chip_hours_since": round(totals.get("chip_hours_since", 0.0), 4),
+        "pool_gpu_hours_since": round(window_totals["gpu_hours"], 4),
+        "pool_chip_hours_since": round(window_totals["chip_hours"], 4),
         "pool_cost_rows": len(pool_rows),
         "pool_cost_rows_since": len(window),
     }
 
 
-def _pool_hours(pool_rows: Sequence[LedgerRow], since: dt.datetime | None = None) -> dict[str, float]:
-    """Engine-pool spend from the rows and their tpu-accounting receipts, in one pass.
+def _read_tpu_receipts(pool_rows: Sequence[LedgerRow]) -> dict[str, tuple[float, bool]]:
+    """Each unique tpu-accounting receipt read at most once, shared across report sections.
 
     On TPU campaigns the pool receipt reports ``gpu_count: 0``, so the row's
     own ``gpu_hours`` is 0 by construction and the spend lives in the row's
     ``tpu-accounting`` receipt as ``chip_hours``. A missing or unreadable
-    receipt counts as 0 and is reported, never guessed. ``since`` additionally
-    accumulates the same totals over rows recorded inside the window.
+    receipt counts as 0 and is reported, never guessed.
     """
-    tpu_rows: list[LedgerRow] = []
-    gpu_hours = 0.0
-    for row in pool_rows:
-        if row.evidence_uri and "tpu-accounting" in str(row.evidence_uri):
-            tpu_rows.append(row)
-        else:
-            gpu_hours += row.gpu_hours
+    uris = sorted({str(row.evidence_uri) for row in pool_rows if _is_tpu_receipt_row(row)})
 
-    def _read_chip_hours(row: LedgerRow) -> tuple[float, bool]:
+    def _read(uri: str) -> tuple[float, bool]:
         try:
-            receipt = json.loads(StoragePath(row.evidence_uri).read_text())
+            receipt = json.loads(StoragePath(uri).read_text())
             return float(receipt.get("chip_hours") or 0.0), True
         except (OSError, ValueError):
             return 0.0, False
 
     with ThreadPoolExecutor(max_workers=_LOAD_WORKERS) as pool:
-        results = list(pool.map(_read_chip_hours, tpu_rows))
-    totals = {
-        "gpu_hours": gpu_hours,
-        "chip_hours": sum(hours for hours, _ in results),
-        "unreadable_receipts": float(sum(1 for _, ok in results if not ok)),
-    }
-    if since is None:
-        return totals
-    window_gpu = sum(
-        row.gpu_hours
-        for row in pool_rows
-        if not (row.evidence_uri and "tpu-accounting" in str(row.evidence_uri))
-        and dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) >= since
-    )
-    window_chip = sum(
-        hours
-        for row, (hours, _) in zip(tpu_rows, results, strict=True)
-        if dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) >= since
-    )
-    totals["gpu_hours_since"] = window_gpu
-    totals["chip_hours_since"] = window_chip
-    return totals
+        return dict(zip(uris, pool.map(_read, uris), strict=True))
+
+
+def _is_tpu_receipt_row(row: LedgerRow) -> bool:
+    return bool(row.evidence_uri and "tpu-accounting" in str(row.evidence_uri))
+
+
+def _pool_hours(pool_rows: Sequence[LedgerRow], receipts: Mapping[str, tuple[float, bool]]) -> dict[str, float]:
+    """Engine-pool spend from the rows and their already-read tpu-accounting receipts."""
+    gpu_hours = chip_hours = 0.0
+    unreadable = 0
+    for row in pool_rows:
+        if _is_tpu_receipt_row(row):
+            hours, ok = receipts.get(str(row.evidence_uri), (0.0, False))
+            chip_hours += hours
+            unreadable += not ok
+        else:
+            gpu_hours += row.gpu_hours
+    return {"gpu_hours": gpu_hours, "chip_hours": chip_hours, "unreadable_receipts": float(unreadable)}
 
 
 def campaign_source_matrix(cells: Sequence[CellState]) -> dict[str, dict[str, str]]:
@@ -818,6 +818,8 @@ def build_campaign_report(
     policy, policy_notes = campaign_coverage_policy(ledger, record)
     rows = read_rows(ledger)
     cells = cells_for_catalog(rows, catalog, policy)
+    pool_rows = [row for row in rows if row.outcome == Outcome.COST and row.source_id.startswith("engine-pool:")]
+    tpu_receipts = _read_tpu_receipts(pool_rows)
     prior_cells = None
     if since is not None:
         prior_rows = [row for row in rows if dt.datetime.fromisoformat(row.recorded_at).astimezone(dt.UTC) < since]
@@ -837,8 +839,8 @@ def build_campaign_report(
         "row_outcomes": dict(Counter(row.outcome.value for row in rows)),
         "first_recorded_at": min((row.recorded_at for row in rows), default=None),
         "last_recorded_at": max((row.recorded_at for row in rows), default=None),
-        "solvers": campaign_solver_section(cells, rows, prior_cells, policy, since),
-        "cost": campaign_cost_section(ledger, rows, since),
+        "solvers": campaign_solver_section(cells, rows, prior_cells, policy, since, tpu_receipts),
+        "cost": campaign_cost_section(ledger, rows, since, tpu_receipts),
         "source_matrix": campaign_source_matrix(cells),
         "basis": {
             "cells": "cells_for_catalog over the frozen population with the controller's own policy",
@@ -1126,7 +1128,9 @@ def render_campaign_section(report: dict[str, Any]) -> list[str]:
             lines.append(
                 f"    since {section['since']}: measured_delta={section['measured_delta_since']:+d} "
                 f"scored_attempts={section['scored_attempts_since']} "
-                f"gpu_hours={section['gpu_hours_since']} pool_chip_hours={section['pool_chip_hours_since']}"
+                f"gpu_hours={section['gpu_hours_since']} "
+                f"pool_gpu_hours={section['pool_gpu_hours_since']} "
+                f"pool_chip_hours={section['pool_chip_hours_since']}"
             )
     cost = report["cost"]
     budget = (

@@ -169,6 +169,10 @@ def test_campaign_cost_reads_tpu_accounting_receipts(tmp_path):
     assert cost["pool_gpu_hours_since"] == 3.25  # the GPU-era row is inside the window
     small = report["solvers"]["small"]
     assert small["pool_chip_hours_since"] == 12.5
+    assert small["pool_gpu_hours_since"] == 0.0
+    hosted = report["solvers"]["hosted"]
+    assert hosted["pool_gpu_hours_since"] == 3.25
+    assert hosted["pool_chip_hours_since"] == 0.0
     # a pool row without a tpu-accounting receipt contributes its own gpu_hours
     text = "\n".join(drep.render_campaign_section(report))
     assert "pool_chip_hours_recorded=16.5" in text
