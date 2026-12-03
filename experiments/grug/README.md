@@ -66,8 +66,9 @@ The entrypoint job is CPU-only; the `StepRunner` inside it submits TPU sub-tasks
 
 Grug trainers coordinate SIGTERM at each completed step. Hero EP saves to the
 rolling checkpoint root when checkpoint loading is enabled and retries search
-that root. Other variants save to their permanent checkpoint root. Hero EP
-saves its final checkpoint permanently on normal completion.
+that root. Otherwise, Hero EP skips the SIGTERM save. Other variants save to
+their permanent checkpoint root. Hero EP saves its final checkpoint permanently
+on normal completion.
 
 Grug dispatch requests 60 seconds of termination grace by default. The Hero
 CoreWeave launchers request 600 seconds on Kubernetes. Iris RPC workers accept

@@ -1938,8 +1938,8 @@ def run_grug(config: GrugRunConfig) -> None:
         processes_per_task=config.processes_per_task,
         max_retries_failure=config.max_retries_failure,
         max_task_failures=config.max_task_failures,
-        termination_grace=Duration.from_seconds(
-            60 if config.termination_grace_seconds is None else config.termination_grace_seconds
+        termination_grace=(
+            None if config.termination_grace_seconds is None else Duration.from_seconds(config.termination_grace_seconds)
         ),
     )
 
