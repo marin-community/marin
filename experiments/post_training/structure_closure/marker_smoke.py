@@ -34,13 +34,17 @@ def main(pool_uri: str, pool_sha256: str, validation_output: Path) -> ArtifactSt
     # the full scientific evaluation. Penalty 0.10 is provisional for this smoke.
     recipe["trainer"]["callbacks"] = [{"type": "checkpoint", "save_steps": 1, "save_on_train_end": True}]
     recipe["trainer"].update(eval_interval=-1, eval_before_train=False)
+    recipe["environment"]["task_sessions"] = {
+        "local": {},
+        "task_spec": recipe["environment"]["task_sessions"]["task_spec"],
+    }
     recipe["generator"]["trajectory_retention"]["phases"] = ["train", "eval"]
     recipe["trajectory_runner"]["max_concurrent_tasks"] = 64
     execution = {
         **spec.rl.execution,
         "priority": "interactive",
         "role_topology": None,
-        "coordinator_name": "mochi-structure-closure-marker-smoke-20261203-v1",
+        "coordinator_name": "mochi-structure-closure-marker-smoke-20261203-v2",
         "required_env_vars": ["MARIN_PREFIX", "MARIN_TEMP_PREFIX", "HF_TOKEN", "WANDB_API_KEY"],
         "coordinator_secret_sources": [
             pair
