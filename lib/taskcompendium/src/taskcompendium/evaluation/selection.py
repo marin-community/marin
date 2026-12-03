@@ -4,7 +4,7 @@
 """Select reproducible cohorts from task annotations and declarative token budgets."""
 
 import hashlib
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from itertools import zip_longest
@@ -261,12 +261,6 @@ def _candidate_rows(rows: Sequence[TaskRow], policy: CohortPolicy, context_windo
     return [row for cohort_round in zip_longest(*cells) for row in cohort_round if row is not None]
 
 
-def require_source_rows(corpora: Iterable[EvaluationCorpus], source_rows: frozenset[str]) -> None:
-    """Raise if any of ``source_rows`` is a row that none of ``corpora`` holds."""
-    if unknown := source_rows - {row.source_row for corpus in corpora for row in corpus.rows()}:
-        raise ValueError(f"No corpus of this run has the source rows {sorted(unknown)}")
-
-
 def select_cases(
     corpus: EvaluationCorpus,
     protocol: EvaluationProtocol,
@@ -298,10 +292,9 @@ def select_cases(
     rows = corpus.rows()
     policy = protocol.cohort
     ordered = _candidate_rows(rows, policy, context_window)
-    unlisted: set[str] = set()
-    if source_rows:
-        unlisted = {row.source_row for row in ordered if row.source_row not in source_rows}
-        ordered = [row for row in ordered if row.source_row in source_rows]
+    held = frozenset(row.source_row for row in corpus.select(source_rows)) if source_rows else None
+    if held is not None:
+        ordered = [row for row in ordered if row.source_row in held]
     ranks = {row.source_row: rank for rank, row in enumerate(ordered)}
     candidates = ordered[:limit] if policy.limit_stage is LimitStage.CANDIDATES and limit is not None else ordered
     decisions: dict[str, Selection] = {}
@@ -370,7 +363,7 @@ def select_cases(
                     ),
                     reason=(
                         "source_rows"
-                        if row.source_row in unlisted
+                        if held is not None and row.source_row not in held
                         else "group_filter" if rank is None else "source_limit"
                     ),
                     rank=rank if policy.order is not CohortOrder.SOURCE else None,

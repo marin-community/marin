@@ -71,7 +71,6 @@ from taskcompendium.evaluation.selection import (
     SELECTIONS_TABLE,
     EvaluationTokenizer,
     Selection,
-    require_source_rows,
     select_cases,
     wire_messages,
 )
@@ -1072,16 +1071,18 @@ async def run_evaluation(
         async def produce() -> None:
             opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
             listed = frozenset(config.source_rows)
-            # A listed row no corpus holds stops the run before any attempt is dispatched.
-            require_source_rows((corpus for corpus, _, _ in opened), listed)
-            for corpus, protocol, manifest in opened:
+            # Every corpus is checked before the first is dispatched, so a listed row no corpus holds sends nothing.
+            # Selection reuses the row index each corpus caches here.
+            held = [corpus.select(listed) if listed else () for corpus, _, _ in opened]
+            if missing := listed - {row.source_row for rows in held for row in rows}:
+                raise KeyError(f"No corpus of this run has the source rows {sorted(missing)}")
+            for (corpus, protocol, manifest), held_rows in zip(opened, held, strict=True):
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
                 protocol = effective_protocol(protocol, config)
                 records: list[dict] = []
                 cases: list[tuple[EvaluationCase, Selection]] = []
                 selected = 0
-                holds_listed = False
                 for decision in select_cases(
                     corpus,
                     published_protocol,
@@ -1096,8 +1097,6 @@ async def run_evaluation(
                     ),
                 ):
                     records.append(decision.record.model_dump(mode="json"))
-                    if decision.record.source_row in listed:
-                        holds_listed = True
                     case = decision.case
                     if case is not None:
                         _validate_judge(case.task, config.judge)
@@ -1114,7 +1113,7 @@ async def run_evaluation(
                 if records:
                     await dispatch(protocol, dataset_id, records, cases)
                 # A fixed subset may leave a partition with none of its rows.
-                if not selected and (holds_listed or not listed):
+                if not selected and (held_rows or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
             for _ in range(config.concurrency):
                 await queue.put(None)

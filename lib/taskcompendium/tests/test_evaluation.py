@@ -464,6 +464,8 @@ def test_fixed_source_rows_select_only_listed_rows_this_corpus_holds(corpus, tmp
     ]
     assert len([decision for decision in decisions({"rows.jsonl:1", "rows.jsonl:4"}, 1) if decision.case]) == 1
     # Rows this corpus does not hold, such as another partition's, select nothing here.
+    listed = {"rows.jsonl:4", "other.jsonl:0", "rows.jsonl:1"}
+    assert [row.source_row for row in EvaluationCorpus(root).select(listed)] == ["rows.jsonl:1", "rows.jsonl:4"]
     assert [decision.record.reason for decision in decisions({"rows.jsonl:1", "other.jsonl:0"})] == [
         "source_rows",
         None,

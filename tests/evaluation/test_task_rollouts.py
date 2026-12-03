@@ -1707,7 +1707,7 @@ async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(
     unknown = config.model_copy(update={"source_rows": ("rows.jsonl:1", "rows.jsonl:9")})
     with pytest.raises(ExceptionGroup) as failure:
         await run_evaluation((colors, paints), str(tmp_path / "unknown"), unknown, model, machine_factories={})
-    assert failure.group_contains(ValueError, match="rows.jsonl:9")
+    assert failure.group_contains(KeyError, match="rows.jsonl:9")
     assert requests == []
     assert not os.path.exists(tmp_path / "unknown") or not list(
         ReadView(str(tmp_path / "unknown")).iter_rows(SELECTIONS_TABLE)
