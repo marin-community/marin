@@ -298,7 +298,10 @@ async def test_model_failure_after_sampled_work_does_not_restart(worker_config, 
     ids=["task-failure", "signal-exit"],
 )
 async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries, disposition):
-    environment = SHELL_ENVIRONMENT.model_copy(update={"setup_commands": (f"exit {exit_code}",)})
+    setup_error = "missing snapshot 2f18c31c8ad595a4ed0dbc9a5e592fd20b71318d"
+    environment = SHELL_ENVIRONMENT.model_copy(
+        update={"setup_commands": (f"echo '{setup_error}' >&2; exit {exit_code}",)}
+    )
     evidence = await rollout_evidence(
         worker_config,
         ResettingFactory(failures=0),
@@ -307,6 +310,7 @@ async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries
     )
     assert evidence.result.failure is not None
     assert evidence.result.failure.diagnostics["setup_exit_code"] == exit_code
+    assert evidence.result.failure.diagnostics["setup_stderr"] == setup_error
     assert evidence.result.failure.retry_disposition is disposition
     assert evidence.result.metrics["rollout_retries"] == retries
     assert len(evidence.waits) == retries

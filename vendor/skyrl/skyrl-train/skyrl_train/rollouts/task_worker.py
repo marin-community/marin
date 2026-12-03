@@ -227,8 +227,8 @@ def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupte
         diagnostics.update(
             setup_exit_code=error.exit_code,
             setup_reason=error.reason.value,
-            setup_stdout=redact_string(error.stdout),
-            setup_stderr=redact_string(error.stderr),
+            setup_stdout=error.stdout,
+            setup_stderr=error.stderr,
         )
     if isinstance(error, PromptTokenizationError):
         diagnostics["status_code"] = error.status_code
