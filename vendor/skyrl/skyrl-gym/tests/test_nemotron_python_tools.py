@@ -8,12 +8,13 @@ import asyncio
 from rolloutengine.harness.shell import ToolContext
 from shellbox.machine import ExitReason, Result
 from skyrl_gym.nemotron_python_tools import NemotronPythonProvider, NemotronPythonSession
-from taskcompendium.models import FunctionDefinition
+from taskcompendium.models import FunctionDefinition, ProviderRequirement
 from taskcompendium.nemotron_python import (
     NEMOTRON_PYTHON_ACTION_INTERFACE,
     PYTHON_CALL_TIMEOUT,
     PYTHON_TOOL_NAME,
     nemotron_python_requirement,
+    python_tool_definition,
 )
 
 PYTHON_TOOL = FunctionDefinition(
@@ -28,6 +29,10 @@ PYTHON_TOOL = FunctionDefinition(
     strict=True,
 )
 
+# The task-level declaration a retained math_tir row carries, verbatim from the selection:
+# selections that predate state-carried tool declarations pose the tool here, with an empty state.
+RETAINED_ROW_TOOL = python_tool_definition()
+
 
 def test_the_provider_advertises_the_declared_tools():
     requirement = nemotron_python_requirement((PYTHON_TOOL,))
@@ -39,6 +44,24 @@ def test_the_provider_advertises_the_declared_tools():
         raise AssertionError("An empty tool declaration must be rejected")
     except ValueError as error:
         assert "serves only" in str(error)
+
+
+def test_the_provider_serves_the_fixed_contract_for_retained_rows():
+    """A v11 math_tir row: the interface with an empty state and the tool at the task level."""
+    empty_state = ProviderRequirement(action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={})
+    assert NemotronPythonProvider().tools(empty_state) == (RETAINED_ROW_TOOL,)
+    environment_state = ProviderRequirement(
+        action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={"environment": {"seed": 3}}
+    )
+    assert NemotronPythonProvider().tools(environment_state) == (RETAINED_ROW_TOOL,)
+    not_a_list = ProviderRequirement(
+        action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={"tools": "python"}
+    )
+    try:
+        NemotronPythonProvider().tools(not_a_list)
+        raise AssertionError("A non-list tool declaration must be rejected")
+    except ValueError as error:
+        assert "requires declared tools" in str(error)
 
 
 class _Kernel:

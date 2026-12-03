@@ -12,6 +12,7 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     FunctionDefinition,
     PlainText,
+    ProviderRequirement,
     ResourceGroups,
     Source,
     TaskSpec,
@@ -23,6 +24,7 @@ from taskcompendium.nemotron_python import (
     PYTHON_TOOL_NAME,
     declared_tools,
     nemotron_python_requirement,
+    python_tool_definition,
 )
 
 PYTHON_TOOL = FunctionDefinition(
@@ -37,8 +39,29 @@ PYTHON_TOOL = FunctionDefinition(
     strict=True,
 )
 
+# The task-level declaration a retained math_tir row carries, verbatim from the selection
+# the ns_tools_simple_agent interface serves. Selections that predate state-carried tool
+# declarations pose the tool here, with an empty provider state.
+RETAINED_ROW_TOOL = FunctionDefinition.model_validate(
+    {
+        "name": "stateful_python_code_exec",
+        "parameters": {
+            "properties": {"code": {"description": "Code to execute", "type": "string"}},
+            "required": ["code"],
+            "type": "object",
+        },
+        "description": (
+            "Call this function to execute Python code in a stateful Jupyter notebook environment. "
+            "Python will respond with the output of the execution or time out after 10.0 seconds."
+        ),
+        "strict": True,
+    }
+)
 
-def math_tir_task(requirement: EnvironmentRequirements) -> TaskSpec:
+
+def math_tir_task(
+    requirement: EnvironmentRequirements, tools: tuple[FunctionDefinition, ...] = (PYTHON_TOOL,)
+) -> TaskSpec:
     grader = VerifyitGrader(mode="math", parameters={"expected": "4"})
     return TaskSpec(
         id="nemotron_ultra_rlvr2_ultra_sft_step3200_math_tir-abc",
@@ -50,7 +73,7 @@ def math_tir_task(requirement: EnvironmentRequirements) -> TaskSpec:
         ),
         context=ConversationInput(events=(TextMessage(role="user", content="Compute 2 + 2 with Python."),)),
         environment_requirements=requirement,
-        interaction_tools=(PYTHON_TOOL,),
+        interaction_tools=tools,
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
         grader=grader,
@@ -66,6 +89,19 @@ def test_declared_tools_round_trip_the_requirement_state() -> None:
     assert requirement.initial_state["tools"] == [PYTHON_TOOL.model_dump(mode="json")]
 
 
+def test_declared_tools_serve_the_fixed_contract_without_state_tools() -> None:
+    """A retained math_tir row poses the tool at the task level with an empty provider state."""
+    empty = ProviderRequirement(action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={})
+    assert declared_tools(empty) == (RETAINED_ROW_TOOL,)
+    # A state that describes the environment, as the converter records it, still serves the fixed contract.
+    environment_state = ProviderRequirement(
+        action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={"environment": {"seed": 3}}
+    )
+    assert declared_tools(environment_state) == (RETAINED_ROW_TOOL,)
+    # The fixed contract matches what the rows declare, so the harness equality check holds.
+    assert python_tool_definition() == RETAINED_ROW_TOOL
+
+
 def test_declared_tools_reject_other_tools_and_missing_state() -> None:
     shell = PYTHON_TOOL.model_copy(update={"name": "shell"})
     with pytest.raises(ValueError, match="serves only"):
@@ -75,8 +111,13 @@ def test_declared_tools_reject_other_tools_and_missing_state() -> None:
     malformed = nemotron_python_requirement((PYTHON_TOOL,)).model_copy(
         update={"initial_state": {"tools": [], "extra": 1}}
     )
-    with pytest.raises(ValueError, match="requires declared tools"):
+    with pytest.raises(ValueError, match="serves only"):
         declared_tools(malformed)
+    not_a_list = ProviderRequirement(
+        action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={"tools": "python"}
+    )
+    with pytest.raises(ValueError, match="requires declared tools"):
+        declared_tools(not_a_list)
 
 
 def test_a_math_tir_contract_declares_its_provider_requirement() -> None:
@@ -95,6 +136,20 @@ def test_a_math_tir_contract_declares_its_provider_requirement() -> None:
         NEMOTRON_PYTHON_ACTION_INTERFACE
     )
     assert declared_tools(task.environment_requirements.tool_providers["nemotron_agent"]) == (PYTHON_TOOL,)
+
+
+def test_a_retained_math_tir_row_serves_its_task_level_tool() -> None:
+    """The v11 row shape: the interface with an empty state and the tool at the task level."""
+    requirement = ProviderRequirement(action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={})
+    environment = EnvironmentRequirements(
+        required_backend="local",
+        command_semantics=CommandSemantics.LINUX_PROCESS,
+        working_directory="/workspace",
+        tool_providers={"nemotron_agent": requirement},
+    )
+    task = math_tir_task(environment, tools=(RETAINED_ROW_TOOL,))
+    assert task.interaction_tools == (RETAINED_ROW_TOOL,)
+    assert declared_tools(task.environment_requirements.tool_providers["nemotron_agent"]) == task.interaction_tools
 
 
 def test_an_unrecognized_interface_is_not_the_python_contract() -> None:

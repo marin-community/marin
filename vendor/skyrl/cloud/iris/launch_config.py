@@ -422,18 +422,21 @@ def _validate_launch_family_pools(
 
 
 def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
-    """Require a registered provider for every action interface the training rows declare.
+    """Require a servable provider for every tool-provider requirement the training rows declare.
 
-    A task's declared tool-provider interface with no registered rollout provider fails only
-    when a rollout worker first serves it — after engine startup on the training image. The
-    same selection read that backs the family-pool check also catches it here, before launch.
+    A declared action interface with no registered rollout provider, or a requirement the
+    registered provider cannot serve, fails only when a rollout worker first serves it —
+    after engine startup on the training image. The same selection read that backs the
+    family-pool check also derives each distinct requirement here, before launch.
     """
     from skyrl_gym.rollout_specs import TOOL_PROVIDERS  # noqa: PLC0415
+    from taskcompendium.models import FunctionDefinition, ProviderRequirement  # noqa: PLC0415
 
     sources = [data_source(entry) for entry in inputs["train_data"]]
     if inputs["data_kind"] != "parquet" or any(not isinstance(source, DirectoryDataSource) for source in sources):
         return
     interfaces: Counter[str] = Counter()
+    requirements: dict[tuple[str, str], set[str]] = {}
     for source in sources:
         uri = join_resource_path(source.uri, source.relative_path)
         filesystem, path = filesystem_and_path(uri)
@@ -443,12 +446,16 @@ def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
                 continue
             for batch in rows.iter_batches(columns=[TASK_SPEC_COLUMN]):
                 for document in batch.column(0).to_pylist():
-                    providers = (json.loads(document).get("environment_requirements") or {}).get("tool_providers") or {}
-                    interfaces.update(
-                        requirement["action_interface"]
-                        for requirement in providers.values()
-                        if isinstance(requirement, dict) and "action_interface" in requirement
-                    )
+                    task = json.loads(document)
+                    environment = task.get("environment_requirements") or {}
+                    interaction = json.dumps(task.get("interaction_tools") or [], sort_keys=True)
+                    for requirement in (environment.get("tool_providers") or {}).values():
+                        if not isinstance(requirement, dict) or "action_interface" not in requirement:
+                            continue
+                        interface = requirement["action_interface"]
+                        interfaces[interface] += 1
+                        shape = (interface, json.dumps(requirement.get("initial_state"), sort_keys=True))
+                        requirements.setdefault(shape, set()).add(interaction)
     missing = sorted(set(interfaces) - set(TOOL_PROVIDERS))
     if missing:
         raise ValueError(
@@ -456,6 +463,26 @@ def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
             f"{', '.join(missing)}. Register a provider for each interface in "
             "skyrl_gym.rollout_specs.TOOL_PROVIDERS or curate the interface out of the selection."
         )
+    for (interface, state), declared in sorted(requirements.items()):
+        provider = TOOL_PROVIDERS[interface]
+        try:
+            served = {tool.name: tool for tool in provider.tools(
+                ProviderRequirement(action_interface=interface, initial_state=json.loads(state))
+            )}
+        except ValueError as error:
+            raise ValueError(
+                f"training rows declare a {interface!r} tool-provider requirement its registered "
+                f"provider cannot serve: {error}. Curate the requirement or fix the provider."
+            ) from error
+        for tools in declared:
+            for tool in json.loads(tools):
+                bound = served.get(tool.get("name"))
+                if bound is None or bound != FunctionDefinition.model_validate(tool):
+                    raise ValueError(
+                        f"training rows declare the task-level tool {tool.get('name')!r} with a definition "
+                        f"the registered {interface!r} provider does not serve exactly. Curate the rows or "
+                        "fix the provider: the rollout harness rejects a mismatched definition."
+                    )
 
 
 def derive_launch_topology(config: dict[str, Any]) -> LaunchTopology:

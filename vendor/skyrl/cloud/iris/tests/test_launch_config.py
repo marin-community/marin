@@ -1102,14 +1102,28 @@ def test_launch_preflights_groups_per_family(tmp_path, remaining_families, error
     assert load_launch_config(path) == resolved
 
 
-def _provider_row(interface: str) -> str:
+def _provider_row(interface: str, tools: list | None = None) -> str:
     task = {
         "id": "fixture/math-tir",
         "environment_requirements": {
             "tool_providers": {"nemotron_agent": {"action_interface": interface, "initial_state": {}}}
         },
+        "interaction_tools": tools if tools is not None else [],
     }
     return json.dumps(task)
+
+
+_MATH_TIR_ROW_TOOL = {
+    "name": "stateful_python_code_exec",
+    "parameters": {
+        "properties": {"code": {"description": "Code to execute", "type": "string"}},
+        "required": ["code"],
+        "type": "object",
+    },
+    "description": "Call this function to execute Python code in a stateful Jupyter notebook environment. "
+    "Python will respond with the output of the execution or time out after 10.0 seconds.",
+    "strict": True,
+}
 
 
 @pytest.mark.parametrize(
@@ -1153,6 +1167,57 @@ def test_launch_preflights_registered_task_providers(tmp_path, interface, error)
 
     if error:
         with pytest.raises(ValueError, match=rf"training rows declare tool-provider action interfaces {error}"):
+            load_launch_config(path)
+        return
+    resolved = load_launch_config(path)
+    assert resolved.skyrl.trainer.rollout_buffer.groups_per_family == {"math": 4, "code": 4}
+
+
+@pytest.mark.parametrize(
+    ("tool", "error"),
+    [
+        (None, None),
+        (_MATH_TIR_ROW_TOOL, None),
+        ({**_MATH_TIR_ROW_TOOL, "description": "A different description the provider does not serve"},
+         "does not serve exactly"),
+        ({**_MATH_TIR_ROW_TOOL, "name": "another_tool"}, "does not serve exactly"),
+    ],
+    ids=["no-task-level-tool", "retained-row-tool", "changed-description", "changed-name"],
+)
+def test_launch_preflights_the_served_task_level_tool_definitions(tmp_path, tool, error):
+    """A registered interface whose rows declare tools the provider does not serve exactly fails at plan time."""
+    tools = [tool] if tool is not None else []
+    data_path = tmp_path / "tasks.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "family": ["math"] * 9 + ["code"] * 9,
+                TASK_SPEC_COLUMN: [_provider_row("nemotron-agent:ns_tools_simple_agent", tools)] * 18,
+            }
+        ),
+        data_path,
+    )
+    raw = raw_launch_config()
+    raw["inputs"]["data_kind"] = "parquet"
+    raw["inputs"]["train_data"] = [
+        {"kind": "directory", "uri": str(tmp_path), "identity": "fixture", "local_path": str(tmp_path),
+         "relative_path": "tasks.parquet"}
+    ]
+    raw["skyrl"]["data"] = {"kind": "parquet"}
+    raw["skyrl"]["entrypoint"] = "taskcompendium"
+    trainer = raw["skyrl"]["trainer"]
+    trainer["rollout_buffer"] = {
+        "groups_per_family": {"math": 4, "code": 4},
+        "max_staleness_steps": 1,
+    }
+    trainer["placement"]["colocate_all"] = False
+    trainer["algorithm"]["off_policy_correction"] = "none"
+    raw["iris"]["allocation"]["num_nodes"] = 2
+    path = tmp_path / "launch.yaml"
+    path.write_text(yaml.safe_dump(raw))
+
+    if error:
+        with pytest.raises(ValueError, match=error):
             load_launch_config(path)
         return
     resolved = load_launch_config(path)
