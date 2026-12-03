@@ -40,6 +40,7 @@ class FolderPage:
 @dataclass(frozen=True)
 class ArchiveIndex:
     members: list[str]
+    preview: str | None = None
     kind: Literal["archive"] = "archive"
 
 
@@ -67,8 +68,8 @@ def checked_url(url: str) -> str:
     return parsed.geturl()
 
 
-def folder_page(fs: Any, path: str, scheme: str, token: str | None) -> FolderPage:
-    entries, next_token = fs.listing.page(path, token, "/")
+def folder_page(fs: Any, path: str, scheme: str, token: str | None, recursive: bool) -> FolderPage:
+    entries, next_token = fs.listing.page(path, token, "" if recursive else "/")
     return FolderPage(
         entries=[
             FolderEntry(
@@ -77,7 +78,12 @@ def folder_page(fs: Any, path: str, scheme: str, token: str | None) -> FolderPag
                 directory=item["type"] == "directory",
             )
             for item in entries
-            if is_child(path, item["name"]) and (item["type"] == "directory" or item["name"].endswith(ROLLOUT_SUFFIXES))
+            if is_child(path, item["name"])
+            and (
+                item["type"] == "file" and item["name"].endswith(".zip")
+                if recursive
+                else item["type"] == "directory" or item["name"].endswith(ROLLOUT_SUFFIXES)
+            )
         ],
         next_token=next_token,
     )
@@ -102,19 +108,22 @@ def document(name: str, source: BinaryIO) -> str:
     return text
 
 
-def zip_preview(source: BinaryIO, member: str | None) -> ArchiveIndex | RecordPreview:
+def zip_preview(source: BinaryIO, member: str | None, include_index: bool) -> ArchiveIndex | RecordPreview:
     with zipfile.ZipFile(io.BytesIO(bounded_read(source, MAX_OBJECT_BYTES))) as archive:
         members = [
             item.filename
             for item in archive.infolist()
             if not item.is_dir() and item.filename.endswith(RECORD_SUFFIXES) and item.filename != "manifest.json"
         ]
+        if member is None and include_index and members:
+            member = members[0]
         if member is None:
             return ArchiveIndex(members=members)
         if member not in members:
             raise HTTPException(404, "Rollout record was not found in this archive.")
         with archive.open(member) as record:
-            return RecordPreview(text=document(member, record))
+            text = document(member, record)
+        return ArchiveIndex(members=members, preview=text) if include_index else RecordPreview(text=text)
 
 
 def create_api(_services: AppletServices) -> FastAPI:
@@ -122,19 +131,23 @@ def create_api(_services: AppletServices) -> FastAPI:
 
     @api.get("/open")
     def open_rollouts(
-        url: str, token: str | None = None, member: str | None = None
+        url: str,
+        token: str | None = None,
+        member: str | None = None,
+        recursive: bool = False,
+        include_index: bool = False,
     ) -> FolderPage | ArchiveIndex | RecordPreview:
         url = checked_url(url)
         try:
             fs, path = filesystem_for(url)
-            if token is not None or url.endswith("/") or fs.isdir(path):
-                return folder_page(fs, path, urlsplit(url).scheme, token)
+            if recursive or token is not None or url.endswith("/") or fs.isdir(path):
+                return folder_page(fs, path, urlsplit(url).scheme, token, recursive)
 
             if not path.endswith(ROLLOUT_SUFFIXES):
                 raise HTTPException(415, "Open a rollout ZIP, JSON, JSONL, or gzip-compressed JSON file.")
             with fs.open(path, "rb", block_size=256 * 1024, cache_type="readahead") as source:
                 if path.endswith(".zip"):
-                    return zip_preview(source, member)
+                    return zip_preview(source, member, include_index)
                 return RecordPreview(text=document(path, source))
         except MissingCredentials as error:
             raise HTTPException(503, "Marina has no configured credentials for this bucket.") from error

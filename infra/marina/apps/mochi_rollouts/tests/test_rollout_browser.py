@@ -28,11 +28,19 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
         output.writestr("manifest.json", "{}")
 
     filesystem = fsspec.filesystem("memory")
-    prefix = f"bucket/{tmp_path.name}/step=00000001"
+    training = f"bucket/{tmp_path.name}/phase=train"
+    prefix = f"{training}/step=00000001"
     filesystem.pipe(f"{prefix}/attempt.zip", archive.getvalue())
     filesystem.pipe(f"{prefix}/checkpoint.bin", b"unrelated")
 
-    def list_page(path, _token, _delimiter):
+    def list_page(path, token, delimiter):
+        if delimiter == "":
+            entries = sorted(filesystem.find(path))
+            index = int(token or 0)
+            return (
+                [{"name": name.lstrip("/"), "type": "file"} for name in entries[index : index + 1]],
+                str(index + 1) if index + 1 < len(entries) else None,
+            )
         entries = filesystem.ls(path, detail=True)
         return [entry | {"name": entry["name"].lstrip("/")} for entry in entries], None
 
@@ -49,3 +57,15 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
         response = client.get("/open", params={"url": archive_url, "member": index["members"][0]})
         assert response.status_code == 200
         assert json.loads(response.json()["text"]) == record
+
+        listing = client.get("/open", params={"url": f"s3://{training}/", "recursive": True}).json()
+        assert [entry["url"] for entry in listing["entries"]] == [archive_url]
+        next_page = client.get(
+            "/open", params={"url": f"s3://{training}/", "recursive": True, "token": listing["next_token"]}
+        ).json()
+        assert next_page["entries"] == []  # checkpoint.bin is on the second storage page.
+        assert next_page["next_token"] is None
+
+        selected = client.get("/open", params={"url": archive_url, "include_index": True}).json()
+        assert selected["members"] == index["members"]
+        assert json.loads(selected["preview"]) == record

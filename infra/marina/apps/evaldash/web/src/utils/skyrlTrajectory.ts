@@ -187,11 +187,15 @@ function turnSteps(turn: NormalizedTurn): TrajectoryStep[] {
     if (!isRecord(message)) continue
     const text = messageText(message.content)
     const calls = toolCallsOf(message.tool_calls)
-    if (!text && !calls) continue
+    const reasoning = messageSource(message.role) === 'agent' && typeof message.reasoning === 'string'
+      ? message.reasoning
+      : undefined
+    if (!text && !calls && !reasoning) continue
     steps.push({
       step_id: stepId++,
       source: messageSource(message.role),
       message: text || undefined,
+      reasoning_content: reasoning,
       tool_calls: calls,
     })
   }
