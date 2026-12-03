@@ -26,6 +26,7 @@ from marin.external_dependencies import VLLM_GPU_RELEASE
 from marin.inference.config import VllmEngineConfig
 from marin.inference.iris import remote_inference
 from marin.inference.types import OpenAIEndpoint
+from rigging.connect import proxy_path
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.secrets import SECRETS_DIR_ENV, forwarded_secrets, require_secret, secret_path
@@ -38,6 +39,9 @@ from experiments.post_training.task_curation.difficulty.campaign import (
     TPU_SERVING_ID,
     campaign_record,
     identity_bundle,
+)
+from experiments.post_training.task_curation.difficulty.glm_forwarder import (
+    FORWARDER_ENDPOINT,
 )
 from experiments.post_training.task_curation.difficulty.launch import JOB_TIMEOUT
 from experiments.post_training.task_curation.difficulty.ledger import record_action_failure
@@ -66,6 +70,7 @@ from experiments.post_training.task_curation.difficulty_provider import (
     DECLARED_JUDGE_REQUEST_TIMEOUT,
     MODEL_REQUEST_TIMEOUT,
     ProviderLimits,
+    bearer_headers,
 )
 from experiments.post_training.task_curation.difficulty_samples import load_queue_sources
 from experiments.post_training.task_curation.difficulty_sampling import request_parameters, sampling_settings
@@ -78,6 +83,26 @@ from experiments.post_training.task_curation.judges import JUDGE_TIERS, LocalJud
 
 TOGETHER_BASE_URL = "https://api.together.xyz/v1"
 TOGETHER_MODEL = "zai-org/GLM-5.3"
+HOSTED_MODEL = GLM_MODEL
+"""The Ortet relay's model id for the hosted solver; replaces Together's zai-org/GLM-5.3."""
+
+
+def hosted_solver_endpoint() -> str:
+    """Resolve the Ortet GLM forwarder's proxy URL as seen from a campaign child.
+
+    Children run on GCP us-central2 and cannot dial the relay's CoreWeave-private
+    address, and every Iris proxy hop strips caller ``Authorization`` while the
+    relay requires its own bearer. The forwarder job (cw-us-east-02a, colocated
+    with the relay) injects that bearer and registers a dot-free endpoint name
+    the hub's native proxy can route; children reach it through the hub
+    controller's proxy path as anonymous admin (trusted CIDRs), so no caller
+    credential is needed on this hop.
+    """
+    controller = os.environ.get("IRIS_CONTROLLER_ADDRESS")
+    if not controller:
+        raise RuntimeError("The hosted solver requires IRIS_CONTROLLER_ADDRESS; run inside an Iris job")
+    return f"{controller.rstrip('/')}{proxy_path(FORWARDER_ENDPOINT)}/v1"
+
 
 LOCAL_IMAGE_CACHE = "/cache/atlas-difficulty/images"
 """Node-local NVMe scratch for pulled actor images.
@@ -89,16 +114,22 @@ lands on disk and persists across pods on that node.
 """
 
 
-def hosted_liveness_response(base_url: str, api_key: str, model: str) -> httpx.Response:
-    """Return the provider's response to one bounded liveness request."""
-    with httpx.Client(headers={"Authorization": f"Bearer {api_key}"}, timeout=60) as client:
+def hosted_liveness_response(base_url: str, api_key: str | None, model: str) -> httpx.Response:
+    """Return the provider's response to one bounded liveness request.
+
+    ``api_key=None`` sends no Authorization header: the hosted route rides the hub
+    controller's proxy as anonymous admin (trusted CIDRs), which rejects any bearer
+    the proxy cannot verify, and the forwarder injects the relay credential.
+    """
+    headers = bearer_headers(api_key)
+    with httpx.Client(headers=headers, timeout=60) as client:
         return client.post(
             base_url.rstrip("/") + "/chat/completions",
             json={"model": model, "messages": [{"role": "user", "content": "liveness"}], "max_tokens": 1},
         )
 
 
-def hosted_endpoint_liveness(base_url: str, api_key: str, model: str) -> None:
+def hosted_endpoint_liveness(base_url: str, api_key: str | None, model: str) -> None:
     """Fail in seconds when the hosted endpoint is dead, instead of a 30-minute probe timeout.
 
     One short chat completion with a 60-second timeout separates a live serving
@@ -141,7 +172,7 @@ def solver_pool_connection(record: dict, routing_key: str = "") -> OpenAIEndpoin
 
 
 def probe_with_transient_retries(
-    solver: Solver, endpoint: str, api_model: str, api_key: str, settings: SamplingSettings
+    solver: Solver, endpoint: str, api_model: str, api_key: str | None, settings: SamplingSettings
 ):
     """Probe a hosted endpoint, retrying the queue-drain timeouts."""
     for attempt_number in range(1, SERVING_PROBE_ATTEMPTS + 1):
@@ -237,9 +268,12 @@ def worker_limits(root: Path) -> dict:
 @contextmanager
 def solver_endpoint(solver: Solver, settings: SamplingSettings, priority: int):
     if solver == Solver.HOSTED:
-        base_url = TOGETHER_BASE_URL
-        hosted_endpoint_liveness(base_url, require_secret(TOGETHER_API_KEY_ENV), TOGETHER_MODEL)
-        yield base_url, TOGETHER_MODEL, require_secret(TOGETHER_API_KEY_ENV), []
+        # No Authorization header on the hosted route: children reach the forwarder
+        # through the hub proxy as anonymous admin (trusted CIDRs), which rejects any
+        # bearer it cannot verify, and the forwarder injects the relay credential.
+        base_url = hosted_solver_endpoint()
+        hosted_endpoint_liveness(base_url, None, HOSTED_MODEL)
+        yield base_url, HOSTED_MODEL, None, []
         return
     definition = serving_model(solver, settings.context_tokens)
     hardware = AcceleratorChoice(
@@ -389,7 +423,7 @@ def run_trial_worker(
     config_path: Path,
     local_root: Path,
     output: StoragePath,
-    api_key: str,
+    api_key: str | None,
     judge: JudgeRun | None,
     ledger: str,
     action_manifest: str,
@@ -398,7 +432,11 @@ def run_trial_worker(
     """Launch the locked Harbor runtime with private host-side secret files."""
     secrets_dir = local_root / "framework-secrets"
     secrets_dir.mkdir(mode=0o700)
-    secrets = {**forwarded_secrets(), "ATLAS_DIFFICULTY_CANDIDATE_TOKEN": api_key}
+    secrets = {**forwarded_secrets()}
+    # The hosted route sends no credential: children ride the hub proxy anonymously
+    # and the forwarder injects the relay bearer, so no candidate token is written.
+    if api_key is not None:
+        secrets["ATLAS_DIFFICULTY_CANDIDATE_TOKEN"] = api_key
     if judge is not None and judge.api_key_secret is not None:
         secrets[judge.api_key_secret] = require_secret(judge.api_key_secret)
     # Task bundles resolve provider credential templates from their granted
@@ -560,7 +598,14 @@ def run_batch(args: argparse.Namespace) -> None:
         },
     )
     deviations = (
-        ["Hosted weight revision is opaque; tokenizer uses the production config pin. Server fingerprint is archived."]
+        [
+            "Hosted weight revision is opaque; tokenizer uses the production config pin. "
+            "Server fingerprint is archived.",
+            "Hosted backend is the Ortet relay through the benfeuer/difficulty-glm-forwarder "
+            "proxy job; children reach it through the hub controller's proxy as anonymous "
+            "admin and the forwarder injects the relay bearer, so the serving fingerprint "
+            "is the relay's, not Together's.",
+        ]
         if args.solver == Solver.HOSTED
         else []
     )
@@ -654,9 +699,10 @@ def run_batch(args: argparse.Namespace) -> None:
                             PROTOCOLS[PROTOCOL_ID].temperature,
                             declared_pin,
                         )
-                    elif args.solver == Solver.HOSTED and shared_judge_model is None and pool is None:
-                        judge_probe = probe
                     else:
+                        # The judge route is probed on its own endpoint: the shared judge
+                        # route stays on Together while the hosted solver serves through
+                        # the Ortet forwarder, so the solver probe no longer doubles here.
                         judge_probe = probe_with_transient_retries(
                             Solver.HOSTED,
                             judge_endpoint,
@@ -817,7 +863,10 @@ def run_batch(args: argparse.Namespace) -> None:
                 "settings": settings.model_dump(mode="json"),
                 "endpoint": endpoint,
                 "api_model": api_model,
-                "api_key_secret": "ATLAS_DIFFICULTY_CANDIDATE_TOKEN",
+                # HOSTED sends no credential (anonymous admin through the hub proxy;
+                # the forwarder injects the relay bearer). Local tiers keep the
+                # written candidate token.
+                "api_key_secret": None if args.solver == Solver.HOSTED else "ATLAS_DIFFICULTY_CANDIDATE_TOKEN",
                 "provider_limits": asdict(provider_limits),
                 "environment_options": options,
                 "daytona_provisioning": args.daytona_provisioning,

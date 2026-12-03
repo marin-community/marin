@@ -19,6 +19,7 @@ from experiments.post_training.glm import GLM_BULK_TOKEN_ENV, GLM_MODEL, resolve
 from experiments.post_training.task_curation.difficulty.state import ActionFailure, GapReason
 from experiments.post_training.task_curation.difficulty_config import DeclaredJudgePin
 from experiments.post_training.task_curation.difficulty_protocol import PINS
+from experiments.post_training.task_curation.difficulty_provider import bearer_headers
 from experiments.post_training.task_curation.difficulty_sampling import request_parameters, sampling_settings
 from experiments.post_training.task_curation.harmony_probe import harmony_prompt_tokens
 from experiments.post_training.task_curation.judges import JudgeTierDefinition
@@ -57,7 +58,9 @@ PROBE_TOOLS = [
 ]
 
 
-def probe_endpoint(solver: Solver, endpoint: str, api_model: str, api_key: str, settings: SamplingSettings) -> dict:
+def probe_endpoint(
+    solver: Solver, endpoint: str, api_model: str, api_key: str | None, settings: SamplingSettings
+) -> dict:
     """Verify pinned tools/thinking tokenization against authoritative serving usage."""
     pin = PINS[solver]
     parameters = request_parameters(settings)
@@ -83,7 +86,7 @@ def probe_endpoint(solver: Solver, endpoint: str, api_model: str, api_key: str, 
 
 
 def probe_declared_judge_endpoint(
-    endpoint: str, api_model: str, api_key: str, temperature: float, pin: DeclaredJudgePin
+    endpoint: str, api_model: str, api_key: str | None, temperature: float, pin: DeclaredJudgePin
 ) -> dict:
     """Verify a declared judge's text request with its pinned tokenizer."""
     request = {
@@ -125,7 +128,7 @@ def hf_prompt_tokens(
 
 def probe_serving_endpoint(
     endpoint: str,
-    api_key: str,
+    api_key: str | None,
     request: dict,
     *,
     expected_prompt_tokens: int,
@@ -133,7 +136,8 @@ def probe_serving_endpoint(
     """Verify pinned tools/thinking tokenization against authoritative serving usage."""
     # A cold vLLM engine can still be compiling when the endpoint accepts connections;
     # the probe must outlast warmup instead of killing the campaign at 300 s.
-    with httpx.Client(headers={"Authorization": f"Bearer {api_key}"}, timeout=1800) as client:
+    headers = bearer_headers(api_key)
+    with httpx.Client(headers=headers, timeout=1800) as client:
         models = client.get(endpoint.rstrip("/") + "/models")
         models.raise_for_status()
         probe_response = client.post(endpoint.rstrip("/") + "/chat/completions", json=request)

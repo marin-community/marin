@@ -27,8 +27,10 @@ from taskcompendium.models import TaskSpec
 from verifyit.spec import JudgeSpec
 
 from experiments.post_training.task_curation.difficulty import runtime as difficulty_runtime
+from experiments.post_training.task_curation.difficulty.glm_forwarder import FORWARDER_ENDPOINT_NAME
 from experiments.post_training.task_curation.difficulty_config import CandidateRun
 from experiments.post_training.task_curation.difficulty_prepared import PreparedSource, PreparedTask
+from experiments.post_training.task_curation.difficulty_provider import bearer_headers
 from experiments.post_training.task_curation.difficulty_sampling import sampling_settings
 from experiments.post_training.task_curation.judges import JUDGE_TIERS
 from experiments.post_training.task_curation.tests.prebuilt_fixtures import prebuilt_task
@@ -386,14 +388,98 @@ def test_hosted_endpoint_liveness_fails_fast_and_sends_the_hosted_model(monkeypa
         raise httpx.ConnectError("connection refused")
 
     monkeypatch.setattr(httpx.Client, "post", dead_post)
-    monkeypatch.setattr(difficulty_runtime, "TOGETHER_BASE_URL", "https://hosted.fixture/v1")
-    monkeypatch.setattr(difficulty_runtime, "require_secret", lambda name: "fixture-key")
+    monkeypatch.setattr(
+        difficulty_runtime.os,
+        "environ",
+        {"IRIS_CONTROLLER_ADDRESS": "http://controller.fixture:10000"},
+    )
     try:
         with difficulty_runtime.solver_endpoint(Solver.HOSTED, sampling_settings(Solver.HOSTED, []), 0):
             raise AssertionError("The dead endpoint must fail the endpoint context")
     except RuntimeError as error:
-        assert "liveness" in str(error) and "hosted.fixture" in str(error)
-    assert sent["model"] == difficulty_runtime.TOGETHER_MODEL
+        assert "liveness" in str(error) and "controller.fixture" in str(error)
+    assert sent["model"] == difficulty_runtime.HOSTED_MODEL
+
+
+def test_hosted_solver_endpoint_routes_the_forwarder_through_the_hub_proxy(monkeypatch):
+    """The hosted solver resolves to the forwarder's dot-free proxy path on the hub controller.
+
+    Children reach the Ortet relay through the hub proxy because the relay's address is
+    CoreWeave-private and every proxy hop strips caller Authorization; the forwarder
+    injects the relay bearer. The endpoint name must stay dot-free (the proxy decodes
+    dots as slashes) and the controller address comes from the job environment.
+    """
+    monkeypatch.setattr(
+        difficulty_runtime.os,
+        "environ",
+        {"IRIS_CONTROLLER_ADDRESS": "http://10.128.0.3:10000"},
+    )
+    base_url = difficulty_runtime.hosted_solver_endpoint()
+    assert base_url == "http://10.128.0.3:10000/proxy/benfeuer.difficulty-glm-forwarder.glm53/v1"
+    # The endpoint's own name segment must not contain a dot: the hub proxy
+    # replaces dots with slashes when decoding /proxy names, and a dot in the
+    # model segment makes the endpoint unaddressable (measured).
+    assert "." not in FORWARDER_ENDPOINT_NAME
+
+    monkeypatch.delenv("IRIS_CONTROLLER_ADDRESS", raising=False)
+    with pytest.raises(RuntimeError, match="IRIS_CONTROLLER_ADDRESS"):
+        difficulty_runtime.hosted_solver_endpoint()
+
+
+def test_bearer_headers_omits_the_header_for_anonymous_routes():
+    """Anonymous proxy routes must send no Authorization header, not an empty bearer.
+
+    The hub proxy verifies any present Authorization header before its trusted-CIDR
+    anonymous path (auth.rs verify_request), so both a bogus and an empty bearer
+    fail; None must mean the header is absent.
+    """
+    assert bearer_headers(None) == {}
+    assert bearer_headers("token") == {"Authorization": "Bearer token"}
+
+
+def test_hosted_solver_route_sends_no_credential(monkeypatch):
+    """The hosted route authenticates as anonymous admin, not with a bearer.
+
+    The hub controller's proxy verifies any present Authorization header before its
+    trusted-CIDR anonymous path, so a GLM relay bearer would 401 at the hub; the
+    forwarder injects the relay credential server-side instead. The route must
+    therefore yield a None key, and budget_relay must send no Authorization header.
+    """
+    monkeypatch.setattr(
+        difficulty_runtime.os,
+        "environ",
+        {"IRIS_CONTROLLER_ADDRESS": "http://controller.fixture:10000"},
+    )
+
+    def live_post(self, url, **kwargs):
+        sent["url"] = url
+        sent["model"] = kwargs["json"]["model"]
+        sent["client_headers"] = dict(self.headers)
+        response = httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "ok"}}],
+                "model": difficulty_runtime.HOSTED_MODEL,
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+            },
+        )
+        response._request = httpx.Request("POST", url)
+        return response
+
+    sent = {}
+    monkeypatch.setattr(httpx.Client, "post", live_post)
+    with difficulty_runtime.solver_endpoint(Solver.HOSTED, sampling_settings(Solver.HOSTED, []), 0) as (
+        _endpoint,
+        _api_model,
+        api_key,
+        jobs,
+    ):
+        assert api_key is None
+        assert jobs == []
+    assert sent["model"] == difficulty_runtime.HOSTED_MODEL
+    # The liveness client sends no Authorization header: the hub proxy verifies
+    # any present bearer before its trusted-CIDR anonymous path.
+    assert "authorization" not in sent["client_headers"]
 
 
 def test_campaign_refuses_daytona_sources_without_the_connection_environment(monkeypatch):

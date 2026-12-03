@@ -8,13 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rigging.filesystem.s3_compat import configure_coreweave_s3
-from rigging.secrets import require_secret
 
 from experiments.post_training.task_curation.difficulty.runtime import (
-    TOGETHER_API_KEY_ENV,
-    TOGETHER_BASE_URL,
-    TOGETHER_MODEL,
+    HOSTED_MODEL,
     hosted_endpoint_liveness,
+    hosted_solver_endpoint,
     queue_judge_tier,
 )
 from experiments.post_training.task_curation.difficulty_contracts import (
@@ -93,7 +91,7 @@ def preflight_batch(
     configure_coreweave_s3()
     if probe_hosted:
         try:
-            hosted_endpoint_liveness(TOGETHER_BASE_URL, require_secret(TOGETHER_API_KEY_ENV), TOGETHER_MODEL)
+            hosted_endpoint_liveness(hosted_solver_endpoint(), None, HOSTED_MODEL)
         except Exception as error:
             raise ValueError(f"Hosted endpoint liveness failed; refusing the submission: {error}") from error
     queue_sources = load_queue_sources(sources, sources_sha256, source_ids)
