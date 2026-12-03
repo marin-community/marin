@@ -63,7 +63,7 @@ from experiments.post_training.task_curation.release_stages.graph import (
     release_graph,
 )
 from experiments.post_training.task_curation.release_stages.lifecycle_inventory import lifecycle_inventory
-from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef
+from experiments.post_training.task_curation.release_stages.manifest import ArtifactRef, seal_json
 from experiments.post_training.task_curation.release_stages.plan_derivation import (
     derive_release_plan,
     read_prior_catalog_state,
@@ -635,6 +635,35 @@ def test_derive_release_plan_from_fixture_state(tmp_path, frozen_layer, deployme
     assert plan.measured.sha256 == hashlib.sha256(module.read_bytes()).hexdigest()
     assert plan.measured.revision == FREEZE_REVISION
     assert plan.validation_integrity_contracts == {}
+
+
+def test_derivation_carries_the_executed_admission_routes_pin_from_the_config(
+    tmp_path, frozen_layer, deployment, monkeypatch
+):
+    """The config's routes manifest pin threads into the derived plan's pins.
+
+    Without this the census-inputs wiring is dormant: a real derivation would
+    seal the plan with the pin unset and fall back to the stale static-binding
+    path for docker-carrying pre-strictness admissions.
+    """
+    layer = _source_layer(tmp_path, (RETAINED_ID, TARGET_ID))
+    prior = _prior_pins(tmp_path, _declaration_dump(layer))
+    manifest = seal_json(
+        str(tmp_path / "routes-manifest.json"),
+        {"kind": "atlas-executed-admission-routes-v1", "sources": {}},
+    )
+    routed = _config(prior, executed_admission_routes=ArtifactRef(uri=manifest.uri, sha256=manifest.sha256))
+    derived = _derive(tmp_path, layer, routed, monkeypatch, panels=[RETAINED_ID], available=[RETAINED_ID])
+    plan = ReleasePlan.model_validate(derived.plan_document)
+    assert plan.pins.executed_admission_routes == ArtifactRef(uri=manifest.uri, sha256=manifest.sha256)
+
+    # A config without the pin derives a plan without it: old configs keep
+    # their fingerprint and pre-routes plans reseal byte-identically.
+    plain = _config(prior)
+    derived = _derive(tmp_path, layer, plain, monkeypatch, panels=[RETAINED_ID], available=[RETAINED_ID])
+    plan = ReleasePlan.model_validate(derived.plan_document)
+    assert plan.pins.executed_admission_routes is None
+    assert "executed_admission_routes" not in plan.pins.model_dump(mode="json")
 
 
 def test_release_derivation_freezes_explicit_inclusion_rulings_and_refuses_omissions(

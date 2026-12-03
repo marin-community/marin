@@ -816,6 +816,9 @@ def derive_release_plan(
             "exposure_input_check": (
                 config.exposure_input_check.model_dump(mode="json") if config.exposure_input_check else None
             ),
+            "executed_admission_routes": (
+                config.executed_admission_routes.model_dump(mode="json") if config.executed_admission_routes else None
+            ),
         },
         service={
             "service_url": resolved_service.service_url,
