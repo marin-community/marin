@@ -8,10 +8,11 @@ import io
 import json
 import zipfile
 from dataclasses import dataclass
-from typing import Any, BinaryIO, Literal
+from typing import BinaryIO, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from marina.applets import AppletServices
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.paged_listing import is_child
@@ -19,22 +20,21 @@ from rigging.filesystem.paged_listing import is_child
 MAX_OBJECT_BYTES = 16 * 1024 * 1024
 MAX_RECORD_BYTES = 4 * 1024 * 1024
 RECORD_SUFFIXES = (".json", ".json.gz", ".jsonl", ".jsonl.gz")
-ROLLOUT_SUFFIXES = (*RECORD_SUFFIXES, ".zip")
+ZIP_SUFFIX = ".zip"
+ROLLOUT_SUFFIXES = (*RECORD_SUFFIXES, ZIP_SUFFIX)
 INVALID_URL = "Enter an s3://bucket/path or gs://bucket/path URL."
 
 
 @dataclass(frozen=True)
-class FolderEntry:
+class ArchiveEntry:
     name: str
     url: str
-    directory: bool
 
 
 @dataclass(frozen=True)
-class FolderPage:
-    entries: list[FolderEntry]
+class ArchivePage:
+    entries: list[ArchiveEntry]
     next_token: str | None
-    kind: Literal["folder"] = "folder"
 
 
 @dataclass(frozen=True)
@@ -68,27 +68,6 @@ def checked_url(url: str) -> str:
     return parsed.geturl()
 
 
-def folder_page(fs: Any, path: str, scheme: str, token: str | None, recursive: bool) -> FolderPage:
-    entries, next_token = fs.listing.page(path, token, "" if recursive else "/")
-    return FolderPage(
-        entries=[
-            FolderEntry(
-                name=item["name"].rstrip("/").rsplit("/", 1)[-1],
-                url=f"{scheme}://{item['name']}",
-                directory=item["type"] == "directory",
-            )
-            for item in entries
-            if is_child(path, item["name"])
-            and (
-                item["type"] == "file" and item["name"].endswith(".zip")
-                if recursive
-                else item["type"] == "directory" or item["name"].endswith(ROLLOUT_SUFFIXES)
-            )
-        ],
-        next_token=next_token,
-    )
-
-
 def bounded_read(source: BinaryIO, limit: int) -> bytes:
     data = source.read(limit + 1)
     if len(data) > limit:
@@ -108,54 +87,66 @@ def document(name: str, source: BinaryIO) -> str:
     return text
 
 
-def zip_preview(source: BinaryIO, member: str | None, include_index: bool) -> ArchiveIndex | RecordPreview:
+def zip_preview(source: BinaryIO, member: str | None) -> ArchiveIndex:
     with zipfile.ZipFile(io.BytesIO(bounded_read(source, MAX_OBJECT_BYTES))) as archive:
         members = [
             item.filename
             for item in archive.infolist()
             if not item.is_dir() and item.filename.endswith(RECORD_SUFFIXES) and item.filename != "manifest.json"
         ]
-        if member is None and include_index and members:
-            member = members[0]
+        if member is None and not members:
+            return ArchiveIndex(members=[])
         if member is None:
-            return ArchiveIndex(members=members)
+            member = members[0]
         if member not in members:
             raise HTTPException(404, "Rollout record was not found in this archive.")
         with archive.open(member) as record:
             text = document(member, record)
-        return ArchiveIndex(members=members, preview=text) if include_index else RecordPreview(text=text)
+        return ArchiveIndex(members=members, preview=text)
 
 
 def create_api(_services: AppletServices) -> FastAPI:
     api = FastAPI()
 
-    @api.get("/open")
-    def open_rollouts(
-        url: str,
-        token: str | None = None,
-        member: str | None = None,
-        recursive: bool = False,
-        include_index: bool = False,
-    ) -> FolderPage | ArchiveIndex | RecordPreview:
+    @api.exception_handler(MissingCredentials)
+    async def missing_credentials(_request: Request, _error: MissingCredentials) -> JSONResponse:
+        return JSONResponse({"detail": "Marina has no configured credentials for this bucket."}, status_code=503)
+
+    @api.exception_handler(PermissionError)
+    async def permission_denied(_request: Request, _error: PermissionError) -> JSONResponse:
+        return JSONResponse({"detail": "Marina cannot read this bucket or object."}, status_code=403)
+
+    @api.exception_handler(FileNotFoundError)
+    async def missing_path(_request: Request, _error: FileNotFoundError) -> JSONResponse:
+        return JSONResponse({"detail": "Rollout path was not found."}, status_code=404)
+
+    @api.get("/archives")
+    def list_archives(url: str, token: str | None = None) -> ArchivePage:
         url = checked_url(url)
+        fs, path = filesystem_for(url)
+        entries, next_token = fs.listing.page(path, token, "")
+        scheme = urlsplit(url).scheme
+        return ArchivePage(
+            entries=[
+                ArchiveEntry(item["name"].rsplit("/", 1)[-1], f"{scheme}://{item['name']}")
+                for item in entries
+                if item["type"] == "file" and item["name"].endswith(ZIP_SUFFIX) and is_child(path, item["name"])
+            ],
+            next_token=next_token,
+        )
+
+    @api.get("/open")
+    def open_rollout(url: str, member: str | None = None) -> ArchiveIndex | RecordPreview:
+        url = checked_url(url)
+        if not url.endswith(ROLLOUT_SUFFIXES):
+            raise HTTPException(415, "Open a rollout record or select a rollout from a directory.")
         try:
             fs, path = filesystem_for(url)
-            if recursive or token is not None or url.endswith("/") or fs.isdir(path):
-                return folder_page(fs, path, urlsplit(url).scheme, token, recursive)
-
-            if not path.endswith(ROLLOUT_SUFFIXES):
-                raise HTTPException(415, "Open a rollout ZIP, JSON, JSONL, or gzip-compressed JSON file.")
             with fs.open(path, "rb", block_size=256 * 1024, cache_type="readahead") as source:
-                if path.endswith(".zip"):
-                    return zip_preview(source, member, include_index)
+                if path.endswith(ZIP_SUFFIX):
+                    return zip_preview(source, member)
                 return RecordPreview(text=document(path, source))
-        except MissingCredentials as error:
-            raise HTTPException(503, "Marina has no configured credentials for this bucket.") from error
-        except PermissionError as error:
-            raise HTTPException(403, "Marina cannot read this bucket or object.") from error
-        except FileNotFoundError as error:
-            raise HTTPException(404, "Rollout path was not found.") from error
         except (zipfile.BadZipFile, gzip.BadGzipFile, UnicodeError, json.JSONDecodeError, EOFError) as error:
-            raise HTTPException(422, "The rollout file could not be decoded.") from error
+            raise HTTPException(422, "The rollout could not be decoded.") from error
 
     return api

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 const campaign = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign";
+const ARCHIVES = "schema_v7/archives";
+const TRAIN = "phase=train";
+const ZIP = ".zip";
 const runs = [
   ["v2-mix-009", "2026.11.27.712"],
   ["v2-mix-009", "2026.11.27.717"],
@@ -18,7 +21,7 @@ const runs = [
 ];
 export const presets = runs.map(([mix, version]) => ({
   label: `${mix} · ${version}`,
-  url: [campaign, mix, version, "trajectories-retained", "schema_v7", "archives", "phase=train", ""].join("/"),
+  url: new URL(`${mix}/${version}/trajectories-retained/${ARCHIVES}/${TRAIN}/`, `${campaign.replace(/\/+$/, "")}/`).href,
 }));
 
 export interface Location {
@@ -27,13 +30,12 @@ export interface Location {
   record?: string;
 }
 
-interface FolderPage {
-  kind: "folder";
+interface ArchivePage {
   entries: { name: string; url: string }[];
   next_token: string | null;
 }
 
-export type OpenResult = FolderPage
+type OpenResult =
   | { kind: "archive"; members: string[]; preview: string | null }
   | { kind: "record"; text: string };
 
@@ -41,6 +43,7 @@ export interface Archive {
   url: string;
   name: string;
   step: number | null;
+  number: number;
 }
 
 const MAX_CACHED_LISTINGS = 4;
@@ -50,11 +53,12 @@ export function readLocation(): Location {
   const path = params.get("path") ?? "";
   const archive = params.get("archive") ?? undefined;
   const record = params.get("record") ?? undefined;
-  if (path.endsWith(".zip") && !archive) {
+  if (path.endsWith(ZIP) && !archive) {
     const folder = path.match(/^(.*\/phase=[^/]+\/)/)?.[1] ?? path.slice(0, path.lastIndexOf("/") + 1);
     return { path: folder, archive: path, record };
   }
-  const training = path.replace(/(\/schema_v7\/archives)\/?$/, "$1/phase=train/");
+  const folder = path.replace(/\/+$/, "");
+  const training = folder.endsWith(`/${ARCHIVES}`) ? `${folder}/${TRAIN}/` : path;
   return { path: training, archive, record };
 }
 
@@ -65,9 +69,8 @@ export function locationLink({ path, archive, record }: Location): string {
   return `#${params}`;
 }
 
-export async function openPath(url: string, options: Record<string, string> = {}, signal?: AbortSignal): Promise<OpenResult> {
-  const params = new URLSearchParams({ url, ...options });
-  const response = await fetch(`./api/open?${params}`, { signal });
+async function request<Result>(endpoint: string, query: URLSearchParams, signal?: AbortSignal): Promise<Result> {
+  const response = await fetch(`./api/${endpoint}?${query}`, { signal });
   const data = await response.json();
   if (!response.ok) {
     throw new Error(typeof data.detail === "string" ? data.detail : "Could not open the rollout path.");
@@ -75,19 +78,27 @@ export async function openPath(url: string, options: Record<string, string> = {}
   return data;
 }
 
+export function openRecord(url: string, member: string | undefined, signal: AbortSignal) {
+  const params = new URLSearchParams({ url });
+  if (member) params.set("member", member);
+  return request<OpenResult>("open", params, signal);
+}
+
 async function fetchArchives(path: string): Promise<Archive[]> {
-  const archives: Archive[] = [];
-  let token: string | null = null;
-  do {
-    const page = await openPath(path, token ? { recursive: "true", token } : { recursive: "true" });
-    if (page.kind !== "folder") throw new Error("This path did not return a rollout directory.");
+  const archives: Omit<Archive, "number">[] = [];
+  const params = new URLSearchParams({ url: path });
+  while (true) {
+    const page = await request<ArchivePage>("archives", params);
     for (const entry of page.entries) {
       const step = entry.url.match(/\/step=(\d+)\//)?.[1];
       archives.push({ ...entry, step: step === undefined ? null : Number(step) });
     }
-    token = page.next_token;
-  } while (token);
-  return archives.sort((a, b) => (a.step ?? 0) - (b.step ?? 0) || a.url.localeCompare(b.url));
+    if (!page.next_token) break;
+    params.set("token", page.next_token);
+  }
+  return archives
+    .sort((a, b) => (a.step ?? 0) - (b.step ?? 0) || a.url.localeCompare(b.url))
+    .map((archive, index) => ({ ...archive, number: index + 1 }));
 }
 
 /** Share pending scans and retain recent successful listings in this tab. */

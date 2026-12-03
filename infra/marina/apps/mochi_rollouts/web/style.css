@@ -88,6 +88,8 @@
 }
 .archive-list a:hover { background: var(--c-surface-sunken); }
 .archive-list a[aria-current] { background: var(--c-accent-subtle); border-color: var(--c-accent-border); color: var(--c-accent); }
+.rollout-label { font-size: .79rem; font-weight: 650; white-space: nowrap; }
+.archive-id { margin-left: auto; color: var(--c-text-secondary); }
 .archive-id, .instance { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: .74rem/1.5 ui-monospace, monospace; }
 .paging { padding: .65rem .85rem; border-top: 1px solid var(--c-surface-border-subtle); color: var(--c-text-secondary); font-size: .75rem; }
 .empty { color: var(--c-text-secondary); font-size: .85rem; padding: .6rem .95rem; }

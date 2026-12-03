@@ -4,7 +4,7 @@
 
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import RolloutTranscript from "./RolloutTranscript.vue";
-import { archiveCache, locationLink, openPath, presets, readLocation, type Archive, type Location } from "./archives";
+import { archiveCache, locationLink, openRecord, presets, readLocation, type Archive, type Location } from "./archives";
 
 const PAGE_SIZE = 50;
 const cachedArchives = archiveCache();
@@ -23,6 +23,7 @@ const text = ref("");
 const recordStatus = ref("");
 const showCharts = ref(false);
 const archiveList = ref<HTMLElement | null>(null);
+const archivePanel = ref<HTMLElement | null>(null);
 const detailPanel = ref<HTMLElement | null>(null);
 let revealOnLoad = false;
 
@@ -54,7 +55,7 @@ function navigate(target: Location, replace = false) {
   }
 }
 
-function readHash() {
+function syncLocation() {
   state.value = readLocation();
 }
 
@@ -78,6 +79,17 @@ function adjacent(offset: number) {
   navigate({ path: state.value.path, archive: archive.url });
 }
 
+async function alignSelection(list: Archive[], url: string) {
+  const index = list.findIndex((archive) => archive.url === url);
+  if (index < 0) return;
+  changePage(Math.floor(index / PAGE_SIZE));
+  await nextTick();
+  const selected = archiveList.value?.querySelector<HTMLElement>("[aria-current]");
+  if (selected && archiveList.value) {
+    archiveList.value.scrollTo(0, selected.offsetTop - archiveList.value.offsetTop);
+  }
+}
+
 watch([step, filter], () => changePage(0));
 
 watch([() => state.value.path, retry], async ([path], _previous, onCleanup) => {
@@ -91,24 +103,16 @@ watch([() => state.value.path, retry], async ([path], _previous, onCleanup) => {
   listingStatus.value = "";
   listingFailed.value = false;
   if (!path || directRecord.value) return;
-  listingStatus.value = "Indexing rollout archives…";
+  listingStatus.value = "Loading rollouts…";
   try {
     const all = await cachedArchives(path);
     if (!current) return;
     archives.value = all;
-    listingStatus.value = all.length ? "" : "No rollout ZIPs found under this path.";
+    listingStatus.value = all.length ? "" : "No rollouts found under this path.";
     if (!state.value.archive && all.length) {
       navigate({ path, archive: all[0].url }, true);
     } else {
-      const index = all.findIndex((archive) => archive.url === state.value.archive);
-      if (index >= 0) {
-        changePage(Math.floor(index / PAGE_SIZE));
-        await nextTick();
-        if (current) {
-          const selected = archiveList.value?.querySelector<HTMLElement>("[aria-current]");
-          if (selected) archiveList.value?.scrollTo(0, selected.offsetTop - archiveList.value.offsetTop);
-        }
-      }
+      await alignSelection(all, state.value.archive ?? "");
     }
   } catch (error) {
     if (current) {
@@ -132,9 +136,7 @@ watch([
   if (!archive && !directRecord.value) return;
   recordStatus.value = "Opening rollout…";
   try {
-    const options: Record<string, string> = archive ? { include_index: "true" } : {};
-    if (member) options.member = member;
-    const data = await openPath(archive ?? path, options, request.signal);
+    const data = await openRecord(archive ?? path, member, request.signal);
     if (request.signal.aborted) return;
     recordStatus.value = "";
     if (data.kind === "record") {
@@ -143,7 +145,7 @@ watch([
       members.value = data.members;
       selectedMember.value = member ?? data.members[0] ?? "";
       text.value = data.preview ?? "";
-      if (!text.value) recordStatus.value = "This ZIP has no rollout records.";
+      if (!text.value) recordStatus.value = "This rollout has no conversations.";
     }
   } catch (error) {
     if (!request.signal.aborted) recordStatus.value = (error as Error).message;
@@ -157,17 +159,19 @@ watch([
 }, { immediate: true });
 
 onMounted(async () => {
-  window.addEventListener("hashchange", readHash);
+  window.addEventListener("hashchange", syncLocation);
   try {
     showCharts.value = (await fetch("../3/", { method: "HEAD" })).ok;
-  } catch {
-    // Sample dataset links still work if the source revision is unavailable.
+  } catch (error) {
+    console.warn("Could not check whether the sampled charts are available.", error);
   }
 });
-onUnmounted(() => window.removeEventListener("hashchange", readHash));
+onUnmounted(() => window.removeEventListener("hashchange", syncLocation));
 
 function revealTranscript(event: MouseEvent, url: string) {
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || !matchMedia("(max-width: 760px)").matches) return;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (!detailPanel.value || !archivePanel.value) return;
+  if (detailPanel.value.offsetLeft > archivePanel.value.offsetLeft) return;
   if (url === state.value.archive && text.value) {
     detailPanel.value?.scrollIntoView({ block: "start" });
   } else {
@@ -211,7 +215,7 @@ function revealTranscript(event: MouseEvent, url: string) {
     </header>
 
     <div class="panels">
-      <aside class="archive-panel" aria-label="Rollout archives">
+      <aside ref="archivePanel" class="archive-panel" aria-label="Training rollout list">
         <header class="panel-heading">
           <h2>Rollouts</h2>
           <span v-if="archives.length" class="count">{{ filtered.length.toLocaleString() }}</span>
@@ -224,7 +228,7 @@ function revealTranscript(event: MouseEvent, url: string) {
               <option v-for="item in steps" :key="item" :value="String(item)">Step {{ item }}</option>
             </select>
           </label>
-          <input v-model="filter" type="search" aria-label="Filter by archive ID" placeholder="Filter by archive ID" />
+          <input v-model="filter" type="search" aria-label="Filter by ID" placeholder="Filter by ID" />
         </div>
         <div v-if="listingStatus" class="empty" role="status">
           {{ listingStatus }}
@@ -242,6 +246,7 @@ function revealTranscript(event: MouseEvent, url: string) {
             @click="revealTranscript($event, archive.url)"
           >
             <span v-if="archive.step !== null" class="step-label">Step {{ archive.step }}</span>
+            <span class="rollout-label">Rollout {{ archive.number }}</span>
             <span class="archive-id">{{ shortId(archive.name) }}</span>
           </a>
         </nav>
@@ -255,12 +260,13 @@ function revealTranscript(event: MouseEvent, url: string) {
       <section ref="detailPanel" class="detail-panel" aria-label="Rollout transcript" tabindex="-1">
         <div v-if="position >= 0 || members.length > 1" class="detail-actions">
           <label v-if="members.length > 1" class="member-picker">
-            <span>Record in archive</span>
+            <span>Conversation</span>
             <select
+              aria-label="Conversation"
               :value="selectedMember"
               @change="navigate({ path: state.path, archive: state.archive, record: ($event.target as HTMLSelectElement).value })"
             >
-              <option v-for="(member, index) in members" :key="member" :value="member">Record {{ index + 1 }}</option>
+              <option v-for="(member, index) in members" :key="member" :value="member">{{ index + 1 }} of {{ members.length }}</option>
             </select>
           </label>
           <div v-if="position >= 0" class="adjacent">

@@ -16,7 +16,7 @@ const record = computed(() => {
   try {
     return JSON.parse(props.text);
   } catch {
-    // JSONL has no single document.
+    // Show line-delimited or unrecognized data in the raw record panel.
     return null;
   }
 });
