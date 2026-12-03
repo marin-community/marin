@@ -19,7 +19,7 @@ PACKET = LAUNCH / "packet"
 BASE_PACKET = Path("/mnt/storage/karan-scratchpad/mrcr-anti-recency-20261202/pilot-100-453456e333d0d21e")
 WT_DIR = Path("/mnt/storage/karan-scratchpad/task-openweight-sft-data/wt-a17f64eb")
 CONFIG = WT_DIR / "lib/iris/config/cw-rno2a.yaml"
-JOB_NAME = "mrcr-real-trace-run1"
+JOB_NAME = "mrcr-real-trace-run1b"  # run1 failed at startup (secrets read from env); name taken
 LAUNCH_FILES = ("submit.py", "transport.py")
 sys.path.insert(0, str(HERE))
 from transport import BASE_ASSETS, BASE_CONTENT, TRACE_ASSETS, digest, entries  # noqa: E402

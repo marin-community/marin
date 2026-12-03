@@ -47,10 +47,14 @@ def assemble(fs, base_manifest, trace_manifest, trace_content, folder, *, base_p
 
 
 def cw_fs():
-    """CoreWeave S3 filesystem from the CW_KEY_ID / CW_KEY_SECRET secrets passed to the job (secrets are isolated)."""
-    import os
+    """CoreWeave S3 filesystem from the CW_KEY_ID / CW_KEY_SECRET job secrets.
+
+    Iris delivers job secrets as read-only files under /run/rigging/secrets, not as environment variables;
+    require_secret reads the file first and falls back to the environment.
+    """
     import fsspec
-    return fsspec.filesystem("s3", key=os.environ["CW_KEY_ID"], secret=os.environ["CW_KEY_SECRET"],
+    from rigging.secrets import require_secret
+    return fsspec.filesystem("s3", key=require_secret("CW_KEY_ID"), secret=require_secret("CW_KEY_SECRET"),
                              client_kwargs={"endpoint_url": "https://cwobject.com"},
                              config_kwargs={"s3": {"addressing_style": "virtual"}})
 

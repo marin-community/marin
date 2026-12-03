@@ -176,12 +176,25 @@ def test_staged_layout_reaches_first_relay_call(monkeypatch):
             import job
             assert Path(job.__file__).resolve().parent == root.resolve()
 
+            # Iris delivers job secrets as files under RIGGING_SECRETS_DIR, not as environment variables.
+            secrets = tmp / "secrets"
+            secrets.mkdir()
+            for name, value in (("GLM_BULK_TOKEN", "glm-file-token\n"), ("CW_KEY_ID", "kid"), ("CW_KEY_SECRET", "ks")):
+                (secrets / name).write_text(value)
+                monkeypatch.delenv(name, raising=False)
+            monkeypatch.setenv("RIGGING_SECRETS_DIR", str(secrets))
+            s3 = transport.cw_fs()
+            assert (s3.key, s3.secret) == ("kid", "ks")
+            seen = []
+
             def first_call(self, *a, **k):
+                seen.append(self.token)
                 raise Reached
             import worker as staged_worker
             monkeypatch.setattr(staged_worker.Relay, "chat", first_call)
             with pytest.raises(Reached):
-                job.main(root, str(tmp / "out"), relay_urls=["http://relay"], token="t", fs=fs)
+                job.main(root, str(tmp / "out"), relay_urls=["http://relay"], fs=fs)
+            assert seen == ["glm-file-token"]
         finally:
             sys.path.remove(str(root))
             sys.modules.pop("job", None)

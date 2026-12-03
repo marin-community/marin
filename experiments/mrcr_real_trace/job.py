@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
+
 import time
 from pathlib import Path
 
@@ -49,6 +49,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
     sys.path[:0] = [str(root)]
     from transformers import AutoTokenizer
     from decontam import Guard
+    from rigging.secrets import require_secret
     from worker import Relay, load_pool, plan_items, relay_smoke, run, viewer_row
 
     if output.startswith("s3://") and not output.startswith("s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/"):
@@ -88,7 +89,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
         if relay_urls is None:
             from relay import resolve_live_relay_urls
             relay_urls = resolve_live_relay_urls()
-        relay = Relay(relay_urls, token if token is not None else os.environ.get("GLM_BULK_TOKEN", "").strip(),
+        relay = Relay(relay_urls, token if token is not None else require_secret("GLM_BULK_TOKEN").strip(),
                       slots_per_endpoint=SLOTS_PER_ENDPOINT)
     relay_smoke(relay)
     print(json.dumps({"event": "relay_smoke", "passed": True}), flush=True)
