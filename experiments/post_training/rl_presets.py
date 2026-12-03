@@ -426,6 +426,10 @@ class Preset:
     model: ArtifactHfModel
     speculative_decoding_model: sections.SpeculatorModel | None = None
     evaluations: tuple[Evaluation, ...]
+    # Training selections may include AI-judge-graded tasks only where a preset declares it;
+    # evaluation panels always refuse them. The loop-judge experiment (#105) admits
+    # terminal_pivot's remote-judge training tasks explicitly.
+    admits_judged_training: bool = False
     seed: int
     sample_namespace: str
     wandb_entity: str
