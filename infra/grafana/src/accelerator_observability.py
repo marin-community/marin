@@ -488,6 +488,11 @@ GROUP BY 1 ORDER BY lag_seconds DESC
             "SELECT t, cluster, node, gpu, value AS sm_utilization "
             "FROM devices WHERE kind = 'sm' ORDER BY cluster, node, gpu, t"
         ),
+        # Which node to inspect: the SM raster's samples averaged per node, idlest first.
+        "node_busy": (
+            "SELECT cluster, node, COUNT(DISTINCT gpu) AS gpus, AVG(value) AS busy_share "
+            "FROM devices WHERE kind = 'sm' GROUP BY 1, 2 ORDER BY busy_share, 1, 2"
+        ),
         "temperature_distribution": (
             "SELECT t, series, SUM(value) AS value FROM devices "
             "WHERE kind = 'temperature_distribution' GROUP BY 1, 2 ORDER BY 1, 2"
@@ -499,7 +504,7 @@ GROUP BY 1 ORDER BY lag_seconds DESC
         SourceQuery("attribution", attribution_sql, ACCELERATOR_MAX_ATTRIBUTION_ROWS),
     )
     source_views = {
-        "devices": ("freshness", "model_power", "sm", "temperature_distribution"),
+        "devices": ("freshness", "model_power", "sm", "node_busy", "temperature_distribution"),
         "attribution": ("run_power",),
     }
     setup_sql = ()

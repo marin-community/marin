@@ -34,6 +34,26 @@ def install_finelog_dialect_macros(database) -> None:
     database.execute("CREATE MACRO approx_percentile_cont(value, q) AS quantile_cont(value, q)")
 
 
+def create_iris_job_tables(database) -> None:
+    """Create the controller and task tables the node jobs dataset reads, empty."""
+    key = "cluster VARCHAR, root_job_id VARCHAR, root_submitted_at_ms BIGINT, job_id VARCHAR, submitted_at_ms BIGINT"
+    database.execute(
+        f"""CREATE TABLE "iris.controller_db__task_attempts"({key}, task_id VARCHAR, attempt_id BIGINT,
+               attempt_uid VARCHAR, state VARCHAR, started_at TIMESTAMP, finished_at TIMESTAMP,
+               node_name VARCHAR, worker_id VARCHAR, ts TIMESTAMP, seq BIGINT)"""
+    )
+    database.execute(f'CREATE TABLE "iris.controller_db__jobs"({key}, name VARCHAR, ts TIMESTAMP, seq BIGINT)')
+    database.execute(
+        f"""CREATE TABLE "iris.controller_db__job_config"({key}, res_cpu_millicores BIGINT, res_memory_bytes BIGINT,
+               accelerator_kind VARCHAR, accelerator_type VARCHAR, accelerators_per_task BIGINT,
+               ts TIMESTAMP, seq BIGINT)"""
+    )
+    database.execute(
+        """CREATE TABLE "iris.task"(cluster VARCHAR, task_id VARCHAR, attempt_id BIGINT, worker_id VARCHAR,
+               ts TIMESTAMP, cpu_millicores BIGINT, memory_mb BIGINT)"""
+    )
+
+
 def bridge_config(cache_ttl: float = 20.0) -> BridgeConfig:
     return BridgeConfig(
         max_rows=1000,
