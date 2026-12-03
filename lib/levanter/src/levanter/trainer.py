@@ -993,9 +993,12 @@ class TrainerConfig:
     load_checkpoint: Optional[bool] = None
     """if None (default), we'll load a checkpoint if it exists. If true, we must load a checkpoint"""
     load_checkpoint_path: Optional[str | list[str]] = None
-    """One checkpoint root/path, or ordered roots searched for the newest checkpoint.
+    """Checkpoint path or ordered search roots for the newest complete checkpoint.
 
-    If None, search the checkpointer's permanent and temporary roots.
+    If unset, search the checkpointer's permanent and temporary roots.
+    Trainer raises `ValueError` if an omitted output root holds a complete checkpoint newer than the selected one.
+    Use `initialize_from` with default search and load settings to start from another run's checkpoint and resume
+    from this run's own checkpoints on retry.
     """
 
     def checkpoint_search_paths(self, run_id: str) -> list[str]:
