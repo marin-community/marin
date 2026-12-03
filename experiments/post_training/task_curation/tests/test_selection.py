@@ -74,6 +74,7 @@ from experiments.post_training.task_curation.selection import (
     ReleaseAdmission,
     ReleasedSource,
     SelectionRecipe,
+    ValidationReceipt,
     eval_lite_step,
     task_selection_step,
     validation_task,
@@ -640,6 +641,95 @@ def test_selection_requires_matching_released_task_admission(tmp_path, monkeypat
         run(step)
     assert error in error_chain(raised.value)
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+
+
+def lowered_release(path: Path, *tasks: TaskSpec) -> ReleasedSource:
+    """Write a release in the lowered envelope form: one task per [path, lowered_task_spec] row."""
+    rows = [
+        {
+            "lowered_task_spec": json.dumps(
+                {"task": task.model_dump(mode="json"), "runtime": {"task_machine": None, "verifier_machine": None}}
+            )
+        }
+        for task in tasks
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    return ReleasedSource(
+        uri=str(path),
+        version="2026.11.04",
+        rows=len(tasks),
+        format=PanelFormat.LOWERED,
+        family="agentic",
+        sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        agentic=True,
+        license="Apache-2.0",
+    )
+
+
+def validation_receipt(path: Path, checks: dict[str, dict]) -> ValidationReceipt:
+    path.write_text(json.dumps(checks))
+    return ValidationReceipt(uri=str(path), sha256=hashlib.sha256(path.read_bytes()).hexdigest(), checks=tuple(checks))
+
+
+def test_selection_reads_lowered_releases(tmp_path, monkeypatch):
+    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    lowered = selection_module.with_agentic_tag(source_task("lowered-task"))
+    release = lowered_release(tmp_path / "lowered.parquet", lowered)
+    receipt = validation_receipt(tmp_path / "receipt.json", {"conversion": {"rows": 1}})
+    release = release.model_copy(update={"validation_receipt": receipt})
+    step = task_selection_step({}, released_recipe(release, family_limits={"agentic": 1}))
+    root = Path(run(step)[0].path)
+    tasks = [TaskSpec.model_validate_json(row["task_spec"]) for row in pq.read_table(root / TRAIN_FILENAME).to_pylist()]
+    assert [task.id for task in tasks] == ["lowered-task"]
+    summary = json.loads((root / "summary.json").read_text())
+    assert summary["first_use_admissions"][release.uri] == {
+        "receipt": receipt.uri,
+        "sha256": receipt.sha256,
+        "checks": ["conversion"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("none", "requires admission evidence"),
+        ("digest", "Validation receipt SHA-256 mismatch"),
+        ("checks", "does not record its named checks"),
+    ],
+)
+def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault, message):
+    monkeypatch.setattr(selection_module, "CANONICAL_ARTIFACT_ROOT", str(tmp_path))
+    task = selection_module.with_agentic_tag(source_task("first-use"))
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    if fault != "none":
+        checks = {"conversion": {"rows": 1}, "image_repin": {"mirrored": 1}}
+        receipt = validation_receipt(tmp_path / "receipt.json", checks)
+        if fault == "digest":
+            receipt = receipt.model_copy(update={"sha256": "0" * 64})
+        if fault == "checks":
+            receipt = receipt.model_copy(update={"checks": ("absent",)})
+        release = release.model_copy(update={"validation_receipt": receipt})
+    step = task_selection_step({}, released_recipe(release))
+    with pytest.raises(RuntimeError) as raised:
+        run(step)
+    assert message in error_chain(raised.value)
+    assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+
+
+def test_first_use_receipt_admission_changes_the_fingerprint(tmp_path):
+    task = selection_module.with_agentic_tag(source_task("first-use"))
+    release = lowered_release(tmp_path / "lowered.parquet", task)
+    receipt = validation_receipt(tmp_path / "receipt.json", {"conversion": {"rows": 1}})
+    admitted = release.model_copy(update={"validation_receipt": receipt})
+    settings = released_recipe(admitted)
+    changed = released_recipe(release.model_copy(update={"sha256": "0" * 64}))
+    assert task_selection_step({}, settings).fingerprint() != task_selection_step({}, changed).fingerprint()
+
+
+def test_aaii_categories_cover_release_families():
+    # AAII_WEIGHTS aggregates by category; every family a release can carry must map into one.
+    for family in ("calibforge", "curriculum_easy", "math_tir", "reasoning_gym", "terminal_pivot"):
+        assert AAII_CATEGORIES[family] in {"scientific_reasoning", "coding", "general", "agents"}
 
 
 def test_grader_admission_preserves_published_selection_fingerprints():
