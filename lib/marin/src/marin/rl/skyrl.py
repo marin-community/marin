@@ -1149,8 +1149,6 @@ def _launch_config_yaml(
             max_nodes_per_domain=SCHEDULABLE_RACK_NODES,
         )
         num_nodes = locality.num_nodes
-    elif num_nodes > 1:
-        gpu_gang_coscheduling_level(spec.topology.gpu_variant, spec.topology.gpus_per_node, num_nodes)
     task_env = recipe.get("extra_env", {})
     if not isinstance(task_env, dict):
         raise ValueError("SkyRL extra_env must be a mapping")
@@ -1328,6 +1326,12 @@ def skyrl_step(
             export_hf=export_hf,
             draft_checkpoint_root=draft_checkpoint_root,
         )
+
+    # Preflight the sliced-gang rack split against the real execution: the fingerprint pass always
+    # sees role_topology=None (_FINGERPRINT_EXECUTION), so validating inside _launch_config_yaml
+    # would reject valid NVLINK_DOMAIN layouts such as 12 policy nodes + 5 engines (17 nodes).
+    if execution.role_topology is None and spec.topology.num_nodes > 1:
+        gpu_gang_coscheduling_level(spec.topology.gpu_variant, spec.topology.gpus_per_node, spec.topology.num_nodes)
 
     step = ArtifactStep(
         name=step_name,

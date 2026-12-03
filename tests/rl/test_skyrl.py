@@ -439,7 +439,7 @@ def test_multirack_gb200_launch_rejects_unbalanced_rack_slice_before_submission(
             num_nodes=unbalanced_plan.num_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=unbalanced_plan
         ),
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="do not divide evenly across 3 racks"):
         skyrl_step(unbalanced_spec, _execution())
 
     balanced_plan = dataclasses.replace(base_plan, num_inference_engines=6)  # 48 nodes (3 x 16)
@@ -459,6 +459,33 @@ def test_multirack_gb200_launch_rejects_unbalanced_rack_slice_before_submission(
         )
     )
     assert yaml.safe_load(config.launch_config_yaml)["iris"]["allocation"]["num_nodes"] == 48
+
+
+def test_multirack_nvlink_domain_launch_allows_off_grid_totals_before_submission():
+    # 12 policy nodes + 5 TP1/EP=DP=4 engines is 17 nodes: a valid NVLink-domain layout whose
+    # total is off the sliced-gang grid. The preflight must not reject it, because
+    # plan_nvlink_roles places each role in its own domain and never submits a sliced gang.
+    plan = dataclasses.replace(
+        _role_plan(),
+        colocate_all=False,
+        policy_num_nodes=12,
+        policy_num_gpus_per_node=4,
+        num_inference_engines=5,
+        inference_engine_tensor_parallel_size=1,
+        inference_engine_data_parallel_size=4,
+        inference_engine_expert_parallel_size=4,
+    )
+    spec = dataclasses.replace(
+        _spec(),
+        topology=SkyRLTopology(num_nodes=plan.num_nodes, gpus_per_node=4, gpu_variant="GB200", role_plan=plan),
+    )
+    step = skyrl_step(spec, dataclasses.replace(_execution(), role_topology=RoleTopologyMode.NVLINK_DOMAIN))
+    config = step.build_config(
+        StepContext.for_run(
+            output_path="s3://test/run", prefix="s3://test", runtime_args=step.runtime_args, deps=step.deps
+        )
+    )
+    assert yaml.safe_load(config.launch_config_yaml)["iris"]["allocation"]["num_nodes"] == 17
 
 
 @pytest.mark.parametrize(
