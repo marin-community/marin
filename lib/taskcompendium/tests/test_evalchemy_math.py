@@ -114,6 +114,7 @@ def test_minerva_math_verify_metric_reads_a_percent_solution():
         ("the final answer is 1,064", ("[invalid]", "1,064"), 0, 0),
         # The task's ``until`` truncates the final answer at a new question.
         ("The final answer is 64\nQ: How many is 63?", ("64", "64"), 1, 1),
+        ("<think>Q: How many in 8 boxes of 8?</think>The final answer is 64", ("64", "64"), 1, 1),
     ],
 )
 def test_gsm8k_cot_llama_strict_and_flexible_filters(response, extracted, strict, flexible):

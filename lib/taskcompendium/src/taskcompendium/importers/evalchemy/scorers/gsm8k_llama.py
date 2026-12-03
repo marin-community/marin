@@ -7,9 +7,10 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from verifyit.adapters.completion import final_text
 from verifyit.grade import Reward, scored
 
-# The task's ``until``. lm-eval applies it to the response after removing reasoning, so it never cuts a thought.
+# lm-eval applies the task's ``until`` after stripping inline reasoning.
 UNTIL = ("<|eot_id|>", "<|start_header_id|>user<|end_header_id|>", "Q:", "</s>", "<|im_end|>")
 FILTERS = {
     "strict-match": re.compile(r"The final answer is ((-?[$0-9.,]{2,})|(-?[0-9]+))"),
@@ -43,7 +44,7 @@ def _normalized(value: str) -> str:
 
 def grade_gsm8k_cot_llama(document: Mapping[str, Any], response: str) -> Reward:
     expected = document["answer"].split("####")[-1].strip()
-    response = _until(response)
+    response = _until(final_text(response))
     extracted = {name: _last_match(pattern, response) for name, pattern in FILTERS.items()}
     metrics = {
         f"exact_match,{name}": float(_normalized(value) == _normalized(expected)) for name, value in extracted.items()
