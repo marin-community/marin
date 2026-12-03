@@ -24,6 +24,7 @@ MAX_BODY = http_service_guest.MAX_BODY
 MAX_PENDING = http_service_guest.MAX_PENDING
 MAX_PATH = http_service_guest.MAX_PATH
 WIRE_LIMIT = http_service_guest.WIRE_LIMIT
+MAX_TCP_PORT = 65535
 TRANSPORT_TIMEOUT = 30
 CLEANUP_TIMEOUT = 5
 ENDED_STDERR_BYTES = 2048
@@ -53,7 +54,7 @@ class _WireFrame(BaseModel):
 
 class _ReadyFrame(_WireFrame):
     type: Literal["ready"]
-    port: int = Field(ge=1, le=65535)
+    port: int = Field(ge=1, le=MAX_TCP_PORT)
 
 
 class _RequestFrame(_WireFrame):
@@ -171,7 +172,7 @@ async def serve_http(
     The caller's group owns pump failures, including after startup has returned.
     By default the guest chooses a free loopback port when it binds the listener.
     """
-    if not 0 <= port <= 65535:
+    if not 0 <= port <= MAX_TCP_PORT:
         raise ValueError("HTTP service port is out of range")
     if not isinstance(machine, ProcessMachine):
         raise UnsupportedMachineSpec("HTTP services require persistent process sessions")
@@ -225,8 +226,8 @@ async def forward_http_posts(
     """Yield a private guest URL that forwards only declared POST routes.
 
     The random URL prefix authorizes use of this listener for its lifetime.
-    Give the URL only to the command that needs it. The host uses its own
-    upstream headers and strips the prefix from the forwarded request.
+    Give the URL only to the command that needs it. The host sends its own
+    headers and uses the route mapping to construct the upstream path.
     """
     prefix = f"/{token_urlsafe(32)}"
     authorized_routes = {prefix + route: target for route, target in routes.items()}

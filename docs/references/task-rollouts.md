@@ -819,7 +819,7 @@ Local, Docker, gVisor, and Daytona. Other backends fail when a script requests a
 Shared grading stages files as root. Local machines built from `HostImage` require a root
 worker for that placement.
 The URL authorizes requests only while that command runs. In a shared machine, processes
-that can inspect the grader's environment share access to the URL for that interval.
+that can inspect the grader's environment or loopback traffic can use the URL during that interval.
 
 `GradeResult.failure` identifies timeout, execution failure, missing reward, empty reward, or invalid reward.
 An incorrect answer receives a numeric grade. A grading failure has no reward.

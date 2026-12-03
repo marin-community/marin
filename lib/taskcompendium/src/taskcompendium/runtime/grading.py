@@ -73,7 +73,10 @@ VERDICT_DIRECTORY = "/logs/verifier"
 VERDICT_PATH = f"{VERDICT_DIRECTORY}/verdict.json"
 JUDGE_SPEC_PATH = "/tests/judge.toml"
 JUDGE_RELAY_KEY = "machine-local-judge-relay"
-JUDGE_RELAY_ROUTES = MappingProxyType({"/v1/chat/completions": "/chat/completions", "/v1/responses": "/responses"})
+JUDGE_RELAY_API_PATH = "/v1"
+JUDGE_RELAY_ROUTES = MappingProxyType(
+    {JUDGE_RELAY_API_PATH + path: path for path in ("/chat/completions", "/responses")}
+)
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
 DIAGNOSTIC_OUTPUT_BYTES = 16_384
@@ -594,7 +597,11 @@ async def _relay_script_judge(
         headers={"Authorization": f"Bearer {connection.api_key}", "Content-Type": "application/json"},
         timeout=judge.request_timeout,
     ) as url:
-        yield {BASE_URL_ENV: url + "/v1", API_KEY_ENV: JUDGE_RELAY_KEY, MODEL_ENV: grader.env.get(MODEL_ENV, model)}
+        yield {
+            BASE_URL_ENV: url + JUDGE_RELAY_API_PATH,
+            API_KEY_ENV: JUDGE_RELAY_KEY,
+            MODEL_ENV: grader.env.get(MODEL_ENV, model),
+        }
 
 
 async def grade_in_agent_machine(

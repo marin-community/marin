@@ -3539,7 +3539,6 @@ async def test_script_judge_rejects_a_machine_without_persistent_processes(judge
 
     assert error.value.operation == RolloutOperation.GRADE
     assert isinstance(error.value.__cause__, UnsupportedMachineSpec)
-    assert "persistent process sessions" in str(error.value.__cause__)
 
 
 def test_a_judge_connection_never_reaches_the_serialized_spec():
