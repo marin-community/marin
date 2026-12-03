@@ -51,7 +51,7 @@ def test_preflight_probes_the_hosted_endpoint_and_refuses_a_dead_one(monkeypatch
     same endpoint before bindings, and a dead endpoint refuses the submission (the v13c class)."""
     calls = []
 
-    def fake_probe(base_url, api_key, model):
+    def fake_probe(base_url, model):
         calls.append((base_url, model))
         raise RuntimeError("did not answer a liveness completion within 60s")
 

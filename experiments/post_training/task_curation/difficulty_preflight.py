@@ -91,7 +91,7 @@ def preflight_batch(
     configure_coreweave_s3()
     if probe_hosted:
         try:
-            hosted_endpoint_liveness(hosted_solver_endpoint(), None, HOSTED_MODEL)
+            hosted_endpoint_liveness(hosted_solver_endpoint(), HOSTED_MODEL)
         except Exception as error:
             raise ValueError(f"Hosted endpoint liveness failed; refusing the submission: {error}") from error
     queue_sources = load_queue_sources(sources, sources_sha256, source_ids)

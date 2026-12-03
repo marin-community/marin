@@ -6,19 +6,20 @@
 The relay's registered address is CoreWeave-private, and every Iris proxy hop
 strips caller ``Authorization`` while the relay requires its own bearer, so
 campaign children (GCP us-central2, pinned there by the regional ledger and
-TPU pools) can neither dial the relay directly nor send it a credential
-through the proxy chain. This job runs on the relay's cluster, injects the
-relay bearer server-side, and registers a dot-free endpoint name — the hub's
-native proxy decodes ``/proxy/`` names by replacing every dot with a slash,
-so names like ``glm-5.3`` are unaddressable through it (measured; see
-~/Documents/experiments/active/difficulty-hosted-ortet/STATUS.md).
+TPU pools) can neither dial the relay directly nor send it a credential through
+the proxy chain. This job runs on the relay's cluster, injects the relay bearer
+server-side, and registers a dot-free endpoint name — the hub's native proxy
+decodes ``/proxy/`` names by replacing every dot with a slash, so names like
+``glm-5.3`` are unaddressable through it.
 
 Children reach the forwarder through the hub proxy path
 ``http://<IRIS_CONTROLLER_ADDRESS>/proxy/benfeuer.difficulty-glm-forwarder.glm53/v1/...``
-(anonymous admin via the hub's trusted CIDRs; the forwarder needs no caller
-credential). The forwarder is a pure HTTP conduit with a fixed injected
-credential: it forwards request and response bytes verbatim and adds no
-protocol behavior of its own.
+as anonymous admin via the hub's trusted CIDRs, so the forwarder needs no
+caller credential. It is an HTTP conduit with a fixed injected credential: it
+forwards method, path, query and body to the relay and copies the relay's
+status, content type and body back. A relay transport failure answers a
+synthesized 502 so proxy hops and clients see a clean upstream failure
+instead of a hang.
 """
 
 import argparse
@@ -27,13 +28,21 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
-
-from experiments.post_training.glm import GLM_MODEL, resolve_glm_base_url
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import EndpointAccess
 from rigging.connect import proxy_path
 from rigging.secrets import require_secret
+
+from experiments.post_training.glm import (
+    GLM_BULK_TOKEN_ENV,
+    GLM_MODEL,
+    resolve_glm_base_url,
+)
+from experiments.post_training.task_curation.difficulty_provider import (
+    MODEL_REQUEST_TIMEOUT,
+    bearer_headers,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -46,19 +55,14 @@ FORWARDER_PROXY_TIMEOUT_SECONDS = 1800.0
 FORWARDER_JOB = "/benfeuer/difficulty-glm-forwarder"
 FORWARDER_ENDPOINT = f"{FORWARDER_JOB}/{FORWARDER_ENDPOINT_NAME}"
 
-REQUEST_TIMEOUT_SECONDS = 600.0
-"""Single upstream request timeout; matches difficulty_relay's REQUEST_TIMEOUT."""
-
 
 class ForwarderHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
 
-def forwarder_handler(upstream_base: str, bearer: str) -> type[BaseHTTPRequestHandler]:
-    upstream = httpx.Client(
-        headers={"Authorization": f"Bearer {bearer}"},
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
+def forwarder_handler(upstream_root: str, bearer: str) -> type[BaseHTTPRequestHandler]:
+    headers = bearer_headers(bearer)
+    upstream = httpx.Client(headers=headers, timeout=MODEL_REQUEST_TIMEOUT)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -66,29 +70,42 @@ def forwarder_handler(upstream_base: str, bearer: str) -> type[BaseHTTPRequestHa
         def log_message(self, _format, *args):
             LOGGER.debug("forwarder %s %s", self.command, self.path)
 
-        def _forward(self) -> None:
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length) if length else None
-            target = f"{upstream_base}{self.path}"
-            headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
-            try:
-                response = upstream.request(
-                    self.command, target, content=body, headers=headers
-                )
-            except httpx.HTTPError as error:
-                payload = f'{{"error":{{"type":"{type(error).__name__}","message":"relay transport failed"}}}}'.encode()
-                self.send_response(502)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                self.end_headers()
-                self.wfile.write(payload)
-                return
-            self.send_response(response.status_code)
-            self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
-            content = response.content
+        def _respond(self, status: int, content: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
             self.end_headers()
             self.wfile.write(content)
+
+        def _forward(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else None
+            try:
+                response = upstream.request(
+                    self.command,
+                    f"{upstream_root}{self.path}",
+                    content=body,
+                    headers={"Content-Type": self.headers.get("Content-Type", "application/json")},
+                )
+            except httpx.HTTPError as error:
+                LOGGER.warning(
+                    "Relay transport failed for %s %s: %s: %s",
+                    self.command,
+                    self.path,
+                    type(error).__name__,
+                    str(error)[:200],
+                )
+                self._respond(
+                    502,
+                    b'{"error":{"type":"relay_transport_failed","message":"the GLM relay did not answer"}}',
+                    "application/json",
+                )
+                return
+            self._respond(
+                response.status_code,
+                response.content,
+                response.headers.get("Content-Type", "application/json"),
+            )
 
         do_GET = _forward
         do_POST = _forward
@@ -97,13 +114,20 @@ def forwarder_handler(upstream_base: str, bearer: str) -> type[BaseHTTPRequestHa
     return Handler
 
 
+def job_advertise_host() -> str:
+    info = get_job_info()
+    if info is None or not info.advertise_host:
+        raise RuntimeError("The forwarder requires an in-job advertise host")
+    return info.advertise_host
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--relay-job", default="/muchanem/glm53-relay")
+    parser.add_argument("--relay-job", required=True)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, stream=sys.stdout)
-    bearer = require_secret("GLM_BULK_TOKEN")
+    bearer = require_secret(GLM_BULK_TOKEN_ENV)
     # resolve_glm_base_url returns the relay's OpenAI root ending in /v1; the forwarder
     # maps its own request path verbatim onto the relay root, so drop the suffix here.
     upstream_root = resolve_glm_base_url(args.relay_job).rstrip("/").removesuffix("/v1")
@@ -132,13 +156,6 @@ def main() -> None:
             proxy_path(FORWARDER_ENDPOINT),
         )
         server.serve_forever()
-
-
-def job_advertise_host() -> str:
-    info = get_job_info()
-    if info is None or not info.advertise_host:
-        raise RuntimeError("The forwarder requires an in-job advertise host")
-    return info.advertise_host
 
 
 if __name__ == "__main__":

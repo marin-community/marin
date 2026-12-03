@@ -70,7 +70,6 @@ from experiments.post_training.task_curation.difficulty_provider import (
     DECLARED_JUDGE_REQUEST_TIMEOUT,
     MODEL_REQUEST_TIMEOUT,
     ProviderLimits,
-    bearer_headers,
 )
 from experiments.post_training.task_curation.difficulty_samples import load_queue_sources
 from experiments.post_training.task_curation.difficulty_sampling import request_parameters, sampling_settings
@@ -84,7 +83,10 @@ from experiments.post_training.task_curation.judges import JUDGE_TIERS, LocalJud
 TOGETHER_BASE_URL = "https://api.together.xyz/v1"
 TOGETHER_MODEL = "zai-org/GLM-5.3"
 HOSTED_MODEL = GLM_MODEL
-"""The Ortet relay's model id for the hosted solver; replaces Together's zai-org/GLM-5.3."""
+"""The Ortet relay's model id for the hosted solver route."""
+
+CANDIDATE_TOKEN_SECRET = "ATLAS_DIFFICULTY_CANDIDATE_TOKEN"
+"""Secret file name the trial worker writes for credential-bearing solver routes."""
 
 
 def hosted_solver_endpoint() -> str:
@@ -114,22 +116,21 @@ lands on disk and persists across pods on that node.
 """
 
 
-def hosted_liveness_response(base_url: str, api_key: str | None, model: str) -> httpx.Response:
+def hosted_liveness_response(base_url: str, model: str) -> httpx.Response:
     """Return the provider's response to one bounded liveness request.
 
-    ``api_key=None`` sends no Authorization header: the hosted route rides the hub
-    controller's proxy as anonymous admin (trusted CIDRs), which rejects any bearer
-    the proxy cannot verify, and the forwarder injects the relay credential.
+    Sends no Authorization header: the hosted route rides the hub controller's
+    proxy as anonymous admin (trusted CIDRs), which rejects any bearer the proxy
+    cannot verify, and the forwarder injects the relay credential.
     """
-    headers = bearer_headers(api_key)
-    with httpx.Client(headers=headers, timeout=60) as client:
+    with httpx.Client(timeout=60) as client:
         return client.post(
             base_url.rstrip("/") + "/chat/completions",
             json={"model": model, "messages": [{"role": "user", "content": "liveness"}], "max_tokens": 1},
         )
 
 
-def hosted_endpoint_liveness(base_url: str, api_key: str | None, model: str) -> None:
+def hosted_endpoint_liveness(base_url: str, model: str) -> None:
     """Fail in seconds when the hosted endpoint is dead, instead of a 30-minute probe timeout.
 
     One short chat completion with a 60-second timeout separates a live serving
@@ -137,12 +138,12 @@ def hosted_endpoint_liveness(base_url: str, api_key: str | None, model: str) -> 
     serving pod deleted, and the campaign's serving probe hung for its full window).
     """
     try:
-        hosted_liveness_response(base_url, api_key, model).raise_for_status()
+        hosted_liveness_response(base_url, model).raise_for_status()
     except Exception as error:
         raise RuntimeError(
             f"The hosted endpoint {base_url} (model {model}) did not answer a liveness completion "
-            f"within 60s: {type(error).__name__}: {str(error)[:160]}. Check the endpoint and its "
-            "credential before resubmitting."
+            f"within 60s: {type(error).__name__}: {str(error)[:160]}. Check the endpoint and the "
+            "forwarder job before resubmitting."
         ) from error
 
 
@@ -272,7 +273,7 @@ def solver_endpoint(solver: Solver, settings: SamplingSettings, priority: int):
         # through the hub proxy as anonymous admin (trusted CIDRs), which rejects any
         # bearer it cannot verify, and the forwarder injects the relay credential.
         base_url = hosted_solver_endpoint()
-        hosted_endpoint_liveness(base_url, None, HOSTED_MODEL)
+        hosted_endpoint_liveness(base_url, HOSTED_MODEL)
         yield base_url, HOSTED_MODEL, None, []
         return
     definition = serving_model(solver, settings.context_tokens)
@@ -436,7 +437,7 @@ def run_trial_worker(
     # The hosted route sends no credential: children ride the hub proxy anonymously
     # and the forwarder injects the relay bearer, so no candidate token is written.
     if api_key is not None:
-        secrets["ATLAS_DIFFICULTY_CANDIDATE_TOKEN"] = api_key
+        secrets[CANDIDATE_TOKEN_SECRET] = api_key
     if judge is not None and judge.api_key_secret is not None:
         secrets[judge.api_key_secret] = require_secret(judge.api_key_secret)
     # Task bundles resolve provider credential templates from their granted
@@ -700,9 +701,9 @@ def run_batch(args: argparse.Namespace) -> None:
                             declared_pin,
                         )
                     else:
-                        # The judge route is probed on its own endpoint: the shared judge
-                        # route stays on Together while the hosted solver serves through
-                        # the Ortet forwarder, so the solver probe no longer doubles here.
+                        # Probe the judge on its own endpoint: judge routes serve from
+                        # Together while the hosted solver serves through the Ortet
+                        # forwarder, so each route needs its own serving evidence.
                         judge_probe = probe_with_transient_retries(
                             Solver.HOSTED,
                             judge_endpoint,
@@ -866,7 +867,7 @@ def run_batch(args: argparse.Namespace) -> None:
                 # HOSTED sends no credential (anonymous admin through the hub proxy;
                 # the forwarder injects the relay bearer). Local tiers keep the
                 # written candidate token.
-                "api_key_secret": None if args.solver == Solver.HOSTED else "ATLAS_DIFFICULTY_CANDIDATE_TOKEN",
+                "api_key_secret": None if args.solver == Solver.HOSTED else CANDIDATE_TOKEN_SECRET,
                 "provider_limits": asdict(provider_limits),
                 "environment_options": options,
                 "daytona_provisioning": args.daytona_provisioning,

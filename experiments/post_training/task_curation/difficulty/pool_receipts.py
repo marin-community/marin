@@ -12,20 +12,17 @@ import httpx
 from finestore.rl.difficulty import Solver
 from rigging.filesystem.storage_path import StoragePath
 
-from experiments.post_training.task_curation.difficulty_provider import bearer_headers
-
 WARM_CONCURRENCY = 128
 WARM_OUTPUT_TOKENS = 256
 
 
-async def warm_throughput(
-    endpoint: str, model: str, gpu_count: int, api_key: str | None = None, concurrency: int = WARM_CONCURRENCY
-) -> dict:
-    """Measure completed output tokens over a concurrent warm batch, including HTTP overhead."""
-    headers = bearer_headers(api_key)
-    async with httpx.AsyncClient(
-        timeout=1800, limits=httpx.Limits(max_connections=concurrency), headers=headers
-    ) as client:
+async def warm_throughput(endpoint: str, model: str, gpu_count: int, *, concurrency: int = WARM_CONCURRENCY) -> dict:
+    """Measure completed output tokens over a concurrent warm batch, including HTTP overhead.
+
+    Sends no Authorization header: warm batches ride the same anonymous-admin or
+    local-engine routes the served traffic uses.
+    """
+    async with httpx.AsyncClient(timeout=1800, limits=httpx.Limits(max_connections=concurrency)) as client:
         body = {
             "model": model,
             "messages": [{"role": "user", "content": "Continue counting integers separated by spaces, starting at 1."}],
