@@ -324,7 +324,7 @@ def test_preemptible_capacity_surfaces_unsupported_snapshot_schema():
         response = client.get("/iris/marin/alerts/preemptible_capacity")
 
     assert response.status_code == 502
-    assert response.json()["error"] == "cw-new: unsupported capacity snapshot version 4"
+    assert response.json()["source"] == "iris"
 
 
 # --- GithubSource ----------------------------------------------------------

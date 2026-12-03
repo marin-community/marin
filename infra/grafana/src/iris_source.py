@@ -205,8 +205,7 @@ class IrisSource:
         for peer in result.get("peers", []):
             if not peer.get("reachable"):
                 continue
-            # Iris publishes one Kubernetes backend per cluster. Its capacity
-            # already includes the whole cluster, so adding backends can double count it.
+            # Each Kubernetes snapshot covers the cluster, so combining snapshots can double count GPUs.
             backends = [backend for backend in peer.get("backends", []) if backend["kind"] == "kubernetes"]
             if len(backends) != 1:
                 continue

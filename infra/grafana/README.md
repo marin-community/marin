@@ -639,9 +639,9 @@ GPUs stay idle for 30 minutes; the thresholds are the constants in
 unreadable node inventory does not fire, and its `state` label says why.
 `IrisPreemptibleCapacityHigh` checks Iris federation capacity every five
 minutes and posts to Slack when idle, Batch-held, and Scavenger-held GPUs
-exceed 40% of schedulable capacity for 30 minutes. The rule evaluates each
-Kubernetes peer and chip type with current capacity data. Its counts describe
-GPU requests admitted by the scheduler and capacity Iris reports free.
+exceed 40% of allocatable GPUs for 30 minutes. The rule evaluates each
+Kubernetes peer and chip type with current capacity data. The total includes
+GPUs on cordoned nodes. Iris subtracts admitted GPU requests to estimate idle capacity.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
 causes. `severity=critical` routes to `ops-critical` (email
