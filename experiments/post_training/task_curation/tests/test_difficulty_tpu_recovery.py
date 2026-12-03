@@ -124,7 +124,9 @@ def test_failed_replica_replacement_preserves_healthy_service_and_receipt_histor
         tpu,
         "iris_ctx",
         lambda: SimpleNamespace(
-            client=SimpleNamespace(resolve_endpoint=resolve), registry=Registry(), job_id=JobName.from_wire("/benfeuer/fixture")
+            client=SimpleNamespace(resolve_endpoint=resolve),
+            registry=Registry(),
+            job_id=JobName.from_wire("/benfeuer/fixture"),
         ),
     )
     monkeypatch.setattr(runtime, "iris_ctx", tpu.iris_ctx)
