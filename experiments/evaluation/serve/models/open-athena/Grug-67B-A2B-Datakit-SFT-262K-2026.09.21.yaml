@@ -11,6 +11,8 @@ serve:
   data_parallel_size: 8
   max_model_len: 262144
   reasoning_parser: grug
+  # The chat template asks for hermes-format <tool_call>{"name", "arguments"}</tool_call>; tool-calling agents (mini-swe-agent, Pi) need it parsed.
+  tool_call_parser: hermes
   auto_overrides: false
   vllm_extra_args:
   - --enable-expert-parallel
