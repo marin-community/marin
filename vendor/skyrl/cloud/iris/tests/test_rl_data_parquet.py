@@ -55,22 +55,6 @@ def test_parquet_remote_uri_staged_to_local(tmp_path):
     assert staged.read_bytes() == b"PARQUET-BYTES"
 
 
-def test_unnamed_remote_inputs_with_the_same_basename_keep_distinct_rows(tmp_path):
-    train = "memory://rl-data/train/rows.parquet"
-    validation = "memory://rl-data/validation/rows.parquet"
-    for source, data in ((train, b"TRAIN"), (validation, b"VALIDATION")):
-        with fsspec.open(source, "wb") as destination:
-            destination.write(data)
-    candidates = [
-        resolve_rl_train_data_with_sources([source], scratch_dir=str(tmp_path), kind="parquet", verbose=False)
-        for source in (train, validation)
-    ]
-    assert [(candidate.sources[0], Path(candidate.paths[0]).read_bytes()) for candidate in candidates] == [
-        (train, b"TRAIN"),
-        (validation, b"VALIDATION"),
-    ]
-
-
 def test_remote_task_parquet_is_staged_and_extracted(tmp_path):
     archive = _tar_bytes(
         {

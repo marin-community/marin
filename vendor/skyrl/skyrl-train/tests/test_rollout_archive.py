@@ -160,8 +160,8 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     assert not grade.process.stderr.truncated
     reply = conversation.messages[-1]
     assert json.loads(reply.message.content_json) == "sample response"
-    assert conversation.tokens(reply.generation.prompt_token_span) == [1]
-    assert conversation.tokens(reply.generation.response_token_span) == [2]
+    assert reply.generation.prompt_token_ids == [1]
+    assert reply.generation.response_token_ids == [2]
     assert record.attempt.input_row == input_row
 
 
@@ -218,8 +218,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     ]
     if pinned_prompt == (1, 2, 3):
         assert error is model_error
-        assert chat.unanswered_request.message_count == 3
-        assert chat.tokens(chat.unanswered_request.prompt_token_span) == [1, 2, 3]
+        assert chat.unanswered_request.prompt_token_ids == [1, 2, 3]
     else:
         assert isinstance(error, RolloutContractError)
         assert chat.unanswered_request is None
@@ -258,7 +257,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
         ("ConnectionError", None) if transport_failure else ("ModelServerError", 503)
     )
     [chat] = record.conversations
-    assert chat.tokens(chat.unanswered_request.prompt_token_span) == [11, 12, 13]
+    assert chat.unanswered_request.prompt_token_ids == [11, 12, 13]
 
 
 @pytest.mark.asyncio
@@ -266,7 +265,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     class MalformedModel(Model):
         async def generate(self, request):
             output = await super().generate(request)
-            output["assistant_messages"] = [{"content": "sample response"}]
+            output["assistant_messages"] = [{"content": "sample response\ud800"}]
             return output
 
     cfg = get_default_config().generator
@@ -289,7 +288,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     [chat] = record.conversations
     message = chat.messages[-1]
     assert message.message is None
-    assert json.loads(message.invalid_message_json) == {"content": "sample response"}
+    assert json.loads(message.invalid_message_json) == {"content": "sample response\ud800"}
     [grade] = record.attempt.grades
     assert (grade.source, grade.status, grade.scores) == (
         GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, [0.0]
@@ -361,8 +360,9 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         (1, 0, 1),
         None,
         (first, second),
-        options,
-        ModelRequest((prompt, reply, observation, answer, followup), options, prompt_token_ids=(1, 2, 3, 4, 5)),
+        unanswered_request=ModelRequest(
+            (prompt, reply, observation, answer, followup), options, prompt_token_ids=(1, 2, 3, 4, 5)
+        ),
     )
     task = text_task().model_copy(
         update={
@@ -416,14 +416,13 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     chat, rejected = stored.conversations
     assert read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1) == rejected
     assert list(iter_rollout_conversations(records_uri, attempt_id="attempt", rollout_id="rollout")) == [chat, rejected]
-    assert chat.token_ids == [1, 2, 3, 4, 5]
     system, call, tool, reply, _ = chat.messages
     [turn_grade] = call.generation.grades
     assert (turn_grade.source, turn_grade.scores) == (GraderSource.EPISODE, [0.25])
     assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
-    assert chat.tokens(call.generation.prompt_token_span) == [1]
-    assert chat.tokens(reply.generation.prompt_token_span) == [1, 2, 3]
-    assert chat.tokens(reply.generation.response_token_span) == [4]
+    assert call.generation.prompt_token_ids == [1]
+    assert reply.generation.prompt_token_ids == [1, 2, 3]
+    assert reply.generation.response_token_ids == [4]
     assert json.loads(system.message.content_json) == "Follow the instructions"
     assert call.generation.response_text == "<tool>calculator</tool>"
     [tool_call] = call.message.tool_calls
@@ -431,13 +430,12 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     assert (tool_call.name, json.loads(tool_call.arguments_json)) == ("calculator", "{}")
     assert json.loads(tool_call.attributes_json) == {"type": "function"}
     assert json.loads(tool.message.content_json) == {"result": 42}
-    assert json.loads(chat.request_options_json(call.generation)) == options
-    assert json.loads(chat.request_options_json(reply.generation)) == options | {"temperature": 0}
-    assert chat.unanswered_request.message_count == 5
-    assert chat.tokens(chat.unanswered_request.prompt_token_span) == [1, 2, 3, 4, 5]
+    assert json.loads(call.generation.request_options_json) == options
+    assert json.loads(reply.generation.request_options_json) == options | {"temperature": 0}
+    assert chat.unanswered_request.prompt_token_ids == [1, 2, 3, 4, 5]
     assert rejected.unanswered_request.context_rejected
-    assert rejected.tokens(rejected.unanswered_request.prompt_token_span) == [20, 21]
-    assert json.loads(rejected.request_options_json(rejected.unanswered_request)) == {"temperature": 0.25}
+    assert rejected.unanswered_request.prompt_token_ids == [20, 21]
+    assert json.loads(rejected.unanswered_request.request_options_json) == {"temperature": 0.25}
     [artifact] = stored.attempt.artifacts
     assert artifact.path == "/workspace/result.txt"
     assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"

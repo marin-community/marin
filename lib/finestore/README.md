@@ -437,24 +437,9 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `<export_root>/run-records`. The evaluations table stores scored task rows keyed by
 `(attempt_id, step, evaluation, task_id)`. Evaluators without rollout IDs use
 `evaluation_traces` for turn dumps, keyed by `(attempt_id, step, evaluation, trace_index)`.
-`finestore.rl.rollouts` stores native train and eval conversations in
-`rollout_conversations`, keyed by `(attempt_id, rollout_id, conversation_index)`.
-Use `read_rollout_conversation` to fetch one transcript or
-`iter_rollout_conversations` to scan transcripts. Transcript entries keep chat
-messages, including structured tool calls or the original malformed payload.
-Model generations carry exact prompt and response token spans and any grades
-for that response. An unanswered request keeps the submitted message count,
-request options and any prompt tokens supplied by the request or transport error.
-
-`rollout_attempts` stores task provenance, group and retry identity, outcome,
-attempt-level grades and file references once per `(attempt_id, rollout_id)`.
-An attempt can have zero conversations. `input_row` points to the input artifact
-and its pre-filter row, with the artifact identity when supplied at launch.
-Evaluation answers link to attempts by rollout ID. Standalone evaluations use
-step `-1`. Pass the run-record store URI to `read_rollout` to assemble one
-attempt, or to `read_rollout_group` to assemble a group in repetition and retry
-order. Both tables and the captured files commit together. Resolve file URIs
-with `ReadView.resolve` on the run-record store.
+`finestore.rl.rollouts` reads native train and eval transcripts and their
+attempts from the same store. See the [SkyRL guide](../../docs/dev-guide/skyrl.md)
+for the reader entry points.
 
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,

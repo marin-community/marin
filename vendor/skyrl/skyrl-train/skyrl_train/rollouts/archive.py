@@ -2,9 +2,10 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+import json
 
 from pydantic import TypeAdapter, ValidationError
-from pydantic_core import to_json
+from pydantic_core import PydanticSerializationError, to_json
 
 from finestore.layout import BlobTables, build_uri
 from finestore.rl.rollouts import (
@@ -27,7 +28,6 @@ from finestore.rl.rollouts import (
     RolloutOutcome,
     RolloutRecord,
     RolloutToolCall,
-    TokenSpan,
     UnansweredRequest,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
@@ -115,18 +115,15 @@ class RolloutArchive:
         ]
         if (request := rollout.rejected_request) is not None:
             tokens = request.prompt_token_ids
-            options = _json(request.options)
             conversations.append(
                 RolloutConversation(
                     attempt_id=self.attempt_id,
                     rollout_id=rollout.rollout_id,
                     conversation_index=len(conversations),
                     messages=[_message(message) for message in request.messages],
-                    default_request_options_json=options,
-                    token_ids=list(tokens or ()),
                     unanswered_request=UnansweredRequest(
-                        message_count=len(request.messages),
-                        prompt_token_span=None if tokens is None else TokenSpan(start=0, end=len(tokens)),
+                        prompt_token_ids=None if tokens is None else list(tokens),
+                        request_options_json=_json(request.options),
                         context_rejected=True,
                     ),
                 )
@@ -163,7 +160,12 @@ class RolloutArchive:
 
 
 def _json(value: object) -> str:
-    return to_json(to_jsonable(value), inf_nan_mode="null").decode()
+    payload = to_jsonable(value)
+    try:
+        return to_json(payload, inf_nan_mode="null").decode()
+    except PydanticSerializationError:
+        # Provider JSON can contain escaped lone surrogates, which have no UTF-8 encoding.
+        return json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 
 
 def _metrics(values: Mapping[str, object]) -> list[RolloutMetric]:
@@ -291,15 +293,6 @@ def _message(message: Mapping[str, object], generation: ModelGeneration | None =
     return RolloutMessage(message=chat, generation=generation)
 
 
-def _append_prompt(tokens: list[int], prompt: tuple[int, ...], start: int) -> TokenSpan:
-    previous = tokens[start:]
-    if list(prompt[: len(previous)]) != previous:
-        start = len(tokens)
-        previous = []
-    tokens.extend(prompt[len(previous) :])
-    return TokenSpan(start=start, end=len(tokens))
-
-
 def _turn_grades(reward: StepReward) -> list[RolloutGrade]:
     return [
         _grade(grade, source)
@@ -314,19 +307,12 @@ def _turn_grades(reward: StepReward) -> list[RolloutGrade]:
 def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, index: int) -> RolloutConversation:
     initial_messages = item.steps[0].messages[:-1] if item.steps else item.messages
     messages = [_message(message) for message in initial_messages]
-    tokens: list[int] = []
-    prompt_start = 0
     for step in item.steps:
         turn = step.turn
-        prompt = _append_prompt(tokens, turn.prompt_token_ids, prompt_start)
-        prompt_start = prompt.start
-        tokens.extend(turn.response_token_ids)
         generation = ModelGeneration(
-            prompt_token_span=prompt,
-            response_token_span=TokenSpan(start=prompt.end, end=len(tokens)),
-            request_options_json=None
-            if step.request_options == item.initial_options
-            else _json(step.request_options),
+            prompt_token_ids=list(turn.prompt_token_ids),
+            response_token_ids=list(turn.response_token_ids),
+            request_options_json=_json(step.request_options),
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
             stop_reason=turn.stop_reason,
             response_text=None if turn.text == turn.message.get("content") else turn.text,
@@ -337,18 +323,13 @@ def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, in
     unanswered = None
     if request := item.unanswered_request:
         unanswered = UnansweredRequest(
-            message_count=len(request.messages),
-            prompt_token_span=None
-            if request.prompt_token_ids is None
-            else _append_prompt(tokens, request.prompt_token_ids, prompt_start),
-            request_options_json=None if request.options == item.initial_options else _json(request.options),
+            prompt_token_ids=None if request.prompt_token_ids is None else list(request.prompt_token_ids),
+            request_options_json=_json(request.options),
         )
     return RolloutConversation(
         attempt_id=attempt_id,
         rollout_id=rollout_id,
         conversation_index=index,
         messages=messages,
-        default_request_options_json=_json(item.initial_options),
-        token_ids=tokens,
         unanswered_request=unanswered,
     )

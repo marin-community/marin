@@ -87,7 +87,6 @@ class _Conversation:
         self.mode = mode
         self.messages: list[dict[str, Any]] = list(prompt.messages)
         self.options = prompt.options
-        self.initial_options = prompt.options
         self.prompt_token_ids = prompt.token_ids
         self.trace = _token_trace(mode)
         self.steps: list[RolloutStep] = []
@@ -142,7 +141,6 @@ class _Conversation:
             self.trace.loss_mask,
             self.trace.logprobs,
             steps,
-            self.initial_options,
             self.unanswered_request,
         )
 

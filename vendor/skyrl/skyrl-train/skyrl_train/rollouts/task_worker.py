@@ -646,10 +646,11 @@ class TaskRolloutWorker:
                 if delay is None:
                     return replace(result, metrics={**result.metrics, "rollout_retries": float(retries)})
                 if self.archive is not None:
+                    # The write can complete after cancellation, so transfer ownership before awaiting it.
+                    finished = completed.pop(index)
                     await asyncio.to_thread(
-                        self.archive.write_group, (completed[index],), group.metadata, sampling
+                        self.archive.write_group, (finished,), group.metadata, sampling
                     )
-                    del completed[index]
                 logger.info("Retrying task {} after an infrastructure failure", task.id)
                 with rollout_wait("retry_backoff"):
                     await self.retry_wait(delay)

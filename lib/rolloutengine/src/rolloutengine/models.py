@@ -204,8 +204,6 @@ class ConversationRecord:
     """The sampling log probability of each response token, 0.0 for observation tokens. None if a turn had none."""
     steps: tuple["RolloutStep", ...] = ()
     """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
-    initial_options: dict[str, Any] = field(default_factory=dict)
-    """Options sent with the conversation's first request, including tool definitions."""
     unanswered_request: ModelRequest | None = None
     """The last sent model request when the conversation ended without its response."""
 

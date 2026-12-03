@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List
@@ -32,7 +33,7 @@ from cloud.iris.rl_data import (
 from marinskyrl.environment_contract import skyrl_source_paths
 from marinskyrl.process_diagnostics import ProcessOutcomeKind, write_process_outcome
 from marinskyrl.resource_locator import is_cloud_uri, model_source_for_path
-from marinskyrl.task_sources import DirectoryDataSource, data_source
+from marinskyrl.task_sources import DataSourceKind, data_source
 from rigging.filesystem.storage_path import prefix_join
 from cloud.iris.launch_config import RunMode, load_launch_config
 from cloud.iris.rl_config_translation import TaskLocalSkyRLValues, apply_task_local_values
@@ -169,15 +170,16 @@ class LocalRLRunner:
 
     def _record_input_artifacts(self, resolved: ResolvedRLData) -> None:
         for path, source in zip(resolved.paths, resolved.sources, strict=True):
-            if not isinstance(path, str):
-                continue
-            if isinstance(source, str):
-                if source != path:
-                    self._input_artifacts[path] = (source, None)
-                continue
-            directory = data_source(source)
-            if isinstance(directory, DirectoryDataSource):
-                self._input_artifacts[path] = (prefix_join(directory.uri, directory.relative_path), directory.identity)
+            match (path, source):
+                case (str(local_path), str(uri)) if local_path != uri:
+                    self._input_artifacts[local_path] = (uri, None)
+                case (str(local_path), Mapping() as fields):
+                    directory = data_source(fields)
+                    if directory.kind is DataSourceKind.DIRECTORY:
+                        self._input_artifacts[local_path] = (
+                            prefix_join(directory.uri, directory.relative_path),
+                            directory.identity,
+                        )
 
     def run(self) -> int:
         """Execute the RL training job. Returns an exit code (0 for success)."""

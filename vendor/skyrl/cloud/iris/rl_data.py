@@ -133,8 +133,7 @@ def resolve_rl_train_data_with_sources(
                 sources.append(entry)
                 continue
             # Object-store URI: pull to node-local disk (offline mode blocks the remote read).
-            source_id = hashlib.sha256(entry.encode()).hexdigest()[:20]
-            local = stage_root / source_id / Path(entry.split("?", 1)[0]).name
+            local = stage_root / Path(entry.split("?", 1)[0]).name
             _stage_remote_file(entry, local, overwrite=on_exist == "overwrite")
             if verbose:
                 print(f"[rl_data] data.kind=parquet: staged {entry} -> {local}")

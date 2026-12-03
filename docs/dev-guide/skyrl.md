@@ -139,7 +139,7 @@ records the same group and repetition with a higher retry index.
 `rollout_conversations` stores one transcript per row. Read it with
 `finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore
 URI and the attempt ID, rollout ID and conversation index. Each transcript
-holds ordered messages, request options and token spans. Grades for a specific
+holds ordered messages and the exact request options and token IDs for each generation. Grades for a specific
 response sit with that response. Attempt rows hold the input artifact and
 pre-filter row index, the worker's outcome, and attempt-level grader results
 with bounded process streams. The run's resolved launch config holds execution

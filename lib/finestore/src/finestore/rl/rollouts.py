@@ -89,19 +89,12 @@ class RolloutGrade(BaseModel):
     process: GraderProcess | None = None
 
 
-class TokenSpan(BaseModel):
-    """Zero-based half-open offsets into the enclosing conversation's token IDs."""
-
-    start: int
-    end: int
-
-
 class ModelGeneration(BaseModel):
     """Token and request evidence for a model response."""
 
-    prompt_token_span: TokenSpan
-    response_token_span: TokenSpan
-    request_options_json: str | None = None
+    prompt_token_ids: list[int]
+    response_token_ids: list[int]
+    request_options_json: str
     logprobs: list[float] | None = None
     stop_reason: str
     response_text: str | None = None
@@ -136,9 +129,8 @@ class RolloutMessage(BaseModel):
 class UnansweredRequest(BaseModel):
     """A model request that produced no usable turn, with exact prompt tokens when known."""
 
-    message_count: int
-    prompt_token_span: TokenSpan | None = None
-    request_options_json: str | None = None
+    prompt_token_ids: list[int] | None = None
+    request_options_json: str
     context_rejected: bool = False
 
 
@@ -149,17 +141,7 @@ class RolloutConversation(BaseModel):
     rollout_id: str
     conversation_index: int
     messages: list[RolloutMessage]
-    default_request_options_json: str
-    token_ids: list[int]
     unanswered_request: UnansweredRequest | None = None
-
-    def tokens(self, span: TokenSpan) -> list[int]:
-        return self.token_ids[span.start : span.end]
-
-    def request_options_json(self, request: ModelGeneration | UnansweredRequest) -> str:
-        """Return the request's JSON options or the conversation defaults."""
-        options = request.request_options_json
-        return self.default_request_options_json if options is None else options
 
 
 class RolloutFailure(BaseModel):
@@ -320,6 +302,10 @@ def iter_rollouts(
             where.append((column, "==", value))
     view = ReadView(records_uri)
     with closing(view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where)) as attempts:
+        if len(where) > 1:
+            for row in attempts:
+                yield _assemble_rollout(view, RolloutAttempt.model_validate(row))
+            return
         if (row := next(attempts, None)) is None:
             return
         with closing(_conversation_rows(view, attempt_id)) as rows:
