@@ -9,13 +9,8 @@ from pathlib import PurePosixPath
 from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import TaskSpec
 
-from taskforge.harness.tools.validate import ValidateTool
-from taskforge.model.llm import Role
 from taskforge.model.review import ValidationResult
-from taskforge.model.workpiece import Conversation
 from taskforge.stages.rules import passed
-
-VALIDATION_SUMMARY_PREFIX = "Full validation JSON: "
 
 
 def manifest(value: object, role: str = "") -> object:
@@ -85,19 +80,5 @@ def validation_summary(result: ValidationResult, path: PurePosixPath, limit: int
         },
         separators=(",", ":"),
     )
-    marker = f"{VALIDATION_SUMMARY_PREFIX}{path}. Use read_file with offset/limit for details.\n"
+    marker = f"Full validation JSON: {path}. Use read_file with offset/limit for details.\n"
     return marker + summary[: max(0, limit - len(marker))]
-
-
-def executed_validate_calls(session: Conversation) -> int:
-    """Count ``validate`` tool calls in ``session`` that executed ``Stage.VALIDATE``."""
-    validate_ids = {
-        call.id for message in session.messages for call in message.tool_calls if call.name == ValidateTool.name
-    }
-    return sum(
-        1
-        for message in session.messages
-        if message.role == Role.TOOL
-        and message.tool_call_id in validate_ids
-        and message.content.startswith(VALIDATION_SUMMARY_PREFIX)
-    )

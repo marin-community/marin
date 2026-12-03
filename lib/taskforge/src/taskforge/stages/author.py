@@ -40,7 +40,7 @@ from taskforge.resources.env import (
     write_files,
 )
 from taskforge.resources.execution import close_resource
-from taskforge.stages.summary import executed_validate_calls, validation_path
+from taskforge.stages.summary import validation_path
 
 AUTHOR_IMAGE_FALLBACK = "Author falls back to author.image"
 """The prefix of the note an author session records when it leaves its task's failed environment."""
@@ -74,25 +74,19 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Orig
     )
     match origin:
         case Generated():
-            prompt_key = "author.system"
-            extra_fields: dict[str, object] = {}
+            mode_rules = policy.prompt("author.generate_mode").render(workdir=workdir)
         case Repaired():
-            prompt_key = "author.repair_system"
-            if policy.setting("repair.harden_too_easy", bool):
-                hardening_rule = (
-                    "- **Only harden when review explicitly requests it**: Do NOT fabricate passages or replace the "
-                    "original task; if review explicitly requests a hardening attempt, make only a minimal adjustment "
-                    "within the preservation bounds."
-                )
-            else:
-                hardening_rule = (
-                    "- **Never harden or replace the task to change solver pass rate**: A repaired task that all "
-                    "solvers pass (`3/3`) is a healthy repair. Do NOT make the task harder, do NOT expand a question "
-                    "into multi-part sub-questions, do NOT fabricate passages or background protocols, and do NOT "
-                    "tighten a judge rubric beyond what the prompt actually asks."
-                )
-            extra_fields = {"hardening_rule": hardening_rule}
-    return policy.prompt(prompt_key).render(
+            hardening_key = (
+                "author.repair_allow_harden"
+                if policy.setting("repair.harden_too_easy", bool)
+                else "author.repair_no_harden"
+            )
+            mode_rules = policy.prompt("author.repair_mode").render(
+                workdir=workdir,
+                hardening_rule=policy.prompt(hardening_key).template,
+            )
+    return policy.prompt("author.system").render(
+        mode_rules=mode_rules,
         reference=reference,
         environment=environment,
         author_image=image or "none (ShellSim)",
@@ -105,7 +99,6 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements, origin: Orig
         task_environments=json.dumps(
             tuple(dict(value, capabilities=["shell"]) for value in environments), sort_keys=True
         ),
-        **extra_fields,
     )
 
 
@@ -195,13 +188,13 @@ async def author_machine(workpiece: Workpiece, policy: Policy, resources: Resour
     fallback = host_requirements(author_image_requirements(policy))
     own = source_environment(workpiece, policy)
     if own is None:
-        return AuthorMachine(await resources.envs.create(fallback), fallback, None)
+        return AuthorMachine(await resources.envs.create(fallback, role="author"), fallback, None)
     assert workpiece.submission is not None
     files = (*workpiece.submission.task.resources.all, *workpiece.submission.task.resources.worker)
     try:
-        return AuthorMachine(await resources.envs.create(own, files), own, None, hydrated=True)
+        return AuthorMachine(await resources.envs.create(own, files, role="author"), own, None, hydrated=True)
     except EnvironmentSetupFailed as error:
-        return AuthorMachine(await resources.envs.create(fallback), fallback, str(error))
+        return AuthorMachine(await resources.envs.create(fallback, role="author"), fallback, str(error))
 
 
 def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Policy) -> Mapping[str, Tool[object]]:
@@ -239,14 +232,13 @@ def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Polic
 
 
 def _apply_validate_budget(
-    tools: Mapping[str, Tool[object]], session: Conversation, limit: int | None
+    tools: Mapping[str, Tool[object]], used: int, limit: int | None
 ) -> Mapping[str, Tool[object]]:
-    """Bound Arm T ``validate`` tool calls in ``session`` by executed validations."""
+    """Bound Arm T ``validate`` tool calls in the current session by executed validations."""
     validate_tool = tools.get(ValidateTool.name)
     if limit is None or not isinstance(validate_tool, ValidateTool):
         return tools
-    remaining = max(0, limit - executed_validate_calls(session))
-    return {**tools, ValidateTool.name: replace(validate_tool, remaining_calls=remaining)}
+    return {**tools, ValidateTool.name: replace(validate_tool, remaining_calls=max(0, limit - used))}
 
 
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:
@@ -295,7 +287,9 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 ),
                 tuple(tool.schema for tool in tools.values()),
             )
-            tools = _apply_validate_budget(tools, session, config.budget.max_validate_calls)
+            tools = _apply_validate_budget(
+                tools, len(workpiece.session_tool_validations), config.budget.max_validate_calls
+            )
             if setup_failure is not None:
                 await ctx.emit(Note(f"{AUTHOR_IMAGE_FALLBACK}: {setup_failure}"))
                 notice = policy.prompt("author.environment_failure").render(

@@ -239,22 +239,28 @@ async def test_environments_pools_clean_grader_image_and_falls_back_otherwise() 
     pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
     envs = Environments({machine_backend(_clean_requirements()).value: factory}, settings, pool)
 
-    env1 = await envs.create(_clean_requirements())
+    env1 = await envs.create(_clean_requirements(), role="author")
     await env1.close()
-    env2 = await envs.create(_clean_requirements())
+    env2 = await envs.create(_clean_requirements(), role="author")
     await env2.close()
     assert len(factory.created) == 1
 
-    other_image = "docker.io/library/python@sha256:" + "0" * 64
-    source_env = await envs.create(_clean_requirements(image=other_image))
-    await source_env.close()
+    # Distinct roles do not share pooled containers.
+    adv_env = await envs.create(_clean_requirements(), role="adversary:adversary")
+    await adv_env.close()
     assert len(factory.created) == 2
-    assert factory.created[1].closed
 
-    resourced_env = await envs.create(_clean_requirements(), (inline_resource("a.txt", b"x"),))
-    await resourced_env.close()
+    other_image = "docker.io/library/python@sha256:" + "0" * 64
+    source_env = await envs.create(_clean_requirements(image=other_image), role="author")
+    await source_env.close()
     assert len(factory.created) == 3
     assert factory.created[2].closed
 
+    resourced_env = await envs.create(_clean_requirements(), (inline_resource("a.txt", b"x"),), role="author")
+    await resourced_env.close()
+    assert len(factory.created) == 4
+    assert factory.created[3].closed
+
     await pool.close()
     assert factory.created[0].closed
+    assert factory.created[1].closed

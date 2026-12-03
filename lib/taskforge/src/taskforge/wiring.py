@@ -154,7 +154,9 @@ class Environments(EnvFactory):
         object.__setattr__(self, "factories", MappingProxyType(dict(self.factories)))
 
     @override
-    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env:
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+    ) -> Env:
         requirements = host_requirements(requirements)
         runtime = machine_runtime(self.settings.task_machine, requirements)
         factory = self.factories[machine_backend(requirements).value]
@@ -162,8 +164,10 @@ class Environments(EnvFactory):
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
         if self.pool is not None and self.pool.is_poolable(requirements, runtime, resources):
-            return await self.pool.acquire(factory, runtime, requirements)
-        return await ShellboxEnvFactory(factory, runtime, cleanup, logging.info).create(requirements, resources)
+            return await self.pool.acquire(factory, runtime, requirements, role=role)
+        return await ShellboxEnvFactory(factory, runtime, cleanup, logging.info).create(
+            requirements, resources, role=role
+        )
 
 
 async def solver_turn(client: CompletionBackend, sampling: LLMPolicy, request: ModelRequest) -> ModelTurn:

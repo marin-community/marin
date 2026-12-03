@@ -74,10 +74,15 @@ class EnvMachinePool:
         )
 
     async def acquire(
-        self, factory: MachineFactory, runtime: MachineRuntimeSpec, requirements: EnvironmentRequirements
+        self,
+        factory: MachineFactory,
+        runtime: MachineRuntimeSpec,
+        requirements: EnvironmentRequirements,
+        *,
+        role: str = "",
     ) -> ShellboxEnv:
         workdir = requirements.working_directory or DEFAULT_WORKDIR
-        key = digest((runtime, requirements))
+        key = digest((role, runtime, requirements))
         checked_out = await self._checkout_idle(key)
         if checked_out is None:
             machine, machine_owned = await self._create_fresh(factory, runtime, requirements)

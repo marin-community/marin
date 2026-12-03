@@ -95,7 +95,9 @@ class Env(Protocol):
 class EnvFactory(Protocol):
     """Start an environment; ``resources`` are installed before its setup commands run, as RolloutEngine does."""
 
-    async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env: ...
+    async def create(
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
+    ) -> Env: ...
 
 
 def _stable(result: CommandResult) -> tuple[str, ...]:
@@ -342,7 +344,7 @@ class ShellboxEnvFactory(EnvFactory):
 
     @override
     async def create(
-        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+        self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
     ) -> ShellboxEnv:
         owned = AsyncExitStack()
         try:

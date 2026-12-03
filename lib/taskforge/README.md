@@ -35,9 +35,10 @@ Both arms run the same stages; they differ in one transition table.
   conversation starts, seeded with the findings and the previous submission's files.
 - **T, validate as a tool.** The author's tool set gains `validate`. Calling it suspends the
   session, runs the validate stage, and returns a compact summary as the tool's reply; the full
-  result is written to `.validation/<n>.json` in the workspace. When the author then submits the
-  exact same draft unchanged after a single complete `validate` call in the same session, submit
-  reuses that validation and goes directly to review; otherwise submit runs validation as in S.
+  result is written to `.validation/<n>.json` in the workspace. When `arm_t.reuse_validation` is
+  enabled (the default) and the author submits the exact same draft unchanged after a single
+  complete `validate` call in the same session, submit reuses that validation and goes directly to
+  review; otherwise submit runs validation as in S.
 
 On every author entry, including revision rounds, the workspace holds the proposal (if there is one), the previous
 submission's `task.json`, `controls.json` and resources, and any validation results. A caller can add
@@ -52,8 +53,8 @@ from the source when it supplies them, and otherwise it has none. It starts at *
 than author, so its first round measures the task and any supplied controls as the source wrote them. A task whose
 controls meet their expected grades and whose solver pass rate is in the band is accepted without
 an author session. Review otherwise decides as for any task, and a source task without controls
-always gets *modify*, since controls are how review checks the grader. On *modify*, a new author session opens with the
-`author.repair_system` system prompt, `author.repair` prompt, and review findings. The workspace is seeded with
+always gets *modify*, since controls are how review checks the grader. On *modify*, a new author session opens with
+`author.system` rendered with `author.repair_mode`, `author.repair`, and the review findings. The workspace is seeded with
 `original_task.json` (the unmodified source task), the current `task.json`, its resources, and the validation evidence;
 there is no `proposal.json`. Later rounds run in the chosen arm with the same solver trials as generation, except
 repaired tasks accept directly when all solvers pass (`repair.harden_too_easy: false`) rather than running a
@@ -220,7 +221,7 @@ The keys in `defaults/policy.json`, by group. Override any of them in the overla
   reverting to the earlier submission if the hardening broke something. Repaired tasks skip hardening
   unless `repair.harden_too_easy` is set, and enforce `repair.min_prompt_token_jaccard`,
   `repair.max_prompt_length_ratio`, and `repair.max_prompt_length_slack` at `submit`/`validate`.
-- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session).
+- **Budgets**: `budget.max_modify_rounds`, `budget.max_validation_retries`, `budget.max_validate_calls` (`0` = unlimited executed Arm T `validate` calls per session), `arm_t.reuse_validation` (reuse a single complete tool validation on an unchanged Arm T submit; set `false` for unbiased S-vs-T arm comparisons).
 - **Adversary**: `adversary.roster` (names of adversary harnesses; empty by default),
   `adversary.image`. A finding is a demonstrated claim with a candidate and an expected grade;
   the review counts only claims the grader confirms, re-graded on a fresh machine when the grader
@@ -245,7 +246,7 @@ ShellSim, and the one pinned python container (`GRADER_BASE_IMAGE`). Any other i
 at the author's `validate`/`submit` with a message naming the fix. The author works in
 the pinned container, and the adversary in the task's own machine when it has one, with the task's
 resources hydrated. Within a workpiece, `EnvMachinePool` reuses clean `GRADER_BASE_IMAGE` containers
-across author and adversary visits. Between leases, `ResettableMachine.reset()` clears
+per role (so author and adversary visits do not share containers). Between leases, `ResettableMachine.reset()` clears
 `/app`, `/workspace`, `/tests`, `/tmp`, the workdir, and new top-level entries. The pool discards
 machines after unexpected operation failures or file-tool writes outside the reset roots. Changes
 made by shell commands in existing directories outside those roots can survive into the next

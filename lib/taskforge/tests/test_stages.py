@@ -334,12 +334,12 @@ async def test_source_author_works_in_author_image_when_the_task_environment_wil
     class SourceSetupFails(Environments):
         @override
         async def create(
-            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
         ) -> FakeEnv:
             if requirements.docker_image == image:
                 self.requested.append(requirements)
                 raise EnvironmentSetupFailed("Environment setup command failed: exited, exit=128")
-            return await super().create(requirements)
+            return await super().create(requirements, role=role)
 
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     setup = config(harness)
