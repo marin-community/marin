@@ -331,18 +331,18 @@ def _metadata_path(source_uri: str, identity: str) -> str:
     return str(Path(tempfile.gettempdir()) / model_metadata_relative_path(source_uri, identity))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PreparedPolicyModel:
     source_uri: str
     source_identity: str
     local_path: str
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class PreparedPolicyTokenizer:
-    local_path: str
     source_uri: str
     revision: str | None
+    local_path: str
 
 
 TOKENIZER_METADATA_PATTERNS = (
@@ -401,7 +401,7 @@ def prepare_policy_model(args: argparse.Namespace) -> PreparedPolicyModel | None
             f"Policy checkpoint staged on rank {_rank()}/{_num_tasks()}: {source_uri} -> {local_path} "
             f"(identity={source_identity}; local_disk_high_water_bytes={staged_bytes})"
         )
-        return PreparedPolicyModel(source_uri, source_identity, local_path)
+        return PreparedPolicyModel(source_uri=source_uri, source_identity=source_identity, local_path=local_path)
     if manifest is None:
         metadata_bytes = stage_artifact_model_metadata(source_uri, source_identity, local_path)
     else:
@@ -411,7 +411,7 @@ def prepare_policy_model(args: argparse.Namespace) -> PreparedPolicyModel | None
         f"Policy metadata ready on rank {_rank()}/{_num_tasks()}: {source_uri} -> {local_path} "
         f"(identity={source_identity}; local_disk_high_water_bytes={metadata_bytes}; weight shards remain remote)"
     )
-    return PreparedPolicyModel(source_uri, source_identity, local_path)
+    return PreparedPolicyModel(source_uri=source_uri, source_identity=source_identity, local_path=local_path)
 
 
 def _tokenizer_metadata_files(path: Path) -> tuple[Path, ...]:
@@ -471,7 +471,7 @@ def prepare_policy_tokenizer(args: argparse.Namespace) -> PreparedPolicyTokenize
                 raise ValueError(f"Unsupported policy tokenizer source: {tokenizer_path!r}")
             _validate_policy_tokenizer(staging, tokenizer_path)
 
-    return PreparedPolicyTokenizer(local_path, tokenizer_path, revision)
+    return PreparedPolicyTokenizer(source_uri=tokenizer_path, revision=revision, local_path=local_path)
 
 
 def _draft_mirror_manifest(model: HuggingFaceModelCache) -> ModelManifest:

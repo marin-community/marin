@@ -225,8 +225,6 @@ def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
 def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
     if failure is None:
         return None
-    # Engine exceptions can carry provider request details in their free-form text.
-    diagnostics = {key: value for key, value in failure.diagnostics.items() if key not in {"error", "notes"}}
     return RolloutFailure(
         exception_type=failure.exception_type,
         category=failure.category,
@@ -234,7 +232,7 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
         operation=failure.operation,
         provider_status_code=failure.provider_status_code,
         retry_disposition=failure.retry_disposition,
-        diagnostics_json=_json(diagnostics) if diagnostics else None,
+        diagnostics_json=_json(failure.diagnostics) if failure.diagnostics else None,
     )
 
 

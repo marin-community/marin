@@ -593,7 +593,6 @@ class Trainer(Section):
     tracker_commit_each_step: bool = field(True)
     dump_data_batch: bool = field(False)
     dump_eval_results: bool = field(True)
-    eval_trace_redact_fields: tuple[str, ...] = field([])
     dump_preference_pairs: bool = field(True)
     dump_grader_report: bool = field(False)
     log_level: str = field("INFO")

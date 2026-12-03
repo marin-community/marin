@@ -185,6 +185,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
 @pytest.mark.parametrize("pinned_prompt", [(1, 2, 3), (7, 8, 9)])
 async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_model_error(tmp_path, pinned_prompt):
     model_error = RuntimeError("missing response")
+    model_error.add_note("The second model request produced no response.")
 
     class Episode:
         def __init__(self, _spec, _machine):
@@ -235,6 +236,10 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     if pinned_prompt == (1, 2, 3):
         assert error is model_error
         assert chat.unanswered_request.prompt_token_ids == [1, 2, 3]
+        assert json.loads(record.attempt.failure.diagnostics_json) == {
+            "error": "missing response",
+            "notes": ["The second model request produced no response."],
+        }
     else:
         assert isinstance(error, RolloutContractError)
         assert chat.unanswered_request is None

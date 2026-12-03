@@ -102,8 +102,12 @@ def test_ownership_sentinels_distinguish_launch_writers_context_writers_and_auth
     )
     written = task_runtime._write_final_config(
         launch,
-        policy_model=task_runtime.PreparedPolicyModel("s3://launch/model", "sha256:launch", "/stage/model"),
-        policy_tokenizer=task_runtime.PreparedPolicyTokenizer("/stage/tokenizer", "s3://launch/tokenizer", None),
+        policy_model=task_runtime.PreparedPolicyModel(
+            source_uri="s3://launch/model", source_identity="sha256:launch", local_path="/stage/model"
+        ),
+        policy_tokenizer=task_runtime.PreparedPolicyTokenizer(
+            source_uri="s3://launch/tokenizer", revision=None, local_path="/stage/tokenizer"
+        ),
         draft_model=None,
     )
     result = OmegaConf.to_container(OmegaConf.load(written).skyrl, resolve=False)
