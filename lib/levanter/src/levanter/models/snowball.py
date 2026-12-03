@@ -197,6 +197,23 @@ def rms_norm(x: jax.Array, eps: float = _QK_RMS_NORM_EPS) -> jax.Array:
 # --- Config ------------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ExpertWeightSharding:
+    """Named mesh axes that partition expert matrices in storage."""
+
+    expert: tuple[str, ...] = ("expert",)
+    hidden: tuple[str, ...] = _FSDP_AXES
+    intermediate: str = "model"
+
+    @property
+    def pspecs(self) -> MoEExpertMlpPspecs:
+        return MoEExpertMlpPspecs(
+            expert=self.expert[0] if len(self.expert) == 1 else self.expert,
+            hidden=self.hidden[0] if len(self.hidden) == 1 else self.hidden,
+            intermediate=self.intermediate,
+        )
+
+
 @LmConfig.register_subclass("snowball")
 @dataclass(frozen=True)
 class SnowballConfig(HFCompatConfig):
@@ -230,6 +247,10 @@ class SnowballConfig(HFCompatConfig):
     moe_implementation: Optional[MoeImplementation] = None
     router_dot_fp32: bool = False
     """Upcast compute-view router operands before the dot; does not change storage or HF metadata."""
+    expert_weight_sharding: ExpertWeightSharding = dataclasses.field(
+        default_factory=ExpertWeightSharding, metadata={"fingerprint_omit_value": ExpertWeightSharding()}
+    )
+    """Storage partitioning for expert matrices; preserved during HF weight import."""
     moe_capacity_factor: Optional[float] = None
     """Expert-parallel capacity. ``None`` (the default) resolves to a dropless factor for the
     active mesh and dispatch backend. A numeric factor uses that backend's capacity rule.
@@ -686,7 +707,7 @@ class SnowballMoEMLP(eqx.Module):
                 activation=silu_fp32 if cfg.fp32_activations else ActivationFunctionEnum.silu,
                 capacity_factor=cfg.moe_capacity_factor,
                 combine_in_fp32=cfg.router_combine_fp32,
-                pspecs=MoEExpertMlpPspecs(hidden=_FSDP_AXES),
+                pspecs=cfg.expert_weight_sharding.pspecs,
             ),
             cfg=cfg,
         )

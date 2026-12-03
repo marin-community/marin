@@ -130,6 +130,7 @@ def preserve_hf_runtime_settings(reloaded: LmConfig, requested: LmConfig) -> LmC
         attention_implementation=requested.attention_implementation,
         moe_implementation=requested.moe_implementation,
         moe_capacity_factor=requested.moe_capacity_factor,
+        expert_weight_sharding=requested.expert_weight_sharding,
         fp32_activations=requested.fp32_activations,
         reference_checkpoint=requested.reference_checkpoint,
         tokenizer=requested.tokenizer,

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import atexit
+import dataclasses
 import copy
 import functools
 import logging as pylogging
@@ -91,7 +92,7 @@ from levanter.tracker.wandb import WandbConfig
 from levanter.trainer_state import InsideJitInfo, TrainerState, saveable_training_mask
 from levanter.utils import cloud_utils
 from levanter.utils.hardware_topology import hardware_topology_summary
-from levanter.utils.jax_utils import zeros_like_tree
+from levanter.utils.jax_utils import move_tree_to_memory_kind, zeros_like_tree
 from levanter.utils.mesh import MeshConfig, create_mesh_from_axis_specs
 from levanter.utils.tree_utils import inference_mode
 from levanter.utils.types import ComputeLossFunction, FilterSpec
@@ -549,6 +550,10 @@ class Trainer:
 
         self.hooks.emit_event(ProgressEvent.TRAIN_STEP_STARTED)
         with capture_time() as step_time:
+            if self.config.offload_opt_state:
+                state = dataclasses.replace(
+                    state, opt_state=move_tree_to_memory_kind(state.opt_state, memory_kind="device")
+                )
             # Annotation scoped to the compiled step only (not hooks/logging below) so
             # that GPU host-side step_num timing matches TPU device-side "Steps" semantics.
             with jax.profiler.StepTraceAnnotation("train", step_num=int(state.step)):
@@ -560,6 +565,10 @@ class Trainer:
                     )
 
             loss = result.loss.item()
+            if self.config.offload_opt_state:
+                offloaded = move_tree_to_memory_kind(result.new_state.opt_state, memory_kind="pinned_host")
+                jax.block_until_ready(offloaded)
+                result.new_state = dataclasses.replace(result.new_state, opt_state=offloaded)
             self.hooks.emit_event(ProgressEvent.TRAIN_STEP_FINISHED)
 
             if self.config.crash_on_nan and jnp.isnan(loss):
@@ -890,6 +899,9 @@ class TrainerConfig:
     train_lm, train_dpo and lora_lm, and in HF exports. The eval and sampling entry points still load HF checkpoints in
     the compute dtype. In YAML: ``field_dtype_overrides: {router_bias: float32}``.
     """
+    offload_opt_state: bool = field(default=False, metadata={"fingerprint_omit_value": False})
+    """Keep optimizer state in pinned host memory between steps; it moves to device for each step."""
+
     quantization: Optional[QuantizationConfig] = None
     model_averaging: ModelAveragingConfig | None = None
 
