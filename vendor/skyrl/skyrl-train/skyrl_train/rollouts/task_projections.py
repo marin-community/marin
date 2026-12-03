@@ -28,7 +28,14 @@ from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.dataset.tasks import TASKCOMPENDIUM_ENVIRONMENT
 from skyrl_train.distillation import INVALID_TOPK_INDEX
 from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
-from skyrl_train.metric_names import GENERATE_OUTCOME_METRIC_PREFIX, TASK_ROLLOUT_METRIC_PREFIX, TASK_TIMING_KEYS
+from skyrl_train.metric_names import (
+    GENERATE_OUTCOME_METRIC_PREFIX,
+    MASKED_TIMEOUT_FRACTION_METRIC,
+    MASKED_TIMEOUTS_METRIC,
+    TASK_ROLLOUT_METRIC_PREFIX,
+    TASK_TIMING_KEYS,
+    TIMEOUTS_METRIC,
+)
 from skyrl_train.trajectory_runners.trajectory_processing import (
     apply_overlong_filtering,
     get_batch_failure_metrics,
@@ -187,12 +194,12 @@ def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
 
 
 def _timeout_failure(rollout: TrainingRollout, graded: bool) -> ErrorIdentity | None:
-    """Classify a failed wall-clock timeout as AgentTimeoutError again.
+    """The error identity for a wall-clock timeout that failed grading.
 
-    Since the rolloutengine deadline ends a rollout as a normal record with
-    stop_reason=total_turn_timeout and failure=None, error_handling never saw
-    timeouts and mask_exceptions was silently dead for them. A timeout that
-    still passes final-state grading keeps its reward and is not classified:
+    The rolloutengine deadline ends a rollout as a normal record with
+    stop_reason=total_turn_timeout and failure=None, so this projection
+    supplies the identity error_handling classifies. A timeout that still
+    passes final-state grading keeps its reward and returns None:
     agentic tasks can pass at the deadline.
     """
     if (
@@ -634,11 +641,13 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
     metrics.update(
         {f"{GENERATE_OUTCOME_METRIC_PREFIX}{outcome.value}": float(outcomes[outcome]) for outcome in Outcome}
     )
-    # Timeouts masked by error_handling carry the synthetic AgentTimeoutError
-    # identity on the record (see ``with_timeout_failure``), so they count as
-    # rollout failures here. That is deliberate: a wall-clock deadline that
-    # failed grading is a generation failure even when its tokens are excluded
-    # from the training baseline.
+    # Every failed wall-clock timeout carries the synthetic AgentTimeoutError
+    # identity on the record (see ``with_timeout_failure``), so all of them
+    # count as rollout failures here — masked and default-ZERO treatments
+    # alike. That is deliberate: a wall-clock deadline that failed grading is
+    # a generation failure even when its tokens keep training under ZERO, and
+    # dashboards reading rollout_failure/failed_trajectory_fraction will step
+    # up by the run's failed-timeout rate (about 21-27% on the .715 pool).
     metrics[f"{GENERATE_OUTCOME_METRIC_PREFIX}rollout_failure"] = float(
         sum(rollout.failure is not None for rollout in rollouts)
     )
@@ -672,7 +681,11 @@ def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollo
         for last, stop in zip(final_steps, stop_reasons, strict=True)
     ]
     masked_timeouts = [masked and timeout for masked, timeout in zip(excluded, timeouts, strict=True)]
-    metrics[f"{TASK_ROLLOUT_METRIC_PREFIX}masked_timeout_fraction"] = (
+    # Counts, not only the ratio: rollout_counter_metrics sums this prefix
+    # across batches and recomputes the fraction from the summed counts.
+    metrics[MASKED_TIMEOUTS_METRIC] = float(sum(masked_timeouts))
+    metrics[TIMEOUTS_METRIC] = float(sum(timeouts))
+    metrics[MASKED_TIMEOUT_FRACTION_METRIC] = (
         sum(masked_timeouts) / sum(timeouts) if any(timeouts) else 0.0
     )
     metrics[f"{TASK_ROLLOUT_METRIC_PREFIX}fully_masked_groups"] = float(

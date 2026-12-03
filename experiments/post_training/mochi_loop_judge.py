@@ -193,11 +193,12 @@ _JUDGE_PATCH = RecipePatch(
     ),
 )
 
-# Wall-clock timeouts that fail grading are MASKED in both arms (marin-logbooks
-# #105, .715 audit: 21% of reasoning_gym and 27% of POLARIS episodes end on
-# total_turn_timeout with 20-60k unclosed-think tokens acting as negatives in
-# mixed groups). A passing timeout keeps its reward. Deliberate deviation from
-# the .715/.744 treatment, which had no timeout masking.
+# Wall-clock timeouts that fail grading are MASKED in both arms. The .715 audit
+# (marin-logbooks #105) measured 21% of reasoning_gym and 27% of POLARIS
+# episodes ending on total_turn_timeout with 20-60k unclosed-think tokens
+# acting as negatives in mixed groups. A passing timeout keeps its reward. This
+# is a deliberate deviation from the .715/.744 runs, which had no timeout
+# masking.
 _TIMEOUT_MASK = RecipePatch(
     generator=sections.Generator(
         error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),

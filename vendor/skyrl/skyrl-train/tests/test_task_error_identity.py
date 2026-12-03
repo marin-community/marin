@@ -18,7 +18,10 @@ from skyrl_train.rollouts.training_record import TrainingRollout, TrainingStep, 
 from skyrl_train.task_error_handling import ErrorHandlingConfig
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
 from skyrl_train.trajectory_runners.model_clients import ContextLengthExceededError
-from skyrl_train.trajectory_runners.trajectory_processing import normalize_trajectory_batches
+from skyrl_train.trajectory_runners.trajectory_processing import (
+    normalize_trajectory_batches,
+    rollout_counter_metrics,
+)
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
     BatchFields,
@@ -275,9 +278,16 @@ def test_passing_wall_clock_timeout_keeps_its_reward():
     assert metrics["generate/task_rollout/masked_timeout_fraction"] == 0.0
 
 
-def test_repeat_stall_timeout_classification_unchanged():
+@pytest.mark.parametrize(
+    "stop_reason, reward",
+    [("total_turn_timeout", 1.0), ("repeat_stall", 0.0)],
+    ids=["passing-timeout", "repeat-stall"],
+)
+def test_non_failed_stops_stay_trainable(stop_reason, reward):
+    # Only a wall-clock timeout that failed grading is classified; a passing
+    # timeout keeps its reward and a repeat-stall stop never becomes a failure.
     batch = _project_decision(
-        _timeout_rollout("repeat_stall", 0.0), ErrorHandlingConfig(enable_error_classification=True)
+        _timeout_rollout(stop_reason, reward), ErrorHandlingConfig(enable_error_classification=True)
     )
     assert "error_treatments" not in batch or batch.get("error_treatments") == [None]
     assert batch["exclude_from_baseline"] == [False]
@@ -344,3 +354,22 @@ def test_step_projection_masks_every_turn_of_a_failed_timeout():
     metrics = batch["rollout_metrics"]
     assert metrics["generate/outcome/rollout_failure"] == 1.0
     assert metrics["generate/task_rollout/fully_masked_groups"] == 1.0
+
+
+def test_masked_timeout_fraction_aggregates_from_counts_across_batches():
+    # rollout_counter_metrics sums the whole task_rollout prefix, so the
+    # fraction must be recomputed from the summed counts, not summed itself.
+    first = _masked_timeout_group_test_batch(
+        [_timeout_rollout("total_turn_timeout", 0.0), _timeout_rollout("total_turn_timeout", 0.0)],
+        ("lost", "lost"),
+    )["rollout_metrics"]
+    second = _masked_timeout_group_test_batch(
+        [_timeout_rollout("total_turn_timeout", 0.0), _timeout_rollout("total_turn_timeout", 1.0)],
+        ("half", "half"),
+    )["rollout_metrics"]
+    assert first["generate/task_rollout/masked_timeout_fraction"] == 1.0
+    assert second["generate/task_rollout/masked_timeout_fraction"] == 0.5
+    merged = rollout_counter_metrics([first, second])
+    assert merged["generate/task_rollout/masked_timeouts"] == 3.0
+    assert merged["generate/task_rollout/timeouts"] == 4.0
+    assert merged["generate/task_rollout/masked_timeout_fraction"] == 0.75

@@ -21,8 +21,11 @@ from skyrl_train.metric_names import (
     LOOP_JUDGE_METRIC_PREFIX,
     GENERATE_OUTCOME_METRIC_PREFIX,
     IDENTITY_AWARE_REWARD_METRIC_PREFIX,
+    MASKED_TIMEOUTS_METRIC,
+    MASKED_TIMEOUT_FRACTION_METRIC,
     TASK_ROLLOUT_METRIC_PREFIX,
     TASK_TIMING_KEYS,
+    TIMEOUTS_METRIC,
     TIS_ALIGNED_TOKENS_METRIC,
     TIS_ALIGNMENT_ALERT_METRIC,
     TIS_EXACT_MATCH_FRACTION_METRIC,
@@ -524,6 +527,14 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
                 )
             ):
                 rollout_metrics[name] = rollout_metrics.get(name, 0.0) + value
+
+    # Ratio metrics under the summed prefix are recomputed from their counts;
+    # summing the per-batch fractions would weight batches wrongly.
+    if any(MASKED_TIMEOUT_FRACTION_METRIC in metrics for metrics in group_metrics):
+        total_timeouts = rollout_metrics.get(TIMEOUTS_METRIC, 0.0)
+        rollout_metrics[MASKED_TIMEOUT_FRACTION_METRIC] = (
+            rollout_metrics.get(MASKED_TIMEOUTS_METRIC, 0.0) / total_timeouts if total_timeouts else 0.0
+        )
 
     return rollout_metrics
 
