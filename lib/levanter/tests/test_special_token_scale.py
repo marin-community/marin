@@ -1,7 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import draccus
 import equinox as eqx
@@ -64,6 +64,24 @@ def test_scaled_adam_step_scales_token_updates_and_preserves_state_layout():
     with current_tracker(tracker):
         log_optimizer_hyperparams(state, prefix="optim")
     assert tracker.metrics["optim/learning_rate"] == ADAM.learning_rate
+
+
+def test_update_clipping_bounds_the_scaled_token_updates():
+    clip = 1.0
+    optimizer = replace(SCALED, weight_decay=0.0, update_rms_clipping=clip).build(10)
+    with jax.set_mesh(compact_grug_mesh()), current_tracker(DictTracker()):
+        model = MODEL_CONFIG.build(hax.Axis("vocab", MODEL_CONFIG.vocab_size), key=jax.random.key(0))
+        params = eqx.filter(model, eqx.is_inexact_array)
+        grads = jax.tree.map(jnp.ones_like, params)
+        updates, _ = optimizer.update(grads, optimizer.init(params), params, obj_fn=None, loss=jnp.array(1.0))
+
+    # The 4x rows lift the block's RMS above the clip, so the clip rescales the whole block back to it.
+    # Scaling after the clip would leave the block at about 1.39x the clip.
+    for update in (updates.transformer.token_embed, updates.transformer.output_proj):
+        step = np.asarray(update) / -ADAM.learning_rate
+        np.testing.assert_allclose(np.sqrt(np.mean(step**2)), clip, rtol=1e-5)
+    embed_step = np.asarray(updates.transformer.token_embed) / -ADAM.learning_rate
+    np.testing.assert_allclose(embed_step[1] / embed_step[0], SCALED.multiplier, rtol=1e-5)
 
 
 @dataclass(frozen=True)
