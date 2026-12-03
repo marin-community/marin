@@ -130,6 +130,16 @@ token = view.token
 A view pins one manifest. Commits and compactions that happen afterward do not change
 its results. Create a new view to observe a newer token.
 
+`ReadView.at(root, commit_id)` reads the immutable manifest named by that commit ID:
+
+```python
+past = ReadView.at("gs://bucket/purchases", token.commit_id)
+```
+
+FineStore itself never deletes data files, so a published commit stays readable unless
+a bucket lifecycle rule, such as a `ttl=Nd` prefix, removes its objects. An unknown or
+deleted commit raises `FileNotFoundError`.
+
 Each view caches the immutable byte ranges requested by Parquet, including footers
 and selected row-group columns, across all shard handles. The cache shares a
 64 MiB budget across tables and evicts the least recently used ranges when full.
@@ -225,9 +235,14 @@ Two adapters build cache behavior on this primitive:
   into a local directory and publishes newly created files in payload-bounded batches.
   Iris uses it for XLA's per-fusion autotune directory, replacing the ZIP mirror.
   A fetch preserves a regular local file when its bytes match the committed blob;
-  missing or different files are atomically replaced.
+  missing or different local files, including those that cannot be opened for
+  reading, are atomically replaced.
+  `FileSetFetchLimits` lets callers cap fetched files, bytes, and time. Reaching
+  a limit stops the fetch or subsequent uploads without failing the caller.
+  A mirror excludes files present at construction from later uploads. Concurrent
+  mirrors can still grow the shared remote set beyond their individual limits.
 
-Both adapters are caches: failures may be treated as misses by their callers. Cache
+Both adapters are caches: callers choose whether a failure is a miss or a startup error. Cache
 cleanup does not acknowledge persistence or return a commit token. Use
 `DataStore.transaction()` when a write must become visible before the caller continues.
 The core `DataStore` and `ReadView` APIs propagate storage and commit errors.
@@ -425,7 +440,11 @@ and CPU report readers need no trainer or inference-engine dependencies.
 `finestore.rl.run_records` defines numeric metrics keyed by `(attempt_id, step, name)`
 and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `<export_root>/run-records`. The evaluations table stores scored task rows keyed by
-`(attempt_id, step, evaluation, task_id)`. `update_attempt` commits a writer's supplied fields;
+`(attempt_id, step, evaluation, task_id)`. The `evaluation_traces` table stores full
+evaluation turns keyed by `(attempt_id, step, evaluation, trace_index)`.
+Failed turns include structured failure identity and retry disposition.
+`iter_evaluation_traces` streams them by attempt, profile and step.
+`update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.
 `read_attempt_metrics` joins only that attempt and its known bounded ancestors;

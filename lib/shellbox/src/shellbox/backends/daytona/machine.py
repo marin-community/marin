@@ -37,8 +37,10 @@ from daytona import (
     ExecuteResponse,
     SandboxState,
 )
+from rigging.task_errors import RetryDisposition
 from rigging.timing import ExponentialBackoff
 
+from shellbox.backends.daytona.errors import DAYTONA_DELETE_OPERATION, daytona_error_identity
 from shellbox.backends.daytona.process import DaytonaProcessSession
 from shellbox.backends.daytona.snapshot import (
     daytona_image,
@@ -46,7 +48,7 @@ from shellbox.backends.daytona.snapshot import (
     snapshot_request_for_spec,
     validate_source,
 )
-from shellbox.backends.daytona.transient import is_transient_daytona_error, retry_transient
+from shellbox.backends.daytona.transient import retry_transient
 from shellbox.backends.docker.machine import INTERRUPT_TIMEOUT, KILL_PROCESS_GROUP_COMMAND, START_COMMAND
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
@@ -178,7 +180,10 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
                     logger.warning("Retrying Daytona sandbox deletion during a state change: %s: %s", name, error)
                     retried = error
                 except DaytonaError as error:
-                    if not is_transient_daytona_error(error):
+                    if (
+                        daytona_error_identity(error, operation=DAYTONA_DELETE_OPERATION).retry_disposition
+                        is not RetryDisposition.TRANSIENT
+                    ):
                         raise
                     logger.warning(
                         "Retrying Daytona sandbox deletion after %s: %s",
@@ -191,6 +196,24 @@ async def _delete_named_sandbox(client: AsyncDaytona, name: str) -> None:
         if retried is None:
             raise
         raise retried from None
+
+
+@asynccontextmanager
+async def _open_client(client_factory: Callable[[], AsyncDaytona]) -> AsyncIterator[AsyncDaytona]:
+    """Open a client and close it within ``INTERRUPT_TIMEOUT``, abandoning a close that does not finish."""
+    client = client_factory()
+    await client.__aenter__()
+    try:
+        yield client
+    finally:
+        # The SDK's close waits for its event stream to end, without a limit.
+        closing = own_cleanup(client.__aexit__(None, None, None))
+        done, _ = await asyncio.wait((closing,), timeout=INTERRUPT_TIMEOUT)
+        if done:
+            closing.result()
+        else:
+            logger.warning("Abandoning a Daytona client that did not close")
+            closing.cancel()
 
 
 class DaytonaImageBuild(StrEnum):
@@ -549,7 +572,10 @@ class DaytonaMachine:
                         response = await request()
                         exit_code, diagnostic = response.exit_code, response.result or ""
                     except DaytonaError as error:
-                        if not is_transient_daytona_error(error):
+                        if (
+                            daytona_error_identity(error, operation="run").retry_disposition
+                            is not RetryDisposition.TRANSIENT
+                        ):
                             raise
                         logger.warning("Reattaching to a Daytona command after %s", type(error).__name__)
                         exit_code, diagnostic = await self._exit_after_lost_request(request, pidfile, completed_path)
@@ -788,7 +814,7 @@ class DaytonaMachineFactory:
         timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
         self._check_spec(spec)
         request = snapshot_request_for_spec(spec)
-        async with client_factory() as client, asyncio.timeout(timeout):
+        async with _open_client(client_factory) as client, asyncio.timeout(timeout):
             return await ensure_snapshot(client, request)
 
     async def create(self, spec: MachineSpec) -> DaytonaMachine:
@@ -798,7 +824,7 @@ class DaytonaMachineFactory:
             else self.network_policy.parameters()
         )
         async with AsyncExitStack() as lifetime:
-            client = await lifetime.enter_async_context(self._clients()())
+            client = await lifetime.enter_async_context(_open_client(self._clients()))
             timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
             async with asyncio.timeout(timeout):
                 self._check_spec(spec)

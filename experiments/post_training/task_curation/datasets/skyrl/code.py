@@ -46,6 +46,19 @@ SQL_INSTRUCTION = (
     "answers the question. Return only the query, inside <solution></solution>."
 )
 GEEKSFORGEEKS_HOST = "geeksforgeeks.org"
+# Statement phrases that mean the judge accepts more than one output: any of several valid answers, a real
+# number within a stated error, or a dialogue with the judge. Eurus-2 stores one expected output per test and
+# no checker, so a correct program for such a problem can score 0.
+CHECKER_PHRASES = (
+    "print any of them",
+    "output any of them",
+    "you can print any",
+    "you may print any",
+    "may output any",
+    "absolute or relative error",
+    "relative or absolute error",
+    "this is an interactive problem",
+)
 
 APPS_RUBRIC = """
 Check the public problem and starter code against every hidden test. Multiple valid outputs and permissive source
@@ -202,6 +215,9 @@ def convert_eurus2_code(row: RawRow, context: ConversionContext) -> TaskSpec | I
     if not isinstance(messages, list) or not messages or not isinstance(ground_truth, str) or not ground_truth:
         return source_defect("missing_prompt_or_tests", "prompt and reward_model ground_truth are required")
     events = tuple(TextMessage(role=message["role"], content=message["content"]) for message in messages)
+    statement = " ".join(" ".join(event.content for event in events).lower().split())
+    if any(phrase in statement for phrase in CHECKER_PHRASES):
+        return source_defect("needs_checker", "The statement accepts more than one output, but the row stores one")
     evidence = {key: row.data[key] for key in ("extra_info", "data_source", "ability") if key in row.data}
     # Eurus-2 publishes no solutions, so these tasks have no golden control.
     return _lcb_task(row, context, events, ground_truth, None, evidence)
@@ -342,7 +358,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     select=is_code_row,
                 ),
                 convert=convert_eurus2_code,
-                version="1",
+                version="5",
                 intended_use=IntendedUse.TRAIN,
                 rubric=EURUS2_CODE_RUBRIC,
                 controls=CONTROLS,
@@ -370,7 +386,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     SourceFormat.PARQUET,
                 ),
                 convert=convert_verifiable_code,
-                version="2",
+                version="4",
                 intended_use=IntendedUse.TRAIN,
                 rubric=VERIFIABLE_CODE_RUBRIC,
                 controls=CONTROLS,
