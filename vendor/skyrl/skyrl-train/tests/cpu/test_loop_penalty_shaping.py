@@ -7,11 +7,12 @@ import pytest
 
 from skyrl_train.rollouts.task_projections import action_identities
 from skyrl_train.trajectory_runners.trajectory_reward_shaping import shape_trajectory_rewards
+from skyrl_train.trajectory_runners.types import TrajectoryBatch
 
 PERIODIC_RUN_TOKENS = [31, 32, 33, 34] * 4 + [35, 36, 37, 38]
 
 
-def make_batch(rows, *, action_identities=None, stop_reasons=None):
+def make_batch(rows, *, action_identities=None, stop_reasons=None) -> TrajectoryBatch:
     """One TrajectoryBatch whose rows share single-turn responses."""
     count = len(rows)
     if action_identities is None:
