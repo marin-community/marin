@@ -87,7 +87,7 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource:
                 source_id=source_id,
                 dataset_id=REPO,
                 revision=REVISION,
-                resolved_at="2026-12-03T16:00:00Z",
+                resolved_at="2026-12-03T16:38:55Z",
                 resolver_version=LICENSE_RESOLVER_VERSION,
                 bundled_third_party=False,
                 model_generated_outputs=True,

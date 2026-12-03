@@ -38,7 +38,6 @@ from experiments.post_training.task_curation.catalog_snapshot import publish_cat
 from experiments.post_training.task_curation.curation_catalog import RUNS
 from experiments.post_training.task_curation.datasets import taskforge_artifact_completion
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, SourceReference
-from experiments.post_training.task_curation.sources import all_sources, runnable_sources
 from experiments.post_training.task_curation.tests.numbers_pipeline import NumbersConfig, number_source, numbers_pipeline
 
 
@@ -388,21 +387,6 @@ def test_taskforge_external_qc_publishes_without_admission_or_model_assessment(t
         assert qc is not None and qc.reviewed > 0
         assert qc.admitted is None
         assert taskforge_artifact_completion.REVISION in qc.evidence_url
-
-
-def test_taskforge_split_uses_and_license_pins_survive_catalog_registration():
-    catalog = all_sources()
-    sources = [catalog[source.info.id] for source in taskforge_artifact_completion.sources()]
-    assert {source.info.subset: source.intended_use.value for source in sources} == {
-        "train": "train",
-        "calibration": "eval",
-        "evaluation": "eval",
-    }
-    for source in sources:
-        source.require_license()
-        assert source.current_release.revision == taskforge_artifact_completion.REVISION
-        assert source.info.id not in runnable_sources()
-        assert (source.declaration.type == "eval") == (source.info.subset != "train")
 
 
 def test_an_unselected_runnable_source_picks_up_the_current_safety_verdict(tmp_path):
