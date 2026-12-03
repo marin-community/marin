@@ -364,11 +364,9 @@ fn substring_needles(filters: &[Expr], column: &str) -> Vec<Vec<[u8; 3]>> {
 /// Same-column AND/OR structure is preserved. An unsupported alternative
 /// declines the whole disjunction, retaining rows that satisfy that branch.
 ///
-/// Expr inspection with no I/O, but it splits every kept literal into trigrams,
-/// including literals on columns no segment indexes. The provider calls it only
-/// when segment indexes are enabled and the scan has segments to prune. A column
-/// a given segment's bundle does not index is ignored when that segment is
-/// pruned.
+/// No I/O. Every kept literal is split into trigrams here, including literals on
+/// columns no segment indexes; a column a given segment's bundle does not index
+/// is ignored when that segment is pruned.
 pub(crate) fn substring_needles_by_column(filters: &[Expr]) -> HashMap<String, SubstringPredicate> {
     let mut out = HashMap::new();
     for filter in filters {
