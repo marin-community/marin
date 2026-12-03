@@ -518,14 +518,15 @@ def test_attention_paged_decode_ragged_fill_in_chunks():
 
 
 @pytest.mark.tpu
+@pytest.mark.parametrize("axis_type", [AxisType.Auto, AxisType.Explicit])
 @pytest.mark.parametrize(("capacity", "active"), [(8, 3), (16, 3), (512, 3), (512, 257)])
-def test_kv_cache_updates_sharded_heads_in_order(capacity, active):
+def test_kv_cache_updates_sharded_heads_in_order(capacity, active, axis_type):
     devices = jax.local_devices()[:2]
     heads = len(devices)
     page_size = SLOT.size
     cache_shape = (3, page_size, 2 * heads, 2)
     initial_value = 7.0
-    mesh = Mesh(np.asarray(devices), ("head",), (AxisType.Explicit,))
+    mesh = Mesh(np.asarray(devices), ("head",), (axis_type,))
     with jax.set_mesh(mesh):
         cache_sharding = NamedSharding(mesh, P(None, None, "head", None))
         pages = jax.device_put(jnp.full(cache_shape, initial_value), cache_sharding)

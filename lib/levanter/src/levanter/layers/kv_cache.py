@@ -184,8 +184,8 @@ def _write_kv_prefix(kv_pages, t_pages, t_slots, new_k, new_v, K):
     interleaved_kv = _interleave_kv(new_k.astype(kv_pages.dtype), new_v.astype(kv_pages.dtype))  # [T, 2H, D]
 
     cache_sharding = jax.typeof(kv_pages).sharding
-    if not cache_sharding.mesh.empty:
-        # Interleaving can erase the explicit cache-head sharding.
+    if cache_sharding.mesh.explicit_axes:
+        # Restore explicit cache-head sharding that interleaving can erase.
         update_spec = cache_sharding.spec.update(partitions=(None, *cache_sharding.spec[2:]))
         interleaved_kv = jax.reshard(interleaved_kv, cache_sharding.update(spec=update_spec))
 
