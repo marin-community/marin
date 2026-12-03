@@ -262,9 +262,6 @@ def _canonical_task_prompt(row: dict, _index: int, *, environment_configs: Mappi
     if grader_build is not None and not grades_with_judge(task.grader):
         machine = config["image_verifier"] if grader_build.docker_image is not None else config["package_verifier"]
         if required is not None:
-            # A task that declares its backend routes its verifier there too: the grader
-            # environment builds on the same backend, and validate_machine_spec refuses a
-            # backend whose factory cannot serve the declared requirement.
             machine = required_backend_machine(config, required)
         verifier = MachineRuntimeSpec.model_validate(machine)
     lowered = rollout_spec(task, session, task_machine=task_machine, verifier_machine=verifier)
