@@ -69,6 +69,19 @@ function directoryList(data, url, list, signal) {
   }
 }
 
+function thinkingParts(text) {
+  const pattern = /<\|start_think\|>(.*?)(?:<\|end_think\|>|$)/gs;
+  const thinking = [...text.matchAll(pattern)].map((match) => match[1].trim()).filter(Boolean);
+  return { thinking, answer: text.replace(pattern, "").trim() };
+}
+
+function appendThinking(element, blocks) {
+  if (!blocks.length) return;
+  const details = node("details");
+  details.append(node("summary", "Thinking"), node("pre", blocks.join("\n\n")));
+  element.append(details);
+}
+
 function showRecord(text) {
   let record;
   try {
@@ -97,17 +110,30 @@ function showRecord(text) {
   if (responseText && !messages.some((message) => message?.role === "assistant")) {
     messages.push({ role: "assistant", content: responseText });
   }
+  const shownThinking = new Set();
   for (const message of messages) {
     if (!message || typeof message !== "object") continue;
     const turn = node("details");
     turn.open = message.role !== "system";
     turn.append(node("summary", message.role ?? "Message"));
-    const content = typeof message.content === "string"
+    let content = typeof message.content === "string"
       ? message.content
       : JSON.stringify(message.content, null, 2);
+    if (message.role === "assistant") {
+      const { thinking, answer } = thinkingParts(content ?? "");
+      const reasoning = typeof message.reasoning === "string" ? message.reasoning.trim() : "";
+      const blocks = reasoning ? [...new Set([reasoning, ...thinking])] : thinking;
+      blocks.forEach((block) => shownThinking.add(block));
+      appendThinking(turn, blocks);
+      content = answer;
+    }
     if (content) turn.append(node("pre", content));
     if (message.tool_calls?.length) turn.append(node("pre", JSON.stringify(message.tool_calls, null, 2)));
     results.append(turn);
+  }
+  if (typeof responseText === "string") {
+    const missing = thinkingParts(responseText).thinking.filter((block) => !shownThinking.has(block));
+    appendThinking(results, missing);
   }
   const raw = node("details");
   raw.open = !messages.length;
@@ -203,3 +229,10 @@ function bindNavigation() {
 }
 
 bindNavigation();
+
+const sampleCharts = [...document.querySelectorAll("[data-sampled-chart]")];
+fetch(sampleCharts[0].href, { method: "HEAD" }).then((response) => {
+  if (response.ok) sampleCharts.forEach((chart) => { chart.hidden = false; });
+}).catch(() => {
+  // The dataset links are available even if the sampled chart revision is unavailable.
+});
