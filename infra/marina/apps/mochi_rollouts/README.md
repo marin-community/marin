@@ -10,11 +10,26 @@ Visible rows show the outcome, stop reason, and reward for their first
 conversation. The selected row follows the conversation you open. The
 browser loads and caches summaries as you scroll.
 The app also opens JSON, JSONL, and their gzip variants.
-The app links to the original sampled charts while revision 3 is retained.
-Links to the two private sample datasets stay available after Marina prunes
-that revision.
+Open **Sampled charts** to use the original .129 and v2-mix-026 sample
+views and their campaign and validation reports. The private sample assets
+ship with the viewer at `sampled/index.html`.
 
 The dropdown uses retained storage paths verified against the
 [Mochi data-mix campaign](https://github.com/marin-community/marin-logbooks/issues/91).
 When adding a run, check that the archive contains rollout records before adding
 its mix name and version to `web/archives.ts`.
+
+## Release the viewer
+
+Use the release helper to carry the sampled charts forward from the
+current private revision. It downloads the bundle to a temporary directory,
+checks the bundled asset hashes during the build, and calls `marina release`
+with the observed base revision.
+
+```bash
+uv run python infra/marina/apps/mochi_rollouts/web/release_with_charts.py
+```
+
+Add `--release-branch BRANCH` for a pushed integration branch or
+`--dry-run` to check the package without publishing. Local builds without
+a staged sample bundle can still browse rollout paths.

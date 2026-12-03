@@ -9,7 +9,7 @@ import { archiveCache, locationLink, openRecord, presets, readLocation, type Arc
 import { useVisibleSummaries } from "./visibleSummaries";
 
 const PAGE_SIZE = 50;
-const SAMPLED_CHARTS = "../3/";
+const SAMPLED_CHARTS = "./sampled/index.html";
 const cachedArchives = archiveCache();
 const state = ref(readLocation());
 const inputPath = ref(state.value.path);
@@ -192,16 +192,17 @@ function revealTranscript(event: MouseEvent, url: string) {
     <header class="workspace-header">
       <div class="brand">
         <h1>Mochi rollouts</h1>
-        <details class="references">
-          <summary>Campaign sources</summary>
-          <div class="reference-links">
-            <a href="https://github.com/marin-community/marin-logbooks/issues/91">Campaign logbook</a>
-            <a v-if="showCharts" :href="SAMPLED_CHARTS">.129 sampled charts</a>
-            <a v-if="showCharts" :href="`${SAMPLED_CHARTS}?run=mix026`">v2-mix-026 sampled charts</a>
-            <a href="https://huggingface.co/datasets/open-athena/mochi-rl-129-rollout-sample">.129 sample dataset</a>
-            <a href="https://huggingface.co/datasets/open-athena/mochi-rl-v2-mix-026-sample-traces">v2-mix-026 sample dataset</a>
-          </div>
-        </details>
+        <nav class="brand-links" aria-label="Mochi views">
+          <a v-if="showCharts" class="chart-tab" :href="SAMPLED_CHARTS">Sampled charts</a>
+          <details class="references">
+            <summary>Campaign sources</summary>
+            <div class="reference-links">
+              <a href="https://github.com/marin-community/marin-logbooks/issues/91">Campaign logbook</a>
+              <a href="https://huggingface.co/datasets/open-athena/mochi-rl-129-rollout-sample">.129 sample dataset</a>
+              <a href="https://huggingface.co/datasets/open-athena/mochi-rl-v2-mix-026-sample-traces">v2-mix-026 sample dataset</a>
+            </div>
+          </details>
+        </nav>
       </div>
       <div class="source-controls">
         <label class="preset">

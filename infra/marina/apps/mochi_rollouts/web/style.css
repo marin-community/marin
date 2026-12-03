@@ -19,6 +19,17 @@
 
 .brand, .paging { justify-content: space-between; }
 .brand h1 { font-size: clamp(1.35rem, 3vw, 1.85rem); font-weight: 700; letter-spacing: -.035em; }
+.brand-links { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: .4rem .75rem; }
+.chart-tab {
+  border: 1px solid var(--c-accent-border);
+  border-radius: .45rem;
+  padding: .35rem .55rem;
+  background: var(--c-accent-subtle);
+  color: var(--c-accent);
+  font-size: .8rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
 .references { position: relative; font-size: .78rem; color: var(--c-text-secondary); }
 .references summary { cursor: pointer; }
 .reference-links {
