@@ -3,6 +3,7 @@
 
 import asyncio
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import PurePosixPath
@@ -17,9 +18,11 @@ from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.machine import ExitReason, Result
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.models import AnswerType, EnvironmentRequirements, TaskResource, TaskSpec, TextMessage
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec
 
 from taskforge.arms import decided, validated
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
@@ -28,9 +31,11 @@ from taskforge.effects.events import Note, Resolved
 from taskforge.effects.issues import ContextExceeded, EnvironmentSetupFailed, Hold, OutputBudgetExhausted, Restart
 from taskforge.effects.log import EventLog
 from taskforge.harness.loop import AgenticHarness
-from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
+from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted, Tool
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
+from taskforge.harness.tools.submit import SubmitTool
+from taskforge.harness.tools.validate import ValidateTool
 from taskforge.lowering import lowering_settings, machine_backend, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
 from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
@@ -58,6 +63,7 @@ from taskforge.model.review import (
     TrialResult,
     ValidationResult,
 )
+from taskforge.model.stage import Exit
 from taskforge.model.workpiece import WORKPIECE, Conversation, Generated, Repaired, Submission, Terminal, Workpiece
 from taskforge.policy import GRADER_BASE_IMAGE, SOURCE_TASK_ID, SOURCE_TASK_SOURCE, Policy, load_policy, sampling
 from taskforge.policy.defaults import DEFAULTS_DIR
@@ -66,7 +72,7 @@ from taskforge.resources.clock import Clock
 from taskforge.resources.env import FakeEnv
 from taskforge.resources.grading import GradeCandidate, GradingResource, grade
 from taskforge.resources.ids import Ids
-from taskforge.resources.inference import FakeInference
+from taskforge.resources.inference import FakeInference, InferenceClient
 from taskforge.resources.rollouts import Engine, RolloutResource, SolverRollout
 from taskforge.resources.web import FakeWeb
 from taskforge.stages.author import author
@@ -1028,3 +1034,92 @@ def test_repaired_too_easy_accepts_without_hardening_and_frames_intake(workpiece
     too_hard = default_review(repaired.with_(round=1, evidence=(evidence(0),)), setup.band, setup.budget)
     assert isinstance(too_hard, Modify) and too_hard.placement is BandOutcome.TOO_HARD
     assert any("do not simplify" in f for f in too_hard.findings)
+
+
+async def test_repaired_author_hydrates_original_task_and_enforces_preservation_gate(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    original = workpiece.submission
+    repaired = Workpiece(
+        "rep",
+        Repaired(original),
+        submission=original,
+        decisions=(Modify((NO_CONTROLS,)),),
+    )
+
+    class CaptureToolsHarness(RecordingHarness):
+        def __init__(self) -> None:
+            super().__init__(Stopped(StopReason.FINISHED, Conversation((), ())))
+            self.captured_tools: dict[str, Tool[object]] = {}
+
+        @override
+        async def run(
+            self, ctx: Context, session: Conversation, client: InferenceClient, tools: Mapping[str, Tool[object]]
+        ) -> Exit:
+            self.captured_tools = dict(tools)
+            return await super().run(ctx, session, client, tools)
+
+    harness = CaptureToolsHarness()
+    setup = replace(
+        build_config(load_policy(DEFAULTS_DIR), "T", {}),
+        author=harness,
+    )
+    ctx = Context(log=EventLog())
+    bundle = resources(ctx)
+    await author(ctx, repaired, setup, bundle)
+    await ctx.drain()
+
+    assert isinstance(bundle.envs, Environments)
+    env_files = bundle.envs.created[0].files
+    assert PurePosixPath("/workspace/original_task.json") in env_files
+    assert TaskSpec.model_validate_json(env_files[PurePosixPath("/workspace/original_task.json")]) == original.task
+    assert harness.session is not None
+    system = harness.session.messages[0].content
+    assert "Repair preservation rules" in system and "for the proposal in the user message" not in system
+
+    first_event = original.task.context.events[0]
+    assert isinstance(first_event, TextMessage)
+    for tool_name in ("submit", "validate"):
+        tool = harness.captured_tools[tool_name]
+        assert isinstance(tool, SubmitTool | ValidateTool)
+        # Surgical edit preserving the task passes.
+        assert tool.gate(original) == ()
+        # Replacing the prompt is rejected with actionable feedback.
+        replaced_prompt = original.task.model_copy(
+            update={
+                "context": original.task.context.model_copy(
+                    update={
+                        "events": (TextMessage(role="user", content="Completely unrelated olympiad geometry question."),)
+                    }
+                )
+            }
+        )
+        findings = tool.gate(replace(original, task=replaced_prompt))
+        assert any("token overlap" in f for f in findings)
+        # Expanding prompt into a fabricated multi-section passage is rejected.
+        expanded_prompt = original.task.model_copy(
+            update={
+                "context": original.task.context.model_copy(
+                    update={
+                        "events": (
+                            TextMessage(
+                                role="user",
+                                content=first_event.content + " " + "extra passage text " * 60,
+                            ),
+                        )
+                    }
+                )
+            }
+        )
+        findings = tool.gate(replace(original, task=expanded_prompt))
+        assert any("expanded the prompt" in f for f in findings)
+        # Switching a deterministic grader to an LLM judge is rejected.
+        judge_task = original.task.model_copy(
+            update={"grader": verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader}
+        )
+        findings = tool.gate(replace(original, task=judge_task))
+        assert any("LLM judge" in f for f in findings)
+        # Changing answer_type is rejected.
+        other_type = AnswerType.TEXT if original.task.answer_type is AnswerType.NUMBER else AnswerType.NUMBER
+        changed_type = original.task.model_copy(update={"answer_type": other_type})
+        findings = tool.gate(replace(original, task=changed_type))
+        assert any("answer_type" in f for f in findings)

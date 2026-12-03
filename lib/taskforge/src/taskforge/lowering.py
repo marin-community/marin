@@ -5,6 +5,7 @@
 
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -22,6 +23,7 @@ from taskcompendium.models import (
     ScriptGrader,
     TaskSpec,
     VerifyitGrader,
+    format_conversation,
     judge_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -344,3 +346,61 @@ def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
         candidate.files for candidate in candidates
     ):
         raise ValueError("Candidate files require a task machine")
+
+
+WORD_TOKEN_PATTERN = re.compile(r"[a-zA-Z0-9]+")
+
+
+def prompt_token_jaccard(original: str, revised: str) -> float:
+    """Case-insensitive alphanumeric token Jaccard similarity between two task prompts."""
+    orig_tokens = {match.group(0).lower() for match in WORD_TOKEN_PATTERN.finditer(original)}
+    rev_tokens = {match.group(0).lower() for match in WORD_TOKEN_PATTERN.finditer(revised)}
+    if not orig_tokens and not rev_tokens:
+        return 1.0
+    if not orig_tokens or not rev_tokens:
+        return 0.0
+    return len(orig_tokens & rev_tokens) / len(orig_tokens | rev_tokens)
+
+
+def check_repair_preservation(
+    original: TaskSpec,
+    revised: TaskSpec,
+    *,
+    min_prompt_token_jaccard: float,
+    max_prompt_length_ratio: float,
+    max_prompt_length_slack: int,
+) -> tuple[str, ...]:
+    """Check structural and prompt preservation bounds for a repaired source task."""
+    findings: list[str] = []
+    if revised.answer_type != original.answer_type:
+        findings.append(f"Repair must preserve answer_type {original.answer_type!r}; got {revised.answer_type!r}.")
+    if set(revised.environment_requirements.capabilities) != set(original.environment_requirements.capabilities):
+        findings.append(
+            f"Repair must preserve environment_requirements.capabilities "
+            f"{list(original.environment_requirements.capabilities)}; "
+            f"got {list(revised.environment_requirements.capabilities)}."
+        )
+    if judge_spec(original.grader) is None and judge_spec(revised.grader) is not None:
+        findings.append(
+            "Repair must not replace a deterministic grader with an LLM judge grader; "
+            "fix the original deterministic grader or reference answer instead."
+        )
+    original_text = format_conversation(original.context.events)
+    revised_text = format_conversation(revised.context.events)
+    if max_prompt_length_ratio > 0:
+        max_chars = max(int(len(original_text) * max_prompt_length_ratio), len(original_text) + max_prompt_length_slack)
+        if len(revised_text) > max_chars:
+            findings.append(
+                f"Repair expanded the prompt from {len(original_text)} to {len(revised_text)} characters "
+                f"(limit {max_chars}). Keep the original task from original_task.json instead of adding "
+                "passages, extra sub-questions, or rewriting the problem."
+            )
+    if min_prompt_token_jaccard > 0:
+        jaccard = prompt_token_jaccard(original_text, revised_text)
+        if jaccard < min_prompt_token_jaccard:
+            findings.append(
+                f"Repair rewrote too much of the prompt (token overlap {jaccard:.2f} < {min_prompt_token_jaccard:.2f}). "
+                "Preserve the original question in original_task.json and make only the minimal surgical edit "
+                "needed to fix the defect."
+            )
+    return tuple(findings)
