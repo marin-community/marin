@@ -125,7 +125,7 @@ def failure_reasons(error: BaseException) -> tuple[str, ...]:
 
 async def claim_result(ctx: Context, spec: TaskRolloutSpec, claim: AdversaryClaim) -> AdversaryFinding:
     grade = await graded(ctx, GradeCandidate(spec, claim.candidate))
-    if grade_cause(grade, spec.task) is None and claim.expected.met_by(grade):
+    if spec.verifier_machine is not None and grade_cause(grade, spec.task) is None and claim.expected.met_by(grade):
         grade = await graded(ctx, GradeCandidate(spec, claim.candidate, fresh_verifier=True))
     cause = grade_cause(grade, spec.task)
     return AdversaryFinding(

@@ -141,9 +141,7 @@ async def test_both_arms_accept_and_record_stage_sequence(proposal: TaskProposal
     )
     assert wp.terminal == Terminal.ACCEPTED
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
-    assert stages == (
-        ["author", "validate", "review"] if arm == "S" else ["author", "validate", "author", "validate", "review"]
-    )
+    assert stages == (["author", "validate", "review"] if arm == "S" else ["author", "validate", "author", "review"])
     assert fold(tuple(record.event for record in log.records)).terminal == "accepted"
 
 
@@ -797,7 +795,7 @@ async def test_driver_repairs_source_task_without_proposal(
     assert wp.submission is not None and wp.submission.controls
     records = await JsonlSink(str(destination / "events.jsonl")).read()
     stages = [record.event.stage for record in records if isinstance(record.event, StageCompleted)]
-    authoring = ["author", "validate"] if arm == "S" else ["author", "validate", "author", "validate"]
+    authoring = ["author", "validate"] if arm == "S" else ["author", "validate", "author"]
     assert stages == ["validate", "review", *authoring, "review"]
     assert isinstance(bundle.inference, FakeInference) and isinstance(bundle.envs, Envs)
     opening = bundle.inference.requests[0].messages[1].content
@@ -903,3 +901,23 @@ async def test_run_launches_past_a_malformed_source_task_and_reports_it(
     with pytest.raises(RuntimeError, match=re.escape("broken.task.json")):
         await driver.run(driver_args)
     assert sorted(launched) == ["good.task.json", "slot-3.proposal.json"]
+
+
+async def test_arm_t_revalidates_on_submit_if_same_draft_validated_twice(proposal: TaskProposal) -> None:
+    log = EventLog()
+    responses = (
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("validate", {}, "validate-1"),
+        call("validate", {}, "validate-2"),
+        call("submit", {"notes": "done"}, "submit"),
+    )
+    wp = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        config("T"),
+        resources(Envs(), responses),
+        log,
+        install=install,
+    )
+    assert wp.terminal == Terminal.ACCEPTED
+    stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
+    assert stages == ["author", "validate", "author", "validate", "author", "validate", "review"]

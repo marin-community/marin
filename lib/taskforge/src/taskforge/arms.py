@@ -41,6 +41,18 @@ def validated(wp: Workpiece, result: Validated, *, tool: bool, workdir: str, out
     return wp.with_(evidence=(*wp.evidence, result.result), session=session)
 
 
+def after_submit(wp: Workpiece) -> Stage:
+    """Reuse the latest Arm T tool validation when the author submitted the exact same draft unchanged."""
+    if wp.submission is None or not wp.evidence:
+        return Stage.VALIDATE
+    latest = wp.evidence[-1]
+    if latest.task_digest != wp.submission.digest or latest.lowering_error is not None:
+        return Stage.VALIDATE
+    if sum(ev.task_digest == wp.submission.digest for ev in wp.evidence) != 1:
+        return Stage.VALIDATE
+    return Stage.REVIEW
+
+
 def after_validation(wp: Workpiece) -> Stage:
     return Stage.AUTHOR if wp.session and wp.session.messages[-1].role == "tool" else Stage.REVIEW
 
@@ -110,7 +122,7 @@ def transitions(arm: str, budget: Budget, policy: Policy) -> Transitions:
         raise ValueError(f"Unknown arm {arm!r}")
     edges = dict(
         (
-            transition(Stage.AUTHOR, Submitted, Stage.VALIDATE, submitted),
+            transition(Stage.AUTHOR, Submitted, after_submit if arm == "T" else Stage.VALIDATE, submitted),
             transition(Stage.AUTHOR, Stopped, None, stopped),
             transition(
                 Stage.VALIDATE,
