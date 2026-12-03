@@ -112,13 +112,13 @@ the cluster config's `user_budgets` list. The Marin cluster uses these tiers:
 | --- | --- | ---: |
 | Production | `PRODUCTION` | 150,000 |
 | Loom service jobs | `INTERACTIVE` | 75,000 |
-| Existing Batch grant | `BATCH` | No Interactive access |
-| Collaborator Scavenger | `SCAVENGER` | No Interactive access |
+| Existing Batch grant | `BATCH` | Unlimited |
+| Collaborator Scavenger | `SCAVENGER` | Unlimited |
 
 Owners without a saved budget row use the small default INTERACTIVE budget.
-The Collaborator Scavenger ceiling applies to the owner IDs listed in the config.
-An explicit INTERACTIVE request above an owner's ceiling fails with
-`PERMISSION_DENIED`. SYSTEM and PRODUCTION access is controlled by authorization.
+For the listed Scavenger owners, explicit INTERACTIVE and BATCH requests fail
+with `PERMISSION_DENIED`. Use `--priority scavenger` or omit `--priority` when
+starting a root job. SYSTEM and PRODUCTION access is controlled by authorization.
 
 A top-level job submitted with no band runs at INTERACTIVE, or at the owner's
 `max_band` when that band is lower, so a capped user does not need
