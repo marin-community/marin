@@ -75,7 +75,7 @@ def closure_round(version: str, pool_uri: str, *, marker_penalty: float) -> Adop
     recipe["context_budget"] = {"request_window_tokens": 32768, "max_new_tokens_per_turn": 1024, "max_turns": 1}
     generator = recipe["generator"]
     generator["gpu_memory_utilization"] = 0.75
-    generator["sampling_params"].update(temperature=1.0, top_p=1.0, top_k=-1, logprobs=32)
+    generator["sampling_params"].update(temperature=1.0, top_p=1.0, top_k=-1, logprobs=0)
     generator["eval_sampling_params"].update(temperature=1.0, top_p=1.0, top_k=-1, seed=42, max_generate_length=1024)
     generator["eval_n_samples_per_prompt"] = 1
     trainer["callbacks"] = [
