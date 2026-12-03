@@ -1,7 +1,7 @@
 # Copyright The Levanter Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 import draccus
 import equinox as eqx
@@ -32,32 +32,32 @@ MODEL_CONFIG = SnowballConfig(
     sliding_window=4,
     attention_implementation="reference",
 )
-ADAM = dict(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
-SCALED = SpecialTokenScaledAdamConfig(**ADAM, token_ids=(30, 31), multiplier=4.0)
+ADAM = AdamConfig(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
+SCALED = SpecialTokenScaledAdamConfig(**asdict(ADAM), token_ids=(1, 30), multiplier=4.0)
 
 
-def test_scaled_adam_multiplies_only_special_token_updates():
+def test_scaled_adam_step_scales_token_updates_and_preserves_state_layout():
     optimizer = SCALED.build(10)
     with jax.set_mesh(compact_grug_mesh()):
-        params = eqx.filter(MODEL_CONFIG.build(hax.Axis("vocab", 32), key=jax.random.key(0)), eqx.is_inexact_array)
+        model = MODEL_CONFIG.build(hax.Axis("vocab", MODEL_CONFIG.vocab_size), key=jax.random.key(0))
+        params = eqx.filter(model, eqx.is_inexact_array)
         state = optimizer.init(params)
-        # Checkpoints and resumes see the same optimizer state as plain Adam.
-        assert jax.tree.structure(state) == jax.tree.structure(AdamConfig(**ADAM).build(10).init(params))
         grads = jax.tree.map(jnp.ones_like, params)
         # The trainer passes extra keyword arguments to update.
         updates, state = optimizer.update(grads, state, params, obj_fn=None, loss=jnp.array(1.0))
+        assert jax.tree.structure(state) == jax.tree.structure(ADAM.build(10).init(params))
 
-    # Adam's first step with unit gradients moves every element by -lr; the special rows move 4x that.
-    expected = np.full((32, 16), -0.5)
-    expected[30:] *= 4
+    # Unit gradients give updates of approximately -learning_rate on the first Adam step.
+    expected = np.full((MODEL_CONFIG.vocab_size, MODEL_CONFIG.hidden_dim), -ADAM.learning_rate)
+    expected[list(SCALED.token_ids)] *= SCALED.multiplier
     np.testing.assert_allclose(updates.transformer.token_embed, expected, rtol=1e-5)
     np.testing.assert_allclose(updates.transformer.output_proj, expected.T, rtol=1e-5)
-    np.testing.assert_allclose(updates.transformer.blocks[0].mlp.router, -0.5, rtol=1e-5)
+    np.testing.assert_allclose(updates.transformer.blocks[0].mlp.router, -ADAM.learning_rate, rtol=1e-5)
 
     tracker = DictTracker()
     with current_tracker(tracker):
         log_optimizer_hyperparams(state, prefix="optim")
-    assert tracker.metrics["optim/learning_rate"] == 0.5
+    assert tracker.metrics["optim/learning_rate"] == ADAM.learning_rate
 
 
 @dataclass(frozen=True)

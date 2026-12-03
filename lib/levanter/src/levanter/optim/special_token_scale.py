@@ -33,7 +33,7 @@ class SpecialTokenScaledAdamConfig(AdamConfig):
             raise ValueError(f"multiplier must be positive, got {self.multiplier}")
 
     def build(self, num_train_steps: int) -> optax.GradientTransformationExtraArgs:
-        adam = optax.with_extra_args_support(super().build(num_train_steps))
+        adam = super().build(num_train_steps)
 
         def update(updates, state, params=None, **extra_args):
             updates, state = adam.update(updates, state, params, **extra_args)
