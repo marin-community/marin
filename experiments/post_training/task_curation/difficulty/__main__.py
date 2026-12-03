@@ -31,6 +31,7 @@ from experiments.post_training.task_curation.difficulty.ledger import (
     digest,
     read_rows,
 )
+from experiments.post_training.task_curation.difficulty.ledger_sync import SYNC_WORKERS, sync_ledger
 from experiments.post_training.task_curation.difficulty.planner import action_id, plan
 from experiments.post_training.task_curation.difficulty.report import cells_for_catalog, plan_report, status_report
 from experiments.post_training.task_curation.difficulty.source_repairs import (
@@ -61,6 +62,21 @@ def main() -> None:
     importer.add_argument("--discover-root")
     importer.add_argument("--refresh-run-root", action="append", default=[])
     importer.add_argument("--ledger", default=DEFAULT_LEDGER)
+    sync = commands.add_parser("sync-ledger", help="Copy regional campaign ledger records into the consolidated ledger")
+    sync.add_argument(
+        "--from",
+        dest="sources",
+        action="append",
+        required=True,
+        help="Source ledger root (sealed or active); repeat once per campaign to seed",
+    )
+    sync.add_argument(
+        "--to",
+        dest="target",
+        required=True,
+        help="Consolidated ledger root (must not be the sealed v1 ledger)",
+    )
+    sync.add_argument("--workers", type=int, default=SYNC_WORKERS)
     routes = commands.add_parser("record-source-repairs", help="Record typed handoffs from completed admission rechecks")
     routes.add_argument("--ledger", default=DEFAULT_LEDGER)
     for name in ("audit", "launch-import"):
@@ -93,6 +109,16 @@ def main() -> None:
             command.add_argument("--exclude-cpu-tpu-name", action="append", default=[])
     args = parser.parse_args()
     configure_coreweave_s3()
+    if args.command == "sync-ledger":
+        reports = [sync_ledger(source, args.target, args.workers) for source in args.sources]
+        print(
+            json.dumps(
+                [{"source": source, **report.payload()} for source, report in zip(args.sources, reports, strict=True)],
+                sort_keys=True,
+                indent=2,
+            )
+        )
+        return
     if args.command == "record-source-repairs":
         print(json.dumps({"handoffs": record_completed_source_repairs(args.ledger, read_rows(args.ledger))}, indent=2))
         return

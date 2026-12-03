@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from finestore.rl.difficulty import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID, PROTOCOL_ID, SOLVER_MODELS, Solver
+from finestore.rl.difficulty import PROTOCOL_ID, SOLVER_MODELS, Solver
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info, set_job_info
 from iris.cluster.constraints import Constraint, ConstraintOp

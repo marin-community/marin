@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from finestore.rl.difficulty import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID, PROTOCOL_ID, SampleTask, Solver
+from finestore.rl.difficulty import PROTOCOL_ID, SampleTask, Solver
 from fray.iris_backend import convert_constraints
 from iris.cli.job import run as iris_run_command
 from iris.client.client import NamespacedEndpointRegistry
@@ -793,6 +793,7 @@ def test_replica_exhaustion_serves_degraded_instead_of_dying(tmp_path, monkeypat
     assert len(receipt["exhausted_replica_indices"]) == 1
     assert receipt["recovering_replica_indices"] == receipt["exhausted_replica_indices"]
     assert receipt["owner_job"] == "/benfeuer/pool-owner"
+
 
 def test_full_rollout_preserves_pilot_hardware_exclusions(tmp_path):
     pools = tmp_path / "pools"

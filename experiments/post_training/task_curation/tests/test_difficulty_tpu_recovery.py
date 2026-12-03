@@ -21,6 +21,7 @@ from marin.inference.types import InferenceBackendState
 from rigging.timing import ExponentialBackoff
 
 from experiments.post_training.task_curation.difficulty import controller, runtime, tpu
+from experiments.post_training.task_curation.difficulty.state import CoveragePolicy
 from experiments.post_training.task_curation.difficulty.tpu_router import pool_router
 
 
@@ -130,6 +131,8 @@ def test_failed_replica_replacement_preserves_healthy_service_and_receipt_histor
         ),
     )
     monkeypatch.setattr(runtime, "iris_ctx", tpu.iris_ctx)
+    # Pool admission resolves the router link through the controller's Iris context.
+    monkeypatch.setattr(controller, "iris_ctx", tpu.iris_ctx)
     monkeypatch.setattr(tpu, "publish_pool_receipt", published)
     monkeypatch.setattr(tpu, "REPLICA_HEALTH_INTERVAL", 0.01, raising=False)
     monkeypatch.setattr(
@@ -158,7 +161,10 @@ def test_failed_replica_replacement_preserves_healthy_service_and_receipt_histor
         for _ in range(3):
             assert httpx.get(router_address + "/models").status_code == 200
         assert set(resolved) and set(resolved) <= healthy
-        assert Solver.LARGE in controller.qualified_tpu_solvers(str(tmp_path / "pools"))
+        # The pool serves the v2 Large protocol; admission requires the matching policy.
+        assert Solver.LARGE in controller.qualified_tpu_solvers(
+            str(tmp_path / "pools"), CoveragePolicy(large_protocol_id=LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID)
+        )
         degraded_receipt = json.loads((tmp_path / "pools/large.json").read_text())
         assert degraded_receipt["chip_count"] == 128
         assert degraded_receipt["active_chip_count"] == 96

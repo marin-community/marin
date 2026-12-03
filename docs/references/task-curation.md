@@ -2931,6 +2931,65 @@ Historical costs before the binding do
 not consume the new budget. Estimates exclude hosted API and Daytona charges.
 
 
+### Consolidated difficulty ledger and the daily regional sync
+
+The authoritative ledger namespace is
+`s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger/v2/`
+([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Frl-data%2Fatlas%2Fdifficulty-ledger%2Fv2%2F)).
+It consolidates the sealed v1 ledger (r41) with the regional TPU v4 campaign
+ledgers and remains unsealed: reading a sealed ledger is legal — the seal forbids
+appends, not reads — and new evidence appends into `v2`. The sealed
+`difficulty-ledger/v1` root keeps its closure marker and its r41 snapshot
+unchanged; nothing ever lands there again. Atlas releases read sealed snapshots
+produced from a ledger by `snapshot_active_ledger` and registered in
+`release_stages/difficulty_snapshots.json`, so publication flows are
+unaffected by the consolidation.
+
+One idempotent command copies the ledger records from one or more source
+ledger roots into the consolidated ledger: rows, actions, panels, providers,
+repair-verifications and their parked variant, source-repairs, tpu-accounting
+and protocol-activations are content-addressed — copies are byte-identical and
+hash-verified, an object that already exists with the same bytes is skipped,
+and different bytes at the same name fail closed as corruption. Results,
+escalations and panel-builds are identity-keyed run output: they deduplicate
+exactly as the campaign's own first-writer-wins writers and the importer's
+receipts do, so a colliding name keeps the earlier record and the pass reports
+it as retained. Bulk rollout archives never cross clouds; evidence URIs inside
+the rows keep pointing at their original cloud. Campaign-scoped import receipts
+are not copied — their fixed names collide across campaigns — and each pass
+writes one digest-named `ledger-sync` receipt into the target's `v1/imports`,
+which also satisfies the reconcile imports-present gate. The command refuses
+a sealed target.
+
+The seed (once) copied the sealed v1 r41 ledger plus both TPU v4 campaign
+ledgers. The daily sync appends new partitions from the active TPU campaign.
+Run it from an in-region worker so GCS reads stay same-region:
+
+```bash
+uv run python -m experiments.post_training.task_curation.difficulty sync-ledger \
+  --from gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/<campaign-hash>/ledger \
+  --to s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger/v2
+```
+
+The first full backfill seeds all three sources in one command by repeating
+`--from` per source ledger root (sealed v1 r41 and both TPU v4 campaigns).
+Repeat runs are safe: identical evidence lands in the same content-addressed
+objects and the replay reports everything skipped. `status`, `plan` and
+`reconcile` accept `--ledger
+s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger/v2` to read the
+consolidated ledger.
+
+Follow-up (not built): the regional TPU controller could write directly into
+the consolidated S3 ledger instead of requiring the daily sync. It needs (1) a
+regional write path — CoreWeave S3 credentials on the campaign controller job
+and writes routed through `StoragePath` with `configure_coreweave_s3()` — and
+(2) the campaign's `campaign.json` queue pins plus its regional staging receipts
+to either move into the consolidated ledger or remain readable cross-cloud,
+since `served_catalog` consults `v1/campaign.json` in the target ledger for its
+queue pins. The protocol-activation record and panel receipts would be written
+by the campaign's existing writers into the same content-addressed paths, where
+the sync's fail-closed byte comparison already guards against divergence.
+
 ### Persistent GB200 solver pools
 
 The Phase 2 allocation is 64 GB200 GPUs on `cw-us-east-08a`, at `INTERACTIVE`
