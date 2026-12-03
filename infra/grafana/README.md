@@ -617,10 +617,11 @@ windows tolerate the observed 4–10-hour collection gaps; the projection
 includes the latest sample's age. The critical quota page reads measured
 usage from the same deduplicated query, and the telemetry warning fires
 after twelve hours without a collection.
-`CoreWeaveStorageHeadroomLow` uses `notification=storage-daily` to warn above
-80% current or projected quota use in `#marin-alerts` during the daily 15:00–16:00
-`America/Los_Angeles` window. Its 23-hour repeat interval permits a reminder
-the next afternoon across spring daylight saving time. The
+`CoreWeaveStorageHeadroomLow` uses `notification=storage-daily` to warn in
+`#marin-alerts` when growth projects quota exhaustion within 72 hours. It uses
+the same growth trend as `CoreWeaveStorageQuotaPredicted` and delivers in the
+daily 15:00–16:00 `America/Los_Angeles` window. Its 23-hour repeat interval
+permits a reminder the next afternoon across spring daylight saving time. The
 [CoreWeave viewer](https://cw-s3.oa.dev/?v=time) link in the alert shows bucket
 sizes and growth from its latest scan. The storage operator investigates growing
 prefixes and asks verified owners to review them in the alert thread. The
@@ -636,6 +637,11 @@ window suppresses storage notifications outside 15:00–16:00 Pacific.
 GPUs stay idle for 30 minutes; the thresholds are the constants in
 `src/b200_utilization_alert.py`. A cluster with incomplete telemetry or an
 unreadable node inventory does not fire, and its `state` label says why.
+`IrisPreemptibleCapacityHigh` checks Iris federation capacity every five
+minutes and posts to Slack when idle, Batch-held, and Scavenger-held GPUs
+exceed 40% of allocatable GPUs for 30 minutes. The rule evaluates each
+Kubernetes peer and chip type with current capacity data. The total includes
+GPUs on cordoned nodes. Iris subtracts admitted GPU requests to estimate idle capacity.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
 causes. `severity=critical` routes to `ops-critical` (email

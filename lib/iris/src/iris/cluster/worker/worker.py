@@ -14,6 +14,7 @@ from pathlib import Path
 import uvicorn
 from finelog.client import LogClient, RemoteLogHandler, Table
 from rigging.auth import BearerTokenInjector, RefreshingTokenProvider
+from rigging.port_lease import DYNAMIC_TCP_PORTS, PortAllocator
 from rigging.timing import Deadline, Duration, ExponentialBackoff, RateLimiter
 
 from iris.chaos import chaos
@@ -57,7 +58,6 @@ from iris.cluster.worker.env_probe import (
     probe_disk_writable,
     probe_hardware,
 )
-from iris.cluster.worker.port_allocator import DEFAULT_TASK_PORT_RANGE, PortAllocator
 from iris.cluster.worker.service import WorkerServiceImpl
 from iris.cluster.worker.task_attempt import TaskAttempt, TaskAttemptConfig
 from iris.cluster.worker.worker_types import TaskInfo
@@ -78,7 +78,7 @@ class WorkerConfig:
     host: str = "127.0.0.1"
     port: int = 0
     cache_dir: Path | None = None
-    port_range: tuple[int, int] = DEFAULT_TASK_PORT_RANGE
+    port_range: tuple[int, int] = (DYNAMIC_TCP_PORTS.start, DYNAMIC_TCP_PORTS.stop)
     controller_address: str | None = None
     worker_id: str | None = None
     slice_id: str | None = None
@@ -109,7 +109,7 @@ def worker_config_from_wire(
     Translates the parsed config model into the internal dataclass, applying
     defaults where fields are unset.
     """
-    port_start, port_end = DEFAULT_TASK_PORT_RANGE
+    port_start, port_end = DYNAMIC_TCP_PORTS.start, DYNAMIC_TCP_PORTS.stop
     if wire.port_range:
         port_start, port_end = map(int, wire.port_range.split("-"))
 
@@ -182,7 +182,7 @@ class Worker:
             max_cache_items=100,
         )
         self._runtime = container_runtime or DockerRuntime(cache_dir=self._cache_dir, capacity_type=config.capacity_type)
-        self._port_allocator = port_allocator or PortAllocator(config.port_range)
+        self._port_allocator = port_allocator or PortAllocator(range(*config.port_range))
 
         # Resolve worker metadata: explicit > environment_provider > hardware probe
         hardware: HardwareProbe | None = None
@@ -251,6 +251,8 @@ class Worker:
         # Endpoint registry (register/list) is a separate service; the worker
         # only reads it (log-server resolution), sharing the controller address.
         self._endpoint_client: EndpointServiceClientSync | None = None
+
+        self._port = config.port
 
         # Heartbeat tracking for timeout detection
         self._heartbeat_deadline = Deadline.from_seconds(float("inf"))
@@ -335,10 +337,14 @@ class Worker:
             )
         )
         self._threads.spawn_server(self._server, name="worker-server")
-        ExponentialBackoff(initial=0.05, maximum=0.5).wait_until(
+        ExponentialBackoff(initial=0.05, maximum=0.5).wait_until_or_raise(
             lambda: self._server.started,
             timeout=Duration.from_seconds(5.0),
+            error_message="Worker RPC server did not start",
         )
+
+        if self._config.port == 0:
+            self._port = self._server.servers[0].sockets[0].getsockname()[1]
 
         if self._token_provider is not None:
             self._threads.spawn(target=self._token_provider.run, name="credential-renewal")
@@ -609,7 +615,7 @@ class Worker:
         if address_host == "0.0.0.0":
             address_host = metadata.ip_address
 
-        return f"{address_host}:{self._config.port}"
+        return f"{address_host}:{self._port}"
 
     def _serve(self, stop_event: threading.Event) -> None:
         """Wait for RPCs from controller. Returns when the controller-contact timeout expires.
@@ -1193,5 +1199,9 @@ class Worker:
         return attempt.exec_in_container(command, timeout_seconds)
 
     @property
+    def port(self) -> int:
+        return self._port
+
+    @property
     def url(self) -> str:
-        return f"http://{self._config.host}:{self._config.port}"
+        return f"http://{self._config.host}:{self._port}"

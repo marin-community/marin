@@ -173,7 +173,6 @@ def test_experiments_changes_select_dependent_marin_tests(tmp_path: Path) -> Non
         (
             path,
             [
-                "experiments/post_training/curriculum_rl/test_launch.py",
                 "experiments/post_training/rl_tests/test_rl.py",
                 "experiments/post_training/rl_tests/test_rl_gate.py",
                 "tests/rl/test_skyrl.py",
@@ -206,9 +205,6 @@ def test_experiment_tests_run_for_test_and_dependency_changes(
         tmp_path,
         "experiments/post_training/rl_tests/test_rl_gate.py",
         "def test_native_protocol():\n    pass\n",
-    )
-    write(
-        tmp_path, "experiments/post_training/curriculum_rl/test_launch.py", "def test_native_allocation():\n    pass\n"
     )
     write(tmp_path, "tests/rl/test_skyrl.py", "def test_stored_record_boundary():\n    pass\n")
     selection = select_tests([changed_file], tmp_path)
@@ -412,7 +408,7 @@ def test_changed_helper_module_forces_full_scope(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", [".github/workflows/ops-loom-review.yaml", ".github/actions/launch-loom-run/action.yaml"]
+    "path", [".github/workflows/ops-codehealth-refinement.yaml", ".github/actions/launch-loom-run/action.yaml"]
 )
 def test_loom_workflow_change_runs_the_iac_suite(tmp_path: Path, path: str) -> None:
     write(tmp_path, "infra/loom/tests/test_infrastructure.py", "def test_workflow():\n    assert True\n")
@@ -448,17 +444,19 @@ def test_local_selection_targets_ci_tool_dependents(tmp_path: Path) -> None:
     ]
 
 
-def test_skyrl_changes_select_native_launch_and_snowball_owners(tmp_path: Path) -> None:
-    census = "tests/rl/test_rl_launch_documents.py"
+def test_skyrl_changes_select_rl_launcher_tests(tmp_path: Path) -> None:
     runner = "experiments/post_training/rl_tests/test_rl.py"
-    for path in (census, runner):
-        write(tmp_path, path, "def test_launch(): pass\n")
-    for changed in (
+    write(tmp_path, runner, "def test_launch(): pass\n")
+    native_changes = (
         "vendor/skyrl/uv.lock",
         "lib/skyrlrecipe/src/skyrlrecipe/recipe.py",
         "vendor/skyrl/skyrl-train/skyrl_train/callbacks/builtin.py",
-    ):
-        assert sorted(leg_paths(select_matrix([changed], tmp_path), "marin")) == [runner, census]
+    )
+    for changed in native_changes:
+        assert leg_paths(select_matrix([changed], tmp_path), "marin") == [runner]
+    matrix = select_matrix([*native_changes, runner], tmp_path)
+    paths = [path for leg in matrix if leg.package == UV_PACKAGE["marin"] for path in leg.test_paths.split()]
+    assert paths == [runner]
 
 
 @pytest.mark.parametrize(
@@ -667,6 +665,7 @@ def _tpu_lock(
     jax_version: str = "0.11.1",
     shared_version: str = "1",
     leaf_version: str = "1",
+    dev_group_version: str = "1",
     verifier_source: str = "workspace",
     tpu_marker: str = "",
     jax_source: str = 'registry = "https://pypi.org/simple"',
@@ -679,6 +678,7 @@ def _tpu_lock(
     marker = f', marker = "{tpu_marker}"' if tpu_marker else ""
     return f"""\
     version = 1
+    revision = 5
     requires-python = ">=3.12"
     [manifest]
     members = [{_verifier_members(verifier_source)}]
@@ -699,6 +699,7 @@ def _tpu_lock(
     [package.optional-dependencies]
     tpu = [{{ name = "jax", version = "{jax_version}"{marker} }}]
     [package.dev-dependencies]
+    dev = [{{ name = "matplotlib" }}]
     test = [{{ name = "pytest" }}]
     [[package]]
     name = "marin-haliax"
@@ -721,6 +722,10 @@ def _tpu_lock(
     name = "pytest"
     version = "8.0.0"
     source = {{ registry = "https://pypi.org/simple" }}
+    [[package]]
+    name = "matplotlib"
+    version = "{dev_group_version}"
+    source = {{ registry = "https://pypi.org/simple" }}
     """
 
 
@@ -742,9 +747,9 @@ def _tpu_manifest(verifier_source: str = "workspace") -> str:
     """
 
 
-def _commit_base_tpu_workspace(tmp_path: Path) -> str:
-    write(tmp_path, "uv.lock", _tpu_lock())
-    write(tmp_path, "pyproject.toml", _tpu_manifest())
+def _commit_base_tpu_workspace(tmp_path: Path, lock: str = _tpu_lock(), manifest: str = _tpu_manifest()) -> str:
+    write(tmp_path, "uv.lock", lock)
+    write(tmp_path, "pyproject.toml", manifest)
     write(
         tmp_path, "lib/levanter/tests/test_flash_attention.py", "@pytest.mark.tpu\ndef test_model():\n    assert True\n"
     )
@@ -778,6 +783,7 @@ def test_verifier_git_source_keeps_cpu_coverage_without_tpu(tmp_path: Path) -> N
         {"jax_version": "0.11.2"},
         {"shared_version": "2"},
         {"leaf_version": "2"},
+        {"dev_group_version": "2"},
         {"tpu_marker": "python_version >= '3.12'"},
         {"jax_source": 'git = "https://github.com/jax-ml/jax?rev=abc123"'},
     ],
@@ -802,6 +808,23 @@ def test_unavailable_or_invalid_dependency_graph_selects_tpu(tmp_path: Path, mis
     selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
 
     assert "levanter-tpu" in selection.suites
+
+
+def test_unrelated_change_to_repository_lock_skips_tpu(tmp_path: Path) -> None:
+    # uv, not the fixtures above, decides the lockfile format. If the selector cannot read the
+    # checked-in lock, every root manifest change silently selects the TPU lane.
+    repo_root = Path(__file__).resolve().parents[3]
+    lock = (repo_root / "uv.lock").read_text()
+    base = _commit_base_tpu_workspace(tmp_path, lock, (repo_root / "pyproject.toml").read_text())
+    # Nothing depends on an appended package, so the TPU install stays the same.
+    unreferenced_package = (
+        '\n[[package]]\nname = "unreferenced"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+    )
+    write(tmp_path, "uv.lock", lock + unreferenced_package)
+
+    selection = select_changed_tests(["uv.lock"], tmp_path, base_ref=base)
+
+    assert "levanter-tpu" not in selection.suites
 
 
 def test_scheduled_full_suite_still_selects_tpu(tmp_path: Path) -> None:
