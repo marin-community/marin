@@ -993,7 +993,6 @@ async def run_evaluation(
                 )
             case _:
                 raise ValueError(f"Evaluation workers have no factory for {backend!r}")
-    machines = ShellboxContext(tuple(factories))
     if (config.judge is None) != (judge_connection is None):
         raise ValueError("A judge requires both an explicit connection and a recorded judge identity")
     if config.judge is not None:
@@ -1199,7 +1198,7 @@ async def run_evaluation(
                 )
                 failures += outcome is Outcome.INFRA_ERROR
 
-        async with asyncio.TaskGroup() as group:
+        async with ShellboxContext(factories) as machines, asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())

@@ -22,9 +22,18 @@ The base wheel contains the machine API and guest source. The [vendored Harbor p
 
 `shellbox.requirements.MachineRequirements` describes the software, capabilities,
 and execution user a task requires. `machine_spec` combines those requirements
-with run settings. A deployment supplies an ordered `ShellboxContext`.
-`factory.matches(spec)` checks the request without starting a machine. Shellbox
-tries the matching factories in order when startup refuses the request.
+with run settings. The worker passes its ordered factories to `ShellboxContext`.
+`context.check(spec)` checks the request without starting a machine. Allocation
+tries the matching factories in order and advances after a startup refusal.
+
+```python
+async with ShellboxContext(factories) as context:
+    async with context.allocate_machine(spec) as machine:
+        await machine.run(command)
+```
+
+Exiting the lease closes the machine. If startup finishes after cancellation,
+Shellbox closes that machine too. Closing the context drains outstanding leases.
 
 Local selects a bubblewrap executable by starting the requested sandbox. The
 factory tries the bundled binary first and can fall back to the binary on

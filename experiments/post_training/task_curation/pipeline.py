@@ -393,13 +393,9 @@ class CampaignMachines:
         }
 
     @cached_property
-    def _context(self) -> ShellboxContext:
-        return ShellboxContext(
-            tuple(
-                factory
-                for factory in (self._simulator_factory, self.image_factory, local_factory())
-                if factory is not None
-            )
+    def _factories(self) -> tuple[MachineFactory, ...]:
+        return tuple(
+            factory for factory in (self._simulator_factory, self.image_factory, local_factory()) if factory is not None
         )
 
     def sandbox(self, environment: EnvironmentRequirements, memory_mb: int) -> Sandbox:
@@ -409,7 +405,8 @@ class CampaignMachines:
             spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)
         image = environment.docker_image is not None or environment.docker_build is not None
         cpus = self.image_cpus if image else None
-        return Sandbox(self._context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))
+        context = ShellboxContext(self._factories)
+        return Sandbox(context, replace(spec, cpus=cpus, memory_mb=memory_mb if image or simulated else None))
 
 
 def _reviewer(

@@ -8,6 +8,7 @@ import json
 import pickle
 import tarfile
 import time
+from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -2330,6 +2331,9 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
             assert caught.value.operation == (
                 RolloutOperation.START if interruption == "startup" else RolloutOperation.ATTEMPT
             )
+            assert caught.value.grade.diagnostics["cleanup_errors"] == [
+                {"operation": "machine_close", "exception_type": "CleanupPending"}
+            ]
         assert not closed.is_set()
     finally:
         release.set()
@@ -4488,11 +4492,9 @@ async def test_supplied_verifier_remains_caller_owned(fails):
     factory = RecordingShellSimFactory()
     borrowed = []
 
-    async def acquire(selected, prepared):
-        assert selected is factory
-        assert prepared.workdir == "/workspace"
-        assert prepared.env["TASKCOMPENDIUM_STOP_REASON"] == "stop"
-        machine = await FixtureImageFactory().create(prepared)
+    async def acquire(lease):
+        assert lease.spec.workdir == "/workspace"
+        machine = await lifetime.enter_async_context(lease)
         borrowed.append(machine)
         if fails:
 
@@ -4500,17 +4502,17 @@ async def test_supplied_verifier_remains_caller_owned(fails):
                 raise RuntimeError("borrowed verifier interrupted")
 
             machine.run = fail
-        return machine
+        return lease
 
     runner = engine(model, {"local": factory}).engine
     spec = rollout_spec(task, machine=machine_runtime(), verifier_machine=machine_runtime())
-    try:
+    async with AsyncExitStack() as lifetime:
         if fails:
             with pytest.raises(GradedRolloutInterrupted):
                 await runner.run_task(spec, model.complete, verifier=acquire)
         else:
             assert (await runner.run_task(spec, model.complete, verifier=acquire)).grade.reward == 1
-        assert len(factory.machines) == len(borrowed) == 1
+        assert len(factory.machines) == 2 and borrowed == factory.machines[1:]
         with pytest.raises(RuntimeError):
             await factory.machines[0].run(Command(("true",)))
         # Unlike the task machine, the supplied verifier still accepts file operations.
@@ -4518,6 +4520,3 @@ async def test_supplied_verifier_remains_caller_owned(fails):
             source = Path(directory) / "proof"
             source.write_text("caller owns cleanup")
             await borrowed[0].upload(source, "/tmp/proof")
-    finally:
-        for machine in borrowed:
-            await machine.close()

@@ -402,8 +402,12 @@ class DockerMachineFactory:
             raise
         except BaseException as error:
             try:
-                await docker("rm", "-f", name)
+                removed = await docker("rm", "-f", name)
+                if removed.exit_code and b"No such container" not in removed.stderr:
+                    raise OSError("Docker did not confirm container removal")
             except OSError as cleanup_error:
+                if isinstance(error, UnsupportedMachineSpec):
+                    raise RuntimeError("Docker refused the request but did not confirm cleanup") from cleanup_error
                 error.add_note(f"Docker cleanup failed ({type(cleanup_error).__name__})")
             raise
         return DockerMachine(name, spec)

@@ -64,7 +64,8 @@ Answer-only tasks can omit the task machine.
 A `GraderMachine` grader requires a `verifier_machine` selection, except a judge, which grades on the host.
 Every other grader requires `verifier_machine=None`.
 An `AgentMachine` grader requires a task machine.
-Each attempt creates a fresh verifier machine from that selection.
+Each attempt leases a verifier from Shellbox. Taskforge can retain the same lease
+across a round and reset the machine between grades.
 
 SkyRL accepts Parquet rows with a `task_spec` JSON column. Its dataset loader turns
 each canonical `TaskSpec` into a `TaskRolloutSpec` when it loads the data, using
@@ -248,12 +249,12 @@ starts no machine and does not grade. The turn limits and `total_turn_timeout` a
 at the end, the closes registered with `push` first, and `Rollout.metrics["cleanup_error_count"]` counts the closes that failed. An attempt that fails
 raises `RolloutInterrupted` with the rollout so far.
 
-`task_machine(task, factory, runtime, *, cleanup_timeout)` from `rolloutengine.machines` starts a machine for a
+`task_machine(task, machines, runtime, *, cleanup_timeout)` from `rolloutengine.machines` starts a machine for a
 task: it installs the task's resources and runs its setup commands. The machine closes when the `async with`
 block ends:
 
 ```python
-async with task_machine(task, factory, runtime, cleanup_timeout=30) as machine:
+async with task_machine(task, machines, runtime, cleanup_timeout=30) as machine:
     rollout = await harness_rollout(ShellHarness(command_timeout=30), task, model, machine=machine, limits=limits)
 ```
 

@@ -38,9 +38,8 @@ from pathlib import Path
 
 import pyarrow.parquet as pq
 from shellbox.backends.local.machine import LocalMachineFactory
-from shellbox.context import ShellboxContext
-from shellbox.image import DockerBuildContext, stage_image
-from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, Machine, MachineFactory, MachineSpec, NetworkPolicy
+from shellbox.context import MachineLease, ShellboxContext
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, NetworkPolicy
 from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import grader_environment
@@ -131,20 +130,15 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
         )
     snapshot = ""
 
-    async def create(factory: MachineFactory, request: MachineSpec) -> Machine:
+    async def enter(lease: MachineLease) -> MachineLease:
         nonlocal snapshot
-        if factory.backend is Backend.DAYTONA:
-            from shellbox.backends.daytona.snapshot import snapshot_request_for_spec  # noqa: PLC0415
+        machine = await lifetime.enter_async_context(lease)
+        if lease.backend is Backend.DAYTONA:
+            from shellbox.backends.daytona.machine import DaytonaMachine  # noqa: PLC0415
 
-            source = request.source
-            if isinstance(source, DockerBuildContext):
-                with stage_image(source) as staged:
-                    snapshot = snapshot_request_for_spec(replace(request, source=staged)).name
-            else:
-                snapshot = snapshot_request_for_spec(request).name
-        machine = await factory.create(request)
-        lifetime.push_async_callback(machine.close)
-        return machine
+            assert isinstance(machine, DaytonaMachine)
+            snapshot = machine.snapshot_name or ""
+        return lease
 
     try:
         async with AsyncExitStack() as lifetime:
@@ -158,7 +152,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
                 startup_timeout=VERIFIER_TIMEOUT,
             )
             result = await grade_empty_in_sandbox(
-                task, Sandbox(machines, request), timeout=VERIFIER_TIMEOUT, create=create
+                task, Sandbox(machines, request), timeout=VERIFIER_TIMEOUT, verifier=enter
             )
     except TimeoutError as error:
         return LivenessResult(task.id, base, LivenessOutcome.TIMEOUT, None, None, snapshot, str(error))

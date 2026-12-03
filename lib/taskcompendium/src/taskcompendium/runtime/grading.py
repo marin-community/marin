@@ -18,7 +18,7 @@ import os
 import tarfile
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -26,8 +26,9 @@ from types import MappingProxyType
 from typing import Any
 from uuid import uuid4
 
+from shellbox.context import MachineLease
 from shellbox.http_service import forward_http_posts
-from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
+from shellbox.machine import Backend, Command, ExitReason, Machine, Result
 from shellbox.requirements import apply_machine_requirements
 from shellbox.users import with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -510,6 +511,9 @@ def _grading_files(
     return files
 
 
+type EnterVerifierLease = Callable[[MachineLease], Awaitable[MachineLease]]
+
+
 async def grade_in_sandbox(
     task: TaskSpec,
     attempt: GradingAttempt,
@@ -518,13 +522,12 @@ async def grade_in_sandbox(
     task_machine: Machine | None = None,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
-    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
+    verifier: EnterVerifierLease | None = None,
 ) -> GradeResult:
     """Grade with a ``GraderMachine`` placement: a verifyit or script grader in a fresh machine.
 
     ``task_machine`` is the agent's machine for collecting inputs and copying artifacts.
-    ``create``, if supplied, receives the admitted factory and prepared spec. The returned
-    machine remains owned by the caller. Default machines close on exit.
+    A supplied ``verifier`` returns an entered Shellbox lease whose scope may outlive this grade.
     Input unpacking and environment setup use the machine's startup timeout. The grader's
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
@@ -546,7 +549,7 @@ async def grade_in_sandbox(
     ):
         return GradeResult(Outcome.GRADED, 0.0, "Missing submission")
     return await _grade_staged(
-        task, attempt, grading, submissions, machines, task_machine, dict(os.environ), judge_connection, create
+        task, attempt, grading, submissions, machines, task_machine, dict(os.environ), judge_connection, verifier
     )
 
 
@@ -659,7 +662,7 @@ async def grade_empty_in_sandbox(
     *,
     timeout: float | None = None,
     judge_connection: JudgeConnection | None = None,
-    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
+    verifier: EnterVerifierLease | None = None,
 ) -> GradeResult:
     """Grade an agent that submitted nothing, staged in a fresh machine as ``grade_in_sandbox`` stages a rollout.
 
@@ -679,58 +682,29 @@ async def grade_empty_in_sandbox(
     attempt = GradingAttempt(ConversationTrace(events=(*task.context.events, TextMessage(role="assistant", content=""))))
     submissions = [] if answer_file is None else [StagedFile(answer_file, b"")]
     return await _grade_staged(
-        task, attempt, grading, submissions, machines, None, dict(os.environ), judge_connection, create
+        task, attempt, grading, submissions, machines, None, dict(os.environ), judge_connection, verifier
     )
 
 
-@dataclass(frozen=True)
-class _StartedVerifier:
-    machine: Machine
-    startup_timeout: float | None
-    user: str | None
-    relay: JudgeConnection | None
-
-
 @asynccontextmanager
-async def _verifier_machine(
-    attempt: GradingAttempt,
-    grading: _SandboxGrading,
+async def _verifier_lease(
+    environment: EnvironmentRequirements,
+    workspace: str | None,
     machines: Sandbox,
     host_environment: Mapping[str, str],
-    judge_connection: JudgeConnection | None,
-    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None,
-) -> AsyncIterator[_StartedVerifier]:
-    placement = grading.placement
-    assert isinstance(placement, GraderMachine)
-    environment = placement.environment
-    judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
-
-    async def start(factory: MachineFactory, spec: MachineSpec) -> _StartedVerifier:
-        relay_connection = judge_connection if judge is not None and factory.backend is Backend.DAYTONA else None
-        guest_connection = (
-            replace(relay_connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
-            if relay_connection is not None
-            else judge_connection
-        )
-        async with asyncio.timeout(spec.startup_timeout):
-            prepared = await asyncio.to_thread(prepare_machine_spec, environment, spec, host_environment)
-            if environment.working_directory is None and grading.workspace is not None:
-                prepared = replace(prepared, workdir=grading.workspace)
-            prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
-            machine = await factory.create(prepared) if create is None else await create(factory, prepared)
-        return _StartedVerifier(machine, spec.startup_timeout, setup_user(factory.backend), relay_connection)
-
-    verifier = await machines.context.allocate_machine(machines.spec, start)
-    try:
-        async with (
-            _relay_script_judge(verifier.machine, verifier.relay, judge.request_timeout)
-            if verifier.relay is not None and judge is not None
-            else nullcontext()
-        ):
-            yield verifier
-    finally:
-        if create is None:
-            await verifier.machine.close()
+    verifier: EnterVerifierLease | None,
+) -> AsyncIterator[MachineLease]:
+    async with AsyncExitStack() as lifetime:
+        async with asyncio.timeout(machines.spec.startup_timeout):
+            request = await asyncio.to_thread(prepare_machine_spec, environment, machines.spec, host_environment)
+            if environment.working_directory is None and workspace is not None:
+                request = replace(request, workdir=workspace)
+            lease = machines.context.allocate_machine(request)
+            if verifier is None:
+                await lifetime.enter_async_context(lease)
+            else:
+                lease = await verifier(lease)
+        yield lease
 
 
 async def _grade_staged(
@@ -742,7 +716,7 @@ async def _grade_staged(
     task_machine: Machine | None,
     host_environment: Mapping[str, str],
     judge_connection: JudgeConnection | None,
-    create: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None,
+    verifier: EnterVerifierLease | None,
 ) -> GradeResult:
     """Stage the submissions with the task's other grader inputs in a fresh machine and grade them there."""
     placement = grading.placement
@@ -777,19 +751,28 @@ async def _grade_staged(
             submission_archive = root / "submission.tar"
             write_archive(submission_archive, submissions, downloaded)
             setup_started = time.monotonic()
-            async with _verifier_machine(
-                attempt, grading, machines, host_environment, judge_connection, create
-            ) as verifier:
-                setup_seconds = time.monotonic() - setup_started
-                result = await _grade_on(
-                    verifier.machine,
-                    archive_path,
-                    submission_archive,
-                    placement.environment,
-                    grading,
-                    preparation_timeout=verifier.startup_timeout,
-                    user=verifier.user,
-                )
+            async with _verifier_lease(
+                placement.environment, grading.workspace, machines, host_environment, verifier
+            ) as lease:
+                judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
+                connection = judge_connection
+                relay = nullcontext()
+                if judge is not None and connection is not None and lease.backend is Backend.DAYTONA:
+                    relay = _relay_script_judge(lease.machine, connection, judge.request_timeout)
+                    connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
+                env = _grading_env(grading, attempt, connection)
+                async with relay:
+                    setup_seconds = time.monotonic() - setup_started
+                    result = await _grade_on(
+                        lease.machine,
+                        archive_path,
+                        submission_archive,
+                        placement.environment,
+                        grading,
+                        env,
+                        preparation_timeout=lease.spec.startup_timeout,
+                        user=setup_user(lease.backend),
+                    )
             return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
     except _StepFailed as failure:
         return failure.result
@@ -803,6 +786,7 @@ async def _grade_on(
     submission_archive: Path,
     environment: EnvironmentRequirements,
     grading: _SandboxGrading,
+    env: dict[str, str],
     *,
     preparation_timeout: float | None,
     user: str | None,
@@ -818,14 +802,14 @@ async def _grade_on(
     for setup in environment.setup_commands:
         await _run_checked(
             machine,
-            Command(("sh", "-c", setup), timeout=preparation_timeout, user=user),
+            Command(("sh", "-c", setup), env=env, timeout=preparation_timeout, user=user),
             "Grading environment setup failed",
         )
     # Setup provisions the declared environment; candidate files must replace its initial fixtures afterward.
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)
     setup_seconds = time.monotonic() - setup_started
-    result = await _staged_reward(with_user(machine, environment.execution_user), grading, {})
+    result = await _staged_reward(with_user(machine, environment.execution_user), grading, env)
     return replace(result, verifier_setup_seconds=setup_seconds)
 
 

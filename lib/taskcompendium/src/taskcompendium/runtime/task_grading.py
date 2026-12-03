@@ -57,8 +57,9 @@ async def sandbox_grade(
 ) -> GradeResult:
     """Grade a submission or run the empty control, reporting machine failures as infrastructure errors."""
     try:
-        if attempt is None:
-            return await grade_empty_in_sandbox(task, sandbox, timeout=timeout, judge_connection=judge_connection)
-        return await grade_in_sandbox(task, attempt, sandbox, timeout=timeout, judge_connection=judge_connection)
+        async with sandbox.context:
+            if attempt is None:
+                return await grade_empty_in_sandbox(task, sandbox, timeout=timeout, judge_connection=judge_connection)
+            return await grade_in_sandbox(task, attempt, sandbox, timeout=timeout, judge_connection=judge_connection)
     except (RuntimeError, OSError) as error:
         return GradeResult(Outcome.INFRA_ERROR, None, str(error))

@@ -6,14 +6,15 @@
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 
 from shellbox.context import ShellboxContext
-from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine, MachineFactory, MachineSpec
+from shellbox.machine import DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES, Machine
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult, GradingFailure, Outcome
 from taskcompendium.models import CONVERSATION_ANSWERS, NoGrader
+from taskcompendium.runtime.grading import EnterVerifierLease
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.submission import conversation_messages
 
@@ -74,7 +75,7 @@ class _Attempt:
     events: _EventDelivery
     grade: GradeResult
     outputs: dict[str, bytes]
-    verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None
+    verifier: EnterVerifierLease | None = None
     setup_seconds: float | None = None
     grading_seconds: float | None = None
 
@@ -111,7 +112,7 @@ class RolloutEngine:
         model: Model,
         *,
         rollout_id: str | None = None,
-        verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
+        verifier: EnterVerifierLease | None = None,
         observer: RolloutObserver | None = None,
     ) -> GradedRollout:
         """Run and grade one attempt of ``spec`` with ``model``. Release its resources outside the attempt deadline.
@@ -122,8 +123,7 @@ class RolloutEngine:
         events go to the observer within the cleanup deadline after the attempt releases its resources, and
         ``Rollout.metrics`` counts the events that the observer did not receive. An attempt that fails raises
         ``GradedRolloutInterrupted`` with the rollout so far and its grade.
-        ``verifier``, if supplied, acquires the verifier machine from the selected factory and prepared spec.
-        The caller owns its cleanup.
+        ``verifier``, if supplied, enters the Shellbox lease or reuses an entered lease for the same request.
         ``observer``, if supplied, receives this attempt's events in place of the engine's observer.
         """
         self.check(spec)

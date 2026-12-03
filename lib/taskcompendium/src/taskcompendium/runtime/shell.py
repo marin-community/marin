@@ -9,6 +9,7 @@ import json
 import os
 import uuid
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,8 +20,6 @@ from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
     Machine,
-    MachineFactory,
-    MachineSpec,
 )
 from shellbox.requirements import apply_machine_requirements
 from shellbox.users import with_user
@@ -182,6 +181,7 @@ class ShellEnvironment:
     output_limit_bytes: int
     workdir: str = DEFAULT_WORKSPACE
     shell_tool: BoundShellTool | None = None
+    lifetime: AsyncExitStack = field(default_factory=AsyncExitStack)
 
     @property
     def tools(self) -> tuple[FunctionDefinition, ...]:
@@ -206,7 +206,7 @@ class ShellEnvironment:
         return RuntimeEvidence(files, "{}")
 
     async def close(self) -> None:
-        await self.machine.close()
+        await self.lifetime.aclose()
 
 
 @dataclass(frozen=True)
@@ -242,14 +242,13 @@ class ShellFactory:
         ):
             raise ValueError("Shell factory cannot satisfy these environment requirements")
 
-        async def start(factory: MachineFactory, spec: MachineSpec) -> tuple[Machine, MachineSpec, str | None]:
-            prepared = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
-            return await factory.create(prepared), prepared, setup_user(factory.backend)
-
         request = apply_machine_requirements(requirements, self.sandbox.spec)
-        async with asyncio.timeout(request.startup_timeout):
-            machine, prepared, user = await self.sandbox.context.allocate_machine(request, start)
-        try:
+        async with AsyncExitStack() as lifetime:
+            async with asyncio.timeout(request.startup_timeout):
+                prepared = await asyncio.to_thread(prepare_machine_spec, requirements, request, dict(os.environ))
+                lease = self.sandbox.context.allocate_machine(prepared)
+                machine = await lifetime.enter_async_context(lease)
+            user = setup_user(lease.backend)
             initialized = await machine.run(
                 Command(("mkdir", "-p", prepared.workdir, "/output"), timeout=self.command_timeout)
             )
@@ -267,14 +266,12 @@ class ShellFactory:
                 result = await machine.run(Command(("sh", "-c", setup), timeout=self.command_timeout, user=user))
                 if result.exit_code != 0:
                     raise RuntimeError("Shell environment setup failed")
-        except BaseException:
-            await machine.close()
-            raise
-        return ShellEnvironment(
-            with_user(machine, requirements.execution_user),
-            task.output_paths,
-            self.command_timeout,
-            self.output_limit_bytes,
-            prepared.workdir,
-            tool,
-        )
+            return ShellEnvironment(
+                with_user(machine, requirements.execution_user),
+                task.output_paths,
+                self.command_timeout,
+                self.output_limit_bytes,
+                prepared.workdir,
+                tool,
+                lifetime.pop_all(),
+            )

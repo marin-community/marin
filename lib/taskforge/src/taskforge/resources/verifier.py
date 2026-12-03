@@ -1,15 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""One round-owned verifier, acquired through the engine's prepared-machine hook."""
+"""Reuse a Shellbox verifier lease across a round's grades."""
 
 import asyncio
 import logging
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
-from shellbox.machine import Machine, MachineFactory, MachineSpec, MachineTerminated, ResettableMachine
+from shellbox.context import MachineLease
+from shellbox.machine import MachineTerminated, ResettableMachine
 
 from taskforge.resources.execution import Notify, close_resource
 
@@ -26,8 +28,8 @@ class RoundVerifier:
 
     def __init__(self, engine: RolloutEngine, cleanup_timeout: float) -> None:
         self.engine, self.cleanup_timeout = engine, cleanup_timeout
-        self.machine: Machine | None = None
-        self.key: tuple[MachineFactory, MachineSpec] | None = None
+        self.machine_lease: MachineLease | None = None
+        self.lifetime = AsyncExitStack()
         self.lock = asyncio.Lock()
         self.index = 0
         self.notify: Notify = logging.warning
@@ -35,9 +37,9 @@ class RoundVerifier:
         self.grades = LeaseFirst(self)
 
     async def close(self) -> None:
-        machine, self.machine, self.key = self.machine, None, None
-        if machine is not None:
-            await close_resource(machine.close, self.notify, timeout=self.cleanup_timeout)
+        if self.machine_lease is not None:
+            self.machine_lease = None
+            await close_resource(self.lifetime.aclose, self.notify, timeout=self.cleanup_timeout)
 
     async def leased(
         self, spec: TaskRolloutSpec, model: Model, rollout_id: str | None, *, locked: bool
@@ -49,33 +51,28 @@ class RoundVerifier:
         leased = False
         lease = 0
 
-        async def acquire(factory: MachineFactory, prepared: MachineSpec) -> Machine:
+        async def acquire(request: MachineLease) -> MachineLease:
             nonlocal leased, lease
             if not locked and not leased:
                 await self.lock.acquire()
             leased = True
-            if self.machine is not None:
-                assert self.key is not None
-                last_factory, last_spec = self.key
-                if (
-                    last_factory is not factory
-                    or last_spec != prepared
-                    or not isinstance(self.machine, ResettableMachine)
-                ):
+            if self.machine_lease is not None:
+                machine = self.machine_lease.machine
+                if self.machine_lease.spec != request.spec or not isinstance(machine, ResettableMachine):
                     await self.close()
                 else:
                     try:
-                        await self.machine.reset()
+                        await machine.reset()
                     except MachineTerminated:
                         await self.close()
-            if self.machine is None:
-                self.machine = await factory.create(prepared)
-                self.key = (factory, prepared)
-                if isinstance(self.machine, ResettableMachine):
-                    await self.machine.reset()
+            if self.machine_lease is None:
+                machine = await self.lifetime.enter_async_context(request)
+                self.machine_lease = request
+                if isinstance(machine, ResettableMachine):
+                    await machine.reset()
             self.index += 1
             lease = self.index
-            return self.machine
+            return self.machine_lease
 
         try:
             result = await self.engine.run_task(spec, model, rollout_id=rollout_id, verifier=acquire)

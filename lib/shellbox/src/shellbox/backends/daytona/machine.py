@@ -275,11 +275,13 @@ class DaytonaMachine:
         resources: AsyncExitStack,
         *,
         output_collection_timeout: float = DEFAULT_OUTPUT_COLLECTION_TIMEOUT,
+        snapshot_name: str | None = None,
     ):
         self.sandbox = sandbox
         self.spec = spec
         self.resources = resources
         self.output_collection_timeout = output_collection_timeout
+        self.snapshot_name = snapshot_name
         self._closed = False
         # Why the machine closed itself, after which its sandbox is in an unknown state.
         self._lost: BaseException | None = None
@@ -852,10 +854,10 @@ class DaytonaMachineFactory:
                     auto_delete_interval=0,
                     labels=dict(self.labels),
                 )
+                snapshot_name = None
                 if self.image_build == DaytonaImageBuild.SNAPSHOT:
-                    params = CreateSandboxFromSnapshotParams(
-                        snapshot=await ensure_snapshot(client, request), **sandbox_fields
-                    )
+                    snapshot_name = await ensure_snapshot(client, request)
+                    params = CreateSandboxFromSnapshotParams(snapshot=snapshot_name, **sandbox_fields)
                 else:
                     params = CreateSandboxFromImageParams(
                         image=daytona_image(request.source), resources=request.resources, **sandbox_fields
@@ -886,7 +888,11 @@ class DaytonaMachineFactory:
                 if workdir_result.exit_code:
                     raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
             machine = DaytonaMachine(
-                sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
+                sandbox,
+                effective_spec,
+                lifetime,
+                output_collection_timeout=self.output_collection_timeout,
+                snapshot_name=snapshot_name,
             )
             if spec.required_command_user not in (None, "root", "0"):
                 await machine._require_user_switch()

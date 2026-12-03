@@ -5,14 +5,13 @@
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
-from shellbox.context import ShellboxContext
-from shellbox.machine import Machine, MachineFactory, MachineSpec
+from shellbox.context import MachineLease, ShellboxContext
+from shellbox.machine import Machine
 from shellbox.requirements import machine_spec
 from shellbox.users import without_user
 from taskcompendium.chat import assistant_message, conversation_event
@@ -31,7 +30,7 @@ from taskcompendium.models import (
     judge_spec,
 )
 from taskcompendium.runtime.environment import Sandbox
-from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sandbox
+from taskcompendium.runtime.grading import EnterVerifierLease, grade_in_agent_machine, grade_in_sandbox
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
@@ -115,7 +114,7 @@ async def _grade_rollout(
     resources: AsyncExitStack,
     *,
     stop_reason: str,
-    verifier: Callable[[MachineFactory, MachineSpec], Awaitable[Machine]] | None = None,
+    verifier: EnterVerifierLease | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
@@ -147,10 +146,8 @@ async def _grade_rollout(
 
     request = machine_spec(placement.environment, selection)
 
-    async def create(factory: MachineFactory, request: MachineSpec) -> Machine:
-        if verifier is not None:
-            return await verifier(factory, request)
-        return await _acquire_machine(selection, request, factory, cleanup, resources)
+    async def enter(lease: MachineLease) -> MachineLease:
+        return await _acquire_machine(selection, lease, cleanup, resources)
 
     return await grade_in_sandbox(
         task,
@@ -159,5 +156,5 @@ async def _grade_rollout(
         task_machine=machine,
         timeout=spec.limits.verifier_timeout,
         judge_connection=judge,
-        create=create,
+        verifier=enter if verifier is None else verifier,
     )

@@ -5,11 +5,11 @@
 
 import asyncio
 import os
-from dataclasses import dataclass
+from contextlib import AsyncExitStack
 from functools import partial
 from typing import Any, Protocol
 
-from shellbox.machine import Command, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Command
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
@@ -255,13 +255,6 @@ async def _sandbox_grade(
     return await sandbox_grade(task, attempt, sandbox, judge_connection=judge_connection)
 
 
-@dataclass(frozen=True)
-class _OracleMachine:
-    machine: Machine
-    workspace: str
-    user: str | None
-
-
 async def _oracle_attempt(
     task: TaskSpec,
     command: OracleCommand,
@@ -270,24 +263,22 @@ async def _oracle_attempt(
 ) -> GradingAttempt:
     """Stage the worker and oracle files and execute the oracle in a fresh machine."""
 
-    async def start(factory: MachineFactory, spec: MachineSpec) -> _OracleMachine:
-        async with asyncio.timeout(spec.startup_timeout):
-            prepared = await asyncio.to_thread(prepare_machine_spec, environment, spec, dict(os.environ))
-            return _OracleMachine(await factory.create(prepared), prepared.workdir, setup_user(factory.backend))
-
-    oracle = await context.context.allocate_machine(context.spec, start)
-    machine = oracle.machine
-    workspace = oracle.workspace
-    try:
+    async with context.context, AsyncExitStack() as lifetime:
+        async with asyncio.timeout(context.spec.startup_timeout):
+            request = await asyncio.to_thread(prepare_machine_spec, environment, context.spec, dict(os.environ))
+            lease = context.context.allocate_machine(request)
+            machine = await lifetime.enter_async_context(lease)
+        workspace = request.workdir
+        user = setup_user(lease.backend)
         await upload_resources(
             machine,
             (*task.resources.all, *task.resources.worker, *task.resources.oracle),
             ORACLE_TIMEOUT,
-            user=oracle.user,
+            user=user,
         )
         commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
         commands.extend(
-            Command(("sh", "-c", setup), cwd=workspace or None, timeout=ORACLE_TIMEOUT, user=oracle.user)
+            Command(("sh", "-c", setup), cwd=workspace or None, timeout=ORACLE_TIMEOUT, user=user)
             for setup in environment.setup_commands
         )
         commands.append(
@@ -330,5 +321,3 @@ async def _oracle_attempt(
             raise OracleFailed(f"Oracle wrote no readable answer file {command.answer_file}")
         reply = TextMessage(role="assistant", content=answer.stdout.decode(errors="replace"))
         return GradingAttempt(ConversationTrace(events=(*task.context.events, reply)))
-    finally:
-        await machine.close()
