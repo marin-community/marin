@@ -7,6 +7,7 @@
   "adversary.image": "${GRADER_BASE_IMAGE}",
   "budget.max_validation_retries": 2,
   "budget.max_modify_rounds": 2,
+  "budget.max_validate_calls": 0,
   "tools.output_chars": 20000,
   "sandbox.memory_mb": 8192,
   "sandbox.output_budget_mb": 1024,

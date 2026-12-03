@@ -921,3 +921,31 @@ async def test_arm_t_revalidates_on_submit_if_same_draft_validated_twice(proposa
     assert wp.terminal == Terminal.ACCEPTED
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
     assert stages == ["author", "validate", "author", "validate", "author", "validate", "review"]
+
+
+async def test_arm_t_enforces_max_validate_calls_per_session(proposal: TaskProposal) -> None:
+    root = Path(__file__).parents[1] / "src/taskforge/policy/defaults"
+    policy = load_policy(root).overlaid(
+        {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1, "budget.max_validate_calls": 1}
+    )
+    cfg = build_config(policy, "T", {})
+    log = EventLog()
+    responses = (
+        call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+        call("validate", {}, "validate-1"),
+        call("validate", {}, "validate-2"),
+        call("submit", {"notes": "done"}, "submit"),
+    )
+    wp = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        cfg,
+        resources(Envs(), responses),
+        log,
+        install=install,
+    )
+    assert wp.terminal == Terminal.ACCEPTED
+    stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
+    assert stages == ["author", "validate", "author", "review"]
+    assert wp.session is not None
+    replies = [m.content for m in wp.session.messages if m.role == "tool"]
+    assert any("budget for this session is exhausted" in reply for reply in replies)

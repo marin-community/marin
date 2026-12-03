@@ -4,7 +4,7 @@
 """Hydrate a fresh environment and continue the author's saved conversation."""
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import PurePosixPath
 
@@ -15,6 +15,7 @@ from taskforge.config import TaskforgeConfig
 from taskforge.effects.context import Context
 from taskforge.effects.events import Note
 from taskforge.effects.issues import EnvironmentSetupFailed
+from taskforge.harness.tools.validate import ValidateTool
 from taskforge.lowering import host_requirements, lowering_settings, requirements
 from taskforge.model.controls import CONTROL, CONTROLS
 from taskforge.model.llm import Message, Role
@@ -225,6 +226,11 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 ),
                 tuple(tool.schema for tool in tools.values()),
             )
+            validate_limit = policy.setting("budget.max_validate_calls", int)
+            validate_tool = tools.get("validate")
+            if validate_limit > 0 and isinstance(validate_tool, ValidateTool):
+                used = sum(1 for msg in session.messages for call in msg.tool_calls if call.name == "validate")
+                tools = {**tools, "validate": replace(validate_tool, remaining_calls=max(0, validate_limit - used))}
             if setup_failure is not None:
                 await ctx.emit(Note(f"{AUTHOR_IMAGE_FALLBACK}: {setup_failure}"))
                 notice = policy.prompt("author.environment_failure").render(
