@@ -263,6 +263,16 @@ checkpoints first. Nemotron CC v2.1 includes worker digests in its write
 bindings. Its verifier can read an earlier seal with explicit
 `--source-marker` and `--source-marker-sha256` pins.
 
+For original-row replay, `prepare inventory` imports the prior file pins and
+raw row counts. Use `hub-native` when the prior UUID audit projected from
+the pinned Hub revision. The worker verifies the Hub file metadata and
+bounds each identity-column read. For a direct compressed source with a
+pinned download inventory and no per-file row counts, use
+`compressed-direct --expected-provider-rows`. Replay checks each original
+file's compressed SHA-256, counts decoded records in order, and checks the
+sum against the frozen normalization input count before joining row locations.
+`prepare bind` pins the inventory and worker to each new cluster selection.
+
 `selection seal` reconciles the complete task reports, their independent
 readback, and the frozen store quality counts. It writes the seal and its
 metadata files locally. Upload the referenced files to the specified seal

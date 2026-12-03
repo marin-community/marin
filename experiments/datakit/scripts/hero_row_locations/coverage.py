@@ -19,11 +19,14 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index impo
 
 SELECTION_SCHEMA = "hero-cluster-selection-seal-v1"
 COVERAGE_SCHEMA = "hero-row-location-coverage-v1"
+STACK_SOURCE_SCHEMA = "hero-stack-v3-audited-row-locations-v1"
+STACK_AUDIT_SCHEMA = "hero-stack-v3-row-location-audit-v1"
 SOURCE_SCHEMAS = frozenset(
     {
         "hero-cluster13-qa-audited-row-locations-v1",
         "hero-nemotron-code-audited-row-locations-v1",
         "hero-original-row-locations-v1",
+        STACK_SOURCE_SCHEMA,
     }
 )
 SUMMARY_CAP = 128 * MAX_CONTROL_BYTES
@@ -77,8 +80,39 @@ def verify_native_replay_acceptance(receipt: dict) -> None:
     )
 
 
+def verified_stack_count(receipt: dict) -> int:
+    """Count reconciled replacement rows from a separately pinned audit."""
+    pin = receipt["verification_audit"]
+    audit = read_pinned_json(pin["uri"], pin["sha256"])
+    fields = (
+        "source",
+        "cluster",
+        "selection_seal",
+        "provider_files",
+        "selected_occurrences",
+        "quality_counts",
+        "verified_occurrences",
+        "verified_quality_counts",
+    )
+    counts = receipt["verified_quality_counts"]
+    caps = receipt["quality_counts"]
+    verified = receipt["verified_occurrences"]
+    require(
+        receipt["source"] == "stack-v3"
+        and audit["schema"] == STACK_AUDIT_SCHEMA
+        and audit["audited"] is True
+        and all(audit[field] == receipt[field] for field in fields)
+        and counts.keys() <= caps.keys()
+        and all(type(count) is int and 0 <= count <= caps[bucket] for bucket, count in counts.items())
+        and verified == sum(counts.values())
+        and receipt["complete_source_locators"] is (verified == receipt["selected_occurrences"]),
+        "Stack replacement audit does not reconcile to the frozen source",
+    )
+    return verified
+
+
 def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target: Fraction) -> dict:
-    """Count full source seals once and include previously verified pilot coordinates."""
+    """Count audited source coverage once against the frozen selection."""
     seal = read_pinned_json(selection["uri"], selection["sha256"])
     summary = pinned_object(seal, "selection-summary.json", SUMMARY_CAP)
     cluster, total = seal["cluster_id"], seal["selected_occurrences"]
@@ -101,6 +135,7 @@ def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target
     require(0 < target <= 1, "Coverage target must be greater than 0% and at most 100%")
     baseline = verified_baseline(seal, sources)
     completed = {}
+    located_by_source = {}
     for pin in pins:
         receipt = read_pinned_json(pin["uri"], pin["sha256"])
         source = receipt["source"]
@@ -110,7 +145,6 @@ def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target
             receipt["schema"] in SOURCE_SCHEMAS
             and receipt["cluster"] == cluster
             and receipt["selection_seal"] == selection
-            and receipt["complete_source_locators"] is True
             and receipt["complete_cluster"] is False
             and receipt["provider_files"] > 0
             and receipt["selected_occurrences"]
@@ -121,12 +155,18 @@ def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target
         )
         if receipt["schema"] == "hero-original-row-locations-v1" and receipt["identity_proof"] == "native-uuid":
             verify_native_replay_acceptance(receipt)
+        if receipt["schema"] == STACK_SOURCE_SCHEMA:
+            located_by_source[source] = verified_stack_count(receipt)
+        else:
+            require(receipt["complete_source_locators"] is True, f"Missing completed source proof for {source}")
+            located_by_source[source] = scope["selected_occurrences"]
         completed[source] = pin
     remaining = {}
     covered = 0
     for name, item in selected.items():
         occurrences = item["selected_occurrences"]
-        located = occurrences if name in completed else baseline.get(name, 0)
+        # Pilot and replay receipts can cover overlapping occurrences.
+        located = max(located_by_source.get(name, 0), baseline.get(name, 0))
         covered += located
         if located < occurrences:
             remaining[name] = occurrences - located
@@ -143,7 +183,7 @@ def build_coverage(selection: dict[str, str], pins: list[dict[str, str]], target
         "verified_source_receipts": completed,
         "remaining_by_source": remaining,
         "verified_pilot_occurrences_outside_sealed_sources": sum(
-            count for name, count in baseline.items() if name not in completed
+            count for name, count in baseline.items() if count > located_by_source.get(name, 0)
         ),
     }
 

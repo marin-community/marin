@@ -3,6 +3,7 @@
 
 """Exercise complete locator sealing for native and canonical row lookup."""
 
+import gzip
 from dataclasses import asdict
 from pathlib import Path
 from uuid import UUID
@@ -10,6 +11,7 @@ from uuid import UUID
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import zstandard
 
 from experiments.datakit.scripts.hero_row_locations import original_rows as workflow
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import sha256, stable_json
@@ -25,9 +27,12 @@ def _inputs(root: Path, kind: str) -> tuple[dict, list[str], int]:
     source = "fixture"
     fields: dict = {}
     raw = root / "original.parquet"
+    use_integers = kind == "native-int64"
+    if use_integers:
+        kind = "native-uuid"
     if kind == "native-uuid":
         fields.update(provider_field="uuid", normalized_field="retained")
-        uuids = [str(UUID(int=value)) for value in range(1, 5)]
+        uuids = [-1, 3, 1, 2**63 - 1] if use_integers else [str(UUID(int=value)) for value in range(1, 5)]
         a, b = "ab" * 16, "cd" * 16
         pq.write_table(pa.table({"uuid": [uuids[0], uuids[2], uuids[1], uuids[3]]}), raw)
         native_alternates = 1
@@ -106,7 +111,7 @@ def _inputs(root: Path, kind: str) -> tuple[dict, list[str], int]:
     return plan, [a, b], native_alternates
 
 
-@pytest.mark.parametrize("kind", ["native-uuid", "canonical-content"])
+@pytest.mark.parametrize("kind", ["native-uuid", "native-int64", "canonical-content"])
 def test_original_location_seal_retains_original_duplicate_matches(tmp_path, monkeypatch, kind):
     monkeypatch.setattr(workflow, "provider_snapshot", lambda fs, key: {"size": fs.size(key)})
     plan, ids, native_alternates = _inputs(tmp_path, kind)
@@ -125,9 +130,34 @@ def test_original_location_seal_retains_original_duplicate_matches(tmp_path, mon
         for row in pq.read_table(proof["locators"]["path"]).to_pylist():
             coordinates.setdefault(row["id"].hex(), []).append(row["file_row"])
     sealed = workflow.seal_source(plan, digest, root)
-    assert coordinates == {ids[0]: [0, 1], ids[1]: [2]}
+    assert {key: sorted(offsets) for key, offsets in coordinates.items()} == {ids[0]: [0, 1], ids[1]: [2]}
     assert sealed["provider_rows"] == 4
     assert sealed["selected_occurrences"] == 2
     assert sealed["quality_counts"] == {"0": 1, "2": 1}
     assert sealed["counts"]["alternate_physical_witnesses"] == native_alternates
     assert sealed["counts"]["main_occurrences_with_multiple_physical_witnesses"] == 1 - native_alternates
+
+
+@pytest.mark.parametrize("compression", ["gzip", "zstd"])
+def test_compressed_records_keep_original_record_offsets(tmp_path, monkeypatch, compression):
+    monkeypatch.setattr(workflow, "provider_snapshot", lambda fs, key: {"size": fs.size(key)})
+    digest, transform_digest = reconstruction_code_digests(ProviderTransform.DIRECT)
+    recipe = ReconstructionRecipe(ProviderTransform.DIRECT, "text", "id", 128, digest, transform_digest)
+    raw = b'{"id":"a","text":"alpha"}\n\n{"id":"b","text":""}\n{"id":"c","text":"gamma"}\n'
+    suffix, data = ("json.gz", gzip.compress(raw)) if compression == "gzip" else ("jsonl.zst", zstandard.compress(raw))
+    path = tmp_path / f"original.{suffix}"
+    path.write_bytes(data)
+    size = path.stat().st_size
+    plan = {"kind": "canonical-content", "recipe": asdict(recipe)}
+    spec = {
+        "uri": str(path),
+        "pin": {"size": size},
+        "original_pin": {"sha256": sha256(data)},
+        "max_bytes": size,
+        "rows": None,
+        "index": 4,
+    }
+    matches, bytes_read, raw_rows = workflow.provider_matches(plan, spec, None)
+    assert [(row["file_index"], row["file_row"]) for row in matches.to_pylist()] == [(4, 0), (4, 2)]
+    assert bytes_read == size
+    assert raw_rows == 3

@@ -99,16 +99,25 @@ def _may_contain_selected_id(group: pq.RowGroupMetaData, wanted: list[str]) -> b
     return position < len(wanted) and wanted[position] <= maximum
 
 
+def provider_identity_key(value: object) -> bytes:
+    """Encode a retained UUID or signed 64-bit provider ID as a join key."""
+    if type(value) is int and -(2**63) <= value < 2**63:
+        return value.to_bytes(16, "big", signed=True)
+    if isinstance(value, str) and value:
+        if value.startswith("<urn:uuid:") and value.endswith(">"):
+            value = value[10:-1]
+        return UUID(value).bytes
+    raise ValueError("Invalid retained provider identity")
+
+
 def _bindings(ids: list[str], values: list, rows: list[int], branch: str) -> pa.Table:
     identities = [bytes.fromhex(identity) for identity in ids]
     if any(len(identity) != 16 for identity in identities):
         raise ValueError("Canonical document IDs must contain 16 bytes")
-    if any(not isinstance(value, str) or not value for value in values):
-        raise ValueError("A selected record lacks its retained provider UUID")
     return pa.Table.from_arrays(
         [
             pa.array(identities, type=pa.binary(16)),
-            pa.array([UUID(value).bytes for value in values], type=pa.binary(16)),
+            pa.array([provider_identity_key(value) for value in values], type=pa.binary(16)),
             pa.array(rows, type=pa.int64()),
             pa.array([branch] * len(ids), type=pa.string()),
         ],
@@ -488,12 +497,10 @@ def project_provider_uuid_locators(
             input_schema = pa.schema([("provider_uuid", pa.binary(16)), ("file_row_offset", pa.int64())])
             for batch in parquet.iter_batches(columns=[provider_uuid_field], batch_size=8192, use_threads=False):
                 values = batch.column(0).to_pylist()
-                if any(not isinstance(value, str) or not value for value in values):
-                    raise ValueError("Original provider record lacks a valid UUID")
                 parts.append(
                     pa.Table.from_arrays(
                         [
-                            pa.array([UUID(value).bytes for value in values], type=pa.binary(16)),
+                            pa.array([provider_identity_key(value) for value in values], type=pa.binary(16)),
                             pa.array(range(offset, offset + batch.num_rows), type=pa.int64()),
                         ],
                         schema=input_schema,

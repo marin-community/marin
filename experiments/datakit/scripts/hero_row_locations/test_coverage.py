@@ -24,7 +24,7 @@ def test_coverage_counts_sealed_sources_once(tmp_path):
         "quality_counts": {"2": 21},
         "sources": {
             "x": {"selected_occurrences": 19, "quality_counts": {"2": 19}},
-            "y": {"selected_occurrences": 2, "quality_counts": {"2": 2}},
+            "stack-v3": {"selected_occurrences": 2, "quality_counts": {"2": 2}},
         },
     }
     seal = {
@@ -38,7 +38,7 @@ def test_coverage_counts_sealed_sources_once(tmp_path):
         "objects": {
             "selection-summary.json": write("summary.json", stable_json(summary)),
             "source-coverage.csv": write(
-                "coverage.csv", b"source,selected_occurrences,verified_located_occurrences\nx,19,1\ny,2,1\n"
+                "coverage.csv", b"source,selected_occurrences,verified_located_occurrences\nx,19,1\nstack-v3,2,1\n"
             ),
         },
     }
@@ -59,7 +59,7 @@ def test_coverage_counts_sealed_sources_once(tmp_path):
     pin = write("x.json", stable_json(receipt))
     coverage = build_coverage(selection, [pin], Fraction(95, 100))
     assert coverage["verified_occurrences"] == 20
-    assert coverage["remaining_by_source"] == {"y": 1}
+    assert coverage["remaining_by_source"] == {"stack-v3": 1}
     assert coverage["target_occurrences"] == 20
     assert coverage["target_reached"]
     with pytest.raises(ValueError, match="repeated source receipt"):
@@ -67,3 +67,24 @@ def test_coverage_counts_sealed_sources_once(tmp_path):
     wrong_selection = write("wrong.json", stable_json({**receipt, "selection_seal": {"uri": "another-selection"}}))
     with pytest.raises(ValueError, match="does not reconcile"):
         build_coverage(selection, [wrong_selection], Fraction(95, 100))
+
+    stack = {
+        **receipt,
+        "source": "stack-v3",
+        "schema": "hero-stack-v3-audited-row-locations-v1",
+        "complete_source_locators": False,
+        "selected_occurrences": 2,
+        "quality_counts": {"2": 2},
+        "verified_occurrences": 1,
+        "verified_quality_counts": {"2": 1},
+        "counts": {"selected_main_occurrences": 2},
+    }
+    stack["verification_audit"] = write(
+        "stack-audit.json",
+        stable_json({**stack, "schema": "hero-stack-v3-row-location-audit-v1", "audited": True}),
+    )
+    partial = write("stack.json", stable_json(stack))
+    assert build_coverage(selection, [pin, partial], Fraction(1))["verified_occurrences"] == 20
+    inflated = write("stack-inflated.json", stable_json({**stack, "verified_occurrences": 2}))
+    with pytest.raises(ValueError, match="Stack replacement audit"):
+        build_coverage(selection, [pin, inflated], Fraction(1))

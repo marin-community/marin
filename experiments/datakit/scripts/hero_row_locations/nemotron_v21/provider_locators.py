@@ -230,7 +230,7 @@ def wait_retry(attempt, response):
     sleep(delay)
 
 
-def verify_provider_pins(inventory, indices):
+def verify_provider_pins(inventory, indices, *, verify_xet=True):
     api = HfApi(token=True)
     for start in range(0, len(indices), HUB_API_BATCH):
         files = [inventory["files"][i] for i in indices[start : start + HUB_API_BATCH]]
@@ -256,7 +256,7 @@ def verify_provider_pins(inventory, indices):
             require(
                 row.size == file["provider_size"]
                 and row.blob_id == file["provider_git_blob"]
-                and row.xet_hash == file["provider_xet_hash"]
+                and (not verify_xet or row.xet_hash == file["provider_xet_hash"])
                 and row.lfs is not None
                 and row.lfs.sha256 == file["provider_sha256"]
                 and row.lfs.size == row.size,

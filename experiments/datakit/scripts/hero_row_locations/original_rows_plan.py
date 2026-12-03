@@ -5,15 +5,24 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from pathlib import Path
 
+from rigging.filesystem.buckets import filesystem_for
+
 from experiments.datakit.scripts.hero_row_locations import original_rows
+from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import provider_snapshot
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     MIB,
     pinned_json,
     require,
     sha256,
     stable_json,
+)
+from experiments.datakit.store.provider_reconstruction import (
+    ProviderTransform,
+    ReconstructionRecipe,
+    reconstruction_code_digests,
 )
 
 INVENTORY_CAP = 48 * MIB
@@ -45,6 +54,43 @@ def native_inventory(prior: dict, source: str) -> dict:
     ]
     require(sum(file["rows"] for file in files) == prior["provider_rows"], "Native provider inventory has missing rows")
     return {"kind": "native-uuid", "provider_field": prior["provider_uuid_field"], "provider_files": files}
+
+
+def hub_native_inventory(prior: dict, source: str) -> dict:
+    """Use the same pinned Hub Parquet files used by the historical UUID audit."""
+    require(prior["source"] == source, "Hub provider inventory belongs to another source")
+    files = []
+    for file in prior["files"]:
+        pin = {"size": file["provider_size"], "sha256": file["provider_sha256"]}
+        files.append(
+            {
+                **{
+                    key: file[key]
+                    for key in (
+                        "index",
+                        "uri",
+                        "repository_path",
+                        "provider_size",
+                        "provider_git_blob",
+                        "provider_sha256",
+                        "provider_xet_hash",
+                        "provisioned_uuid_column_bytes",
+                    )
+                },
+                "rows": file["expected_provider_rows"],
+                "pin": pin,
+                "original_pin": pin,
+                "max_bytes": file["provisioned_uuid_column_bytes"],
+                "historical_marker_sha256": file["historical_marker_sha256"],
+            }
+        )
+    require(sum(file["rows"] for file in files) == prior["provider_rows"], "Hub provider inventory has missing rows")
+    return {
+        "kind": "native-uuid",
+        "provider_field": prior["provider_uuid_field"],
+        "hub_provider": {"dataset": prior["dataset"], "provider_revision": prior["provider_revision"]},
+        "provider_files": files,
+    }
 
 
 def canonical_inventory(prior: dict, source: str) -> dict:
@@ -89,10 +135,63 @@ def canonical_inventory(prior: dict, source: str) -> dict:
     return {"kind": "canonical-content", "recipe": original["recipe"], "provider_files": files}
 
 
+def compressed_inventory(prior: dict, source: str, expected_rows: int) -> dict:
+    """Pin downloaded compressed records to the historical provider file list."""
+    (entry,) = [item for item in prior["sources"] if item["source"] == source]
+    (route,) = entry["routes"]
+    artifact = route["historical_artifact"]
+    files = sorted(route["file_pins"], key=lambda file: file["path"])
+    require(
+        route["historical_receipt_match"] is True
+        and [file["path"] for file in files] == sorted(route["historical_receipt_file_paths"])
+        and expected_rows > 0,
+        "Original compressed files do not match the frozen download",
+    )
+
+    def bind_file(item: tuple[int, dict]) -> dict:
+        index, file = item
+        path = file["path"]
+        digest = file["lfs_sha256"]
+        uri = f"{artifact}/{path}"
+        pin = provider_snapshot(*filesystem_for(uri))
+        require(
+            path.endswith((".json.gz", ".jsonl.gz", ".jsonl.zst"))
+            and len(digest) == 64
+            and pin["size"] == file["size"] > 0,
+            "Compressed provider file differs from the pinned original",
+        )
+        return {
+            "index": index,
+            "uri": uri,
+            "rows": None,
+            "pin": pin,
+            "origin": f"hf://datasets/{route['repo']}@{route['resolved_revision']}/{path}",
+            "original_pin": {"sha256": digest, "size": file["size"]},
+            "max_bytes": pin["size"],
+        }
+
+    with ThreadPoolExecutor(max_workers=16) as executor:
+        provider_files = list(executor.map(bind_file, enumerate(files)))
+    return {
+        "kind": "canonical-content",
+        "provider_input_artifact": artifact,
+        "expected_provider_rows": expected_rows,
+        "provider_files": provider_files,
+    }
+
+
 def prepare_provider(args: argparse.Namespace) -> None:
     prior = pinned_json(args.historical_manifest, args.historical_manifest_sha256, INVENTORY_CAP)
-    adapter = native_inventory if args.mode == "native-uuid" else canonical_inventory
-    inventory = adapter(prior, args.source)
+    if args.mode == "compressed-direct":
+        inventory = compressed_inventory(prior, args.source, args.expected_provider_rows)
+    else:
+        adapters = {
+            "native-uuid": native_inventory,
+            "hub-native": hub_native_inventory,
+            "canonical-content": canonical_inventory,
+        }
+        adapter = adapters[args.mode]
+        inventory = adapter(prior, args.source)
     files = inventory["provider_files"]
     require(
         [file["index"] for file in files] == list(range(len(files)))
@@ -127,10 +226,35 @@ def bind_selection(args: argparse.Namespace) -> None:
     (source,) = [entry for entry in full_inventory["sources"] if entry["marin_source"] == source_name]
     selected = summary["sources"][source_name]
     outputs = source["normalized_outputs"]
+    normalized_inputs = outputs["counters"]["zephyr/records_in"]
+    # A canonical replay can filter an original row before normalization.
+    # Its audited file inventory pins the raw row count for each input.
+    if "expected_provider_rows" in providers:
+        rows_match = providers["expected_provider_rows"] == normalized_inputs and source[
+            "normalization_input_paths"
+        ] == [providers["provider_input_artifact"]]
+        normalization = source["normalization_parameters"]
+        kind = ProviderTransform.DIRECT
+        providers["recipe"] = asdict(
+            ReconstructionRecipe(
+                kind,
+                normalization["text_field"],
+                normalization["id_field"],
+                normalization["max_whitespace_run_chars"],
+                *reconstruction_code_digests(kind),
+            )
+        )
+    else:
+        provider_rows = sum(file["rows"] for file in providers["provider_files"])
+        rows_match = (
+            normalized_inputs == provider_rows
+            if providers["kind"] == "native-uuid"
+            else 0 < normalized_inputs <= provider_rows
+        )
     require(
         seal["complete_frozen_selection"]
         and seal["cluster_id"] == summary["target_cluster"]
-        and outputs["counters"]["zephyr/records_in"] == sum(file["rows"] for file in providers["provider_files"])
+        and rows_match
         and sum(selected["quality_counts"].values()) == selected["selected_occurrences"]
         and 0 < args.key_tasks <= len(selected["ledgers"])
         and 0 < args.scan_tasks <= len(providers["provider_files"]),
@@ -168,7 +292,10 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     inventory = commands.add_parser("inventory")
     inventory.add_argument("--source", required=True)
-    inventory.add_argument("--mode", required=True, choices=("native-uuid", "canonical-content"))
+    inventory.add_argument(
+        "--mode", required=True, choices=("native-uuid", "hub-native", "canonical-content", "compressed-direct")
+    )
+    inventory.add_argument("--expected-provider-rows", type=int, default=0)
     inventory.add_argument("--historical-manifest", required=True)
     inventory.add_argument("--historical-manifest-sha256", required=True)
     inventory.add_argument("--out", type=Path, required=True)

@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Locate frozen occurrences in pinned original Parquet files.
+"""Locate frozen occurrences in pinned original provider files.
 
 Native UUID projection reads only the identity column. Canonical content
 replay retains every original match for transforms with at most one document
@@ -9,17 +9,21 @@ per input record. The same partitioned join and audit serve both routes.
 """
 
 import argparse
+import gzip
+import hashlib
 import json
 import logging
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from io import TextIOWrapper
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import UUID
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import zstandard
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem import cluster_config
 from rigging.filesystem.buckets import filesystem_for
@@ -38,6 +42,10 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_code.project import
     parquet_footer,
     provider_snapshot,
 )
+from experiments.datakit.scripts.hero_row_locations.nemotron_v21.provider_locators import (
+    bound_provider_ranges,
+    verify_provider_pins,
+)
 from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
     GIB,
     MIB,
@@ -53,6 +61,7 @@ from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index impo
 from experiments.datakit.scripts.metadata_cluster_reconstruction import _recipe
 from experiments.datakit.store.normalized_provider_uuids import (
     _column_bytes,
+    provider_identity_key,
     read_normalized_provider_uuids,
 )
 from experiments.datakit.store.provider_reconstruction import provider_normalizer
@@ -68,7 +77,7 @@ MAX_FILE_WITNESSES = 32 * MIB
 MAX_PROVIDER_BYTES = GIB
 MAX_NORMALIZED_SHARD = 128 * MIB
 PRIVATE = "s3://marin-us-east-02a/marin/user/"
-SOURCE_PREFIX = "s3://marin-na/"
+SOURCE_PREFIXES = ("s3://marin-na/", "s3://marin-us-east-02a/")
 BINDING_SCHEMA = pa.schema(BINDING_FIELDS.items())
 PROVIDER_SCHEMA = pa.schema(PROVIDER_FIELDS.items())
 KEY_SCHEMA = pa.schema([("provider_uuid", pa.binary(16))])
@@ -78,6 +87,7 @@ def load_plan(path: str, digest: str, route: Path) -> dict:
     """Verify the explicit source, original inventory, and frozen run scope."""
     plan = pinned_json(path, digest, MAX_PLAN)
     files = plan["provider_files"]
+    hub = plan.get("hub_provider")
     require(
         plan["schema"] == PLAN_SCHEMA
         and plan["worker_sha256"] == sha256(Path(__file__).read_bytes())
@@ -89,10 +99,34 @@ def load_plan(path: str, digest: str, route: Path) -> dict:
         and [file["index"] for file in files] == list(range(len(files)))
         and len({file["uri"] for file in files}) == len(files)
         and all(
-            file["uri"].startswith(SOURCE_PREFIX)
-            and file["uri"].endswith(".parquet")
+            (
+                file["uri"].startswith(SOURCE_PREFIXES)
+                if hub is None
+                else (
+                    plan["kind"] == "native-uuid"
+                    and file["uri"]
+                    == f"hf://datasets/{hub['dataset']}@{hub['provider_revision']}/{file['repository_path']}"
+                    and file["provider_size"] == file["pin"]["size"]
+                    and file["provider_sha256"] == file["original_pin"]["sha256"]
+                    and file["provisioned_uuid_column_bytes"] == file["max_bytes"]
+                )
+            )
+            and (
+                file["uri"].endswith(".parquet")
+                or (
+                    plan["kind"] == "canonical-content" and file["uri"].endswith((".json.gz", ".jsonl.gz", ".jsonl.zst"))
+                )
+            )
             and 0 < file["max_bytes"] <= MAX_PROVIDER_BYTES
-            and file["rows"] > 0
+            and (
+                (file["rows"] is not None and file["rows"] > 0)
+                or (
+                    plan["kind"] == "canonical-content"
+                    and not file["uri"].endswith(".parquet")
+                    and len(file["original_pin"]["sha256"]) == 64
+                    and plan["expected_provider_rows"] > 0
+                )
+            )
             and file["pin"]["size"] == file["original_pin"]["size"] > 0
             for file in files
         ),
@@ -288,10 +322,62 @@ def prepare_keys(plan: dict, digest: str, root: str, work: Path) -> dict:
     return receipt
 
 
-def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | None) -> tuple[pa.Table, int]:
+class DigestingProviderFile(BoundedRemoteFile):
+    """Verify bytes from a sequential compressed record stream."""
+
+    def __init__(self, stream, size: int, limit: int):
+        super().__init__(stream, size, limit)
+        self.digest = hashlib.sha256()
+
+    def read(self, size: int = -1) -> bytes:
+        require(self.tell() == self.bytes_read, "Compressed provider read left the original byte order")
+        data = super().read(size)
+        self.digest.update(data)
+        return data
+
+
+def compressed_record_matches(spec: dict, replay, columns: list[str]) -> tuple[pa.Table, int, int]:
+    """Read a pinned compressed JSONL stream and retain physical record order."""
+    fs, key = filesystem_for(spec["uri"])
+    matches = []
+    raw_rows = 0
+    with fs.open(key, "rb", block_size=64 * 1024, cache_type="none") as stream:
+        with DigestingProviderFile(stream, spec["pin"]["size"], spec["max_bytes"]) as reader:
+            decompressed = (
+                gzip.GzipFile(fileobj=reader)
+                if spec["uri"].endswith(".gz")
+                else zstandard.ZstdDecompressor().stream_reader(reader)
+            )
+            with TextIOWrapper(decompressed, encoding="utf-8") as records:
+                rows = (json.loads(line) for line in records if line.strip())
+                for row_offset, row in enumerate(rows):
+                    raw_rows += 1
+                    documents = list(replay([{field: row[field] for field in columns if field in row}]))
+                    require(len(documents) <= 1, "Canonical replay requires single-document input records")
+                    if documents:
+                        matches.append((bytes.fromhex(documents[0]["id"]), spec["index"], row_offset))
+            bytes_read = reader.bytes_read
+            require(bytes_read == spec["pin"]["size"], "Compressed original file was not fully consumed")
+            if spec["rows"] is None:
+                require(reader.digest.hexdigest() == spec["original_pin"]["sha256"], "Original bytes differ")
+    require(
+        (spec["rows"] is None or raw_rows == spec["rows"]) and provider_snapshot(fs, key) == spec["pin"],
+        "Original provider changed during read",
+    )
+    table = (
+        pa.Table.from_arrays(list(zip(*matches, strict=True)), schema=PROVIDER_SCHEMA)
+        if matches
+        else pa.Table.from_batches([], schema=PROVIDER_SCHEMA)
+    )
+    return table, bytes_read, raw_rows
+
+
+def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | None) -> tuple[pa.Table, int, int]:
     """Read every required source row in order, storing only hashed coordinates."""
     fs, key = filesystem_for(spec["uri"])
-    require(provider_snapshot(fs, key) == spec["pin"], "Original object pin changed before reading")
+    hub = plan.get("hub_provider")
+    if hub is None:
+        require(provider_snapshot(fs, key) == spec["pin"], "Original object pin changed before reading")
     raw_rows = 0
     parts = []
     native = plan["kind"] == "native-uuid"
@@ -300,8 +386,11 @@ def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | N
     else:
         recipe = _recipe(plan["recipe"])
         replay = provider_normalizer(recipe)
-        columns = PROVIDER_COLUMNS[recipe.transform]
-    with fs.open(key, "rb", block_size=64 * 1024, cache_type="none") as stream:
+        columns = PROVIDER_COLUMNS.get(recipe.transform, [recipe.text_field, recipe.id_field])
+        if not spec["uri"].endswith(".parquet"):
+            return compressed_record_matches(spec, replay, columns)
+    ranges = nullcontext(None) if hub is None else bound_provider_ranges(hub, spec)
+    with ranges as transport, fs.open(key, "rb", block_size=64 * 1024, cache_type="none") as stream:
         with BoundedRemoteFile(stream, spec["pin"]["size"], FOOTER_CAP) as reader:
             footer = parquet_footer(reader)
             require(footer.num_rows == spec["rows"], "Original provider footer row count changed")
@@ -314,7 +403,7 @@ def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | N
                 for batch in parquet.iter_batches(columns=columns, batch_size=8192 if native else 32, use_threads=False):
                     if native:
                         array = pa.array(
-                            [UUID(value).bytes for value in batch.column(0).to_pylist()], type=pa.binary(16)
+                            [provider_identity_key(value) for value in batch.column(0).to_pylist()], type=pa.binary(16)
                         )
                         parts.append(array)
                     else:
@@ -329,7 +418,8 @@ def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | N
                     raw_rows += batch.num_rows
                 bytes_read = reader.bytes_read
     require(
-        raw_rows == spec["rows"] and provider_snapshot(fs, key) == spec["pin"], "Original provider changed during read"
+        raw_rows == spec["rows"] and (hub is not None or provider_snapshot(fs, key) == spec["pin"]),
+        "Original provider changed during read",
     )
     if native:
         assert selected_uuids is not None
@@ -341,7 +431,7 @@ def provider_matches(plan: dict, spec: dict, selected_uuids: pa.ChunkedArray | N
         )
     else:
         matched = pa.concat_tables(parts) if parts else pa.Table.from_batches([], schema=PROVIDER_SCHEMA)
-    return matched, bytes_read
+    return matched, bytes_read if transport is None else transport["provider_range_response_body_bytes"], raw_rows
 
 
 def scan_provider(plan: dict, digest: str, root: str, rank: int, work: Path) -> list[dict]:
@@ -349,8 +439,12 @@ def scan_provider(plan: dict, digest: str, root: str, rank: int, work: Path) -> 
     if plan["kind"] == "native-uuid":
         keys = control(root + "/partitioned-keys", digest)
         selected_uuids = read_table(keys["filter"], KEY_SCHEMA, MAX_PART)["provider_uuid"]
+    indices = range(rank, len(plan["provider_files"]), plan["scan_tasks"])
+    if "hub_provider" in plan:
+        # Hub storage can change its transport hash while retaining the same bytes.
+        verify_provider_pins({**plan["hub_provider"], "files": plan["provider_files"]}, list(indices), verify_xet=False)
     reports = []
-    for i in range(rank, len(plan["provider_files"]), plan["scan_tasks"]):
+    for i in indices:
         path = f"{root}/provider-file={i:06d}"
         fs, key = filesystem_for(path + "/_complete.json")
         spec = plan["provider_files"][i]
@@ -360,11 +454,12 @@ def scan_provider(plan: dict, digest: str, root: str, rank: int, work: Path) -> 
             require(receipt["file"] == spec, "Existing projection refers to another original file")
             read_table(receipt["rows"], PROVIDER_SCHEMA, MAX_FILE_WITNESSES)
         else:
-            table, read_size = provider_matches(plan, spec, selected_uuids)
+            table, read_size, raw_rows = provider_matches(plan, spec, selected_uuids)
             receipt = {
                 "plan_sha256": digest,
                 "file": spec,
                 "read_bytes": read_size,
+                "raw_rows": raw_rows,
                 "rows": write_table(table, work, "matches.parquet", path, MAX_FILE_WITNESSES),
             }
             publish_marker(path + "/_complete.json", receipt)
@@ -384,6 +479,10 @@ def partition_provider(plan: dict, digest: str, root: str, work: Path) -> dict:
         )
         tables = list(pool.map(lambda item: read_table(item["rows"], PROVIDER_SCHEMA, MAX_FILE_WITNESSES), reports))
     path = root + "/partitioned-provider"
+    file_rows = [report["raw_rows"] for report in reports]
+    total_rows = sum(file_rows)
+    if "expected_provider_rows" in plan:
+        require(total_rows == plan["expected_provider_rows"], "Original file row counts differ from the frozen source")
     parts = {
         str(index): write_table(table, work, f"part-{index:02d}.parquet", path, MAX_PART)
         for index, table in partition_table(pa.concat_tables(tables))
@@ -392,7 +491,8 @@ def partition_provider(plan: dict, digest: str, root: str, work: Path) -> dict:
         "plan_sha256": digest,
         "parts": parts,
         "files": len(files),
-        "rows": sum(spec["rows"] for spec in files),
+        "file_rows": file_rows,
+        "rows": total_rows,
         "provider_receipts_sha256": sha256(stable_json(reports)),
         "candidate_provider_rows": sum(item["rows"]["rows"] for item in reports),
         "provider_read_bytes": sum(item["read_bytes"] for item in reports),
@@ -421,7 +521,7 @@ def join_locations(plan: dict, digest: str, root: str, rank: int, work: Path, ve
         receipt = {"plan_sha256": digest, "rank": rank, "audited": True, "join": joined}
         publish_marker(path + "/audit.json", receipt)
     else:
-        table, counts = join_partition(keys, originals, rank, [spec["rows"] for spec in plan["provider_files"]])
+        table, counts = join_partition(keys, originals, rank, provider_state["file_rows"])
         receipt = {
             "plan_sha256": digest,
             "rank": rank,
@@ -471,7 +571,7 @@ def seal_source(plan: dict, digest: str, root: str) -> dict:
         "complete_cluster": False,
         "identity_proof": plan["kind"],
         "partitions": receipts,
-        "coordinate_namespace": "zero-based original file and Parquet row ordinals",
+        "coordinate_namespace": "zero-based original file and record ordinals",
         "provider_uuid_column_semantics": (
             "canonical content ID; all matching coordinates retained"
             if plan["kind"] == "canonical-content"
