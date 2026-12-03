@@ -5,7 +5,7 @@ from typing import Any
 
 from rigging.task_errors import ErrorIdentity
 from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
-from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, StepReward, fold_grades
+from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
 from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -89,7 +89,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
                 step.messages,
             )
             for step in conversation.steps
-            for data in [step.transition.data if isinstance(step.transition.data, StepReward) else StepReward()]
+            for data in [step_reward(step.transition)]
         )
     grade = result.grade
     if isinstance(spec.task.grader, NoGrader) and steps:

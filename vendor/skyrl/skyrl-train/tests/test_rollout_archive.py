@@ -12,10 +12,11 @@ from finestore.rl.rollouts import (
     GradeStatus,
     GradeVerdict,
     GraderSource,
-    MessageRef,
     TaskInputRow,
+    iter_rollout_conversations,
     iter_rollouts,
     read_rollout,
+    read_rollout_conversation,
     read_rollout_group,
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, iter_evaluation_traces, read_evaluations, run_records_root
@@ -132,10 +133,10 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
             assert len(task_result.answers) == 2
             record = read_rollout(records_uri, attempt_id="attempt", rollout_id=task_result.answers[0].rollout_id)
             assert record is not None
-            group = read_rollout_group(records_uri, attempt_id="attempt", group_id=record.group_id)
-            assert [member.repetition_index for member in group] == [0, 1]
-            assert {member.rollout_id for member in group} == {answer.rollout_id for answer in task_result.answers}
-            assert {row.rollout_id for row in iter_rollouts(records_uri, attempt_id="attempt", step=task_result.step)} == {
+            group = read_rollout_group(records_uri, attempt_id="attempt", group_id=record.attempt.group_id)
+            assert [member.attempt.repetition_index for member in group] == [0, 1]
+            assert {member.attempt.rollout_id for member in group} == {answer.rollout_id for answer in task_result.answers}
+            assert {row.attempt.rollout_id for row in iter_rollouts(records_uri, attempt_id="attempt", step=task_result.step)} == {
                 answer.rollout_id for answer in task_result.answers
             }
             assert not list(iter_evaluation_traces(str(tmp_path), attempt_id="attempt"))
@@ -143,12 +144,12 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
         await worker.shutdown()
 
     if phase == "train":
-        assert record.group_id == "lease"
-        assert read_rollout_group(records_uri, attempt_id="attempt", group_id=record.group_id) == [record]
-    assert (record.step, record.phase) == (11 if phase == "train" else EVAL_ONLY_STEP, phase)
+        assert record.attempt.group_id == "lease"
+        assert read_rollout_group(records_uri, attempt_id="attempt", group_id=record.attempt.group_id) == [record]
+    assert (record.attempt.step, record.attempt.phase) == (11 if phase == "train" else EVAL_ONLY_STEP, phase)
     [conversation] = record.conversations
-    [grade] = record.grades
-    assert grade.source is GraderSource.TASK_GRADING and grade.message_ref is None
+    [grade] = record.attempt.grades
+    assert grade.source is GraderSource.TASK_GRADING
     assert (grade.status, grade.failure, grade.verdict) == (
         GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
     )
@@ -159,9 +160,9 @@ async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path
     assert not grade.process.stderr.truncated
     reply = conversation.messages[-1]
     assert json.loads(reply.message.content_json) == "sample response"
-    assert conversation.tokens(reply.generation.prompt) == [1]
-    assert conversation.tokens(reply.generation.response) == [2]
-    assert record.input_row == input_row
+    assert conversation.tokens(reply.generation.prompt_token_span) == [1]
+    assert conversation.tokens(reply.generation.response_token_span) == [2]
+    assert record.attempt.input_row == input_row
 
 
 @pytest.mark.asyncio
@@ -209,8 +210,8 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         await worker.shutdown()
     [error] = caught.value.exceptions
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
-    assert record.stop_reason == "error"
-    assert record.failure.operation == "model"
+    assert record.attempt.stop_reason == "error"
+    assert record.attempt.failure.operation == "model"
     [chat] = record.conversations
     assert [json.loads(entry.message.content_json) for entry in chat.messages] == [
         "Question", "sample response", "Follow-up"
@@ -218,7 +219,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     if pinned_prompt == (1, 2, 3):
         assert error is model_error
         assert chat.unanswered_request.message_count == 3
-        assert chat.tokens(chat.unanswered_request.prompt) == [1, 2, 3]
+        assert chat.tokens(chat.unanswered_request.prompt_token_span) == [1, 2, 3]
     else:
         assert isinstance(error, RolloutContractError)
         assert chat.unanswered_request is None
@@ -253,11 +254,11 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
     finally:
         await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
-    assert (record.failure.exception_type, record.failure.provider_status_code) == (
+    assert (record.attempt.failure.exception_type, record.attempt.failure.provider_status_code) == (
         ("ConnectionError", None) if transport_failure else ("ModelServerError", 503)
     )
     [chat] = record.conversations
-    assert chat.tokens(chat.unanswered_request.prompt) == [11, 12, 13]
+    assert chat.tokens(chat.unanswered_request.prompt_token_span) == [11, 12, 13]
 
 
 @pytest.mark.asyncio
@@ -289,7 +290,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     message = chat.messages[-1]
     assert message.message is None
     assert json.loads(message.invalid_message_json) == {"content": "sample response"}
-    [grade] = record.grades
+    [grade] = record.attempt.grades
     assert (grade.source, grade.status, grade.scores) == (
         GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, [0.0]
     )
@@ -320,9 +321,9 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     finally:
         await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
-    [grade] = record.grades
+    [grade] = record.attempt.grades
     assert (grade.source, grade.scores) == (GraderSource.TASK_GRADING, [1.0])
-    assert (record.outcome.status, record.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
+    assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
 
 
 def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
@@ -402,27 +403,27 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
         archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
     finally:
         archive.close()
-    stored = read_rollout(run_records_root(str(tmp_path)), attempt_id="attempt", rollout_id="rollout")
+    records_uri = run_records_root(str(tmp_path))
+    stored = read_rollout(records_uri, attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
-    assert [row.rollout_id for row in read_rollout_group(run_records_root(str(tmp_path)), attempt_id="attempt", group_id="group")] == [
+    assert [row.attempt.rollout_id for row in read_rollout_group(records_uri, attempt_id="attempt", group_id="group")] == [
         "rollout",
         "peer",
     ]
-    verdict, group_grade, turn_grade = stored.grades
+    verdict, group_grade = stored.attempt.grades
     assert (verdict.source, verdict.scores, verdict.verdict) == (GraderSource.TASK_GRADING, [0.75], GradeVerdict.PASS)
     assert (group_grade.source, group_grade.scores) == (GraderSource.GROUP_GRADER, [0.5])
-    assert (turn_grade.source, turn_grade.scores, turn_grade.message_ref) == (
-        GraderSource.EPISODE,
-        [0.25],
-        MessageRef(conversation_index=0, message_index=1),
-    )
     chat, rejected = stored.conversations
+    assert read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1) == rejected
+    assert list(iter_rollout_conversations(records_uri, attempt_id="attempt", rollout_id="rollout")) == [chat, rejected]
     assert chat.token_ids == [1, 2, 3, 4, 5]
     system, call, tool, reply, _ = chat.messages
+    [turn_grade] = call.generation.grades
+    assert (turn_grade.source, turn_grade.scores) == (GraderSource.EPISODE, [0.25])
     assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
-    assert chat.tokens(call.generation.prompt) == [1]
-    assert chat.tokens(reply.generation.prompt) == [1, 2, 3]
-    assert chat.tokens(reply.generation.response) == [4]
+    assert chat.tokens(call.generation.prompt_token_span) == [1]
+    assert chat.tokens(reply.generation.prompt_token_span) == [1, 2, 3]
+    assert chat.tokens(reply.generation.response_token_span) == [4]
     assert json.loads(system.message.content_json) == "Follow the instructions"
     assert call.generation.response_text == "<tool>calculator</tool>"
     [tool_call] = call.message.tool_calls
@@ -433,10 +434,10 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     assert json.loads(chat.request_options_json(call.generation)) == options
     assert json.loads(chat.request_options_json(reply.generation)) == options | {"temperature": 0}
     assert chat.unanswered_request.message_count == 5
-    assert chat.tokens(chat.unanswered_request.prompt) == [1, 2, 3, 4, 5]
+    assert chat.tokens(chat.unanswered_request.prompt_token_span) == [1, 2, 3, 4, 5]
     assert rejected.unanswered_request.context_rejected
-    assert rejected.tokens(rejected.unanswered_request.prompt) == [20, 21]
+    assert rejected.tokens(rejected.unanswered_request.prompt_token_span) == [20, 21]
     assert json.loads(rejected.request_options_json(rejected.unanswered_request)) == {"temperature": 0.25}
-    [artifact] = stored.artifacts
+    [artifact] = stored.attempt.artifacts
     assert artifact.path == "/workspace/result.txt"
     assert ReadView(run_records_root(str(tmp_path))).resolve(artifact.uri) == b"42\n"

@@ -437,19 +437,25 @@ and typed attempt fields keyed by `(attempt_id, field)` in the same store under
 `<export_root>/run-records`. The evaluations table stores scored task rows keyed by
 `(attempt_id, step, evaluation, task_id)`. Evaluators without rollout IDs use
 `evaluation_traces` for turn dumps, keyed by `(attempt_id, step, evaluation, trace_index)`.
-`finestore.rl.rollouts` stores completed native train and eval task attempts
-in `rollouts`, keyed by `(attempt_id, rollout_id)`. Evaluation answers link to
-these records by rollout ID. Standalone evaluations use step `-1` in both
-tables. Pass the run-record store URI to `iter_rollouts`, `read_rollout` or
-`read_rollout_group`. The group reader orders attempts by repetition and retry.
-Transcript entries hold a chat message or the original malformed payload.
-Model generations identify the prompt and response token spans. An unanswered
-request records the submitted message prefix, request options and known prompt
-tokens. The worker's outcome is stored alongside source-tagged grader results.
-For dataset-backed attempts, `input_row` points to the input artifact and its
-pre-filter row. It includes the artifact identity when supplied at launch.
-Resolve captured file URIs with `ReadView.resolve` on the
-run-record store. The record and its blobs commit together.
+`finestore.rl.rollouts` stores native train and eval conversations in
+`rollout_conversations`, keyed by `(attempt_id, rollout_id, conversation_index)`.
+Use `read_rollout_conversation` to fetch one transcript or
+`iter_rollout_conversations` to scan transcripts. Transcript entries keep chat
+messages, including structured tool calls or the original malformed payload.
+Model generations carry exact prompt and response token spans and any grades
+for that response. An unanswered request keeps the submitted message count,
+request options and any prompt tokens supplied by the request or transport error.
+
+`rollout_attempts` stores task provenance, group and retry identity, outcome,
+attempt-level grades and file references once per `(attempt_id, rollout_id)`.
+An attempt can have zero conversations. `input_row` points to the input artifact
+and its pre-filter row, with the artifact identity when supplied at launch.
+Evaluation answers link to attempts by rollout ID. Standalone evaluations use
+step `-1`. Pass the run-record store URI to `read_rollout` to assemble one
+attempt, or to `read_rollout_group` to assemble a group in repetition and retry
+order. Both tables and the captured files commit together. Resolve file URIs
+with `ReadView.resolve` on the run-record store.
+
 `update_attempt` commits a writer's supplied fields;
 omitted fields remain stored and explicit null clears a field. Native configuration,
 terminal result, startup information and checkpoint ancestry have separate fields.

@@ -269,11 +269,12 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
     assert waits == [1, 2]
     final = read_rollout(run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.rollout_id)
     assert final is not None
-    records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.group_id)
-    assert [record.retry_index for record in records] == [0, 1, 2]
-    assert len({record.rollout_id for record in records}) == 3
-    assert [record.failure.operation if record.failure else None for record in records] == ["start", "start", None]
-    assert {metric.name: metric.value for metric in final.metrics}["rollout_retries"] == 2
+    records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.attempt.group_id)
+    assert [record.attempt.retry_index for record in records] == [0, 1, 2]
+    assert all(not record.conversations for record in records[:2])
+    assert len({record.attempt.rollout_id for record in records}) == 3
+    assert [record.attempt.failure.operation if record.attempt.failure else None for record in records] == ["start", "start", None]
+    assert {metric.name: metric.value for metric in final.attempt.metrics}["rollout_retries"] == 2
 
 
 @pytest.mark.asyncio

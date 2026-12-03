@@ -1,13 +1,17 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The serialized exchange format for completed native RL rollouts."""
+"""FineStore exchange format for native RL conversations and their attempts."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
+from contextlib import closing
+from dataclasses import dataclass
 from enum import StrEnum
+from itertools import groupby
+from operator import itemgetter
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from rigging.task_errors import ErrorCategory, RetryDisposition
 
 from finestore.layout import OnConflict
@@ -15,8 +19,10 @@ from finestore.reader import ReadView
 from finestore.schema import arrow_schema
 from finestore.store import DataStore
 
-ROLLOUTS_TABLE = "rollouts"
-ROLLOUTS_KEY = ("attempt_id", "rollout_id")
+ROLLOUT_ATTEMPTS_TABLE = "rollout_attempts"
+ROLLOUT_CONVERSATIONS_TABLE = "rollout_conversations"
+ROLLOUT_ATTEMPT_KEY = ("attempt_id", "rollout_id")
+ROLLOUT_CONVERSATION_KEY = (*ROLLOUT_ATTEMPT_KEY, "conversation_index")
 RolloutPhase = Literal["train", "eval"]
 
 
@@ -68,23 +74,15 @@ class GraderSource(StrEnum):
     GROUP_GRADER = "group_grader"
 
 
-class MessageRef(BaseModel):
-    """Zero-based positions in the rollout's conversations and the selected conversation's messages."""
-
-    conversation_index: int
-    message_index: int
-
-
 class RolloutGrade(BaseModel):
     """One grader's outputs for a rollout or a specific model response."""
 
     source: GraderSource
-    message_ref: MessageRef | None = None
     status: GradeStatus
     scores: list[float]
     verdict: GradeVerdict
     failure: GradeFailure | None = None
-    message: str | None = None
+    reason: str | None = None
     detail_json: str | None = None
     diagnostics_json: str | None = None
     duration_seconds: float | None = None
@@ -101,13 +99,14 @@ class TokenSpan(BaseModel):
 class ModelGeneration(BaseModel):
     """Token and request evidence for a model response."""
 
-    prompt: TokenSpan
-    response: TokenSpan
+    prompt_token_span: TokenSpan
+    response_token_span: TokenSpan
     request_options_json: str | None = None
     logprobs: list[float] | None = None
     stop_reason: str
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
+    grades: list[RolloutGrade] = Field(default_factory=list)
 
 
 class RolloutToolCall(BaseModel):
@@ -119,7 +118,7 @@ class RolloutToolCall(BaseModel):
 
 
 class ChatMessage(BaseModel):
-    role: str
+    role: str = Field(min_length=1)
     content_json: str | None = None
     tool_calls: list[RolloutToolCall] | None = None
     tool_call_id: str | None = None
@@ -138,14 +137,17 @@ class UnansweredRequest(BaseModel):
     """A model request that produced no usable turn, with exact prompt tokens when known."""
 
     message_count: int
-    prompt: TokenSpan | None = None
+    prompt_token_span: TokenSpan | None = None
     request_options_json: str | None = None
     context_rejected: bool = False
 
 
 class RolloutConversation(BaseModel):
-    """An ordered transcript and the tokens referenced by its model generations."""
+    """One recorded conversation, keyed by its position within the rollout."""
 
+    attempt_id: str
+    rollout_id: str
+    conversation_index: int
     messages: list[RolloutMessage]
     default_request_options_json: str
     token_ids: list[int]
@@ -196,11 +198,11 @@ class RolloutOutcome(BaseModel):
 
 class RolloutMetric(BaseModel):
     name: str
-    value: float
+    value: FiniteFloat = Field(strict=True)
 
 
-class RolloutRecord(BaseModel):
-    """One physical rollout attempt and its evidence, with the train or eval step that scheduled it."""
+class RolloutAttempt(BaseModel):
+    """Task, grading, and execution data shared by one rollout's conversations."""
 
     schema_version: Literal[1] = 1
     attempt_id: str
@@ -219,7 +221,6 @@ class RolloutRecord(BaseModel):
     input_row: TaskInputRow | None = None
     sampling_json: str
     stop_reason: str
-    conversations: list[RolloutConversation]
     grades: list[RolloutGrade] = Field(default_factory=list)
     group_grader: str | None = None
     outcome: RolloutOutcome
@@ -228,18 +229,33 @@ class RolloutRecord(BaseModel):
     metrics: list[RolloutMetric] = Field(default_factory=list)
 
 
-_ROLLOUT_SCHEMA = arrow_schema(RolloutRecord)
+@dataclass(frozen=True)
+class RolloutRecord:
+    """A rollout assembled from its attempt and ordered conversation rows."""
+
+    attempt: RolloutAttempt
+    conversations: tuple[RolloutConversation, ...]
+
+
+_ATTEMPT_SCHEMA = arrow_schema(RolloutAttempt)
+_CONVERSATION_SCHEMA = arrow_schema(RolloutConversation)
 
 
 class RolloutLog:
-    """Publish rollout records and their named artifacts in one FineStore commit."""
+    """Publish attempts, conversations, and captured files in one commit."""
 
     def __init__(self, records_uri: str):
         self._store = DataStore.open(records_uri)
         self._store.table(
-            ROLLOUTS_TABLE,
-            primary_key=ROLLOUTS_KEY,
-            schema=_ROLLOUT_SCHEMA,
+            ROLLOUT_ATTEMPTS_TABLE,
+            primary_key=ROLLOUT_ATTEMPT_KEY,
+            schema=_ATTEMPT_SCHEMA,
+            on_conflict=OnConflict.SUPERSEDE,
+        )
+        self._store.table(
+            ROLLOUT_CONVERSATIONS_TABLE,
+            primary_key=ROLLOUT_CONVERSATION_KEY,
+            schema=_CONVERSATION_SCHEMA,
             on_conflict=OnConflict.SUPERSEDE,
         )
 
@@ -249,10 +265,38 @@ class RolloutLog:
         with self._store.unbounded_transaction() as transaction:
             for name, content in artifacts.items():
                 transaction.write_object(name, content)
-            transaction.table(ROLLOUTS_TABLE).extend(record.model_dump() for record in records)
+            transaction.table(ROLLOUT_ATTEMPTS_TABLE).extend(record.attempt.model_dump() for record in records)
+            transaction.table(ROLLOUT_CONVERSATIONS_TABLE).extend(
+                conversation.model_dump() for record in records for conversation in record.conversations
+            )
 
     def close(self) -> None:
         self._store.close()
+
+
+def _conversation_rows(view: ReadView, attempt_id: str, rollout_id: str | None = None) -> Generator[dict]:
+    where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
+    if rollout_id is not None:
+        where.append(("rollout_id", "==", rollout_id))
+    return view.iter_rows(ROLLOUT_CONVERSATIONS_TABLE, where=where)
+
+
+def iter_rollout_conversations(
+    records_uri: str, *, attempt_id: str, rollout_id: str | None = None
+) -> Iterator[RolloutConversation]:
+    """Read conversation rows in rollout and conversation order."""
+    for row in _conversation_rows(ReadView(records_uri), attempt_id, rollout_id):
+        yield RolloutConversation.model_validate(row)
+
+
+def read_rollout_conversation(
+    records_uri: str, *, attempt_id: str, rollout_id: str, conversation_index: int
+) -> RolloutConversation | None:
+    """Look up one conversation without loading its siblings."""
+    row = ReadView(records_uri).point(
+        ROLLOUT_CONVERSATIONS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id, conversation_index=conversation_index
+    )
+    return None if row is None else RolloutConversation.model_validate(row)
 
 
 def iter_rollouts(
@@ -275,19 +319,44 @@ def iter_rollouts(
         if value is not None:
             where.append((column, "==", value))
     view = ReadView(records_uri)
-    for row in view.iter_rows(ROLLOUTS_TABLE, where=where):
-        yield RolloutRecord.model_validate(row)
+    with closing(view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where)) as attempts:
+        if (row := next(attempts, None)) is None:
+            return
+        with closing(_conversation_rows(view, attempt_id)) as rows:
+            conversations = groupby(rows, key=itemgetter("rollout_id"))
+            current = next(conversations, None)
+            while row is not None:
+                attempt = RolloutAttempt.model_validate(row)
+                while current is not None and current[0] < attempt.rollout_id:
+                    current = next(conversations, None)
+                transcript = ()
+                if current is not None and current[0] == attempt.rollout_id:
+                    transcript = tuple(RolloutConversation.model_validate(chat) for chat in current[1])
+                yield RolloutRecord(attempt, transcript)
+                row = next(attempts, None)
 
 
 def read_rollout(records_uri: str, *, attempt_id: str, rollout_id: str) -> RolloutRecord | None:
     """Read one physical rollout within a run attempt, or return None if absent."""
-    row = ReadView(records_uri).point(ROLLOUTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
-    return None if row is None else RolloutRecord.model_validate(row)
+    view = ReadView(records_uri)
+    row = view.point(ROLLOUT_ATTEMPTS_TABLE, attempt_id=attempt_id, rollout_id=rollout_id)
+    return None if row is None else _assemble_rollout(view, RolloutAttempt.model_validate(row))
 
 
 def read_rollout_group(records_uri: str, *, attempt_id: str, group_id: str) -> list[RolloutRecord]:
     """Read a group's physical attempts in sample and retry order."""
-    return sorted(
-        iter_rollouts(records_uri, attempt_id=attempt_id, group_id=group_id),
-        key=lambda row: (row.repetition_index, row.retry_index),
+    view = ReadView(records_uri)
+    where = [("attempt_id", "==", attempt_id), ("group_id", "==", group_id)]
+    attempts = (RolloutAttempt.model_validate(row) for row in view.iter_rows(ROLLOUT_ATTEMPTS_TABLE, where=where))
+    return [
+        _assemble_rollout(view, attempt)
+        for attempt in sorted(attempts, key=lambda row: (row.repetition_index, row.retry_index))
+    ]
+
+
+def _assemble_rollout(view: ReadView, attempt: RolloutAttempt) -> RolloutRecord:
+    conversations = tuple(
+        RolloutConversation.model_validate(row)
+        for row in _conversation_rows(view, attempt.attempt_id, attempt.rollout_id)
     )
+    return RolloutRecord(attempt, conversations)

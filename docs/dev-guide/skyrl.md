@@ -131,17 +131,19 @@ disposition but do not restart the task.
 Native receipts and numeric metrics use the [FineStore run-record contract](https://github.com/marin-community/marin/blob/main/lib/finestore/README.md#package-boundary).
 See [RL launching](../references/rl-launching.md) for checkpoint continuation and retry procedures.
 
-Native task workers publish each completed train and evaluation rollout to the
-`rollouts` table under `<export_path>/run-records`. The key is
-`(attempt_id, rollout_id)`. A retry has its own rollout ID and records the same
-group and repetition with a higher retry index. Publication happens before the
-buffer admits the group. Evaluation answers link to their rollouts by ID.
+Native task workers commit completed train and evaluation rollouts under
+`<export_path>/run-records` before buffer admission. Evaluation answers link
+to `rollout_attempts` by rollout ID. A retry has its own rollout ID and
+records the same group and repetition with a higher retry index.
 
-Each record includes ordered messages, request options, token spans, the
-worker's outcome, and grader results with bounded process streams. A record
-with an input row points to the source artifact and its pre-filter row index.
-The run's resolved launch config holds the execution settings. Captured files
-are FineStore blobs.
+`rollout_conversations` stores one transcript per row. Read it with
+`finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore
+URI and the attempt ID, rollout ID and conversation index. Each transcript
+holds ordered messages, request options and token spans. Grades for a specific
+response sit with that response. Attempt rows hold the input artifact and
+pre-filter row index, the worker's outcome, and attempt-level grader results
+with bounded process streams. The run's resolved launch config holds execution
+settings. FineStore commits both tables with the captured file blobs.
 
 Pass the catalog's FineStore URI, attempt ID, and group ID to
 `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,

@@ -450,7 +450,7 @@ best checkpoint step, or `none eligible`.
 | `run_inputs.json` | The runner's declared task, initializer, settings and requirements. |
 | `exports/run-records/` | FineStore attempt records, numeric metrics and per-task evaluations. |
 | FineStore `evaluations` table | One task per attempt, evaluation and step, with task content digest, ordered answers, native rewards, verifier bounds, normalized verifier scores, outcomes and canonical strata. `finestore.rl.run_records.read_evaluations` reads it. |
-| FineStore `rollouts` table | Completed native task attempts in training and evaluation, including retries, input dataset and row, conversations, and grader results. Use `finestore.rl.rollouts.iter_rollouts` to stream records for the attempt. |
+| FineStore `rollout_attempts` and `rollout_conversations` tables | Completed native training and evaluation attempts and their transcripts. Use `finestore.rl.rollouts.iter_rollout_conversations` to read transcripts or `iter_rollouts` to assemble attempts. |
 | FineStore `evaluation_traces` table | Evaluation turns from older runs and other runners with `trainer.dump_eval_results` enabled. `finestore.rl.run_records.iter_evaluation_traces` streams them by attempt, profile, and step. Use step `-1` for an eval-only run. |
 | Native checkpoint root | The receipt records recovery checkpoint locations and lineage. Snowball uses 14-day scratch storage. When enabled, Mochi writes checkpoints under its run path. |
 | `exports/best_checkpoint.json` | The selected step and its evaluation evidence, written when a checkpoint is eligible. |
