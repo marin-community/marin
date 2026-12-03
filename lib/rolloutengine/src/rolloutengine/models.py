@@ -101,6 +101,15 @@ class ModelRequestError(RuntimeError):
     prompt_token_ids: tuple[int, ...] | None = None
 
 
+class RenderedRequestFailure(ModelRequestError):
+    """Carry the rendered prompt while preserving the transport's failure identity."""
+
+    def __init__(self, error: Exception, prompt_token_ids: tuple[int, ...]):
+        self.error = error
+        self.prompt_token_ids = prompt_token_ids
+        super().__init__(str(error))
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
@@ -231,6 +240,7 @@ class Rollout:
 
 
 def rollout_sample_conversation(conversations: Sequence[ConversationRecord]) -> ConversationRecord | None:
+    """Skip a terminal rejected request when selecting the sampled conversation."""
     if not conversations:
         return None
     last = conversations[-1]

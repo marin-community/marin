@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
-from rolloutengine.models import ModelRequestError, RolloutContractError
+from rolloutengine.models import ModelRequestError, RenderedRequestFailure, RolloutContractError
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from verifyit.reasoning_markup import (
@@ -450,7 +450,13 @@ class DirectModelClient:
             headers = {"x-request-id": request_id}
             if session_id is not None:
                 headers[SESSION_ID_HEADER] = str(session_id)
-            response = await self._client.chat_completion({"json": body, "headers": headers})
+            try:
+                response = await self._client.chat_completion({"json": body, "headers": headers})
+            except ModelRequestError as error:
+                error.prompt_token_ids = tuple(prompt_ids)
+                raise
+            except Exception as error:
+                raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             if "choices" not in response:
                 error = response.get("error") or {}
                 error_type = (
@@ -467,7 +473,8 @@ class DirectModelClient:
             choice = response["choices"][0]
             response_ids = choice.get("token_ids")
             if not isinstance(response_ids, list) or not all(isinstance(token, int) for token in response_ids):
-                raise RuntimeError("vLLM chat completion did not return exact token IDs")
+                error = RuntimeError("vLLM chat completion did not return exact token IDs")
+                raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             tokenizer = self._client.tokenizer
             stop_reason = choice["finish_reason"]
             message = _replace_lone_surrogates(choice["message"])

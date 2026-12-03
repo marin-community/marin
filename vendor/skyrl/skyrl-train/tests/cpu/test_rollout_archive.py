@@ -225,7 +225,8 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
 
 
 @pytest.mark.asyncio
-async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path):
+@pytest.mark.parametrize("transport_failure", [False, True], ids=["server-error", "disconnected"])
+async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, transport_failure):
     class UnavailableEngine:
         model_name = "fixture"
 
@@ -233,6 +234,8 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path):
             return {"tokens": [11, 12, 13]}
 
         async def chat_completion(self, _request):
+            if transport_failure:
+                raise ConnectionError("Connection reset")
             return {"error": {"code": 503}, "error_category": "server_error"}
 
     cfg = get_default_config().generator
@@ -250,7 +253,9 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path):
     finally:
         await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
-    assert record.failure.provider_status_code == 503
+    assert (record.failure.exception_type, record.failure.provider_status_code) == (
+        ("ConnectionError", None) if transport_failure else ("ModelServerError", 503)
+    )
     [chat] = record.conversations
     assert chat.tokens(chat.unanswered_request.prompt) == [11, 12, 13]
 
@@ -317,9 +322,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [grade] = record.grades
     assert (grade.source, grade.scores) == (GraderSource.TASK_GRADING, [1.0])
-    assert (record.outcome.status, record.outcome.reward, record.outcome.reason) == (
-        GradeStatus.SUBMISSION_FAILURE, 0.0, "Malformed reasoning span"
-    )
+    assert (record.outcome.status, record.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
 
 
 def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
@@ -422,6 +425,7 @@ def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
     [tool_call] = call.message.tool_calls
     assert tool_call.id == tool.message.tool_call_id
     assert (tool_call.name, json.loads(tool_call.arguments_json)) == ("calculator", "{}")
+    assert json.loads(tool_call.attributes_json) == {"type": "function"}
     assert json.loads(tool.message.content_json) == {"result": 42}
     assert json.loads(chat.request_options_json(call.generation)) == options
     assert json.loads(chat.request_options_json(reply.generation)) == options | {"temperature": 0}

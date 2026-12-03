@@ -39,6 +39,7 @@ from rolloutengine.models import (
     ModelTurn,
     ModelTurnCompleted,
     Prompt,
+    RenderedRequestFailure,
     Rollout,
     RolloutContractError,
     RolloutEnded,
@@ -94,7 +95,6 @@ class _Conversation:
         self.assistant_index: int | None = None
         self.unserved_prompt: tuple[int, ...] | None = None
         self.unanswered_request: ModelRequest | None = None
-        self.context_rejected = False
 
     @property
     def has_turn(self) -> bool:
@@ -144,7 +144,6 @@ class _Conversation:
             steps,
             self.initial_options,
             self.unanswered_request,
-            self.context_rejected,
         )
 
 
@@ -224,7 +223,7 @@ class _Recorder:
         self.stopped = False
         self.model_error: Exception | None = None
         self.no_response_reason = "The attempt ended before the first response"
-        self.context_rejected = False
+        self.rejected_request: ModelRequest | None = None
         self.model_call: asyncio.Timeout | None = None
         self.step_observations: tuple[dict[str, Any], ...] = ()
         self.step_data: object = None
@@ -387,7 +386,7 @@ class _Recorder:
 
     async def _send(self, request: _Request, model_request: ModelRequest) -> ModelTurn:
         self.request = (request, model_request)
-        self.context_rejected = False
+        self.rejected_request = None
         self._set_tool_deadline(None)
         started = time.monotonic()
         task = asyncio.current_task()
@@ -419,11 +418,14 @@ class _Recorder:
         if isinstance(cause, (GenerationLimitReached, ModelRequestError)) and cause.prompt_token_ids:
             model_request = replace(model_request, continuation=None, prompt_token_ids=cause.prompt_token_ids)
             self.request = (request, model_request)
+        if isinstance(outcome, RenderedRequestFailure):
+            outcome = outcome.error
         if isinstance(outcome, ContextRejected):
             if self.context_recovery == ContextRecovery.ALWAYS or (
                 self.context_recovery == ContextRecovery.AFTER_TURN and self.has_response
             ):
-                self.context_rejected = True
+                self.request = None
+                self.rejected_request = model_request
                 if not self.has_response:
                     self.no_response_reason = "The model rejected the first request for its context"
                 self._set_tool_deadline(self.limits.tool_turn_timeout)
@@ -528,7 +530,6 @@ class _Recorder:
             self._record_request(request)
             assert self.conversation is not None
             self.conversation.unanswered_request = model_request
-            self.conversation.context_rejected = self.context_rejected
 
     def finish(self) -> None:
         self._end_step(done=True, observations=self.step_observations, token_ids=None, waited=self._waited())
@@ -544,6 +545,19 @@ class _Recorder:
         conversations = list(self.earlier)
         if self.conversation is not None:
             conversations.append(self.conversation.record(self._incomplete()))
+        if (request := self.rejected_request) is not None:
+            conversations.append(
+                ConversationRecord(
+                    messages=request.messages,
+                    prompt_token_ids=request.prompt_token_ids or (),
+                    response_token_ids=(),
+                    loss_mask=(),
+                    logprobs=None,
+                    initial_options=request.options,
+                    unanswered_request=request,
+                    context_rejected=True,
+                )
+            )
         # The metrics of the last step, also when a new conversation failed before its first turn.
         steps = next((record.steps for record in reversed(conversations) if record.steps), ())
         metrics = dict(steps[-1].transition.metrics) if steps else {}
@@ -594,7 +608,7 @@ async def _run_harness(
     if failure is None or (refused and recorder.stopped):
         # A limit, or a model that rejected a request for its context, can end the attempt before the first turn.
         # Otherwise the harness returned too early.
-        if not recorder.has_response and not recorder.stopped and not recorder.context_rejected:
+        if not recorder.has_response and not recorder.stopped and recorder.rejected_request is None:
             return RolloutOperation.PREPARE, RuntimeError("The harness returned before its first model turn")
         recorder.finish()
         return None

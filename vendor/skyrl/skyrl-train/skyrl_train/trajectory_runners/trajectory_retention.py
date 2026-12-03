@@ -347,6 +347,25 @@ def _step_boundaries(
     return boundaries
 
 
+def _redact(record: dict[str, Any], fields: Sequence[str]) -> None:
+    for field in fields:
+        parts = field.split(".")
+        current: Any = record
+        for part in parts[:-1]:
+            if not isinstance(current, dict) or part not in current:
+                current = None
+                break
+            current = current[part]
+        if isinstance(current, dict) and parts[-1] in current:
+            current[parts[-1]] = "[REDACTED]"
+
+
+def _serialized_record(record: TrajectoryRecord, redact_fields: Sequence[str]) -> dict[str, Any]:
+    serialized = record.to_json()
+    _redact(serialized, redact_fields)
+    return serialized
+
+
 def build_trajectory_records(
     input_batch: TrajectoryRequestBatch,
     output: TrajectoryBatch,
@@ -466,7 +485,7 @@ def build_trajectory_records(
                 reward_shaping_schema_version=None if shaping_versions is None else shaping_versions[final_index],
             ),
         )
-        digest_source = canonical_json_bytes(record.to_json())
+        digest_source = canonical_json_bytes(_serialized_record(record, config.redact_fields))
         records.append(replace(record, record_id=hashlib.sha256(digest_source).hexdigest()))
     return records
 
@@ -975,7 +994,7 @@ class TrajectorySink:
 
     def _encode_record(self, record: TrajectoryRecord) -> bytes:
         return gzip.compress(
-            canonical_json_bytes(record.to_json()),
+            canonical_json_bytes(_serialized_record(record, self.config.redact_fields)),
             mtime=0,
         )
 

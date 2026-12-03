@@ -6,7 +6,7 @@ from skyrl_train.utils.progress import tqdm
 from typing import Dict, List, Protocol
 from loguru import logger
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from math import fsum
 from uuid import uuid4
@@ -52,6 +52,14 @@ from skyrl_train.utils.logging_utils import log_example
 from omegaconf import DictConfig
 from torchdata.stateful_dataloader import StatefulDataLoader
 from transformers import AutoTokenizer
+
+TRANSCRIPT_FIELDS = (
+    "prompt",
+    "response.messages",
+    "response.text",
+    "response.token_ids",
+    "response.step_boundaries",
+)
 
 @dataclass
 class _EvaluationRollouts:
@@ -323,6 +331,14 @@ def _evaluation_task_rows(
     return rows
 
 
+def _has_redaction(redact_fields: Sequence[str], paths: tuple[str, ...]) -> bool:
+    return any(
+        field == path or field.startswith(f"{path}.") or path.startswith(f"{field}.")
+        for field in redact_fields
+        for path in paths
+    )
+
+
 def _iter_evaluation_traces(
     rollouts: _EvaluationRollouts,
     tokenizer: AutoTokenizer,
@@ -330,25 +346,30 @@ def _iter_evaluation_traces(
     attempt_id: str,
     step: int,
     evaluation: str,
+    redact_fields: Sequence[str],
 ) -> Iterator[EvaluationTraceRow]:
     batch = rollouts.batch
     missing = (None,) * len(rollouts.uids)
     rollout_ids = batch.get("rollout_ids") or missing
     task_ids = batch.get("task_ids") or missing
     last_steps = batch.get("is_last_step")
-    messages = batch.get("evidence_messages") or missing
-    verifications = batch.get("verification_results") or missing
+    keep_transcript = not _has_redaction(redact_fields, TRANSCRIPT_FIELDS)
+    messages = (batch.get("evidence_messages") or missing) if keep_transcript else missing
+    keep_verification = not _has_redaction(redact_fields, ("verification_result",))
+    verifications = (batch.get("verification_results") or missing) if keep_verification else missing
     stop_reasons = batch.get("stop_reasons") or missing
-    exceptions = batch.get("exception_types") or missing
+    keep_exception_type = not _has_redaction(redact_fields, ("disposition.exception_type",))
+    exceptions = (batch.get("exception_types") or missing) if keep_exception_type else missing
     treatments = batch.get("error_treatments") or missing
-    failures = batch.get(ERROR_IDENTITIES_KEY) or missing
+    keep_failure = keep_exception_type and not _has_redaction(redact_fields, ("failure",))
+    failures = (batch.get(ERROR_IDENTITIES_KEY) or missing) if keep_failure else missing
     for index, (metadata, uid, ordinal) in enumerate(
         zip(rollouts.metadata, rollouts.uids, rollouts.ordinals, strict=True)
     ):
         if rollout_ids[index] is not None:
             continue
-        prompt_ids = batch["prompt_token_ids"][index]
-        response_ids = batch["response_ids"][index]
+        prompt_ids = batch["prompt_token_ids"][index] if keep_transcript else None
+        response_ids = batch["response_ids"][index] if keep_transcript else None
         reward = batch["rewards"][index]
         verification = verifications[index]
         failure = failures[index]
@@ -406,12 +427,14 @@ def _persist_evaluation(
     )
     traces = None
     if cfg.trainer.dump_eval_results:
+        retention = cfg.generator.get("trajectory_retention") or {}
         traces = _iter_evaluation_traces(
             rollouts,
             tokenizer,
             attempt_id=attempt_id,
             step=step,
             evaluation=evaluation,
+            redact_fields=retention.get("redact_fields", ()),
         )
     write_evaluations(str(cfg.trainer.export_path), rows, traces=traces)
 

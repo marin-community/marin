@@ -433,7 +433,7 @@ async def _verifyit_reward(
         return _infra_error("Verifier command timed out", GradingFailure.GRADER_TIMEOUT, diagnostics)
     if result.exit_code != 0:
         return _infra_error(
-            f"Verifier command failed: {result.reason}, exit={result.exit_code}",
+            f"Verifier command failed (exit_code={result.exit_code}): {diagnostics['stderr']}",
             _grader_failure(result),
             diagnostics,
         )

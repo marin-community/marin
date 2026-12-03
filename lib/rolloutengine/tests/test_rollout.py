@@ -3234,6 +3234,7 @@ async def test_terminal_context_rejection_archives_reset_and_keeps_the_previous_
     assert rejected.context_rejected and not rejected.steps
     assert rejected.unanswered_request.prompt_token_ids == (70, 71)
     assert result.rollout.sample_conversation == served
+    assert served.steps[-1].transition.done
     assert result.grade.reward == 1.0
 
 

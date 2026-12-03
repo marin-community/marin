@@ -114,12 +114,14 @@ class RolloutToolCall(BaseModel):
     id: str
     name: str
     arguments_json: str
+    attributes_json: str | None = None
+    function_attributes_json: str | None = None
 
 
 class ChatMessage(BaseModel):
     role: str
     content_json: str | None = None
-    tool_calls: list[RolloutToolCall] = Field(default_factory=list)
+    tool_calls: list[RolloutToolCall] | None = None
     tool_call_id: str | None = None
     attributes_json: str | None = None
 

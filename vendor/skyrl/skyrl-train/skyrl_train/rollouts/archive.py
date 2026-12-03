@@ -222,23 +222,35 @@ def _chat_message(message: Mapping[str, object]) -> ChatMessage | None:
     if not isinstance(role, str) or not role:
         return None
     content_json = _json(attributes.pop("content")) if "content" in attributes else None
-    tool_call_id = attributes.pop("tool_call_id", None)
+    tool_call_id = attributes.get("tool_call_id")
     if tool_call_id is not None and not isinstance(tool_call_id, str):
         return None
-    calls = attributes.pop("tool_calls", None)
+    if tool_call_id is not None:
+        del attributes["tool_call_id"]
+    calls = attributes.get("tool_calls")
     if calls is not None and not isinstance(calls, list):
         return None
     tool_calls = []
     for call in calls or []:
         match call:
-            case {"id": str(call_id), "function": {"name": str(name), "arguments": arguments}}:
-                tool_calls.append(RolloutToolCall(id=call_id, name=name, arguments_json=_json(arguments)))
+            case {"id": str(call_id), "function": {"name": str(name), "arguments": arguments, **function_fields}, **call_fields}:
+                tool_calls.append(
+                    RolloutToolCall(
+                        id=call_id,
+                        name=name,
+                        arguments_json=_json(arguments),
+                        attributes_json=_json(call_fields) if call_fields else None,
+                        function_attributes_json=_json(function_fields) if function_fields else None,
+                    )
+                )
             case _:
                 return None
+    if calls is not None:
+        del attributes["tool_calls"]
     return ChatMessage(
         role=role,
         content_json=content_json,
-        tool_calls=tool_calls,
+        tool_calls=tool_calls if calls is not None else None,
         tool_call_id=tool_call_id,
         attributes_json=_json(attributes) if attributes else None,
     )
