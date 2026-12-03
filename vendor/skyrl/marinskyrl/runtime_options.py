@@ -5,6 +5,11 @@ from enum import StrEnum
 from typing import Any
 
 
+class BatchBuilder(StrEnum):
+    DRIVER = "driver"
+    WORKER = "worker"
+
+
 class R3Transport(StrEnum):
     BY_VALUE = "by_value"
     RESIDENT = "resident"
@@ -16,9 +21,11 @@ class WeightSyncTransport(StrEnum):
     EXPERT_BLOCK = "expert_block"
 
 
-class GDNBackend(StrEnum):
-    TORCH = "torch"
-    FLASHQLA = "flashqla"
+class RayTeardownOwner(StrEnum):
+    """Choose who reclaims model workers and their weight-sync groups."""
+
+    TRAINER = "trainer"
+    CLUSTER_RUNTIME = "cluster_runtime"
 
 
 TRAJECTORY_SELECTOR_TYPE_PATH = "trainer.trajectory_selector.type"
@@ -32,13 +39,15 @@ class RolloutGrading(StrEnum):
 
 
 class AdvantageEstimator(StrEnum):
-    GAE = "gae"
     GRPO = "grpo"
     RLOO = "rloo"
     RLOO_N = "rloo_n"  # RLOO-Neutral: excludes masked samples from baseline
     REINFORCE_PP = "reinforce++"
     UNIFORM = "uniform"
     REWARD = "reward"
+
+
+OUTCOME_ADVANTAGE_ESTIMATORS = frozenset((AdvantageEstimator.RLOO, AdvantageEstimator.RLOO_N, AdvantageEstimator.GRPO))
 
 
 class PolicyLossType(StrEnum):
@@ -62,7 +71,6 @@ PREFERENCE_PAIR_ENV_CLASS = "preference_pair"
 class EvaluationRunner(StrEnum):
     TRAINING = "training"
     TASK = "task"
-    HARBOR = "harbor"
 
 
 def ftpo_requested(algorithm: Mapping[str, Any]) -> bool:

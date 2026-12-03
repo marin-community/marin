@@ -26,6 +26,14 @@ partial marker expression such as `-m "not slow"`; pytest replaces the default
 expression and may select live-cluster tests. Run excluded markers only when
 requested or directed by the relevant module guide.
 
+Tests that execute Linux guest behavior directly on the host can declare a
+requirement marker from their package's `conftest.py`: `requires_host_setsid` for the
+host executable, `requires_linux_procfs` for Linux CPU sampling,
+`requires_linux_loopback` for arbitrary loopback-address binding, or
+`requires_linux_process_api` for `/proc` process ownership and `waitid` with
+`WNOWAIT`. These markers skip only on macOS; Linux CI still runs the tests.
+Apply them to individual tests with reproduced host-semantics failures.
+
 The root and standalone Levanter pytest configurations use a 60-second per-test
 timeout, including fixture setup and teardown. On POSIX, pytest-timeout first
 interrupts the test with `SIGALRM`; if the test suppresses that failure, the test process exits five
@@ -55,11 +63,11 @@ Harbor.
 
 Root `pyproject.toml` and `uv.lock` changes run the broad CPU matrix. The
 Levanter TPU lane runs for those changes when the resolved dependencies of
-`marin-levanter` with its `tpu` extra and `test` group change, including
-transitive dependencies. If the selector cannot compare the base and head
-lockfiles, it runs the TPU lane. Levanter or Haliax source changes also select
-the lane. The Levanter Torch lane retains its root manifest trigger. Scheduled
-or manual runs without a base ref run every suite.
+`marin-levanter` with its `tpu` extra, its `test` group and uv's default `dev`
+group change, including transitive dependencies. If the selector cannot compare
+the base and head lockfiles, it runs the TPU lane. Levanter or Haliax source
+changes also select the lane. The Levanter Torch lane retains its root manifest
+trigger. Scheduled or manual runs without a base ref run every suite.
 
 The Levanter TPU lane selects affected Levanter test files containing
 `pytest.mark.tpu` or `pytest.mark.multidevice`, then runs matching marked cases,

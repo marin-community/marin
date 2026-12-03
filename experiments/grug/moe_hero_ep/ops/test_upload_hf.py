@@ -16,6 +16,8 @@ import pytest
 from huggingface_hub import RepoFile
 from huggingface_hub.errors import HfHubHTTPError
 from levanter.compat.hf_export import HFShardRecord
+from levanter.grug.grug_moe import ShadowExperts
+from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from safetensors.numpy import save_file
 
 from experiments.grug.moe_hero_ep.model import GrugModelConfig
@@ -177,7 +179,14 @@ class FakeHub:
 def upload_fixture(tmp_path, monkeypatch):
     root = tmp_path / "export"
     root.mkdir()
-    model = GrugModelConfig(vocab_size=32, hidden_dim=16, intermediate_dim=8, num_layers=2, num_heads=2)
+    model = GrugModelConfig(
+        vocab_size=32,
+        hidden_dim=16,
+        intermediate_dim=8,
+        num_layers=2,
+        num_heads=2,
+        moe_implementation="ragged_all_to_all",
+    )
     config = CpuExportConfig(
         checkpoint=str(tmp_path / "checkpoint" / "step-17"),
         metadata_digest="b" * 64,
@@ -208,16 +217,19 @@ def upload_fixture(tmp_path, monkeypatch):
         return str(path)
 
     def tokenizer_download(repo_id, *, local_dir, **kwargs):
-        (Path(local_dir) / "tokenizer.json").write_text('{"model": {"type": "BPE"}}')
+        llama3_style_chat_tokenizer().save_pretrained(local_dir)
 
     monkeypatch.setattr(upload_hf, "hf_hub_download", hub_download)
     monkeypatch.setattr(upload_hf, "snapshot_download", tokenizer_download)
 
     def build(dtype=jnp.bfloat16, *, shards=2, version=EXPORT_VERSION):
+        # Every existing export was written before the model had `shadow_experts`.
+        encoded = draccus.encode(config)
+        del encoded["model"]["shadow_experts"]
         request = {
             "export_version": version,
             "implementation": "cpu",
-            "config": draccus.encode(config) if version == 2 else artifact_config(draccus.encode(config)),
+            "config": encoded if version == 2 else artifact_config(encoded),
             "hf_config": bf16_hf_config(model),
         }
         export_id = digest(request)
@@ -284,6 +296,13 @@ def test_upload_resumes_verified_shards_and_pins_complete_weights(upload_fixture
     assert hub.uploads.count("model-00001-of-00002.safetensors") == 1
     assert pinned["README.md"] == Path(config.model_card).read_bytes()
     assert pinned["LICENSE"] == Path(config.license_file).read_bytes()
+    assert json.loads(pinned["generation_config.json"]) == {
+        "bos_token_id": 1,
+        "do_sample": True,
+        "eos_token_id": [2, 3],
+        "temperature": 0.6,
+        "top_p": 0.95,
+    }
     marker = json.loads(hub.files(config.branch)["hf-upload-manifest.json"])
     assert marker["weights_commit"] == result["weights_commit"]
     assert marker["payload_bytes"] == config.expected_payload_bytes and marker["shards"] == 2
@@ -374,6 +393,16 @@ def test_upload_resumes_an_interrupted_second_batch_without_rewriting_identity(u
     commits = len(hub.snapshots)
     reused = upload_hf.upload(config, clock=hub.clock.time, wait=hub.clock.wait)
     assert reused["weights_commit"] == result["weights_commit"] and len(hub.snapshots) == commits
+
+
+@pytest.mark.parametrize("version", [2, EXPORT_VERSION])
+def test_upload_accepts_an_export_pinned_before_shadow_experts_with_shadowing_on(upload_fixture, version):
+    build, hub = upload_fixture
+    config = build(version=version)
+    model = dataclasses.replace(config.export.model, shadow_experts=ShadowExperts(count=2, rows_per_token=1.0))
+    config = dataclasses.replace(config, export=dataclasses.replace(config.export, model=model))
+    result = upload_hf.upload(config, clock=hub.clock.time, wait=hub.clock.wait)
+    assert result["weights_commit"] in hub.snapshots
 
 
 @pytest.mark.parametrize("expected", list(upload_hf.RepositoryVisibility))

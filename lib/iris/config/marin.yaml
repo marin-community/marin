@@ -111,8 +111,11 @@ storage:
 # carries X-Forwarded-For and never matches a CIDR.
 auth:
   principal_directory: gcp-secret://projects/hai-gcp-models/secrets/iris-principal-directory/versions/latest
+  # A `user` runs jobs under their login email and cannot submit PRODUCTION, so
+  # their user_budgets cap holds. Admins pick their own job user and skip it.
   user_roles:
     "principal:human-080": user
+    "principal:human-079": user
   iap:
     url: https://iris.oa.dev
     # `iris login` drives the browser edge-login flow with the Marin desktop OAuth
@@ -352,8 +355,16 @@ user_budgets:
       - marinazh
       - benjaminfeuer
       - morrisy
+      - loom
+      - karan
+      - chrismcconnell
     budget_limit: 75000
     max_band: PRIORITY_BAND_INTERACTIVE
+  # Capped at PRIORITY_BAND_BATCH; higher-band submissions are rejected.
   - user_ids: [principal:human-080]
     budget_limit: 0
     max_band: PRIORITY_BAND_BATCH
+  # Capped at PRIORITY_BAND_SCAVENGER; higher-band submissions are rejected.
+  - user_ids: [principal:human-079]
+    budget_limit: 0
+    max_band: PRIORITY_BAND_SCAVENGER

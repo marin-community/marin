@@ -15,6 +15,7 @@ from rigging.timing import ExponentialBackoff, retry_with_backoff
 from transformers import AutoConfig, PretrainedConfig
 
 from marinskyrl.inference_placement import COLOCATED_EXPERT_BLOCK_GPU_COUNT, InferenceReplicaPlacement
+from marinskyrl.inference_startup_diagnostics import capture_startup_timeout
 from skyrl_train.inference_engines.base import (
     InferenceEngineInterface,
     InferenceEngineInput,
@@ -134,6 +135,23 @@ class EnginePlacementMode(StrEnum):
     SHARED = "shared"
 
 
+def should_verify_inference_workers(
+    *,
+    tensor_parallel_size: int,
+    data_parallel_size: int,
+    use_mp_backend: bool,
+    inference_engine_enable_sleep: bool,
+    require_verified_placements: bool,
+) -> bool:
+    """Check worker placement when TP1 workers remain awake or verification is required."""
+    return (
+        tensor_parallel_size == 1
+        and (data_parallel_size > 1 or require_verified_placements)
+        and not use_mp_backend
+        and (not inference_engine_enable_sleep or require_verified_placements)
+    )
+
+
 def _dp_rank_bundle_indices(
     *,
     engine_index: int,
@@ -170,17 +188,21 @@ def _reserve_engine_rendezvous(
     placement_group,
     bundle_index: int,
     data_parallel_size: int,
-    allocated_ports: set[int],
+    allocated_ports: dict[str, set[int]],
 ) -> ReservedRendezvousPorts | None:
     if data_parallel_size == 1:
         return None
+    (address,) = get_pg_bundle_node_ips(placement_group, [bundle_index])
+    node_ports = allocated_ports.setdefault(address, set())
     rendezvous = reserve_rendezvous_ports(
         placement_group,
         bundle_index,
         port_count=1 + VLLM_DATA_PARALLEL_MASTER_PORT_COUNT,
-        excluded_ports=allocated_ports,
+        excluded_ports=node_ports,
     )
-    allocated_ports.update(rendezvous.ports)
+    assert rendezvous.address == address, "Rendezvous reservation moved away from its placement-group node"
+    node_ports.update(rendezvous.ports)
+    logger.info("Reserved vLLM DP rendezvous on {}: {}", address, rendezvous.ports)
     return rendezvous
 
 
@@ -452,10 +474,10 @@ def create_ray_wrapped_inference_engines_with_retry(
 ) -> List[InferenceEngineInterface]:
     """Retry a failed remote vLLM actor gang within one startup deadline.
 
-    RunAI's S3 streamer reports a transient object-store read failure only after
-    the EngineCore processes have exited, so the parent sees an ``ActorDiedError``
-    without the underlying status code. A data-parallel pool must restart as a
-    gang: retrying one rank would leave it on a different coordinator generation.
+    An EngineCore rendezvous collision or transient S3 read failure can reach
+    the parent as an ``ActorDiedError`` after the subprocess has exited. A
+    data-parallel pool must restart as a gang: retrying one rank would leave it
+    on a different coordinator generation.
     """
     started = time.monotonic()
 
@@ -531,6 +553,7 @@ def create_ray_wrapped_inference_engines(
     placement_group_timeout_seconds: int = DEFAULT_RAY_PLACEMENT_GROUP_TIMEOUT_SECONDS,
     weight_sync_pause_policy: WeightSyncPausePolicy = DEFAULT_WEIGHT_SYNC_PAUSE_POLICY,
     nccl_buffer_size_bytes: int | None = None,
+    node_label_selectors: list[dict[str, str]] | None = None,
 ) -> List[InferenceEngineInterface]:
     """
     Create a list of RayWrappedInferenceEngine instances wrapping Ray actor handles to InferenceEngineInterface instances.
@@ -599,24 +622,29 @@ def create_ray_wrapped_inference_engines(
             "the ray backend for shared-GPU resource management."
         )
     # Expert-block publication needs checked receivers even for a single serving rank.
-    verify_workers = (
-        tensor_parallel_size == 1
-        and (data_parallel_size > 1 or require_verified_placements)
-        and not use_mp_backend
-        and (not (use_hybrid_engine or inference_engine_enable_sleep) or require_verified_placements)
+    verify_workers = should_verify_inference_workers(
+        tensor_parallel_size=tensor_parallel_size,
+        data_parallel_size=data_parallel_size,
+        use_mp_backend=use_mp_backend,
+        inference_engine_enable_sleep=inference_engine_enable_sleep,
+        require_verified_placements=require_verified_placements,
     )
     if require_verified_placements and not verify_workers:
         raise ValueError("Verified expert-block placements require local TP=1 vLLM workers")
     if require_verified_placements and inference_engine_enable_sleep and not use_hybrid_engine:
         raise ValueError("Sleeping expert-block receivers require a shared placement group")
-    if require_verified_placements and use_hybrid_engine and (
-        num_inference_engines != 1
-        or data_parallel_size != COLOCATED_EXPERT_BLOCK_GPU_COUNT
-        or expert_parallel_size != COLOCATED_EXPERT_BLOCK_GPU_COUNT
-        or pipeline_parallel_size != 1
-        or not inference_engine_enable_sleep
-        or sleep_level != 2
-        or enable_lora
+    if (
+        require_verified_placements
+        and use_hybrid_engine
+        and (
+            num_inference_engines != 1
+            or data_parallel_size != COLOCATED_EXPERT_BLOCK_GPU_COUNT
+            or expert_parallel_size != COLOCATED_EXPERT_BLOCK_GPU_COUNT
+            or pipeline_parallel_size != 1
+            or not inference_engine_enable_sleep
+            or sleep_level != 2
+            or enable_lora
+        )
     ):
         raise ValueError("Colocated expert-block receivers require one TP=PP=1 DP=EP=4 engine with level-2 sleep")
     cross_node_ep = verify_workers and pipeline_parallel_size == 1 and expert_parallel_size == data_parallel_size > 1
@@ -662,6 +690,11 @@ def create_ray_wrapped_inference_engines(
     # Single-GPU engines share a PACK group to leave whole nodes available for training.
     per_engine_pgs: list = []
     owned_placement_groups: list = []
+    if node_label_selectors is not None:
+        if len(node_label_selectors) != num_inference_engines:
+            raise ValueError("Each inference engine needs one node label selector")
+        if use_hybrid_engine or use_mp_backend:
+            raise ValueError("Node label selectors require separate Ray placement groups for inference engines")
     needs_per_engine_pg = (
         use_per_engine_pg(
             use_hybrid_engine=use_hybrid_engine,
@@ -671,6 +704,7 @@ def create_ray_wrapped_inference_engines(
             data_parallel_size=data_parallel_size,
         )
         or require_verified_placements
+        or bool(node_label_selectors)
     )
     if not use_hybrid_engine:
         if use_mp_backend:
@@ -693,10 +727,14 @@ def create_ray_wrapped_inference_engines(
         elif needs_per_engine_pg:
             # Each engine owns a group. TP/PP and ordinary DP groups remain node-local.
             # PACK prefers fewer nodes but permits spanning them for verified TP=PP=1 EP replicas.
-            for _ in range(num_inference_engines):
+            for engine_index in range(num_inference_engines):
+                bundles = [{"GPU": 1, "CPU": 1} for _ in range(per_engine_gpu_count)]
                 pg = placement_group(
-                    [{"GPU": 1, "CPU": 1} for _ in range(per_engine_gpu_count)],
+                    bundles,
                     strategy="PACK" if cross_node_ep else "STRICT_PACK",
+                    bundle_label_selector=(
+                        [node_label_selectors[engine_index]] * len(bundles) if node_label_selectors else None
+                    ),
                 )
                 per_engine_pgs.append(pg)
                 owned_placement_groups.append(pg)
@@ -747,7 +785,7 @@ def create_ray_wrapped_inference_engines(
             _release_node_local_gang([], per_engine_pgs)
             raise
 
-    allocated_rendezvous_ports: set[int] = set()
+    allocated_rendezvous_ports: dict[str, set[int]] = {}
     for i in range(num_inference_engines):
         if placement_mode is EnginePlacementMode.PER_ENGINE:
             engine_pg = per_engine_pgs[i]
@@ -795,9 +833,7 @@ def create_ray_wrapped_inference_engines(
         for dp_rank in range(data_parallel_size):
             # TP*PP slice reserved for a single DP rank.
             base_dp_pg_index = dp_rank_bundle_indices[dp_rank]
-            dp_rank_bundles = (
-                list(range(base_dp_pg_index, base_dp_pg_index + tp_pp_size)) if tp_pp_size > 1 else None
-            )
+            dp_rank_bundles = list(range(base_dp_pg_index, base_dp_pg_index + tp_pp_size)) if tp_pp_size > 1 else None
             if use_mp_backend:
                 # The mp executor's single actor reserves the whole TP*PP GPU slice itself
                 # (vLLM forks its workers locally, no per-worker Ray actors). It must land
@@ -1023,6 +1059,7 @@ def wait_for_inference_engine_startup(
             if not ready:
                 pending_set = set(pending)
                 pending_indices = [index for index, ref in enumerate(startup_refs) if ref in pending_set]
+                capture_startup_timeout()
                 raise TimeoutError(
                     f"inference engine startup timed out after {timeout_seconds:g} seconds; "
                     f"pending engine actors: {pending_indices}"

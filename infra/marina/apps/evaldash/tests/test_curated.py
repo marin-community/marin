@@ -6,6 +6,7 @@
 import asyncio
 import json
 import math
+from collections.abc import Mapping
 from contextlib import nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -13,11 +14,26 @@ from types import SimpleNamespace
 
 import pytest
 from evaldash.app import Ingestor, MemoryRecordStore
-from evaldash.curated import import_curated_record
 from evaldash.metrics import build_comparison, build_model_detail, build_panel, panel_request
 from evaldash.record_reconciliation import VerificationSchedule, _inspect_record
 from evaldash.results_db import ObservationKind, SourceState
 from evaldash.samples import _archive_task_table
+from evalrecords.records import (
+    BenchmarkMetadataRef,
+    BenchmarkMetricRef,
+    CuratedRef,
+    CuratedSettings,
+    EvalRef,
+    EvalRunRecord,
+    EvalTaskRef,
+    HardwareRef,
+    ModelRef,
+    Provenance,
+    TaskCoverage,
+    write_record,
+)
+from evalrecords.rollout_attempts import ATTEMPTS_TABLE, RUN_OBJECT, Attempt
+from evalrecords.rollout_results import logical_samples, score_curated_record
 from finestore.eval import (
     EvalSample,
     EvaluationStore,
@@ -33,24 +49,8 @@ from fray.local_backend import LocalClient
 from marin.evaluation.dataset_evaluator import DatasetEvaluator
 from marin.evaluation.hardware import AcceleratorChoice, Platform
 from marin.evaluation.model_config import ModelConfig
-from marin.evaluation.records import (
-    BenchmarkMetadataRef,
-    BenchmarkMetricRef,
-    CuratedRef,
-    CuratedSettings,
-    EvalRef,
-    EvalRunRecord,
-    EvalTaskRef,
-    HardwareRef,
-    ModelRef,
-    Provenance,
-    TaskCoverage,
-    write_record,
-)
 from marin.evaluation.runner import EvaluationError, EvaluationOutcome
 from marin.execution.artifact import write_artifact
-from marin.rollouts.evaluation import ATTEMPTS_TABLE, RUN_OBJECT, Attempt
-from marin.rollouts.evaluation_results import logical_samples
 from taskcompendium.evaluation.corpus import EvaluationManifest, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
 from taskcompendium.evaluation.spec import EvaluationProtocol, LikelihoodMetric, Metric, Sampling, TrialPolicy
@@ -109,7 +109,13 @@ def write_observations(
     protocol: EvaluationProtocol | None = None,
     manifest: EvaluationManifest | None = None,
     observations,
+    stop_reasons: Mapping[int, str] | None = None,
+    groups: Mapping[int, Mapping[str, str]] | None = None,
 ):
+    """Save attempts of rows 0 and 1, each attempt with the stop reason and summary groups of its row.
+
+    Without ``stop_reasons``, the attempts table is saved as it was before attempts recorded stop reasons.
+    """
     protocol = protocol or EvaluationProtocol(
         benchmark="colors",
         version="1",
@@ -129,7 +135,6 @@ def write_observations(
         primary_metric=metrics[0],
         num_fewshot=num_fewshot,
         summary=summary,
-        expected_population=2,
     )
     snapshot = (
         manifest.model_dump(mode="json", exclude_none=True)
@@ -137,11 +142,14 @@ def write_observations(
         else {"rows": 2, "source_dataset": "colors", "source_revision": "pin"}
     )
     dataset_id = canonical_sha256(snapshot) if manifest is not None else "dataset"
+    attempt_schema = arrow_schema(Attempt)
+    if stop_reasons is None:
+        attempt_schema = attempt_schema.remove(attempt_schema.get_field_index("stop_reason"))
     with DataStore.open(record.results_path) as store:
         EvaluationStore(store)
         store.table(
             ATTEMPTS_TABLE,
-            schema=arrow_schema(Attempt),
+            schema=attempt_schema,
             primary_key=("dataset", "source_row", "trial", "retry", "phase"),
             schema_version=1,
         )
@@ -192,8 +200,11 @@ def write_observations(
                     result_blob="evidence",
                     prompt_tokens=1,
                     completion_tokens=1,
+                    stop_reason=None if stop_reasons is None else stop_reasons[index],
                 )
-                transaction.table(ATTEMPTS_TABLE).add(attempt.model_dump(mode="json"))
+                transaction.table(ATTEMPTS_TABLE).add(
+                    attempt.model_dump(mode="json", exclude={"stop_reason"} if stop_reasons is None else None)
+                )
                 if phase == "finished":
                     sample = EvalSample(
                         task="colors",
@@ -207,7 +218,7 @@ def write_observations(
                             score=values.get(metrics[0]),
                             detail=json.dumps({"detail": {"metric_weights": weights}}),
                         ),
-                        doc=json.dumps({"groups": {"color": "red"}}),
+                        doc=json.dumps({"groups": {"color": "red"} if groups is None else groups[index]}),
                     )
                     transaction.table("samples").add(sample_to_archive_row(sample, trial_id=f"{dataset_id}/0/{retry}"))
 
@@ -223,7 +234,6 @@ def test_regional_curation_builds_compare_and_grader_changes_remain_separate(raw
         benchmark="colors",
         source=HfSource("fixture/colors", "a" * 40, ("test.jsonl",), SourceFormat.JSONL),
         answer_field="answer",
-        population=2,
         trials=1,
     )
     dataset = source.config
@@ -270,7 +280,7 @@ def test_regional_curation_builds_compare_and_grader_changes_remain_separate(raw
                         (1, 0, "finished", "graded", {"accuracy": 0.0}, {}),
                     ],
                 )
-                records.append(import_curated_record(record))
+                records.append(score_curated_record(record))
     finally:
         client.shutdown()
     comparison = build_comparison(records[:2], panel_request(), ("east", "west"))
@@ -300,7 +310,7 @@ def test_raw_ingestion_and_browser_choose_terminal_trials_without_counting_retri
     assert sorted(dict(sample["metrics"])["accuracy"] for sample in samples) == [0, 1]
     table = _archive_task_table(raw_run.results_path, "colors")
     assert sorted(dict(row["metrics"])["accuracy"] for row in table.to_pylist()) == [0, 1]
-    assert import_curated_record(raw_run).canonical_metrics["colors"]["accuracy"] == 0.5
+    assert score_curated_record(raw_run).canonical_metrics["colors"]["accuracy"] == 0.5
 
 
 @pytest.mark.parametrize(
@@ -338,7 +348,7 @@ def test_native_summary_reuses_historical_scores_in_panel_comparison_and_history
             (1, 0, "finished", "graded", {native_metric: 0.0}, {}),
         ],
     )
-    native = import_curated_record(raw_run)
+    native = score_curated_record(raw_run)
     historical = raw_run.model_copy(
         update={
             "run_id": "historical",
@@ -386,7 +396,7 @@ def test_native_summary_reuses_historical_scores_in_panel_comparison_and_history
     comparison = build_comparison(records, panel_request(), ("historical-model", "solver"))
     assert comparison["shared"] == [name]
     same_model = native.model_copy(update={"model": historical.model})
-    detail = build_model_detail([historical, same_model], "historical-model")
+    detail = build_model_detail([historical, same_model], "historical-model", panel_request())
     assert detail is not None
     assert [point["run_id"] for point in detail["history"][name]] == ["historical", "run"]
 
@@ -416,16 +426,65 @@ def test_native_summary_reuses_historical_scores_in_panel_comparison_and_history
 )
 def test_raw_import_uses_the_protocol_reduction(raw_run, summary, metric, observations, expected):
     write_observations(raw_run, summary=summary, metrics=(metric,), observations=observations)
-    result = import_curated_record(raw_run)
+    result = score_curated_record(raw_run)
     assert result.metrics["colors"][metric] == pytest.approx(expected)
     assert result.metrics["colors"][f"color=red/{metric}"] == pytest.approx(expected)
+
+
+def test_raw_import_counts_length_stops_of_scored_attempts_per_benchmark_and_group(raw_run, tmp_path):
+    write_observations(
+        raw_run,
+        observations=[
+            (0, 0, "finished", "infra_error", {}, {}),
+            (0, 1, "finished", "graded", {"accuracy": 0.0}, {}),
+            (1, 0, "finished", "graded", {"accuracy": 1.0}, {}),
+        ],
+        stop_reasons={0: "length", 1: "stop"},
+        groups={0: {"direction": "input"}, 1: {"direction": "output"}},
+    )
+    write_record(raw_run, str(tmp_path))
+    store = MemoryRecordStore()
+    assert asyncio.run(Ingestor(store, (str(tmp_path),), 1).run_once()) == ()
+    imported = store.get_record("run")
+    assert imported is not None
+    assert {name: value for name, value in imported["metrics"]["colors"].items() if "length_stop" in name} == {
+        "length_stop_count": 1,
+        "length_stop_fraction": 0.5,
+        "direction=input/length_stop_count": 1,
+        "direction=input/length_stop_fraction": 1.0,
+        "direction=output/length_stop_count": 0,
+        "direction=output/length_stop_fraction": 0.0,
+    }
+
+
+def test_length_stops_cover_only_populations_whose_scored_attempts_recorded_stop_reasons(raw_run):
+    groups = {0: {"direction": "input"}, 1: {"direction": "output"}}
+    write_observations(
+        raw_run,
+        observations=[(0, 0, "finished", "graded", {"accuracy": 1.0}, {}), (1, 0, "finished", "infra_error", {}, {})],
+        groups=groups,
+    )
+    assert score_curated_record(raw_run).metrics["colors"] == {"accuracy": 1.0, "direction=input/accuracy": 1.0}
+    # Resuming that root after the change records a stop reason for the retried attempt only.
+    write_observations(
+        raw_run,
+        observations=[(1, 1, "finished", "graded", {"accuracy": 0.0}, {})],
+        stop_reasons={1: "length"},
+        groups=groups,
+    )
+    metrics = score_curated_record(raw_run).metrics["colors"]
+    assert metrics["accuracy"] == 0.5
+    assert {name: value for name, value in metrics.items() if "length_stop" in name} == {
+        "direction=output/length_stop_count": 1,
+        "direction=output/length_stop_fraction": 1.0,
+    }
 
 
 def test_failed_and_unfinished_trials_remain_missing_coverage(raw_run):
     write_observations(
         raw_run, observations=[(0, 0, "finished", "infra_error", {}, {}), (1, 0, "started", None, {}, {})]
     )
-    result = import_curated_record(raw_run)
+    result = score_curated_record(raw_run)
     assert result.metrics["colors"] == {}
     assert result.coverage["colors"].n_scored == 0
     assert result.coverage["colors"].errors == {"infra_error": 1, "unfinished": 1}
@@ -447,7 +506,7 @@ def test_likelihood_evidence_does_not_require_generation_grader_detail(raw_run):
         EvaluationStore(store)
         with store.transaction() as transaction:
             transaction.table("samples").add(sample_to_archive_row(sample, trial_id=row["trial_id"]))
-    result = import_curated_record(raw_run)
+    result = score_curated_record(raw_run)
     assert result.metrics["colors"]["accuracy"] == 1
     assert result.coverage["colors"].n_scored == 1
 
@@ -517,7 +576,7 @@ def test_policy_finalization_uses_the_same_scored_trial_coverage_as_evaldash(raw
         "experiments.evaluation.policy_finalization.remote_inference", lambda _config: nullcontext(session)
     )
     monkeypatch.setattr(DatasetEvaluator, "__call__", lambda *_a, **_k: EvaluationOutcome(metrics={}))
-    expected = import_curated_record(raw_run).coverage
+    expected = score_curated_record(raw_run).coverage
     if second_outcome == "infra_error":
         with pytest.raises(EvaluationError) as caught:
             executor(None, raw_run.results_path, {}, backend_state=lambda: None)

@@ -50,9 +50,10 @@ samples, rollouts and raw evidence. The driver computes no benchmark summaries.
 
 ## Score computation
 
-Evaldash imports each raw store from a single committed snapshot. It chooses the
-latest finished attempt per dataset, source row and trial, so retries do not inflate
-scores or sample counts. Unfinished attempts and infrastructure failures contribute
+`evalrecords.rollout_results.score_curated_record` reduces each raw store
+from a single committed snapshot; Evaldash ingestion and the evaluation CLI's
+`scores` command share it. It chooses the latest finished attempt per dataset,
+source row and trial, so retries do not inflate scores or sample counts. Unfinished attempts and infrastructure failures contribute
 to missing coverage rather than incorrect answers.
 
 Policy answer-equivalence runs also use these coverage counts at finalization.
@@ -79,9 +80,11 @@ preserved. Reproduction uses the recorded historical checkout and cohort.
 
 ## Other evaluation paths
 
-Levanter's in-loop training evaluation remains independent. Harbor continues to run
-agentic benchmarks through its own runtime, using the shared inference lifecycle
-and record catalog. See [Harbor integration](../harbor-integration.md).
+Levanter's in-loop training evaluation remains independent. Catalog agentic
+benchmarks lower Harbor task packages to curated corpora and run through RolloutEngine.
+Harbor policies passed with `--harbor-config` still run through Harbor's own runtime,
+using the shared inference lifecycle and record catalog. See
+[Harbor integration](../harbor-integration.md).
 
 Start with [running evaluations](../tutorials/run-lm-evals.md) for commands and
 [task rollouts](../references/task-rollouts.md) for single-task execution.

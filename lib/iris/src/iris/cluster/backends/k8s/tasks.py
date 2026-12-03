@@ -43,6 +43,7 @@ from iris.cluster.backends.k8s.output_contract import (
     output_uploader_environment,
 )
 from iris.cluster.config import EgressAllowlistConfig, NodeHealthConfig, TaskOutputPolicy
+from iris.cluster.constraints import AttributeValue, Constraint, evaluate_constraint
 from iris.cluster.controller.backend import (
     AutoscaleRequest,
     AutoscaleResult,
@@ -69,6 +70,7 @@ from iris.cluster.controller.task_state import RunningTaskEntry
 from iris.cluster.node_agent.storage_health import reconcile_storage_health
 from iris.cluster.platforms.k8s.constants import (
     COREWEAVE_INTERRUPTABLE_TOLERATION,
+    DEFAULT_SANDBOX_RUNTIME_CLASS,
     DEFAULT_TASK_CACHE_DIR,
     EGRESS_LABEL,
     NVIDIA_GPU_RESOURCE,
@@ -101,6 +103,7 @@ from iris.cluster.platforms.k8s.types import (
     IRIS_PRIORITY_CLASS_BATCH,
     IRIS_PRIORITY_CLASS_INTERACTIVE,
     IRIS_PRIORITY_CLASS_PRODUCTION,
+    IRIS_PRIORITY_CLASS_SCAVENGER,
     IRIS_PRIORITY_CLASS_SYSTEM,
     IRIS_RUNTIME_LABEL,
     IRIS_TASK_CONTAINER_NAME,
@@ -114,6 +117,7 @@ from iris.cluster.platforms.k8s.types import (
 from iris.cluster.procfs import stat_fields_after_comm
 from iris.cluster.runtime.env import (
     IRIS_NODE_NAME_ENV,
+    IRIS_WORKER_REGION_ENV,
     OUTPUT_MOUNT,
     TASK_OUTPUT_FINALIZING_STATUS,
     VENV_PATH,
@@ -147,7 +151,7 @@ from iris.cluster.stats.tables import (
     TaskEventSeverity,
     stats_timestamp,
 )
-from iris.cluster.types import AttemptUid, JobName, WellKnownAttribute, get_gpu_count
+from iris.cluster.types import AttemptUid, CoschedulingConfig, JobName, WellKnownAttribute, get_gpu_count
 from iris.preemption import SHUTDOWN_MARGIN, resolve_termination_grace
 from iris.resources.limits import ResourceLimitReason
 from iris.rpc import controller_pb2, job_pb2, worker_pb2
@@ -159,6 +163,45 @@ logger = logging.getLogger(__name__)
 COREWEAVE_ACCESS_KEYS_URL = "https://console.coreweave.com/object-storage/access-keys"
 
 _ARM64_ARCHITECTURES = frozenset({b"aarch64", b"arm64"})
+
+# The NVIDIA plugin supplies IDs as a comma-separated list or as mount names.
+# Keep numeric accelerator IDs for existing launchers that consume ordinals.
+_PRIVILEGED_GPU_SETUP = r"""iris_set_cuda_devices() {
+    local allocation=${NVIDIA_VISIBLE_DEVICES:-void}
+    local path id inventory pci index uuid ordinal=0
+    local -a assigned=() visible=()
+
+    case "$allocation" in
+        all|none|void) allocation=/var/run/nvidia-container-devices ;;
+    esac
+    if [[ $allocation == /* ]]; then
+        for path in "$allocation"/*; do
+            [[ -e $path && ! -d $path ]] && assigned+=("${path##*/}")
+        done
+    else
+        IFS=, read -r -a assigned <<< "$allocation"
+    fi
+    [[ ${#assigned[@]} -eq $1 ]] || return 1
+
+    inventory=$(
+        set -o pipefail
+        env -u CUDA_VISIBLE_DEVICES nvidia-smi --query-gpu=pci.bus_id,index,uuid --format=csv,noheader | LC_ALL=C sort
+    ) || return 1
+    while IFS=', ' read -r pci index uuid; do
+        [[ -n $pci && -n $index && -n $uuid ]] || return 1
+        for id in "${assigned[@]}"; do
+            [[ $id == "$index" || $id == "$uuid" ]] || continue
+            visible+=("$ordinal")
+            break
+        done
+        ordinal=$((ordinal + 1))
+    done <<< "$inventory"
+    [[ ${#visible[@]} -eq $1 ]] || return 1
+
+    local IFS=,
+    export CUDA_DEVICE_ORDER=PCI_BUS_ID
+    export CUDA_VISIBLE_DEVICES="${visible[*]}"
+}"""
 
 
 def validate_coreweave_credentials(env: Mapping[str, str]) -> str | None:
@@ -217,7 +260,6 @@ _MAX_POD_NAME_LEN = 63
 # Map well-known Iris constraint keys to their k8s node label keys.
 _CONSTRAINT_KEY_TO_NODE_LABEL: dict[str, str] = {
     "pool": "iris.pool",
-    "region": "iris.region",
 }
 
 # Kubernetes label values: max 63 chars, alphanumeric plus [-_.], must start/end alphanumeric.
@@ -282,6 +324,9 @@ _KUEUE_WORKLOAD_EVICTION_REASON_PREFIX = "WorkloadEvicted"
 # transitions.py owns retries). See .agents/projects/20260529_iris_k8s_gang_admission.md.
 _KUEUE_POD_GROUP_NAME = "kueue.x-k8s.io/pod-group-name"
 _KUEUE_POD_GROUP_TOTAL = "kueue.x-k8s.io/pod-group-total-count"
+_KUEUE_ROLE_HASH = "kueue.x-k8s.io/role-hash"
+# The Pod integration in Kueue v0.18 supports at most ten PodSets per Workload.
+_KUEUE_MAX_POD_SETS = 10
 _KUEUE_QUEUE_NAME = "kueue.x-k8s.io/queue-name"
 _KUEUE_JOB_UID = "kueue.x-k8s.io/job-uid"
 _KUEUE_PRIORITY_CLASS = "kueue.x-k8s.io/priority-class"
@@ -341,6 +386,7 @@ _DEFAULT_PRIORITY_CLASS_NAMES: dict[int, str] = {
     job_pb2.PRIORITY_BAND_PRODUCTION: IRIS_PRIORITY_CLASS_PRODUCTION,
     job_pb2.PRIORITY_BAND_INTERACTIVE: IRIS_PRIORITY_CLASS_INTERACTIVE,
     job_pb2.PRIORITY_BAND_BATCH: IRIS_PRIORITY_CLASS_BATCH,
+    job_pb2.PRIORITY_BAND_SCAVENGER: IRIS_PRIORITY_CLASS_SCAVENGER,
 }
 
 
@@ -368,15 +414,26 @@ def _pod_group_name(task_id: JobName, attempt_id: int) -> str:
     return f"iris-pg-{_task_hash(_job_path(task_id))}-{attempt_id}"
 
 
-def _constraints_to_node_selector(
+def _constraints_to_node_placement(
     constraints: Sequence[job_pb2.Constraint],
-) -> dict[str, str]:
-    """Map Iris constraints to k8s nodeSelector entries.
+) -> tuple[dict[str, str], dict]:
+    """Map placement constraints to Kubernetes selectors and required affinity.
 
-    Unknown keys are silently skipped. Known keys require EQ with a value.
+    Unknown keys are silently skipped. Node-selector keys require EQ with a
+    value; NVLink-domain exclusions require a hard NE constraint.
     """
     node_selector: dict[str, str] = {}
+    domain_expressions = []
     for c in constraints:
+        if c.key == COSCHEDULE_NVLINK_DOMAIN:
+            if c.mode != job_pb2.CONSTRAINT_MODE_REQUIRED or c.op != job_pb2.CONSTRAINT_OP_NE:
+                raise PodManifestError("NVLink domain exclusions require a hard NE constraint")
+            if not c.HasField("value") or not c.value.string_value:
+                raise PodManifestError("NVLink domain exclusions require a nonempty domain")
+            domain_expressions.append(
+                {"key": CW_LABEL_NVLINK_DOMAIN, "operator": "NotIn", "values": [c.value.string_value]}
+            )
+            continue
         label_key = _CONSTRAINT_KEY_TO_NODE_LABEL.get(c.key)
         if label_key is None:
             continue
@@ -387,7 +444,29 @@ def _constraints_to_node_selector(
                 f"Unsupported constraint op={c.op} for key={c.key!r}: "
                 f"only CONSTRAINT_OP_EQ is supported for nodeSelector mapping"
             )
-    return node_selector
+    affinity = {}
+    if domain_expressions:
+        affinity = {
+            "nodeAffinity": {
+                "requiredDuringSchedulingIgnoredDuringExecution": {
+                    "nodeSelectorTerms": [{"matchExpressions": domain_expressions}]
+                }
+            }
+        }
+    return node_selector, affinity
+
+
+def _region_constraint_error(constraints: Sequence[job_pb2.Constraint], regions: Sequence[str]) -> str | None:
+    # Iris regions identify the backend, not a Kubernetes node label. CoreWeave
+    # advertises US-EAST-08A while its nodes carry region US-EAST-08.
+    required = [
+        Constraint.from_proto(c)
+        for c in constraints
+        if c.key == WellKnownAttribute.REGION and c.mode != job_pb2.CONSTRAINT_MODE_PREFERRED
+    ]
+    if not required or any(all(evaluate_constraint(AttributeValue(region), c) for c in required) for region in regions):
+        return None
+    return f"Region constraints do not match Kubernetes backend regions {sorted(regions)}"
 
 
 def _task_hash(task_id: str) -> str:
@@ -568,6 +647,7 @@ class PodConfig:
     logship_image: str = ""
     cache_dir: str = DEFAULT_TASK_CACHE_DIR
     service_account: str = ""
+    sandbox_runtime_class: str = DEFAULT_SANDBOX_RUNTIME_CLASS
     host_network: bool = False
     controller_address: str | None = None
     managed_label: str = ""
@@ -590,9 +670,21 @@ class PodConfig:
     egress_allowlist: EgressAllowlistConfig | None = None
 
 
-def _build_task_script(run_req: job_pb2.RunTaskRequest) -> str:
+def _build_task_script(run_req: job_pb2.RunTaskRequest, privileged_gpu_count: int) -> str:
     """Build a shell script that runs the setup steps then the run_command."""
-    lines = ["set -e", "ulimit -c 0", "mkdir -p /app", "cd /app"]
+    lines = ["set -e", "ulimit -c 0"]
+    if privileged_gpu_count:
+        lines.extend(
+            [
+                _PRIVILEGED_GPU_SETUP,
+                f"if ! iris_set_cuda_devices {privileged_gpu_count}; then",
+                "    echo '[iris] Could not match the NVIDIA device plugin allocation to "
+                f"{privileged_gpu_count} requested GPUs' >&2",
+                "    exit 1",
+                "fi",
+            ]
+        )
+    lines.extend(['mkdir -p "$IRIS_WORKDIR"', 'cd "$IRIS_WORKDIR"'])
     lines.extend(render_setup_steps(run_req.entrypoint.setup_commands))
     # Activate the venv the setup script populated. Conditional on it existing so
     # a custom or no-setup script that brings its own environment runs as-is.
@@ -882,10 +974,25 @@ def _topology_request_annotations(
     return {_KUEUE_PREFERRED_TOPOLOGY: node_label}
 
 
+def _validate_locality_groups(
+    coscheduling: job_pb2.CoschedulingConfig, num_tasks: int, gpu_count: int, config: PodConfig
+) -> None:
+    CoschedulingConfig(coscheduling.group_by, tuple(coscheduling.group_sizes)).validate(num_tasks)
+    if len(coscheduling.group_sizes) > _KUEUE_MAX_POD_SETS:
+        raise PodManifestError(f"Kueue supports at most {_KUEUE_MAX_POD_SETS} coscheduling groups per job")
+    binding = config.kueue_topologies.get(coscheduling.group_by)
+    if binding is None or binding.mode != TopologyMode.REQUIRED:
+        raise PodManifestError("coscheduling group_sizes requires a required topology level")
+    for size in coscheduling.group_sizes:
+        _topology_request_annotations(
+            binding, group_by=coscheduling.group_by, num_tasks=size, gpu_count=gpu_count, task_ref="locality group"
+        )
+
+
 def _uses_host_network(config: PodConfig, run_req: job_pb2.RunTaskRequest, network: TaskNetwork) -> bool:
     """Whether the task pod joins its node's network, when the cluster enables host networking.
 
-    CLUSTER pods do. Legacy gVisor needs the CNI-created interface and routes
+    CLUSTER pods do. Legacy GVISOR pods need the CNI-created interface and routes
     for cluster egress.
     """
     if not config.host_network or run_req.container_profile == job_pb2.CONTAINER_PROFILE_GVISOR:
@@ -906,6 +1013,8 @@ def _needs_task_policy(run_req: job_pb2.RunTaskRequest, network: TaskNetwork) ->
 def _build_pod_manifest(
     run_req: job_pb2.RunTaskRequest,
     config: PodConfig,
+    *,
+    worker_region: str | None,
 ) -> dict:
     """Build a Pod manifest dict from a RunTaskRequest and cluster config."""
     task_id = JobName.from_wire(run_req.task_id)
@@ -952,25 +1061,14 @@ def _build_pod_manifest(
             raise PodManifestError(storage_error)
     job_env = dict(run_req.environment.env_vars)
     combined = {**cluster_env, **job_env, **iris_env}
+    # Location comes from the dispatch backend, never from inherited or user env.
+    combined.pop(IRIS_WORKER_REGION_ENV, None)
+    if worker_region is not None:
+        combined[IRIS_WORKER_REGION_ENV] = worker_region
     if job_secrets:
         combined[SECRETS_DIR_ENV] = str(SECRETS_DIR)
         for name, value in secret_file_environment(job_secrets).items():
             combined.setdefault(name, value)
-    env_list: list[dict] = [{"name": k, "value": v} for k, v in combined.items()]
-    # Pod IP via downward API -- not expressible as a static value.
-    env_list.append(
-        {
-            "name": "IRIS_ADVERTISE_HOST",
-            "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}},
-        }
-    )
-    env_list.append(
-        {
-            "name": IRIS_NODE_NAME_ENV,
-            "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}},
-        }
-    )
-
     # Parse resources first so device info is known before building volumes.
     resources: dict = {}
     gpu_count = 0
@@ -1018,6 +1116,18 @@ def _build_pod_manifest(
             resources.setdefault("requests", {})["ephemeral-storage"] = disk_quantity
             resources.setdefault("limits", {})["ephemeral-storage"] = disk_quantity
 
+    privileged_gpu_count = gpu_count if run_req.container_profile == job_pb2.CONTAINER_PROFILE_PRIVILEGED else 0
+    if privileged_gpu_count:
+        # Kubelet injects this value from the plugin after assigning the GPUs.
+        combined.pop("NVIDIA_VISIBLE_DEVICES", None)
+    env_list: list[dict] = [{"name": k, "value": v} for k, v in combined.items()]
+    env_list.extend(
+        [
+            {"name": "IRIS_ADVERTISE_HOST", "valueFrom": {"fieldRef": {"fieldPath": "status.podIP"}}},
+            {"name": IRIS_NODE_NAME_ENV, "valueFrom": {"fieldRef": {"fieldPath": "spec.nodeName"}}},
+        ]
+    )
+
     is_gang = bool(run_req.coscheduling.group_by)
     has_accelerator = gpu_count > 0 or has_tpu
     shm_limit_bytes = memory_limit_bytes
@@ -1038,7 +1148,7 @@ def _build_pod_manifest(
         "env": env_list,
         "workingDir": WORKDIR_MOUNT.container_path,
         "volumeMounts": vol_mounts,
-        "command": ["bash", "-lc", _build_task_script(run_req)],
+        "command": ["bash", "-lc", _build_task_script(run_req, privileged_gpu_count)],
         # Without this, a non-zero exit leaves containerStatuses[].state.terminated
         # with an empty message and a bare "Error" reason, burying the actual
         # crash (JAX traceback, fatal-error banner, OOM abort, ...) in logs the
@@ -1078,7 +1188,7 @@ def _build_pod_manifest(
     }
     if run_req.attempt_uid:
         labels[_LABEL_ATTEMPT_UID] = run_req.attempt_uid
-    node_selector = _constraints_to_node_selector(run_req.constraints)
+    node_selector, node_affinity = _constraints_to_node_placement(run_req.constraints)
     if managed_label:
         labels[managed_label] = "true"
     if network is not TaskNetwork.CLUSTER:
@@ -1120,16 +1230,26 @@ def _build_pod_manifest(
                 "kubernetes_provider.kueue.topologies or use a known level."
             )
         labels[_KUEUE_POD_GROUP_NAME] = _pod_group_name(task_id, attempt_id)
-        # Per-pod ordinal within the gang (0..total-1). Kueue's TAS assigns each pod a domain
-        # rank from it; for the sliced level it makes slice membership rank-contiguous.
-        labels[_KUEUE_POD_GROUP_POD_INDEX] = str(task_id.task_index)
+        pod_index = task_id.task_index
+        group_size = run_req.num_tasks
+        if run_req.coscheduling.group_sizes:
+            _validate_locality_groups(run_req.coscheduling, run_req.num_tasks, gpu_count, config)
+            if pod_index is None:
+                raise PodManifestError("Locality groups require a task ordinal")
+            for group_index, group_size in enumerate(run_req.coscheduling.group_sizes):
+                if pod_index < group_size:
+                    # Role hashes separate otherwise identical PodSets. TAS indexes Pods within each set.
+                    metadata["annotations"][_KUEUE_ROLE_HASH] = f"iris-group-{group_index}"
+                    break
+                pod_index -= group_size
+        labels[_KUEUE_POD_GROUP_POD_INDEX] = str(pod_index)
         metadata["annotations"].update(
             {
                 _KUEUE_POD_GROUP_TOTAL: str(run_req.num_tasks),
                 **_topology_request_annotations(
                     topo,
                     group_by=group_by,
-                    num_tasks=run_req.num_tasks,
+                    num_tasks=group_size,
                     gpu_count=gpu_count,
                     task_ref=run_req.task_id,
                 ),
@@ -1205,10 +1325,10 @@ def _build_pod_manifest(
         **({"securityContext": {"fsGroup": SECRET_GROUP}} if job_secrets else {}),
     }
 
-    # gVisor isolates the whole pod via a node RuntimeClass; the container
-    # securityContext stays at the DEFAULT posture (see _security_context).
+    # The RuntimeClass isolates the pod; the container keeps the DEFAULT
+    # securityContext (see _security_context).
     if run_req.container_profile in (job_pb2.CONTAINER_PROFILE_GVISOR, job_pb2.CONTAINER_PROFILE_SANDBOX):
-        spec["runtimeClassName"] = "gvisor"
+        spec["runtimeClassName"] = config.sandbox_runtime_class
     if not isolation.include_service_account:
         spec["automountServiceAccountToken"] = False
         spec["enableServiceLinks"] = False
@@ -1217,6 +1337,8 @@ def _build_pod_manifest(
         node_selector[managed_label] = "true"
     if node_selector:
         spec["nodeSelector"] = node_selector
+    if node_affinity:
+        spec["affinity"] = node_affinity
 
     if gpu_count > 0:
         spec.setdefault("tolerations", []).append(NVIDIA_GPU_TOLERATION)
@@ -1391,7 +1513,9 @@ def _pod_failure_state(pod: dict) -> int:
     return job_pb2.TASK_STATE_FAILED
 
 
-def _task_update_from_pod(entry: RunningTaskEntry, pod: dict, workload: dict | None = None) -> TaskUpdate:
+def _task_update_from_pod(
+    entry: RunningTaskEntry, pod: dict, workload: dict | None = None, node: dict | None = None
+) -> TaskUpdate:
     """Build a TaskUpdate from a Kubernetes Pod dict.
 
     A control-plane disruption (Kueue preemption, node drain, API eviction) is
@@ -1412,10 +1536,22 @@ def _task_update_from_pod(entry: RunningTaskEntry, pod: dict, workload: dict | N
     # update (not only the terminal one) so a later preemption that deletes the pod
     # still leaves the identity persisted.
     metadata = pod.get("metadata", {})
+    spec = pod.get("spec", {})
+    # TAS can pin only the hostname. Read domain values from the assigned Node.
+    annotations = metadata.get("annotations", {})
+    topology_keys = {
+        annotations.get(_KUEUE_REQUIRED_TOPOLOGY),
+        annotations.get(_KUEUE_SLICE_REQUIRED_TOPOLOGY),
+        annotations.get(_KUEUE_PREFERRED_TOPOLOGY),
+        _KUEUE_SINGLE_POD_TOPOLOGY,
+    }
+    node_labels = node.get("metadata", {}).get("labels", {}) if node is not None else {}
+    topology = {key: value for key, value in node_labels.items() if key in topology_keys}
     identity = {
         "pod_name": metadata.get("name") or None,
         "pod_uid": metadata.get("uid") or None,
-        "node_name": pod.get("spec", {}).get("nodeName") or None,
+        "node_name": spec.get("nodeName") or None,
+        "topology": topology or None,
     }
 
     if phase == "Pending":
@@ -2624,6 +2760,17 @@ class K8sTaskProvider:
         return None
 
     def validate_job(self, request: controller_pb2.Controller.LaunchJobRequest) -> str | None:
+        if error := _region_constraint_error(
+            request.constraints, sorted(self.descriptor.advertised_attributes.get(WellKnownAttribute.REGION, ()))
+        ):
+            return error
+        if request.coscheduling.group_sizes:
+            try:
+                _validate_locality_groups(
+                    request.coscheduling, request.replicas, get_gpu_count(request.resources.device), self.pods
+                )
+            except ValueError as error:
+                return str(error)
         if not self.pods.require_coreweave_credentials or request.container_profile == job_pb2.CONTAINER_PROFILE_SANDBOX:
             return None
         return validate_coreweave_credentials(task_secret_values(request.environment))
@@ -2879,7 +3026,10 @@ class K8sTaskProvider:
 
     def _apply_pod(self, run_req: job_pb2.RunTaskRequest) -> None:
         """Create or update the Pod for a task attempt."""
-        manifest = _build_pod_manifest(run_req, self.pods)
+        regions = sorted(self.descriptor.advertised_attributes.get(WellKnownAttribute.REGION, ()))
+        if error := _region_constraint_error(run_req.constraints, regions):
+            raise PodManifestError(error)
+        manifest = _build_pod_manifest(run_req, self.pods, worker_region=regions[0] if len(regions) == 1 else None)
 
         task_id_name = JobName.from_wire(run_req.task_id)
         pod_name = _pod_name(task_id_name, run_req.attempt_id, run_req.attempt_uid)
@@ -3424,7 +3574,9 @@ class K8sTaskProvider:
                 continue
 
             self._pod_unresolved_counts.pop(entry, None)
-            update = _task_update_from_pod(entry, pod, workload)
+            update = _task_update_from_pod(
+                entry, pod, workload, node=nodes_by_name.get(pod.get("spec", {}).get("nodeName", ""))
+            )
             updates.append(update)
             phase = pod.get("status", {}).get("phase", "")
             if phase == "Running":

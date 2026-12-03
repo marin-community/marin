@@ -239,6 +239,14 @@ def _seed_prerequisites(k8s: InMemoryK8sService, cluster_config: IrisClusterConf
     k8s.apply_json(cluster_role_binding_manifest(role_name, namespace, service_account))
     k8s.apply_json(task_secret_role_manifest(namespace))
     k8s.apply_json(task_secret_binding_manifest(namespace, service_account))
+    k8s.apply_json(
+        {
+            "apiVersion": "node.k8s.io/v1",
+            "kind": "RuntimeClass",
+            "metadata": {"name": cluster_config.kubernetes_provider.sandbox_runtime_class},
+            "handler": "runsc",
+        }
+    )
 
     for name, sg in cluster_config.scale_groups.items():
         cw = sg.slice_template.coreweave if sg.slice_template is not None else None
@@ -317,13 +325,18 @@ def test_start_controller_creates_controller_resources(hostname):
     # is provisioned so the reference resolves at admission.
     assert deploy_spec["template"]["spec"]["priorityClassName"] == "iris-system"
     assert k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-system") is not None
-    batch_priority_class = k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-batch")
-    assert batch_priority_class is not None
-    assert batch_priority_class["value"] == 0
-    assert batch_priority_class["preemptionPolicy"] == "PreemptLowerPriority"
+    # The lowest band stays above CoreWeave's priority -1 health-check Pods and can preempt them.
+    scavenger_priority_class = k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-scavenger")
+    assert scavenger_priority_class is not None
+    assert scavenger_priority_class["value"] == 0
+    assert scavenger_priority_class["preemptionPolicy"] == "PreemptLowerPriority"
+    assert k8s.get_json(K8sResource.PRIORITY_CLASSES, "iris-batch")["value"] == 5
     assert {
         name: k8s.get_json(K8sResource.WORKLOAD_PRIORITY_CLASSES, name)["value"]
         for name in (
+            "iris-cpu-scavenger",
+            "iris-accelerator-scavenger",
+            "iris-coscheduled-scavenger",
             "iris-cpu-batch",
             "iris-accelerator-batch",
             "iris-coscheduled-batch",
@@ -338,9 +351,12 @@ def test_start_controller_creates_controller_resources(hostname):
             "iris-coscheduled-system",
         )
     } == {
-        "iris-cpu-batch": 0,
-        "iris-accelerator-batch": 1,
-        "iris-coscheduled-batch": 2,
+        "iris-cpu-scavenger": 0,
+        "iris-accelerator-scavenger": 1,
+        "iris-coscheduled-scavenger": 2,
+        "iris-cpu-batch": 5,
+        "iris-accelerator-batch": 6,
+        "iris-coscheduled-batch": 7,
         "iris-cpu-interactive": 10,
         "iris-accelerator-interactive": 11,
         "iris-coscheduled-interactive": 12,
@@ -459,6 +475,29 @@ def test_start_controller_does_not_capture_application_credentials(monkeypatch):
     secret = k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets")
     assert "WANDB_API_KEY" not in secret["data"]
     assert "wb-secret" not in json.dumps(k8s.get_json(K8sResource.CONFIGMAPS, "iris-cluster-config"))
+    provider.shutdown()
+
+
+def test_start_projects_the_managed_storage_pair_resolved_during_preflight(tmp_path, monkeypatch):
+    source = tmp_path / "storage.json"
+    source.write_text(json.dumps({"CW_KEY_ID": "deploy-key", "CW_KEY_SECRET": "deploy-secret"}))
+    monkeypatch.setenv("CW_KEY_ID", "ambient-key")
+    monkeypatch.setenv("CW_KEY_SECRET", "ambient-secret")
+    provider, k8s = _make_provider()
+    config = _make_cluster_config(remote_state_dir="s3://test-bucket/state")
+    config.controller.coreweave.storage_credentials_ref = f"file:{source}"
+    _seed_prerequisites(k8s, config)
+
+    assert provider.preflight_controller(config) == ("deploy-key", "deploy-secret")
+    assert k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets") is None
+    source.unlink()
+    provider.start_controller(config)
+
+    secret = k8s.get_json(K8sResource.SECRETS, "iris-storage-secrets")
+    assert base64.b64decode(secret["data"]["AWS_ACCESS_KEY_ID"]) == b"deploy-key"
+    assert base64.b64decode(secret["data"]["AWS_SECRET_ACCESS_KEY"]) == b"deploy-secret"
+    rendered = json.loads(k8s.get_json(K8sResource.CONFIGMAPS, "iris-cluster-config")["data"]["config.json"])
+    assert "storage_credentials_ref" not in rendered["controller"]["coreweave"]
     provider.shutdown()
 
 
@@ -761,6 +800,7 @@ def test_verify_prerequisites_raises_when_nothing_provisioned():
     assert "ClusterRole/iris-controller-iris" in message
     assert "ClusterRoleBinding/iris-controller-iris" in message
     assert "NodePool/iris-cpu-erapids" in message
+    assert "RuntimeClass/gvisor" in message
     assert "ClusterQueue/iris-cq" in message
     assert "pulumi up" in message
     provider.shutdown()
@@ -824,6 +864,18 @@ def test_verify_prerequisites_reports_missing_cluster_queue_flavor():
     message = str(exc_info.value)
     assert f"ResourceFlavor/{RESOURCE_FLAVOR_NAME}" in message
     assert "ClusterQueue/iris-cq" not in message
+    provider.shutdown()
+
+
+def test_verify_prerequisites_reports_missing_configured_runtime_class():
+    provider, k8s = _make_provider()
+    cluster_config = _make_cluster_config()
+    cluster_config.kubernetes_provider.sandbox_runtime_class = "iris-gvisor-cpu"
+    _seed_prerequisites(k8s, cluster_config)
+    k8s.delete(K8sResource.RUNTIME_CLASSES, "iris-gvisor-cpu")
+
+    with pytest.raises(PrerequisitesNotProvisionedError, match="RuntimeClass/iris-gvisor-cpu"):
+        provider.verify_prerequisites(cluster_config)
     provider.shutdown()
 
 

@@ -24,6 +24,10 @@ SCIENTIFIC_STACK = (
 MATH_SCORERS = (
     # TaskTrove math uses verifyit's symbolic comparator in the grader sandbox.
     "math-verify==0.9.0",
+    # The fixed latex2sympy2_extended build the workspace pins (pyproject.toml says why and when to
+    # drop it), as a commit archive because the build compiles requirements to a hash lock.
+    "latex2sympy2-extended @ https://github.com/XiaoyuanWang111/latex2sympy2_extended/archive/"
+    "8178050ae0122dbe8ef711c8e7ee1b724b8e98c4.tar.gz",
     "sympy==1.13.3",
     "antlr4-python3-runtime==4.11.0",
 )
@@ -123,5 +127,9 @@ COMPILER_GRADER_PACKAGES = replace(GRADER_PACKAGES, apt=("build-essential",))
 LEAN_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "nemotron_ultra/lean.Dockerfile")
 """The grader packages with Lean 4 and Mathlib, for the Nemotron Ultra Lean proof grader."""
 
-BUILDABLE_ENVIRONMENTS = (GRADER_PACKAGES, COMPILER_GRADER_PACKAGES, LEAN_GRADER_PACKAGES)
+LEAN_KERNEL_GRADER_PACKAGES = replace(GRADER_PACKAGES, dockerfile=HERE / "lean/lean.Dockerfile")
+"""The grader packages with Lean, Mathlib and Prime Intellect's proof checker, for the Lean proof grader in
+``lean/lean_grade.py``, which replays each accepted proof in the kernel."""
+
+BUILDABLE_ENVIRONMENTS = (GRADER_PACKAGES, COMPILER_GRADER_PACKAGES, LEAN_GRADER_PACKAGES, LEAN_KERNEL_GRADER_PACKAGES)
 """Explicit environment registrations for the images build CLI."""

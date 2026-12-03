@@ -42,6 +42,7 @@ CLUSTER_ROLE_RULES = [
     # The node agent reads its own kubelet's metrics/resource endpoint directly;
     # the kubelet authorizes that read against the nodes/metrics subresource.
     {"apiGroups": [""], "resources": ["nodes/metrics"], "verbs": ["get"]},
+    {"apiGroups": ["node.k8s.io"], "resources": ["runtimeclasses"], "verbs": ["get"]},
     {
         "apiGroups": [""],
         "resources": ["configmaps"],
@@ -68,7 +69,7 @@ CLUSTER_ROLE_RULES = [
         "verbs": ["get", "list", "watch", "delete"],
     },
     {
-        # Iris creates iris-{system,production,interactive,batch} PriorityClass objects at
+        # Iris creates iris-{system,production,interactive,batch,scavenger} PriorityClass objects at
         # startup so pods can be stamped without manual setup.
         "apiGroups": ["scheduling.k8s.io"],
         "resources": ["priorityclasses"],
