@@ -13,7 +13,7 @@ import sys
 import tempfile
 from typing import Any
 
-from verifyit.grade import InvalidTask, Status, run
+from verifyit.grade import Status, run
 from verifyit.spec import (
     JudgeSamplingParams,
     JudgeSpec,
@@ -37,11 +37,10 @@ from skyrl_gym.envs.nemotron_ultra.math_with_judge import (
 
 
 def verifyit_sampling(judge: dict[str, Any]) -> JudgeSamplingParams:
-    """Greedy judging at the top-p and reasoning effort the run's judge configuration states."""
-    if judge.get("top_p") is None or judge.get("reasoning_effort") is None:
-        raise InvalidTask("verifyit judges require top_p and reasoning_effort in the judge configuration")
+    """Greedy judging; a top-p or reasoning effort the run's judge configuration omits is the endpoint's."""
+    effort = judge.get("reasoning_effort")
     return JudgeSamplingParams(
-        temperature=0.0, top_p=judge["top_p"], reasoning_effort=ReasoningEffort(judge["reasoning_effort"])
+        temperature=0.0, top_p=judge.get("top_p"), reasoning_effort=ReasoningEffort(effort) if effort else None
     )
 
 

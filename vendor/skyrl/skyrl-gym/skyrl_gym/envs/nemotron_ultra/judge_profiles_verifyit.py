@@ -14,7 +14,7 @@ from typing import Any
 
 from verifyit.grade import InvalidTask, Status, run
 from verifyit.modes.grade_exact import grade_exact_candidate
-from verifyit.spec import (ExactSpec, JudgeSpec, ScriptSpec, render_spec)
+from verifyit.spec import ExactSpec, JudgeSpec, ScriptSpec, render_spec
 
 from skyrl_gym.envs.nemotron_ultra.math_judge_verifyit import verifyit_sampling
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import (

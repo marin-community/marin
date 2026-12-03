@@ -453,8 +453,7 @@ class JudgeSpec:
 
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. ``sampling`` is required and
-    sent with every request, so no new judge depends on its endpoint's temperature, top-p or
-    reasoning effort defaults.
+    its stated members are sent with every request; a ``None`` member is left to the endpoint.
     """
 
     references: tuple[str, ...] = ()

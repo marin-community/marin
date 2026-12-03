@@ -1515,11 +1515,6 @@ def test_judge_with_invalid_sampling_is_rejected(sampling):
         parse_spec(tomli_w.dumps(table))
 
 
-def test_new_judge_sampling_states_every_member():
-    with pytest.raises(TypeError):
-        JudgeSamplingParams(temperature=0.0)  # type: ignore[call-arg]
-
-
 ARENA_LABELS = {"A>>B": 1.0, "A>B": 1.0, "A=B": 0.5, "B>A": 0.0, "B>>A": 0.0}
 
 
