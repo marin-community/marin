@@ -18,6 +18,7 @@ from taskcompendium.models import TaskSpec, TextMessage, grader_environment, ver
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, NormalizedTask, Reply
 from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.submission import submission_instruction
 from verifyit.grade import Status, grade
 
 from experiments.post_training.task_curation.datasets.environments import VERIFYIT_PACKAGE
@@ -423,6 +424,7 @@ def test_tasktrove_reasoning_gym_exports_its_source_environment():
     assert config["verifier"]["environment_mode"] == "shared"
     assert payload.files["environment/Dockerfile"].startswith(b"FROM python:3.11-slim\nWORKDIR /app\n")
     assert "tests/Dockerfile" not in payload.files
+    assert payload.files["instruction.md"].decode().endswith(f"\n\n{submission_instruction(task.answer_format)}")
 
 
 @pytest.mark.parametrize("dataset", ["arc_agi", "rearc"])
