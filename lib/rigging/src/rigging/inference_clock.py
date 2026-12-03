@@ -22,6 +22,8 @@ INFERENCE_METRIC_KEYS = (
     INFERENCE_SCHEDULED_REQUESTS_METRIC,
 )
 PARTIAL_DEADLINE_STOP_REASON = "partial_deadline"
+# Allow one extra execution budget for detached transport and cleanup.
+_REMOTE_WATCHDOG_EXECUTION_MULTIPLIER = 2
 
 
 class InferenceAdmissionTimeout(TimeoutError):
@@ -175,4 +177,4 @@ def remote_execution_watchdog(seconds: float | None) -> float | None:
         return seconds
     if clock.queue_remaining is None:
         raise ValueError("A detached agent needs a bounded inference queue allowance")
-    return 2 * seconds + clock.queue_remaining
+    return _REMOTE_WATCHDOG_EXECUTION_MULTIPLIER * seconds + clock.queue_remaining

@@ -4,6 +4,7 @@
 import asyncio
 
 import pytest
+from rigging.inference_clock import PARTIAL_DEADLINE_STOP_REASON
 from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
 from taskcompendium.grading_result import GradeResult, Outcome
 from verifyit.reasoning_markup import ReasoningViolation
@@ -74,6 +75,7 @@ def _generate(response_ids, finish_reason="tool_calls"):
         ([1, 3, 2, 4, 5], "tool_calls", None),
         ([1, 3, 2, 3, 2, 4, 5], "tool_calls", ReasoningViolation.STRAY_END),
         ([1, 3, 3], "length", None),
+        ([1, 3, 3], PARTIAL_DEADLINE_STOP_REASON, None),
         ([1, 3, 5], "stop", ReasoningViolation.UNCLOSED),
     ],
 )

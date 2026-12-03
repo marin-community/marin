@@ -116,7 +116,7 @@ def _create_async_engine(engine_args, stat_loggers, data_parallel_master_ports):
         vllm_config,
         stat_loggers=stat_loggers,
         enable_log_requests=False,
-        disable_log_stats=False,
+        disable_log_stats=True,
     )
 
 
@@ -1298,9 +1298,10 @@ class AsyncVLLMInferenceEngine(InferenceEngineInterface):
             _engine_arg_fields = {f.name for f in _dataclass_fields(vllm.AsyncEngineArgs)}
         except TypeError:
             _engine_arg_fields = set()
-        # Keep vLLM's request timing stats enabled alongside the interval logger.
+        # The custom interval logger keeps vLLM stats enabled. This flag only
+        # omits vLLM's duplicate console logger; its Prometheus logger remains.
         if "disable_log_stats" in _engine_arg_fields:
-            kwargs["disable_log_stats"] = False
+            kwargs["disable_log_stats"] = True
         if "enable_log_requests" in _engine_arg_fields:
             engine_args = vllm.AsyncEngineArgs(enable_log_requests=False, **kwargs)
         elif "disable_log_requests" in _engine_arg_fields:

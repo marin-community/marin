@@ -124,6 +124,7 @@ async def rollout_evidence(
         retry_wait=wait,
         retry=retry,
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     lowered = lowered_task(task, max_turns=2, backend="shellsim", verifier_backend="verifier" if grader else None)
     request = TaskRequestBatch(rows=(task_input(lowered),))
@@ -350,6 +351,7 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
         retry=RETRY_SETTINGS,
         retry_wait=wait,
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     request = TaskRequestBatch(rows=(task_input(lowered_task(task, backend="shellsim")),))
     try:

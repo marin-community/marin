@@ -3,9 +3,9 @@
 import asyncio
 
 import numpy as np
-from rigging.task_errors import RetrySettings
 import pytest
 from rigging.inference_clock import current_inference_clock
+from rigging.task_errors import RetrySettings
 from rolloutengine.engine import RolloutEngine
 from marinskyrl.agent_harnesses import AgentHarnessSettings, TaskAgentHarnesses
 from rolloutengine.harness.external import AgentHarness
@@ -19,7 +19,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     ContextLengthExceededError,
     GenerationBudgetExceededError,
 )
-from skyrl_train.trajectory_runners.types import TaskRequestBatch
+from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch
 from taskcompendium.grading_result import Outcome
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import AgentMachine, AnswerType, ScriptGrader
@@ -133,13 +133,17 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
 
 
 @pytest.mark.asyncio
-async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(agent_harnesses, worker_config):
+@pytest.mark.parametrize("phase", ["eval", "train"])
+async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(agent_harnesses, worker_config, phase):
+    clock_scoped_calls = []
+
     class WaitingClient:
         async def generate(self, _request):
             clock = current_inference_clock()
-            assert clock is not None
-            async with clock.queue():
-                clock.scheduled()
+            clock_scoped_calls.append(clock is not None)
+            if clock is not None:
+                async with clock.queue():
+                    clock.scheduled()
             await asyncio.Future()
 
     async def agent(context, complete):
@@ -162,6 +166,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
     )
     request = TaskRequestBatch(
         rows=(task_input(lowered_task(task, "pi", backend="shellsim", total_turn_timeout=0.1)),),
+        batch_metadata=BatchMetadata(None, phase),
     )
     worker = TaskRolloutWorker(
         worker_config,
@@ -179,6 +184,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
     finally:
         await worker.shutdown()
 
+    assert clock_scoped_calls == [phase == "eval"]
     assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, 1.0)
     assert result.failure is None
     assert result.steps == result.response_token_ids == ()

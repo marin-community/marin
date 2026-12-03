@@ -58,7 +58,8 @@ uv run --package marin-rolloutengine --frozen --group test pytest -c lib/rollout
 
 ## Inference admission and execution clocks
 
-SkyRL task workers bind a scoped `InferenceClock` to each trial. The model transport
+SkyRL task workers bind a scoped `InferenceClock` to each vLLM evaluation trial.
+Training rollouts retain their existing deadlines and transport. The model transport
 returns a request-correlated engine `SCHEDULED` or first-token notice over the same
 cancellable Ray stream as the result. Submission alone does not start execution.
 The recorder arms total-turn and model-turn budgets at the first request and

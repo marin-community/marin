@@ -149,6 +149,18 @@ async def test_caller_cancellation_does_not_turn_into_a_partial_response(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_clock_scoped_generation_rejects_multiple_prompts_before_submitting(monkeypatch):
+    actor = pending_actor(monkeypatch, None)
+    try:
+        with InferenceClock(QUEUE_ALLOWANCE).scope():
+            with pytest.raises(ValueError, match="one inference request"):
+                await actor.engine.generate({"prompt_token_ids": [[1], [2]]})
+        assert not actor.generating.is_set()
+    finally:
+        await actor.stream.aclose()
+
+
+@pytest.mark.asyncio
 async def test_empty_active_request_remains_unavailable_at_the_execution_deadline(monkeypatch):
     loop = asyncio.get_running_loop()
     real_time = loop.time

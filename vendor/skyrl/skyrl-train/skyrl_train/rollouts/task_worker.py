@@ -585,8 +585,12 @@ class TaskRolloutWorker:
                 try:
                     async with machine_slots, self.task_slots:
                         try:
-                            clock = InferenceClock(self.inference_queue_timeout)
-                            with clock.scope() if self.trajectory_runner_cfg.backend == "vllm" else nullcontext():
+                            clock = (
+                                InferenceClock(self.inference_queue_timeout)
+                                if phase == "eval" and self.trajectory_runner_cfg.backend == "vllm"
+                                else None
+                            )
+                            with clock.scope() if clock is not None else nullcontext():
                                 graded = await engine.run_task(lowered, model, rollout_id=rollout_id)
                         except RolloutContractError as error:
                             if error.partial_rollout is not None:
