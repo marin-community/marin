@@ -6,13 +6,14 @@
 import asyncio
 import os
 from collections.abc import Awaitable, Callable
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, ExitStack
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
 from shellbox.context import ShellboxContext
 from shellbox.machine import Machine, MachineFactory, MachineSpec
+from shellbox.requirements import machine_spec
 from shellbox.users import without_user
 from taskcompendium.chat import assistant_message, conversation_event
 from taskcompendium.grading import grade_answer, grade_remote_judge_answer
@@ -34,7 +35,7 @@ from taskcompendium.runtime.grading import grade_in_agent_machine, grade_in_sand
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 
 from rolloutengine.cleanup import _Cleanup
-from rolloutengine.machines import _acquire_machine, _machine_spec
+from rolloutengine.machines import _acquire_machine
 from rolloutengine.models import TaskRolloutSpec
 
 
@@ -144,14 +145,14 @@ async def _grade_rollout(
     selection = spec.verifier_machine
     assert selection is not None
 
-    async def create(factory: MachineFactory, machine_spec: MachineSpec) -> Machine:
-        return (
-            await verifier(factory, machine_spec)
-            if verifier is not None
-            else await _acquire_machine(selection, machine_spec, factory, cleanup, resources)
-        )
+    with ExitStack() as startup_inputs:
+        request = startup_inputs.enter_context(machine_spec(placement.environment, selection))
 
-    with _machine_spec(placement.environment, selection) as request:
+        async def create(factory: MachineFactory, machine_spec: MachineSpec) -> Machine:
+            if verifier is not None:
+                return await verifier(factory, machine_spec)
+            return await _acquire_machine(selection, machine_spec, factory, cleanup, resources, startup_inputs)
+
         return await grade_in_sandbox(
             task,
             attempt,

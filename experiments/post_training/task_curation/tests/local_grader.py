@@ -31,6 +31,7 @@ from shellbox.machine import (
     HostImage,
     MachineSpec,
 )
+from shellbox.requirements import apply_machine_requirements
 from taskcompendium.grading_result import GradeResult
 from taskcompendium.models import (
     ConversationTrace,
@@ -42,7 +43,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import FILE_SUBMISSION_MESSAGE
 from taskcompendium.pipeline.models import Reply, WorkspaceFiles
-from taskcompendium.runtime.environment import Sandbox, machine_requirements
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.task_grading import sandbox_grade
 
 LOCAL_GRADER_IMAGE = "local/task-curation-grader:test"
@@ -91,7 +92,7 @@ class LocalGraderMachines:
         factory, spec = self.machine(environment, memory_mb)
         if environment.package_spec is not None:
             spec = replace(spec, source=environment.package_spec)
-        yield Sandbox(ShellboxContext((factory,)), machine_requirements(environment, spec))
+        yield Sandbox(ShellboxContext((factory,)), apply_machine_requirements(environment, spec))
 
 
 def local_grader_machines(image: str = LOCAL_GRADER_IMAGE) -> LocalGraderMachines:

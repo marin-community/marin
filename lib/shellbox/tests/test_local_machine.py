@@ -181,10 +181,17 @@ six==1.17.0 \\
 
 
 def make_factory(**options) -> LocalMachineFactory:
+    factory = LocalMachineFactory(**options)
+
+    async def check():
+        machine = await factory.create(MachineSpec(HostImage()))
+        await machine.close()
+
     try:
-        return LocalMachineFactory(**options)
+        asyncio.run(check())
     except SandboxUnavailable as error:
         pytest.skip(str(error))
+    return factory
 
 
 @pytest.fixture
@@ -198,10 +205,11 @@ def undelegated_factory(monkeypatch) -> LocalMachineFactory:
     return make_factory()
 
 
-def test_local_factory_reports_unsupported_host(monkeypatch):
+async def test_local_factory_reports_unsupported_host_on_start(monkeypatch):
     monkeypatch.setattr(sys, "platform", "darwin")
+    factory = LocalMachineFactory()
     with pytest.raises(SandboxUnavailable):
-        LocalMachineFactory()
+        await factory.create(MachineSpec(HostImage()))
 
 
 def test_local_numeric_limits_allow_execution_without_delegation(undelegated_factory):
@@ -1187,7 +1195,7 @@ def test_a_python_environment_runs_its_own_interpreter_and_locked_packages(pytho
             await first.close()
         # A fresh factory must reuse the resolved installation without index access.
         monkeypatch.setenv("UV_OFFLINE", "1")
-        second = await make_factory(python_version=PYTHON_VERSION).create(spec)
+        second = await LocalMachineFactory(python_version=PYTHON_VERSION).create(spec)
         try:
             result = await second.run(Command(("python3", "-c", "import six,sys; print(sys.prefix)")))
             assert (result.exit_code, result.stdout.decode().strip()) == (0, prefix)

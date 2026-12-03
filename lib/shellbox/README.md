@@ -20,7 +20,17 @@ The base wheel contains the machine API and guest source. The [vendored Harbor p
 
 ## Machine API
 
-`factory.check_environment(requirements, spec)` checks task semantics, capabilities and software support before acquisition. Factories retain the requested `MachineSpec`; prepared images and bundles are backend inputs. The check does not promise available capacity or installed executables.
+`shellbox.requirements.MachineRequirements` describes the software, capabilities,
+and execution user a task requires. `machine_spec` combines those requirements
+with run settings. A deployment supplies an ordered `ShellboxContext`.
+`factory.matches(spec)` checks the request without starting a machine. Shellbox
+tries the matching factories in order when startup refuses the request.
+
+Local selects a bubblewrap executable by starting the requested sandbox. The
+factory tries the bundled binary first and can fall back to the binary on
+`PATH`. Local verifies command entry before returning the sandbox. Required
+command cancellation checks cgroup delegation during startup. Local CPU and
+memory values remain advisory when the worker cannot apply them.
 
 The package provides a Harbor-independent machine interface. QEMU and Docker factories accept a registry reference or a local Dockerfile. QEMU also accepts a `PreparedImage` or a prebuilt guest bundle; Docker accepts a local image. `ShellSimMachineFactory` and `LocalMachineFactory` accept `PackageSpec(pypi_packages=..., tools=...)`; the local factory also accepts `HostImage()`, `PreparedImage` and registry references. Daytona accepts registry images and Dockerfiles at the build context root. By default it builds each distinct image once into a reusable account snapshot; `DaytonaImageBuild.DECLARATIVE` builds the image for every sandbox instead and creates no snapshot. Iris accepts registry image references. Local gVisor accepts the same images as Docker. Each `create` returns a fresh machine with a persistent writable filesystem. `run` returns bytes, exit status, and output truncation flags. `upload`, `download`, and `close` complete the common interface.
 

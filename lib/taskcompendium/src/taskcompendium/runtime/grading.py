@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from shellbox.http_service import forward_http_posts
 from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
+from shellbox.requirements import apply_machine_requirements
 from shellbox.users import with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
@@ -65,7 +66,6 @@ from taskcompendium.models import (
 )
 from taskcompendium.runtime.environment import (
     Sandbox,
-    machine_requirements,
     prepare_machine_spec,
     resolve_env_vars,
     setup_user,
@@ -529,7 +529,7 @@ async def grade_in_sandbox(
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
-    machines = Sandbox(machines.context, machine_requirements(placement.environment, machines.spec))
+    machines = Sandbox(machines.context, apply_machine_requirements(placement.environment, machines.spec))
     machines.context.check(machines.spec)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
@@ -670,7 +670,7 @@ async def grade_empty_in_sandbox(
     unsupported. Machine failures propagate.
     """
     grading, placement = _grader_machine_grading(task, None, timeout)
-    machines = Sandbox(machines.context, machine_requirements(placement.environment, machines.spec))
+    machines = Sandbox(machines.context, apply_machine_requirements(placement.environment, machines.spec))
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:

@@ -46,6 +46,7 @@ from shellbox.machine import (
     MachineFactory,
     NetworkPolicy,
 )
+from shellbox.requirements import machine_spec
 from taskcompendium.models import DEFAULT_WORKSPACE, CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.controls import GradingMachines, controls_identity
 from taskcompendium.pipeline.fingerprints import callable_identity, recipe_code_identity
@@ -73,7 +74,7 @@ from taskcompendium.pipeline.source_quality import SOURCE_QUALITY_REVISION, Sour
 from taskcompendium.pipeline.source_verification import SOURCE_VERIFICATION_REVISION, SourceVerificationPolicy
 from taskcompendium.pipeline.sources import conversion_shards, source_files_identity, staged_files
 from taskcompendium.pipeline.stages import AuditExecution, ReviewConfig, ReviewMode
-from taskcompendium.runtime.environment import Sandbox, declared_machine, local_grader_identity
+from taskcompendium.runtime.environment import Sandbox, local_grader_identity
 from taskcompendium.runtime.local import LOCK_FILE, local_factory
 from verifyit.modes.grade_judge import JudgeConnection
 from zephyr.context import ZephyrContext
@@ -403,7 +404,7 @@ class CampaignMachines:
 
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int) -> Iterator[Sandbox]:
-        with declared_machine(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
+        with machine_spec(environment, package_workspace=DEFAULT_WORKSPACE) as spec:
             simulated = MachineCapability.SHELL_SIMULATOR in spec.capabilities
             if simulated and environment.working_directory is None:
                 spec = replace(spec, workdir=DEFAULT_MACHINE_WORKDIR)

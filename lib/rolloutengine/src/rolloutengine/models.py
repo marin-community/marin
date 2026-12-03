@@ -11,7 +11,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity
-from shellbox.machine import NetworkPolicy
+from shellbox.requirements import MachineRuntimeSpec as MachineRuntimeSpec
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
 from taskcompendium.models import TaskSpec, upgrade_task_payload
 from verifyit.modes.grade_judge import JudgeConnection
@@ -484,21 +484,6 @@ class TraceMode(StrEnum):
 
 TRACE_METRIC = "trace"
 """``Rollout.metrics`` key that marks every ``TraceMode.MESSAGES`` record with the mode's value."""
-
-
-class MachineRuntimeSpec(BaseModel):
-    """Resource, network and lifecycle settings for a Shellbox request."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    network: NetworkPolicy
-    cpus: int | None = Field(gt=0)
-    memory_mb: int | None = Field(gt=0)
-    storage_mb: int | None = Field(gt=0)
-    gpus: int = Field(ge=0)
-
-    startup_timeout: float | None = Field(gt=0)
-    cleanup_timeout: float | None = Field(gt=0)
 
 
 class RolloutLimits(BaseModel):

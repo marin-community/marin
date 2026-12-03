@@ -16,6 +16,7 @@ from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import Backend, DockerImage, Machine, MachineFactory, MachineSpec, PackageSpec
+from shellbox.requirements import apply_machine_requirements
 
 from taskcompendium.convert.answers import numeric_answer_task, source_defect
 from taskcompendium.models import (
@@ -47,7 +48,7 @@ from taskcompendium.pipeline.stages import (
     filter_source,
     prepare_source,
 )
-from taskcompendium.runtime.environment import Sandbox, machine_requirements
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.resources import inline_resource
 
 
@@ -233,4 +234,4 @@ class FixtureGradingMachines:
     def context(self, environment: EnvironmentRequirements, memory_mb: int):
         assert environment.docker_image is not None
         spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        yield Sandbox(ShellboxContext((self.factory,)), machine_requirements(environment, spec))
+        yield Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))

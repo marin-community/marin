@@ -26,6 +26,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.requirements import apply_machine_requirements, machine_spec
 from verifyit.spec import SchemaFormat
 
 from taskcompendium.convert.answers import (
@@ -46,7 +47,7 @@ from taskcompendium.models import (
 )
 from taskcompendium.pipeline.controls import answer_reply, control_suite, reference_reply
 from taskcompendium.pipeline.models import CheckStatus, Controls, OracleCommand, RawRow, Reply, WorkspaceFiles
-from taskcompendium.runtime.environment import Sandbox, declared_machine, local_grader_identity, machine_requirements
+from taskcompendium.runtime.environment import Sandbox, local_grader_identity
 from taskcompendium.runtime.resources import inline_resource
 
 from .pipeline_stages import (
@@ -239,14 +240,14 @@ def test_unavailable_grading_machines_are_infrastructure_errors(golden, check):
 def test_empty_control_falls_through_startup_refusal_and_reports_the_defect(tmp_path):
     remote = RecordingImages()
     unused = RecordingImages()
-    local = LocalMachineFactory(bwrap=tmp_path / "missing-bwrap", probe_on_init=False)
+    local = LocalMachineFactory(bwrap=tmp_path / "missing-bwrap")
 
     class Pools(FixtureGradingMachines):
         @contextmanager
         def context(self, environment, _memory_mb):
             image = environment.docker_image
             assert image is not None
-            spec = machine_requirements(environment, MachineSpec(RegistryImage(image)))
+            spec = apply_machine_requirements(environment, MachineSpec(RegistryImage(image)))
             yield Sandbox(ShellboxContext((local, remote, unused)), spec)
 
     task = script_graded(answer_task(), b"test -f answer.txt && test ! -s answer.txt\n")
@@ -281,7 +282,7 @@ class OracleMachines(FixtureGradingMachines):
     @contextmanager
     def context(self, environment: EnvironmentRequirements, memory_mb: int):
         source = PackageSpec() if environment.docker_image is None else DockerImage(environment.docker_image)
-        spec = machine_requirements(environment, MachineSpec(source, memory_mb=memory_mb))
+        spec = apply_machine_requirements(environment, MachineSpec(source, memory_mb=memory_mb))
         yield Sandbox(ShellboxContext((ShellSimMachineFactory(), self.factory)), spec)
 
 
@@ -312,7 +313,7 @@ def test_local_oracle_and_grader_setup_run_without_changing_host_user(local_mach
 
         @contextmanager
         def context(self, requirements: EnvironmentRequirements, _memory_mb: int, /) -> Iterator[Sandbox]:
-            with declared_machine(requirements, package_workspace=DEFAULT_WORKSPACE) as spec:
+            with machine_spec(requirements, package_workspace=DEFAULT_WORKSPACE) as spec:
                 yield Sandbox(ShellboxContext((factory,)), spec)
 
     task = answer_task()

@@ -11,8 +11,6 @@ machine grades: the agent's own machine after the harness ends, or a fresh gradi
 and extracted from its conversation.
 """
 
-import base64
-import binascii
 import json
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
@@ -24,7 +22,36 @@ from typing import Annotated, Any, ClassVar, Literal, NoReturn
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, field_validator, model_validator
 from rigging.filesystem.path_validation import validate_relative_file_path, validate_relative_file_paths
 from shellbox.machine import CommandSemantics as CommandSemantics
-from shellbox.machine import PackageSpec
+from shellbox.requirements import (
+    DOCKER_IMAGE_PATTERN as DOCKER_IMAGE_PATTERN,
+)
+from shellbox.requirements import (
+    DOCKERFILE as DOCKERFILE,
+)
+from shellbox.requirements import (
+    DockerBuildContext as DockerBuildContext,
+)
+from shellbox.requirements import (
+    EndpointRequirement as EndpointRequirement,
+)
+from shellbox.requirements import (
+    InlineFile as InlineFile,
+)
+from shellbox.requirements import (
+    MachineRequirements,
+)
+from shellbox.requirements import (
+    ReadinessRequirement as ReadinessRequirement,
+)
+from shellbox.requirements import (
+    ServiceRequirement as ServiceRequirement,
+)
+from shellbox.requirements import (
+    TaskResource as TaskResource,
+)
+from shellbox.requirements import (
+    validate_workspace_path as validate_workspace_path,
+)
 from verifyit.candidate import candidate_spec
 from verifyit.grade import InvalidTask
 from verifyit.json_objects import unique_object
@@ -50,7 +77,6 @@ SUBSET_LABEL = "subset_id"
 SCHEMA_VERSION = "0.31"
 UPGRADABLE_SCHEMA_VERSION = "0.30"
 """The one earlier TaskSpec schema that readers upgrade; every other version is rejected."""
-DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
 TOOL_ARGUMENTS_OBJECT_ERROR = "Tool arguments must be a JSON object"
 
 
@@ -268,66 +294,6 @@ class ConversationTrace(BaseModel):
         return self
 
 
-class InlineFile(BaseModel):
-    """File bytes encoded as canonical base64, including UTF-8 text files."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    kind: Literal["inline_file"] = "inline_file"
-    content_base64: str
-
-    @field_validator("content_base64")
-    @classmethod
-    def validate_base64(cls, value: str) -> str:
-        try:
-            payload = base64.b64decode(value, validate=True)
-        except (ValueError, binascii.Error) as error:
-            raise ValueError("Invalid base64 resource content") from error
-        if base64.b64encode(payload).decode("ascii") != value:
-            raise ValueError("Base64 resource content must be canonical")
-        return value
-
-
-class TaskResource(BaseModel):
-    """One inline regular file in a workspace or build context."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    path: str
-    source: InlineFile
-    mode: str | None = Field(default=None, pattern=r"^[0-7]{3,4}$")
-    mtime_ns: int | None = Field(default=None, strict=True)
-
-    @field_validator("path")
-    @classmethod
-    def validate_path(cls, value: str) -> str:
-        validate_relative_file_path(value)
-        return value
-
-
-DOCKERFILE = "Dockerfile"
-"""The path of a Docker build context's Dockerfile."""
-
-
-class DockerBuildContext(BaseModel):
-    """Unresolved Docker build inputs, preserved as data without executing the recipe.
-
-    Paths are relative to the context root, including ``Dockerfile``. Retaining the
-    recipe does not pin mutable base images or downloads made during a build.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    files: tuple[TaskResource, ...]
-
-    @model_validator(mode="after")
-    def validate_files(self) -> "DockerBuildContext":
-        validate_relative_file_paths(resource.path for resource in self.files)
-        if not any(resource.path == DOCKERFILE for resource in self.files):
-            raise ValueError("A Docker build context requires Dockerfile")
-        return self
-
-
 class ResourceGroups(BaseModel):
     """Shared inputs and role-specific mounts, with independent private roots."""
 
@@ -360,124 +326,18 @@ class ProviderRequirement(BaseModel):
         return value
 
 
-def validate_workspace_path(path: str) -> PurePosixPath:
-    """Require an absolute POSIX workspace path interpreted by the runtime."""
-    workspace = PurePosixPath(path)
-    if not workspace.is_absolute():
-        raise ValueError(f"Workspace path must be absolute: {path!r}")
-    return workspace
+class EnvironmentRequirements(MachineRequirements):
+    """Shellbox machine requirements with TaskCompendium's setup and tool bindings."""
 
-
-SERVICE_NAME_PATTERN = r"^[a-z][a-z0-9_-]{0,62}$"
-
-
-class EndpointRequirement(BaseModel):
-    """A named TCP port a service listens on, addressed as ``<service>:<port>`` from its group."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str = Field(min_length=1)
-    port: int = Field(gt=0, lt=65536)
-
-
-class ReadinessRequirement(BaseModel):
-    """A command repeated until it exits zero, after ``start_period`` and within ``timeout`` overall.
-
-    ``command_timeout`` bounds one attempt; ``attempts`` bounds the failed attempts.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid", allow_inf_nan=False)
-
-    argv: tuple[str, ...] = Field(min_length=1)
-    command_timeout: float | None = Field(default=None, gt=0)
-    timeout: float = Field(gt=0)
-    interval: float = Field(gt=0)
-    start_period: float = Field(default=0, ge=0)
-    attempts: int | None = Field(default=None, gt=0)
-
-
-class ServiceRequirement(BaseModel):
-    """A sidecar container sharing the task's network and lifetime with the primary environment."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    name: str = Field(pattern=SERVICE_NAME_PATTERN)
-    docker_image: str | None = Field(default=None, pattern=DOCKER_IMAGE_PATTERN)
-    docker_build: DockerBuildContext | None = None
-    working_directory: str | None = None
-    environment_variables: dict[str, str] = Field(default_factory=dict)
-    entrypoint: tuple[str, ...] | None = Field(default=None, min_length=1)
-    command: tuple[str, ...] | None = Field(default=None, min_length=1)
-    endpoints: tuple[EndpointRequirement, ...] = ()
-    readiness: ReadinessRequirement | None = None
-
-    @model_validator(mode="after")
-    def validate_service(self) -> "ServiceRequirement":
-        if (self.docker_image is None) == (self.docker_build is None):
-            raise ValueError("A service requires exactly one of a pinned image or a build context")
-        if self.working_directory is not None:
-            validate_workspace_path(self.working_directory)
-        if len({endpoint.name for endpoint in self.endpoints}) != len(self.endpoints):
-            raise ValueError("Service endpoint names must be unique")
-        return self
-
-
-class EnvironmentRequirements(BaseModel):
-    """Operations, initial workspace or unresolved recipe, and tool-provider contracts.
-
-    ``services`` and ``readiness`` are omitted from serialization when unset, so tasks
-    without them keep their serialized form.
-    """
-
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    capabilities: tuple[str, ...] = ()
-    command_semantics: CommandSemantics | None = None
-    docker_image: str | None = Field(default=None, pattern=DOCKER_IMAGE_PATTERN)
-    docker_build: DockerBuildContext | None = None
-    working_directory: str | None = None
     setup_commands: tuple[str, ...] = ()
-    execution_user: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
-    environment_variables: dict[str, str] = Field(default_factory=dict)
     tool_providers: dict[str, ProviderRequirement] = Field(default_factory=dict)
-    packages_lock: str | None = Field(default=None, min_length=1)
-    package_spec: PackageSpec | None = None
-    services: tuple[ServiceRequirement, ...] = Field(default=(), exclude_if=lambda value: not value)
-    readiness: ReadinessRequirement | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
-    def validate_environment(self) -> "EnvironmentRequirements":
-        if (
-            sum(
-                value is not None
-                for value in (self.docker_image, self.docker_build, self.packages_lock, self.package_spec)
-            )
-            > 1
-        ):
-            raise ValueError("Docker image, build context, packages lock and package spec are mutually exclusive")
-        if any(value is not None for value in (self.docker_image, self.docker_build, self.packages_lock)):
-            if self.command_semantics != CommandSemantics.LINUX_PROCESS:
-                raise ValueError("Native environment dependencies require Linux process semantics")
-        if self.package_spec is not None and self.command_semantics is None:
-            raise ValueError("Package requirements need explicit command semantics")
-        if any(not capability for capability in self.capabilities):
-            raise ValueError("Capabilities must be nonempty names")
-        if len(set(self.capabilities)) != len(self.capabilities):
-            raise ValueError("Capabilities must be unique")
+    def validate_task_operations(self) -> "EnvironmentRequirements":
         if any(not name for name in self.tool_providers):
             raise ValueError("Provider requirement names must be nonempty")
         if any(not command.strip() for command in self.setup_commands):
             raise ValueError("Setup commands must be nonempty")
-        if self.working_directory is not None:
-            validate_workspace_path(self.working_directory)
-        if self.services:
-            if self.docker_image is None and self.docker_build is None:
-                raise ValueError("Services require a primary image or build context")
-            if len({service.name for service in self.services}) != len(self.services):
-                raise ValueError("Service names must be unique")
-            ports = [endpoint.port for service in self.services for endpoint in service.endpoints]
-            if len(set(ports)) != len(ports):
-                raise ValueError("Services sharing a network must use distinct endpoint ports")
         return self
 
 

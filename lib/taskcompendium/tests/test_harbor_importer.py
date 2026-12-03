@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from shellbox.machine import MachineSpec, NetworkPolicy, PackageSpec, UnsupportedMachineSpec
+from shellbox.requirements import apply_machine_requirements
 
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, EpisodeLimits, TerminusAgent
 from taskcompendium.importers.harbor.config import UnsupportedHarborFeature
@@ -33,7 +34,6 @@ from taskcompendium.models import (
     TaskSpec,
     VerifyitGrader,
 )
-from taskcompendium.runtime.environment import machine_requirements
 
 # Each package maps a path relative to the package root to that file's contents.
 
@@ -467,7 +467,7 @@ def test_compose_sidecars_become_services_with_endpoints_and_readiness(tmp_path)
     )
     # Runtimes without a multi-container task factory refuse the group instead of running main alone.
     with pytest.raises(UnsupportedMachineSpec, match="Service groups"):
-        machine_requirements(agent, MachineSpec(PackageSpec()))
+        apply_machine_requirements(agent, MachineSpec(PackageSpec()))
 
 
 def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):

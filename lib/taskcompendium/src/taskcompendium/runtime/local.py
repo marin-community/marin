@@ -254,4 +254,4 @@ def local_factory() -> MachineFactory:
     """Return the shared bubblewrap machine factory."""
     from shellbox.backends.local.machine import LocalMachineFactory  # noqa: PLC0415
 
-    return LocalMachineFactory(probe_on_init=False)
+    return LocalMachineFactory()

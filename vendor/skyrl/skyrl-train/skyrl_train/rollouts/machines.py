@@ -12,6 +12,7 @@ from shellbox.machine import (
     Machine,
     MachineFactory,
     MachineSpec,
+    MachineStartupRefused,
     ProcessMachine,
     ProcessSession,
     Result,
@@ -134,7 +135,7 @@ class OwnedMachineFactory:
         try:
             try:
                 machine = await self.factory.create(spec)
-            except (TimeoutError, *_PASSTHROUGH_ERRORS):
+            except (MachineStartupRefused, TimeoutError, *_PASSTHROUGH_ERRORS):
                 raise
             except Exception as error:
                 raise TaskMachineError("Task-machine creation failed", MachineOperation.CREATE) from error

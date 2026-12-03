@@ -132,11 +132,6 @@ def test_local_canary_cannot_write_an_explicit_production_catalog(tmp_path, cata
 def test_local_environments_grade_in_the_worker_with_the_runtime_built_from_their_lock(tmp_path, monkeypatch, request):
     monkeypatch.setenv("MARIN_PREFIX", str(tmp_path / "prefix"))
     install_fake_build_tools(tmp_path, monkeypatch)
-    # The factory probes for a working bubblewrap; CI hosts cannot build sandboxes.
-    monkeypatch.setattr(
-        "shellbox.backends.local.machine._working_bwrap",
-        lambda candidates, system_directories, mounts, environment: Path("/usr/bin/bwrap"),
-    )
     environment = Environment(
         requirements=REQUIREMENTS,
         files={DATA_PATH: install_fake_archive(monkeypatch)},

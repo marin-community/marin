@@ -973,7 +973,7 @@ def machine_factories(config: EvaluationRunConfig, daytona: DaytonaConnection | 
     for backend in config.machine_backends:
         match backend:
             case Backend.LOCAL:
-                builders[backend] = functools.partial(LocalMachineFactory, probe_on_init=False)
+                builders[backend] = LocalMachineFactory
             case Backend.DOCKER:
                 builders[backend] = DockerMachineFactory
             case Backend.DAYTONA:

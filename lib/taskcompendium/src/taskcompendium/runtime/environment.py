@@ -5,30 +5,22 @@
 
 import hashlib
 import re
-from collections.abc import Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from collections.abc import Mapping
 from dataclasses import replace
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION
 from shellbox.context import ShellboxContext
-from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import (
     Backend,
-    CommandSemantics,
     HostImage,
-    MachineCapability,
     MachineSpec,
-    PackageSpec,
     UnsupportedMachineSpec,
 )
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
-from taskcompendium.runtime.resources import write_build_context
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
 
@@ -82,47 +74,6 @@ class Sandbox(NamedTuple):
 
 def local_grader_identity() -> dict[str, str]:
     return {"backend": Backend.LOCAL.value, "python": DEFAULT_PYTHON_VERSION}
-
-
-def machine_requirements(requirements: EnvironmentRequirements, spec: MachineSpec) -> MachineSpec:
-    """Translate a task environment into a Shellbox request."""
-    if requirements.services or requirements.readiness is not None:
-        raise UnsupportedMachineSpec("Service groups and readiness checks require a multi-container task runtime")
-    if requirements.docker_build is not None and not isinstance(spec.source, DockerfileSource):
-        raise UnsupportedMachineSpec("A Docker build context requires a machine built from its Dockerfile")
-    if requirements.command_semantics is None:
-        raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
-    return replace(
-        spec,
-        source=requirements.package_spec if requirements.package_spec is not None else spec.source,
-        required_command_user=requirements.execution_user,
-        capabilities=spec.capabilities
-        | MachineCapability.from_names((*requirements.capabilities, requirements.command_semantics.value)),
-        required_image=requirements.docker_image,
-    )
-
-
-@contextmanager
-def declared_machine(requirements: EnvironmentRequirements, *, package_workspace: str) -> Iterator[MachineSpec]:
-    """Resolve declared software and keep any Docker build context alive for admission and startup."""
-    with ExitStack() as stack:
-        if requirements.docker_image is not None:
-            source = RegistryImage(requirements.docker_image)
-        elif requirements.docker_build is not None:
-            context = Path(stack.enter_context(TemporaryDirectory(prefix="task-build-")))
-            source = DockerfileSource(context, write_build_context(requirements.docker_build, context))
-        elif requirements.packages_lock is not None:
-            source = HostImage()
-        elif requirements.package_spec is not None:
-            source = requirements.package_spec
-        elif requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR:
-            source = PackageSpec()
-        else:
-            raise UnsupportedMachineSpec("Machine execution requires explicit semantics and native dependencies")
-        workdir = requirements.working_directory
-        if workdir is None:
-            workdir = "" if isinstance(source, RegistryImage | DockerfileSource) else package_workspace
-        yield machine_requirements(requirements, MachineSpec(source=source, workdir=workdir))
 
 
 def prepare_machine_spec(

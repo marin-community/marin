@@ -5,16 +5,14 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Iterator
-from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import replace
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
 from shellbox.context import ShellboxContext
 from shellbox.machine import (
-    DEFAULT_MACHINE_WORKDIR,
     Command,
     ExitReason,
     Machine,
@@ -22,9 +20,10 @@ from shellbox.machine import (
     MachineSpec,
     Result,
 )
+from shellbox.requirements import machine_spec
 from shellbox.users import with_user
 from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
-from taskcompendium.runtime.environment import declared_machine, prepare_machine_spec
+from taskcompendium.runtime.environment import prepare_machine_spec
 from taskcompendium.runtime.resources import resource_bytes
 
 from rolloutengine.cleanup import _Cleanup, _retain_task
@@ -45,22 +44,9 @@ async def _install_resources(machine: Machine, resources: tuple[TaskResource, ..
             await machine.upload(source, f"/{resource.path}")
 
 
-@contextmanager
-def _machine_spec(requirements: EnvironmentRequirements, runtime: MachineRuntimeSpec) -> Iterator[MachineSpec]:
-    with declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR) as source:
-        yield replace(
-            source,
-            network=runtime.network,
-            memory_mb=runtime.memory_mb,
-            cpus=runtime.cpus,
-            storage_mb=runtime.storage_mb,
-            gpus=runtime.gpus,
-            startup_timeout=runtime.startup_timeout,
-        )
-
-
-async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup) -> None:
-    machine = await creation
+async def _discard_machine(creation: asyncio.Task[Machine], cleanup: _Cleanup, startup_inputs: ExitStack) -> None:
+    with startup_inputs:
+        machine = await creation
     await _Cleanup(cleanup.timeout).run("late_machine_close", machine.close)
 
 
@@ -70,6 +56,7 @@ async def _acquire_machine(
     factory: MachineFactory,
     cleanup: _Cleanup,
     owned: AsyncExitStack,
+    startup_inputs: ExitStack,
 ) -> Machine:
     """Create a machine closed by ``owned``, retaining ownership if creation outlives cancellation."""
     machine_cleanup = cleanup
@@ -79,7 +66,7 @@ async def _acquire_machine(
     try:
         machine = await asyncio.shield(creation)
     except asyncio.CancelledError:
-        _retain_task(asyncio.create_task(_discard_machine(creation, machine_cleanup)))
+        _retain_task(asyncio.create_task(_discard_machine(creation, machine_cleanup, startup_inputs.pop_all())))
         raise
     owned.push_async_callback(machine_cleanup.run, "machine_close", machine.close)
     return machine
@@ -132,13 +119,14 @@ async def _prepare_machine(
         return None
     user = requirements.execution_user
 
-    async def start(factory: MachineFactory, spec: MachineSpec) -> Machine:
-        prepared = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
-        return await _acquire_machine(runtime, prepared, factory, cleanup, owned)
-
     async with asyncio.timeout(runtime.startup_timeout):
-        # A Docker build context exists only while the machine is created; the built machine no longer reads it.
-        with _machine_spec(requirements, runtime) as spec:
+        with ExitStack() as startup_inputs:
+            spec = startup_inputs.enter_context(machine_spec(requirements, runtime))
+
+            async def start(factory: MachineFactory, request: MachineSpec) -> Machine:
+                prepared = await asyncio.to_thread(prepare_machine_spec, requirements, request, dict(os.environ))
+                return await _acquire_machine(runtime, prepared, factory, cleanup, owned, startup_inputs)
+
             machine = with_user(await machines.allocate_machine(spec, start), user)
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:

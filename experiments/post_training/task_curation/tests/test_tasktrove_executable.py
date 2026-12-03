@@ -25,6 +25,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import (
     CommandSemantics,
     ConversationTrace,
@@ -44,7 +45,7 @@ from taskcompendium.pipeline.models import (
     RawRow,
 )
 from taskcompendium.pipeline.transforms import normalize_row
-from taskcompendium.runtime.environment import Sandbox, machine_requirements
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_in_sandbox
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.shell import ShellFactory
@@ -205,7 +206,7 @@ class ControlMachines:
     def context(self, environment: EnvironmentRequirements, memory_mb: int):
         assert environment.docker_image is not None
         spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb)
-        yield Sandbox(ShellboxContext((self.factory,)), machine_requirements(environment, spec))
+        yield Sandbox(ShellboxContext((self.factory,)), apply_machine_requirements(environment, spec))
 
 
 def without_oracle(task: TaskSpec) -> TaskSpec:

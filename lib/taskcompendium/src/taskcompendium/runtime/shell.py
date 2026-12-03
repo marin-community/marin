@@ -22,6 +22,7 @@ from shellbox.machine import (
     MachineFactory,
     MachineSpec,
 )
+from shellbox.requirements import apply_machine_requirements
 from shellbox.users import with_user
 
 from taskcompendium.models import (
@@ -34,7 +35,7 @@ from taskcompendium.models import (
     TaskSpec,
     validate_output_paths,
 )
-from taskcompendium.runtime.environment import Sandbox, machine_requirements, prepare_machine_spec, setup_user
+from taskcompendium.runtime.environment import Sandbox, prepare_machine_spec, setup_user
 from taskcompendium.runtime.models import RuntimeEvidence
 from taskcompendium.runtime.output_capture import captured_output_files
 from taskcompendium.runtime.staging import resource_files, write_archive
@@ -245,7 +246,7 @@ class ShellFactory:
             prepared = await asyncio.to_thread(prepare_machine_spec, requirements, spec, dict(os.environ))
             return await factory.create(prepared), prepared, setup_user(factory.backend)
 
-        request = machine_requirements(requirements, self.sandbox.spec)
+        request = apply_machine_requirements(requirements, self.sandbox.spec)
         async with asyncio.timeout(request.startup_timeout):
             machine, prepared, user = await self.sandbox.context.allocate_machine(request, start)
         try:

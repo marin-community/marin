@@ -10,6 +10,7 @@ import pytest
 from rolloutengine.test_support import arithmetic_task, rollout_limits
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import Backend, Machine, MachineFactory, MachineSpec
+from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     CommandSemantics,
@@ -23,7 +24,6 @@ from taskcompendium.models import (
     ShellToolBinding,
     StdoutReward,
 )
-from taskcompendium.runtime.environment import declared_machine
 from verifyit.spec import JudgeSpec
 
 from taskforge.effects.context import Context
@@ -154,9 +154,9 @@ def test_missing_workdir_resolves_before_machine_creation(directory: str | None)
     spec = lower_with_settings(task, lowering_settings(policy), {"gvisor": AvailableFactory(Backend.GVISOR)})
     assert spec.task.environment_requirements.working_directory == (directory or "/workspace")
     assert spec.task_machine is not None
-    with declared_machine(spec.task.environment_requirements, package_workspace="/workspace") as runtime:
+    with machine_spec(spec.task.environment_requirements, package_workspace="/workspace") as runtime:
         assert runtime.workdir == (directory or "/workspace")
-    with declared_machine(declared, package_workspace="/workspace") as runtime:
+    with machine_spec(declared, package_workspace="/workspace") as runtime:
         assert runtime.workdir == (directory or "")
 
 

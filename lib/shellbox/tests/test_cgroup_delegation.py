@@ -151,13 +151,6 @@ def _child_groups(path: Path) -> list[str]:
 
 
 def test_container_scope_moves_the_worker_into_a_leaf_and_can_enforce_limits(tmp_path, monkeypatch):
-    """The worker sits directly in its container scope, so discovery empties the scope into a leaf.
-
-    Only an empty scope can enable domain controllers for children, so the
-    limits probe succeeds and the scope ends up delegating cpu and memory. The
-    pod slice above the container gains no groups, and the probe leaves none
-    behind.
-    """
     root = _cgroup_fs(tmp_path, monkeypatch)
     scope = _group(root, f"{POD_SLICE}/cri-containerd.scope", procs="1234 5678")
     monkeypatch.setattr(cgroup_module, "_current_cgroup", lambda: scope)
@@ -165,6 +158,9 @@ def test_container_scope_moves_the_worker_into_a_leaf_and_can_enforce_limits(tmp
     assert delegated_cgroup_parent() == scope
     assert (scope / "cgroup.procs").read_text().split() == []
     assert (scope / "worker" / "cgroup.procs").read_text().split() == ["1234", "5678"]
+    cgroup = LocalCgroupPool(scope, max_idle=0).acquire(cpus=1, memory_mb=1024)
+    assert cgroup_limits_applied(cgroup.path, cpus=1, memory_mb=1024)
+    assert cgroup.close_if_empty()
     assert {"cpu", "memory"} <= set((scope / "cgroup.subtree_control").read_text().split())
     assert _child_groups(scope) == ["worker"]
     assert _child_groups(scope.parent) == ["cri-containerd.scope"]
@@ -178,7 +174,9 @@ def test_scope_without_a_memory_controller_still_contains_the_worker(tmp_path, m
 
     with caplog.at_level(logging.WARNING, logger=cgroup_module.__name__):
         assert delegated_cgroup_parent() == scope
-    assert "containment only" in caplog.text
+        cgroup = LocalCgroupPool(scope, max_idle=0).acquire(cpus=1, memory_mb=1024)
+    assert "Cannot apply local memory limit" in caplog.text
+    assert cgroup.close_if_empty()
     assert (scope / "worker" / "cgroup.procs").read_text().split() == ["1234"]
     assert "memory" not in (scope / "cgroup.subtree_control").read_text().split()
     assert _child_groups(scope) == ["worker"]
@@ -259,8 +257,7 @@ def test_cgroup_limits_applied_reads_back_written_files(tmp_path: Path):
 
 
 @pytest.mark.manual
-def test_delegated_parent_enforces_and_cleans_up_delegation_probes():
-    """Discovery stays inside the worker's unit and leaves no throwaway cgroups on a delegated worker."""
+def test_delegated_parent_stays_inside_the_worker_unit():
     parent = delegated_cgroup_parent()
     if parent is None:
         pytest.skip("Run inside a worker with a delegated cgroup v2 hierarchy")

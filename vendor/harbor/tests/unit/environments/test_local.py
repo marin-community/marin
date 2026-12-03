@@ -224,7 +224,7 @@ async def test_local_numeric_limits_do_not_bypass_required_containment(
         ),
     )
     async with asyncio.TaskGroup() as service_tasks:
-        with pytest.raises(UnsupportedMachineSpec):
+        with pytest.raises(SandboxUnavailable):
             await adapter.start(False, service_tasks=service_tasks)
 
 

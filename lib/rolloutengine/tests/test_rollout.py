@@ -32,6 +32,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.requirements import machine_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
 from taskcompendium.models import (
@@ -60,7 +61,6 @@ from taskcompendium.models import (
     TextMessage,
     VerifierArtifact,
 )
-from taskcompendium.runtime.environment import declared_machine
 from taskcompendium.runtime.output_capture import MAX_OUTPUT_FILES
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import ShellToolConfig
@@ -965,7 +965,7 @@ BUILD_ENVIRONMENT = EnvironmentRequirements(
 
 
 def test_build_context_is_a_dockerfile_source_while_the_spec_is_open():
-    with declared_machine(BUILD_ENVIRONMENT, package_workspace="/workspace") as spec:
+    with machine_spec(BUILD_ENVIRONMENT, package_workspace="/workspace") as spec:
         assert isinstance(spec.source, DockerfileSource)
         context = spec.source.context
         assert spec.source.dockerfile == context / "Dockerfile"
@@ -2291,6 +2291,7 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
     entered = asyncio.Event()
     release = asyncio.Event()
     closed = asyncio.Event()
+    inputs_after_cancellation = []
 
     class LateMachine:
         async def close(self):
@@ -2300,12 +2301,15 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
         backend = Backend.DOCKER
 
         async def create(self, spec):
+            assert isinstance(spec.source, DockerfileSource)
+            dockerfile = spec.source.dockerfile
             entered.set()
             await release.wait()
+            inputs_after_cancellation.append(dockerfile.read_bytes())
             return LateMachine()
 
     spec = rollout_spec(
-        arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
+        arithmetic_task(environment_requirements=BUILD_ENVIRONMENT),
         machine=machine_runtime(startup_timeout=0.05 if interruption == "startup" else None),
         attempt_timeout=0.05 if interruption == "attempt" else None,
     )
@@ -2327,6 +2331,7 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
         release.set()
         await asyncio.wait_for(closed.wait(), timeout=5)
     assert closed.is_set()
+    assert len(inputs_after_cancellation) == 1
 
 
 @pytest.mark.parametrize("cancel", [False, True])

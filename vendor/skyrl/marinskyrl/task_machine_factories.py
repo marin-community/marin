@@ -31,7 +31,7 @@ def task_machine_factories(task_sessions: DictConfig) -> dict[str, MachineFactor
         if backend == Backend.SHELLSIM:
             factories[backend] = ShellSimMachineFactory()
         elif backend == Backend.LOCAL and task_sessions.get("local") is not None:
-            factories[backend] = LocalMachineFactory(probe_on_init=False)
+            factories[backend] = LocalMachineFactory()
         elif backend == Backend.DOCKER and shutil.which("docker") is not None:
             factories[backend] = DockerMachineFactory()
         elif backend == Backend.DAYTONA and (daytona := task_sessions.get("daytona")) is not None:

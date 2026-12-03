@@ -40,9 +40,10 @@ import pyarrow.parquet as pq
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.context import ShellboxContext
 from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, Machine, MachineFactory, MachineSpec, NetworkPolicy
+from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import grader_environment
-from taskcompendium.runtime.environment import Sandbox, declared_machine
+from taskcompendium.runtime.environment import Sandbox
 from taskcompendium.runtime.grading import grade_empty_in_sandbox
 
 from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
@@ -141,7 +142,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
 
     try:
         async with AsyncExitStack() as lifetime:
-            declared = lifetime.enter_context(declared_machine(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR))
+            declared = lifetime.enter_context(machine_spec(requirements, package_workspace=DEFAULT_MACHINE_WORKDIR))
             request = replace(
                 declared,
                 network=NetworkPolicy.ALLOW,
@@ -170,7 +171,7 @@ async def run_one(spec: LoweredSpec, base: str, machines: ShellboxContext) -> Li
 
 
 def _liveness_context(cgroup_parent: Path | None) -> ShellboxContext:
-    local = LocalMachineFactory(cgroup_parent=cgroup_parent, probe_on_init=False)
+    local = LocalMachineFactory(cgroup_parent=cgroup_parent)
     if find_spec("daytona") is None:
         return ShellboxContext((local,))
     from shellbox.backends.daytona.machine import DaytonaMachineFactory  # noqa: PLC0415

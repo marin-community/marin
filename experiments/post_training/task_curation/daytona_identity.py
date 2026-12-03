@@ -27,8 +27,8 @@ from shellbox.backends.daytona.machine import DaytonaMachineFactory
 from shellbox.backends.daytona.snapshot import snapshot_request_for_spec
 from shellbox.image import DockerfileSource, RegistryImage
 from shellbox.machine import HostImage, MachineSpec, NetworkPolicy, UnsupportedMachineSpec
+from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import EnvironmentRequirements, grader_environment
-from taskcompendium.runtime.environment import machine_requirements
 
 from experiments.post_training.task_curation.environment_fidelity import ENVIRONMENT_PREFIX
 from experiments.post_training.task_curation.lowered_envelope import LoweredSpec, MachineShape
@@ -242,7 +242,7 @@ def _declared_identity(
         except ValueError as error:
             return _DeclaredIdentity(mapping_error=f"{role}: {error}", execution_error=f"{role}: {error}")
         try:
-            request = machine_requirements(declared, machine)
+            request = apply_machine_requirements(declared, machine)
         except UnsupportedMachineSpec as error:
             # An execution refusal still reports the identity: snapshot counts measure
             # what the cohort would provision, whether or not Daytona would run it.

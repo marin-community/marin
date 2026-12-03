@@ -15,7 +15,7 @@ from taskcompendium.models import ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT
 from hydra import compose, initialize_config_dir
-from shellbox.machine import Backend, Command, Machine, MachineSpec, Result
+from shellbox.machine import Backend, Command, Machine, MachineSpec, MachineStartupRefused, Result
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
@@ -130,6 +130,18 @@ async def rollout_evidence(
     finally:
         await worker.shutdown()
     return RolloutEvidence(result, waits, batch)
+
+
+async def test_startup_refusal_tries_the_next_factory_in_the_same_attempt(worker_config):
+    class RefusingFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            raise MachineStartupRefused("Worker cannot start a machine")
+
+    fallback = ResettingFactory(failures=0)
+    evidence = await rollout_evidence(worker_config, RefusingFactory(), verifier_factory=fallback)
+    assert evidence.result.failure is None
+    assert fallback.creations == 1
+    assert evidence.waits == []
 
 
 @pytest.mark.asyncio
