@@ -97,6 +97,10 @@ def test_plan_document_bytes_are_stable_across_new_optins():
         "drift_evidence",
         "lifecycle_inventory",
         "refresh_rules",
+        "policy_recut",
+        "deliberate_exclusions",
+        "panel_copy_exclusions",
+        "recut",
     ):
         legacy.pop(field)
     if legacy["pins"].get("oracle_inventory") is None:
