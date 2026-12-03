@@ -700,9 +700,11 @@ def write_training(
 
 
 def _active_selection_row(value: Mapping[str, Any]) -> SelectionTaskRow:
-    task = TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN])
+    raw = value[TASK_SPEC_COLUMN]
     tags = TaskStrata.model_validate({key: value[key] for key in TaskStrata.model_fields})
-    return _selection_row(task, tags, state=MembershipState.ACTIVE)
+    row = _selection_row(TaskSpec.model_validate_json(raw), tags, state=MembershipState.ACTIVE)
+    # Digest the stored JSON: a row copied from a parent selection may predate current TaskSpec defaults.
+    return row.model_copy(update={"task_digest": canonical_sha256(json.loads(raw))})
 
 
 def prepare(config: SelectionConfig) -> None:

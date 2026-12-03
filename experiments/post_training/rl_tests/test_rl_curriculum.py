@@ -102,7 +102,10 @@ def _task_row(index: int, tags: dict) -> dict:
             ),
         ),
     )
-    return {TASK_SPEC_COLUMN: task.model_dump_json(), **tags}
+    # Omit a defaulted field, as rows written under an older TaskSpec schema do: the stored JSON differs from a re-dump.
+    stored = task.model_dump(mode="json")
+    del stored["reasoning_markup"]
+    return {TASK_SPEC_COLUMN: json.dumps(stored), **tags}
 
 
 def _write_selection(root: Path, rows: list[dict]) -> ArtifactStep:
