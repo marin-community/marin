@@ -318,6 +318,17 @@ def test_training_refuses_selection_with_remote_judges(selection):
         snowball.build_experiment(learning, table=snowball_model.SNOWBALL)
 
 
+def test_training_admits_remote_judges_only_when_the_preset_declares_it(selection):
+    learning = snowball_model.SNOWBALL.by_name["learning-medium"]
+    summary = Path(recipe.selection_artifact(learning.tasks).path()) / recipe.SUMMARY_FILENAME
+    content = json.loads(summary.read_text())
+    content["grader_kind_counts"]["train"]["remote_judge"] = 1
+    summary.write_text(json.dumps(content))
+    admitting = replace(learning, admits_judged_training=True)
+    experiment = snowball.build_experiment(admitting, table=snowball_model.SNOWBALL)
+    assert len(experiment.runs) == 1
+
+
 @pytest.mark.parametrize("retry_budget", [None, 0, 3], ids=["default-retry", "disabled-retry", "custom-retry"])
 def test_checkpoint_cohort_coverage_controls_best_checkpoint(selection, tmp_path, retry_budget):
     table = snowball_model.SNOWBALL
