@@ -422,7 +422,7 @@ def normalize_trajectory_batches(
         result["exclude_from_baseline"] = baseline_exclusions_concat
 
     _concatenate_environment_metrics(result, trajectory_batches, fields=fields)
-    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes"):
+    for key in ("verification_results", "evidence_messages", "task_ids", "task_outcomes", "rollout_ids"):
         if key in fields.present:
             result[key] = [
                 value

@@ -49,6 +49,8 @@ class TrajectoryID:
 class BatchMetadata:
     global_step: int | None
     training_phase: TrainingPhase
+    evaluation: str | None = None
+    rollout_group_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -170,6 +172,7 @@ class TrajectoryBatch(TypedDict):
     pair_roles: NotRequired[List[int]]
     task_ids: NotRequired[List[str]]
     task_outcomes: NotRequired[List[Outcome]]
+    rollout_ids: NotRequired[list[str | None]]
 
 
 @dataclass(frozen=True)

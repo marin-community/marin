@@ -11,7 +11,7 @@ from uuid import uuid4
 import numpy as np
 from transformers import PreTrainedTokenizerBase
 from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
-from rolloutengine.models import RolloutContractError
+from rolloutengine.models import ModelRequestError, RenderedRequestFailure, RolloutContractError
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
 from verifyit.reasoning_markup import (
@@ -79,13 +79,21 @@ class ModelClient(Protocol):
     async def generate(self, request: InferenceEngineInput) -> ModelClientOutput: ...
 
 
-class ModelServerError(RuntimeError):
+class ModelServerError(ModelRequestError):
     """A model-serving failure with safe diagnostics for retained trajectories."""
 
-    def __init__(self, category: str, request_id: str | None, status_code: int | None):
+    def __init__(
+        self,
+        category: str,
+        request_id: str | None,
+        status_code: int | None,
+        *,
+        prompt_token_ids: tuple[int, ...] | None = None,
+    ):
         self.category = category
         self.request_id = request_id
         self.status_code = status_code
+        self.prompt_token_ids = prompt_token_ids
         super().__init__(f"Model server error: {category}; request_id={request_id}")
 
 
@@ -97,8 +105,9 @@ class GenerationBudgetExceededError(ContextLengthExceededError):
     """A local token limit stopped the request before inference."""
 
     def __init__(self, prompt_token_ids: list[int]):
-        self.prompt_token_ids = tuple(prompt_token_ids)
-        super().__init__(category="context_overflow", request_id=None, status_code=None)
+        super().__init__(
+            category="context_overflow", request_id=None, status_code=None, prompt_token_ids=tuple(prompt_token_ids)
+        )
 
 
 def _generation_token_budget(
@@ -441,7 +450,13 @@ class DirectModelClient:
             headers = {"x-request-id": request_id}
             if session_id is not None:
                 headers[SESSION_ID_HEADER] = str(session_id)
-            response = await self._client.chat_completion({"json": body, "headers": headers})
+            try:
+                response = await self._client.chat_completion({"json": body, "headers": headers})
+            except ModelRequestError as error:
+                error.prompt_token_ids = tuple(prompt_ids)
+                raise
+            except Exception as error:
+                raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             if "choices" not in response:
                 error = response.get("error") or {}
                 error_type = (
@@ -453,11 +468,13 @@ class DirectModelClient:
                     category=response.get("error_category", "server_error"),
                     request_id=response.get("request_id", request_id),
                     status_code=error.get("code") if isinstance(error, dict) else None,
+                    prompt_token_ids=tuple(prompt_ids),
                 )
             choice = response["choices"][0]
             response_ids = choice.get("token_ids")
             if not isinstance(response_ids, list) or not all(isinstance(token, int) for token in response_ids):
-                raise RuntimeError("vLLM chat completion did not return exact token IDs")
+                error = RuntimeError("vLLM chat completion did not return exact token IDs")
+                raise RenderedRequestFailure(error, tuple(prompt_ids)) from error
             tokenizer = self._client.tokenizer
             stop_reason = choice["finish_reason"]
             message = _replace_lone_surrogates(choice["message"])
