@@ -12,6 +12,7 @@ from experiments.post_training.rl_presets import Layout, Training
 
 DATA_ROOT = "s3://marin-us-east-08a/marin/users/benfeuer/mochi-structure-closure/data/2026.12.01.v1"
 EVAL_SEEDS = (42, 43, 44)
+EVAL_ADMISSION = 14_784
 
 
 def closure_layout() -> Layout:
@@ -85,6 +86,8 @@ def closure_config() -> RecipePatch:
                     }
                 },
                 "generator": {"sampling_params": {"temperature": 1.0, "top_p": 1.0, "top_k": -1}},
+                # Feed serving while the serial retention sink drains, as the baseline did.
+                "trajectory_runner": {"max_concurrent_tasks": EVAL_ADMISSION},
             }
         )
     )
