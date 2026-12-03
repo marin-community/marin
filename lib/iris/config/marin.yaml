@@ -339,6 +339,7 @@ user_budgets:
       - benjaminfeuer
       - karan
       - chrismcconnell
+      - dml
     budget_limit: 150000
     max_band: PRIORITY_BAND_PRODUCTION
   # Employee Interactive budget.
