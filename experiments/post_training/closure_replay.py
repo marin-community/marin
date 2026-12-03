@@ -187,8 +187,7 @@ def science_trajectories(taxonomy_uri: str) -> Iterator[ReplayTrajectory]:
         if hashlib.sha256(blob).hexdigest() != row["attempt_sha256"]:
             raise ValueError(f"Science attempt changed: {row['task_id']}")
         attempt = json.loads(blob)
-        # This panel comprises the terminal zero-action failures. Earlier turns
-        # are outside the terminal zero-action failure panel named by the manifest.
+        # The manifest covers the final turn of each zero-action failure.
         turn = attempt["conversations"][-1]["steps"][-1]["turn"]
         reasoning = turn["metadata"].get("reasoning") or ""
         content = turn["message"].get("content") or ""
@@ -264,9 +263,7 @@ def native_trajectories(root: str, attempt_id: str, tokenizer) -> Iterator[Repla
                 text = _sample_text(sampled, generation.stop_reason, tokenizer)
                 prompt = tokenizer.decode(generation.prompt_token_ids, skip_special_tokens=False)
                 closer = reasoning_closer_from_prompt(prompt)
-                # SkyRL binds terminus-2 only through TaskAgentHarnesses, whose
-                # TerminusOptions always selects the JSON parser. These are SkyRL
-                # native records, not arbitrary RolloutEngine Terminus sessions.
+                # SkyRL's TaskAgentHarnesses always selects the JSON parser for terminus-2.
                 schema = terminus_submission_schema() if record.attempt.harness == TERMINUS_HARNESS else None
                 response_format = options.get("response_format") or {}
                 if response_format.get("type") == "json_schema":

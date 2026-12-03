@@ -155,11 +155,6 @@ class _ChatResult:
     closure_violations: tuple[StructuralViolation, ...] = ()
 
 
-# Chat-template turn terminators that can differ from the tokenizer's EOS, e.g. Llama-style templates end
-# turns with `<|eot_id|>` while `eos_token` is `<|end_of_text|>`. Other special tokens, such as a template's
-# `<|tool_call_end|>`, can end a reply cut off at the output budget without ending the turn.
-
-
 def _ends_turn(tokenizer: PreTrainedTokenizerBase, response_ids: list[int], stop_reason: str) -> bool:
     """Whether the response ended its turn with the EOS or a chat template's turn terminator.
 
@@ -179,6 +174,7 @@ def _visible_text(tokenizer: PreTrainedTokenizerBase, response_ids: list[int], s
 
 def _turn_end_tokens(tokenizer: PreTrainedTokenizerBase) -> set[int]:
     tokens = {tokenizer.eos_token_id}
+    # Llama-style templates can use <|eot_id|> for turns and <|end_of_text|> for EOS.
     for marker in TURN_END_MARKERS:
         token_ids = tokenizer.encode(marker, add_special_tokens=False)
         if len(token_ids) == 1:

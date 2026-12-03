@@ -45,13 +45,12 @@ process exit after a verdict has been written.
 Callers with generation stop metadata remove configured terminal markers before candidate grading.
 
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
-violations without replacing the production parser. It requires the `schema` extra. Raw JSON
-submissions need an explicit schema; ordinary prose is not treated as JSON. Token localization
-uses cumulative decoding of the original sampled IDs. Unfinished EOF closures are diagnosed only
-for `stop`; length and unknown stops receive no EOF charge. SkyRL's
+violations by decoding prefixes of the sampled token IDs. It requires the `schema` extra and
+checks raw JSON submissions only when given an explicit schema. It reports EOF violations only
+when the finish reason is `stop`. SkyRL's
 `trajectory_reward_shaping.closure_compiler` charges failed trajectories through
-`loop_advantages`, with per-layer weights and one trajectory cap. Passing outcomes keep zero compiler
-penalty even when a parser repairs or tolerates a structural diagnostic.
+`loop_advantages`, with per-layer weights and one cap per trajectory. A response that passes
+after the production parser repairs it receives zero compiler penalty.
 
 The `pytest` mode scores startup and collection errors attributed to editable candidate code as failed attempts.
 `PytestSpec.candidate_modules` names modules the task asks the candidate to implement.
