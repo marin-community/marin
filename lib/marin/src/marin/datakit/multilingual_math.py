@@ -28,7 +28,7 @@ _MATH_SPAN = re.compile(r"\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)|\\\[.*?\\\]", re.S)
 _LATEX_COMMAND = re.compile(r"\\[A-Za-z]+")
 _LETTER = re.compile(r"[^\W\d_]")
 MIN_LETTERS_FOR_LANGUAGE = 40
-LANGUAGES = ("hi", "ja", "ko", "pt")
+MULTILINGUAL_V2_LANGUAGES = ("hi", "ja", "ko", "pt")
 
 
 class MathReplyDefect(StrEnum):
@@ -77,8 +77,10 @@ def multilingual_math_defect(reply: str, language: str) -> MathReplyDefect | Non
     ``language`` is one of the multilingual v2 codes: ``hi``, ``ja``, ``ko`` or ``pt``. Portuguese shares the Latin
     script with English, so it gets no script check.
     """
-    if language not in LANGUAGES:
-        raise ValueError(f"Unsupported multilingual v2 language {language!r}; expected one of {LANGUAGES}")
+    if language not in MULTILINGUAL_V2_LANGUAGES:
+        raise ValueError(
+            f"Unsupported multilingual v2 language {language!r}; expected one of {MULTILINGUAL_V2_LANGUAGES}"
+        )
     if _has_flattened_newlines(reply):
         return MathReplyDefect.FLATTENED_NEWLINES
     if _has_broken_latex(reply):

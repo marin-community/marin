@@ -27,7 +27,7 @@ from marin.datakit.chat_normalize import (
 from marin.datakit.download.huggingface import download_hf_step
 from marin.datakit.download.nemotron_chat_prompts import SEED_DATASET_REVISIONS, restore_chat_prompts
 from marin.datakit.download.rollout_transforms import load_parquet_batched, openai_chat_document
-from marin.datakit.multilingual_math import multilingual_math_defect
+from marin.datakit.multilingual_math import MULTILINGUAL_V2_LANGUAGES, multilingual_math_defect
 from marin.execution.step_spec import StepSpec
 
 TRANSFORM_VERSION = "2026.09.17.chat-v4"
@@ -69,7 +69,6 @@ _SWE_V2_AGENTLESS_FORMAT_SUFFIX = (
 
 _MULTILINGUAL_V1_LANGUAGES = ("de", "es", "fr", "it", "ja", "zh")
 _MULTILINGUAL_V2_FAMILY = "multilingual_v2"
-_MULTILINGUAL_V2_LANGUAGES = ("hi", "ja", "ko", "pt")
 _ARC_AGI_CONFIGS = (
     "small_reasoning_and_tools",
     "small_reasoning_no_tools",
@@ -188,7 +187,7 @@ NEMOTRON_SFT_V3_REPOSITORIES: Mapping[str, tuple[str, str, Mapping[str, str]]] =
                         f"ultra-v3_{domain}_{language}_translated{('_postedit' if domain == 'stem' else '')}_final.jsonl"
                     )
                     for domain in ("code", "math", "stem")
-                    for language in _MULTILINGUAL_V2_LANGUAGES
+                    for language in MULTILINGUAL_V2_LANGUAGES
                 },
             ),
             "safety_v2": (
