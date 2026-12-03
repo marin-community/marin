@@ -38,10 +38,10 @@ _F32_MANTISSA_MASK = (1 << _F32_MANTISSA_BITS) - 1
 # One swizzle tile of the SM100 scale-factor layout: 128 rows by 4 scale columns, 512 bytes. Every
 # dimension a scale matrix tiles must be a multiple of the 128 rows.
 SF_TILE_ROWS = 128
-_TILE_COLS = 4
+SF_TILE_COLS = 4
 # A tile's rows are stored in groups of this many, the row count of one swizzle atom.
 _ATOM_ROWS = 32
-SF_TILE_BYTES = SF_TILE_ROWS * _TILE_COLS
+SF_TILE_BYTES = SF_TILE_ROWS * SF_TILE_COLS
 
 
 def saturating_cast_e4m3(x: Float[Array, "..."]) -> Float[Array, "..."]:
@@ -127,11 +127,11 @@ def _swizzle_tiles(scales: UInt8[Array, "... R C"]) -> UInt8[Array, "... tiles 5
     """
     *lead, rows, cols = scales.shape
     assert rows % SF_TILE_ROWS == 0, f"scale rows {rows} are not a multiple of {SF_TILE_ROWS}"
-    assert cols % _TILE_COLS == 0, f"scale columns {cols} are not a multiple of {_TILE_COLS}"
-    tile_grid = (rows // SF_TILE_ROWS) * (cols // _TILE_COLS)
-    tiles = scales.reshape(*lead, rows // SF_TILE_ROWS, SF_TILE_ROWS, cols // _TILE_COLS, _TILE_COLS)
-    tiles = jnp.swapaxes(tiles, -3, -2).reshape(*lead, tile_grid, SF_TILE_ROWS // _ATOM_ROWS, _ATOM_ROWS, _TILE_COLS)
-    return jnp.swapaxes(tiles, -3, -2).reshape(*lead, tile_grid, SF_TILE_ROWS * _TILE_COLS)
+    assert cols % SF_TILE_COLS == 0, f"scale columns {cols} are not a multiple of {SF_TILE_COLS}"
+    tile_grid = (rows // SF_TILE_ROWS) * (cols // SF_TILE_COLS)
+    tiles = scales.reshape(*lead, rows // SF_TILE_ROWS, SF_TILE_ROWS, cols // SF_TILE_COLS, SF_TILE_COLS)
+    tiles = jnp.swapaxes(tiles, -3, -2).reshape(*lead, tile_grid, SF_TILE_ROWS // _ATOM_ROWS, _ATOM_ROWS, SF_TILE_COLS)
+    return jnp.swapaxes(tiles, -3, -2).reshape(*lead, tile_grid, SF_TILE_ROWS * SF_TILE_COLS)
 
 
 def build_sfa(row_scales: UInt8[Array, "M K/32"]) -> Array:

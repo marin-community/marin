@@ -56,6 +56,8 @@ from levanter.grug._moe.mxfp8.quantize import (
     DualQuantized,
 )
 
+from levanter.utils.jax_utils import nvidia_compute_capability
+
 try:
     import jax_triton as jt
     import triton
@@ -64,6 +66,9 @@ except ModuleNotFoundError:
     jt = None
     triton = None
     tl = None
+
+# NVIDIA added native fp8e4nv conversion in SM89.
+_FP8_COMPUTE_CAPABILITY = 8.9
 
 # Columns of one tile: two row blocks, the widest tile whose lanes keep each token block in a warp.
 _BLOCK_H = 64
@@ -201,8 +206,11 @@ else:
 
 
 def mxfp8_triton_quant_available() -> bool:
-    """Whether the Triton producer can run in this process: Triton imports and a GPU default device."""
-    return jt is not None and _dual_quantize_padded_kernel is not None and jax.devices()[0].platform == "gpu"
+    """Whether the Triton producer can store FP8 on the default device."""
+    if jt is None or _dual_quantize_padded_kernel is None:
+        return False
+    capability = nvidia_compute_capability()
+    return capability is not None and capability >= _FP8_COMPUTE_CAPABILITY
 
 
 def dual_quantize_padded(
@@ -218,8 +226,7 @@ def dual_quantize_padded(
     """
     if not mxfp8_triton_quant_available():
         raise RuntimeError(
-            "the MXFP8 Triton quantizer needs jax-triton, triton and a GPU; install the gpu extra for "
-            "marin-levanter"
+            "the MXFP8 Triton quantizer requires the gpu extra and an NVIDIA GPU with compute capability 8.9 or newer"
         )
     if x.ndim != 2 or x.dtype != jnp.bfloat16:
         raise ValueError(f"expected a bf16 [Mp, H] buffer, got {x.dtype} {x.shape}")
