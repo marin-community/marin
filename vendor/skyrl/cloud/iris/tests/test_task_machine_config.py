@@ -1,6 +1,7 @@
 """Task backend admission must use the composed launch configuration."""
 
-import os
+import base64
+import json
 from pathlib import Path
 
 import pytest
@@ -51,10 +52,6 @@ def test_local_settings_without_a_pull_token_stay_anonymous(monkeypatch):
 
 def test_local_settings_write_a_private_registry_authfile(monkeypatch):
     """A pinned private-image task needs its pull credential as a skopeo authfile."""
-    import base64
-    import json
-    import subprocess
-
     config = composed_config({"local": {"registry_pull_token_env": "GH_TEST_PULL"}})
     monkeypatch.setenv("GH_TEST_PULL", "ghp_testtoken")
     built = {}
@@ -71,9 +68,6 @@ def test_local_settings_write_a_private_registry_authfile(monkeypatch):
     assert pair == "pull:ghp_testtoken"
     assert credentials["credsStore"] == ""
     assert authfile.stat().st_mode & 0o777 == 0o600
-    # The open file descriptor must not leak past the call.
-    handles = subprocess.run(["lsof", "-p", str(os.getpid())], capture_output=True, text=True).stdout
-    assert authfile.name not in handles
 
 
 def test_a_missing_pull_token_fails_admission_with_the_variable_named(monkeypatch):

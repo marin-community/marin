@@ -44,9 +44,7 @@ def test_arms_share_one_protocol_and_differ_only_in_the_judge():
     control = _generator_config("mochi-loop-judge-control")
     treatment = _generator_config("mochi-loop-judge-treatment")
 
-    # The judge is the only generator difference between the arms. The authored
-    # trace_root is the derive sentinel; launch composition fills the run's
-    # output path into the composed config.
+    # Launch composition supplies the trace root for the treatment arm.
     assert control.pop("loop_judge", None) is None
     assert treatment.pop("loop_judge", None) == {
         "enabled": True,

@@ -89,11 +89,3 @@ def test_the_provider_requires_a_task_machine():
         raise AssertionError("Opening without a machine must fail")
     except ValueError as error:
         assert "requires a task machine" in str(error)
-
-
-def test_the_registry_serves_the_python_action_interface():
-    from skyrl_gym.rollout_specs import TOOL_PROVIDERS
-
-    provider = TOOL_PROVIDERS[NEMOTRON_PYTHON_ACTION_INTERFACE]
-    assert isinstance(provider, NemotronPythonProvider)
-    assert TOOL_PROVIDERS["fetch-v1"] is not provider

@@ -1,9 +1,6 @@
 """Serve the NeMo Gym ``ns_tools_simple_agent`` stateful Python tool to TaskSpec shell harnesses.
 
-Retained Nemotron Ultra Math-TIR tasks declare the ``nemotron-agent:ns_tools_simple_agent`` provider
-with the tool definitions it advertises. Each attempt runs one persistent interpreter on the task
-machine and executes every ``stateful_python_code_exec`` call in it, with the source agent's
-10-second per-call limit, exactly as the native Nemotron task session does.
+Each attempt runs one persistent interpreter on the task machine with a 10-second limit per call.
 """
 
 import json

@@ -322,9 +322,6 @@ def load_launch_config(path: Path) -> DictConfig:
         if groups_per_family := buffer.get("groups_per_family"):
             inputs = OmegaConf.to_container(config.inputs, resolve=True)
             _validate_launch_family_pools(inputs, dict(groups_per_family), buffer.max_staleness_steps)
-        # Canonical task selections lower TaskSpec rows whose declared tool-provider
-        # interfaces must be served by a registered rollout provider. Check them when
-        # the selection is first read, not after engine startup on the training image.
         if config.runtime.entrypoint == RL_ENTRYPOINTS[RLEntrypoint.TASKCOMPENDIUM]:
             _validate_launch_task_providers(OmegaConf.to_container(config.inputs, resolve=True))
     profiles = resolve_evaluation_profiles(config.skyrl)
@@ -422,13 +419,7 @@ def _validate_launch_family_pools(
 
 
 def _validate_launch_task_providers(inputs: dict[str, Any]) -> None:
-    """Require a servable provider for every tool-provider requirement the training rows declare.
-
-    A declared action interface with no registered rollout provider, or a requirement the
-    registered provider cannot serve, fails only when a rollout worker first serves it —
-    after engine startup on the training image. The same selection read that backs the
-    family-pool check also derives each distinct requirement here, before launch.
-    """
+    """Check that providers can serve Parquet training rows before rollout engines start."""
     from skyrl_gym.rollout_specs import TOOL_PROVIDERS  # noqa: PLC0415
     from taskcompendium.models import FunctionDefinition, ProviderRequirement  # noqa: PLC0415
 

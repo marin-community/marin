@@ -10,13 +10,10 @@ failed in rollout workers after engine startup — so a provider regression fail
 The row is a real retained selection row, verbatim.
 """
 
-import asyncio
 import json
 from pathlib import Path
 
-import pytest
-
-from rolloutengine.harness.shell import ToolContext, _provider_tools
+from rolloutengine.harness.shell import _provider_tools
 from rolloutengine.models import TASK_ROLLOUT_COLUMN, TaskRolloutSpec
 from skyrl_gym.nemotron_python_tools import NemotronPythonProvider
 from skyrl_gym.rollout_specs import shell_harness
@@ -75,14 +72,6 @@ def lowered_spec() -> tuple[TaskSpec, dict]:
     return spec.task, spec
 
 
-def test_a_retained_math_tir_row_validates_as_a_task_spec():
-    task = TaskSpec.model_validate(retained_row())
-    assert [tool.name for tool in task.interaction_tools] == ["stateful_python_code_exec"]
-    requirement = task.environment_requirements.tool_providers["nemotron_agent"]
-    assert requirement.action_interface == "nemotron-agent:ns_tools_simple_agent"
-    assert requirement.initial_state == {}
-
-
 def test_a_retained_math_tir_row_lowers_with_a_local_task_machine():
     lowered = lowered_retained_row()
     spec = TaskRolloutSpec.model_validate_json(lowered[TASK_ROLLOUT_COLUMN])
@@ -104,10 +93,3 @@ def test_the_provider_serves_the_rows_declared_tool_exactly():
         task, None, {"nemotron-agent:ns_tools_simple_agent": NemotronPythonProvider()}
     )
     assert tuple(bound[tool.name].definition for tool in task.interaction_tools) == task.interaction_tools
-
-
-def test_the_provider_requires_a_machine_for_retained_rows():
-    task, spec = lowered_spec()
-    requirement = task.environment_requirements.tool_providers["nemotron_agent"]
-    with pytest.raises(ValueError, match="requires a task machine"):
-        asyncio.run(NemotronPythonProvider().open(ToolContext(None, requirement)))

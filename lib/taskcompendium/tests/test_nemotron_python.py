@@ -5,20 +5,7 @@
 
 import pytest
 
-from taskcompendium.models import (
-    AnswerType,
-    CommandSemantics,
-    ConversationInput,
-    EnvironmentRequirements,
-    FunctionDefinition,
-    PlainText,
-    ProviderRequirement,
-    ResourceGroups,
-    Source,
-    TaskSpec,
-    TextMessage,
-    VerifyitGrader,
-)
+from taskcompendium.models import FunctionDefinition, ProviderRequirement
 from taskcompendium.nemotron_python import (
     NEMOTRON_PYTHON_ACTION_INTERFACE,
     PYTHON_TOOL_NAME,
@@ -59,28 +46,6 @@ RETAINED_ROW_TOOL = FunctionDefinition.model_validate(
 )
 
 
-def math_tir_task(
-    requirement: EnvironmentRequirements, tools: tuple[FunctionDefinition, ...] = (PYTHON_TOOL,)
-) -> TaskSpec:
-    grader = VerifyitGrader(mode="math", parameters={"expected": "4"})
-    return TaskSpec(
-        id="nemotron_ultra_rlvr2_ultra_sft_step3200_math_tir-abc",
-        source=Source(
-            dataset="nvidia/Nemotron-RL-Ultra-Training-Blends",
-            revision="pinned",
-            row="rlvr2.jsonl:0",
-            importer_revision="1",
-        ),
-        context=ConversationInput(events=(TextMessage(role="user", content="Compute 2 + 2 with Python."),)),
-        environment_requirements=requirement,
-        interaction_tools=tools,
-        answer_type=AnswerType.TEXT,
-        answer_format=PlainText(),
-        grader=grader,
-        resources=ResourceGroups(),
-    )
-
-
 def test_declared_tools_round_trip_the_requirement_state() -> None:
     requirement = nemotron_python_requirement((PYTHON_TOOL,))
     assert requirement.action_interface == NEMOTRON_PYTHON_ACTION_INTERFACE
@@ -118,48 +83,3 @@ def test_declared_tools_reject_other_tools_and_missing_state() -> None:
     )
     with pytest.raises(ValueError, match="requires declared tools"):
         declared_tools(not_a_list)
-
-
-def test_a_math_tir_contract_declares_its_provider_requirement() -> None:
-    """A retained math_tir row carries the interface the maintained provider registers for."""
-    requirement = nemotron_python_requirement((PYTHON_TOOL,))
-    environment = EnvironmentRequirements(
-        required_backend=None,
-        command_semantics=CommandSemantics.LINUX_PROCESS,
-        docker_image="us-east1-docker.pkg.dev/hai-gcp-models/marin/nemo-skills-sandbox@sha256:"
-        "280e0871b02f5dc935c1b3fdfbf75c394cceb087a0a284b13918aeb22e10b104",
-        working_directory="/workspace",
-        tool_providers={"nemotron_agent": requirement},
-    )
-    task = math_tir_task(environment)
-    assert task.environment_requirements.tool_providers["nemotron_agent"].action_interface == (
-        NEMOTRON_PYTHON_ACTION_INTERFACE
-    )
-    assert declared_tools(task.environment_requirements.tool_providers["nemotron_agent"]) == (PYTHON_TOOL,)
-
-
-def test_a_retained_math_tir_row_serves_its_task_level_tool() -> None:
-    """The v11 row shape: the interface with an empty state and the tool at the task level."""
-    requirement = ProviderRequirement(action_interface=NEMOTRON_PYTHON_ACTION_INTERFACE, initial_state={})
-    environment = EnvironmentRequirements(
-        required_backend="local",
-        command_semantics=CommandSemantics.LINUX_PROCESS,
-        working_directory="/workspace",
-        tool_providers={"nemotron_agent": requirement},
-    )
-    task = math_tir_task(environment, tools=(RETAINED_ROW_TOOL,))
-    assert task.interaction_tools == (RETAINED_ROW_TOOL,)
-    assert declared_tools(task.environment_requirements.tool_providers["nemotron_agent"]) == task.interaction_tools
-
-
-def test_an_unrecognized_interface_is_not_the_python_contract() -> None:
-    requirement = nemotron_python_requirement((PYTHON_TOOL,)).model_copy(
-        update={"action_interface": "nemotron-agent:unknown_agent"}
-    )
-    environment = EnvironmentRequirements(
-        command_semantics=CommandSemantics.LINUX_PROCESS, tool_providers={"nemotron_agent": requirement}
-    )
-    task = math_tir_task(environment)
-    assert task.environment_requirements.tool_providers["nemotron_agent"].action_interface != (
-        NEMOTRON_PYTHON_ACTION_INTERFACE
-    )

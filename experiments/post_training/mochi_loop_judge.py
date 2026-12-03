@@ -35,14 +35,8 @@ from experiments.post_training.rl_presets import (
 # vLLM splitting ops for piecewise CUDA graphs, shared with main's Mochi preset.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 
-# Initializer cutover (user, 2026-12-03): every launch after the 14:51Z pair
-# uses main's standard Mochi SFT export step-400407 — the same initializer
-# main's own Mochi preset consumes — not the campaign's step-2100 export, whose
-# CPU exporter wrote a tokenizer-less directory that violates main's export
-# contract (both 14:21Z arms died on validate_checkpoint_vocabulary; the three
-# sha256-pinned tokenizer files were restored per coordinator ruling, but the
-# export stays retired for launches). Recorded in the logbook as a protocol
-# difference from the .131 baseline, which initialized from step-2100.
+# The original step-2100 export lacked the tokenizer files required for vocabulary validation.
+# The move to step-400407 changes the initializer relative to the .131 baseline. See logbook #105.
 _INITIALIZER = ArtifactHfModel(
     ArtifactStep.adopt(
         "models/mochi-sft/hero-sft-fullab-step393k-v2/step-400407",
@@ -361,11 +355,7 @@ _JUDGE_PATCH = RecipePatch(
             penalty=1.0,
             reward_floor=-2.0,
             max_concurrent=4,
-            # The launch composer derives the trace root inside the run's output
-            # tree (rl_config_translation._apply_loop_judge_trace_path): an
-            # authored recipe cannot name the run's output path, and no
-            # interpolation resolves at both config roots. The rollout worker
-            # still rejects judging without a trace root.
+            # Source-recipe launches write judge traces under attempts_root/loop-judge-traces.
             trace_root="",
         ),
     ),
