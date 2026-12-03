@@ -665,14 +665,35 @@ pub fn needle_trigrams(needle: &str) -> Option<Vec<[u8; 3]>> {
     Some(distinct_trigrams(needle.as_bytes()))
 }
 
+/// Longer literals use the bitset, so memory stays bounded up to the message limit.
+const SORTED_SPLIT_MAX_BYTES: usize = 64 << 10;
+
 /// Distinct 3-byte windows of `bytes`, sorted.
-///
-/// Sized for a query literal: a sort and dedup over its few windows. Indexing a
-/// span's text uses the 2 MiB [`TrigramSet`] instead.
 fn distinct_trigrams(bytes: &[u8]) -> Vec<[u8; 3]> {
+    if bytes.len() > SORTED_SPLIT_MAX_BYTES {
+        bitset_distinct_trigrams(bytes)
+    } else {
+        sorted_distinct_trigrams(bytes)
+    }
+}
+
+/// Sort and dedup the windows: cheap for a typical query literal, but holds
+/// every window at once.
+fn sorted_distinct_trigrams(bytes: &[u8]) -> Vec<[u8; 3]> {
     let mut trigrams: Vec<[u8; 3]> = trigram_windows(bytes).collect();
     trigrams.sort_unstable();
     trigrams.dedup();
+    trigrams
+}
+
+/// Dedup the windows in the 2 MiB [`TrigramSet`], then sort the distinct ones.
+fn bitset_distinct_trigrams(bytes: &[u8]) -> Vec<[u8; 3]> {
+    let mut set = TrigramSet::default();
+    for t in trigram_windows(bytes) {
+        set.insert(t);
+    }
+    let mut trigrams = set.into_vec();
+    trigrams.sort_unstable();
     trigrams
 }
 
@@ -735,7 +756,6 @@ impl TrigramSet {
         }
     }
 
-    #[cfg(test)]
     fn into_vec(self) -> Vec<[u8; 3]> {
         let mut out = Vec::with_capacity(self.len());
         self.for_each(|t| out.push(t));
@@ -950,7 +970,7 @@ mod tests {
     }
 
     #[test]
-    fn distinct_trigrams_matches_the_bitset_set() {
+    fn sorted_and_bitset_splits_agree() {
         for literal in [
             "abc",
             "aaaaaa",
@@ -958,13 +978,38 @@ mod tests {
             "TPU héllo wörld",
             "Bootstrap completed for TPU v6e-4",
         ] {
-            let mut set = TrigramSet::default();
-            for t in trigram_windows(literal.as_bytes()) {
-                set.insert(t);
-            }
-            let mut want = set.into_vec();
-            want.sort_unstable();
-            assert_eq!(distinct_trigrams(literal.as_bytes()), want, "{literal}");
+            let bytes = literal.as_bytes();
+            assert_eq!(
+                sorted_distinct_trigrams(bytes),
+                bitset_distinct_trigrams(bytes),
+                "{literal}"
+            );
+        }
+        // Either side of the limit, where distinct_trigrams switches from one
+        // split to the other.
+        let mut state: u32 = 0x9E37_79B9;
+        let long: Vec<u8> = (0..=SORTED_SPLIT_MAX_BYTES)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state >> 24) as u8
+            })
+            .collect();
+        for bytes in [&long[..SORTED_SPLIT_MAX_BYTES], &long[..]] {
+            let want = sorted_distinct_trigrams(bytes);
+            assert!(
+                want.len() > 1000,
+                "literal of {} bytes is too repetitive",
+                bytes.len()
+            );
+            assert_eq!(distinct_trigrams(bytes), want, "{} bytes", bytes.len());
+            assert_eq!(
+                bitset_distinct_trigrams(bytes),
+                want,
+                "{} bytes",
+                bytes.len()
+            );
         }
     }
 
