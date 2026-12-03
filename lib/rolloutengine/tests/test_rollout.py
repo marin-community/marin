@@ -66,7 +66,9 @@ from taskcompendium.runtime.shell import ShellToolConfig
 from verifyit.grade import grade as verifyit_grade
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import (
+    DEFAULT_OUTPUT,
     RUBRIC_LABELS,
+    EmptyOutputPolicy,
     FunctionCall,
     JudgeSpec,
     PredictedActionSpec,
@@ -84,6 +86,7 @@ from rolloutengine.harness.step import StepHarness
 from rolloutengine.machines import MachineSetupError, _machine_spec, task_machine
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
+    TOTAL_TURN_TIMEOUT_STOP_REASON,
     AttemptEnded,
     AttemptStarted,
     ContextRecovery,
@@ -2126,6 +2129,30 @@ async def test_one_task_supports_independent_turn_deadlines():
         await asyncio.gather(limited, unlimited, return_exceptions=True)
 
 
+async def test_turn_timeout_runs_an_opted_in_script_grader_for_an_empty_reply():
+    class Model(ReplayModel):
+        async def complete(self, request):
+            await asyncio.Future()
+
+    task = arithmetic_task(
+        grader=ScriptGrader(
+            argv=("sh", "-c", f"test -f {DEFAULT_OUTPUT} && test ! -s {DEFAULT_OUTPUT} && echo empty >&2 && echo 0"),
+            placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+            empty_output=EmptyOutputPolicy.GRADE,
+        )
+    )
+    result = await engine(Model([]), {"local": FixtureImageFactory()}).run_task(
+        rollout_spec(task, verifier_machine=machine_runtime(), total_turn_timeout=0.05)
+    )
+
+    assert result.rollout.stop_reason == TOTAL_TURN_TIMEOUT_STOP_REASON
+    assert (result.grade.status, result.grade.reward, result.grade.diagnostics["stderr"]) == (
+        Outcome.GRADED,
+        0.0,
+        "empty\n",
+    )
+
+
 @pytest.mark.parametrize(
     "phase,budget",
     [
@@ -2239,7 +2266,10 @@ async def test_turn_budget_covers_all_turns_and_excludes_final_grading():
 
     factory = BlockingFactory(blocked=0)
     task = arithmetic_task(
-        grader=ScriptGrader(argv=("sh", "-c", "echo 1"), placement=GraderMachine(environment=GRADER_ENVIRONMENT))
+        grader=ScriptGrader(
+            argv=("sh", "-c", f'test "$(cat {DEFAULT_OUTPUT})" = 12 && echo 1'),
+            placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+        )
     )
     pending = asyncio.create_task(
         engine(

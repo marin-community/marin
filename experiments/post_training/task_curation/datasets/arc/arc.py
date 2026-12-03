@@ -43,7 +43,7 @@ from taskcompendium.pipeline.models import (
     Reply,
     WorkspaceFiles,
 )
-from verifyit.spec import DEFAULT_OUTPUT, ExactSpec
+from verifyit.spec import DEFAULT_OUTPUT, EmptyOutputPolicy, ExactSpec
 
 from experiments.post_training.task_curation.datasets.environments import GRADER_PACKAGES
 from experiments.post_training.task_curation.datasets.nemotron_ultra.graders import ULTRA_BASE
@@ -63,7 +63,7 @@ NVARC_MODULES = "skyrl_gym/envs/nemotron_ultra"
 ARC_GRADE = grade_script(
     HERE / "arc_grade.py",
     *ULTRA_BASE,
-    *shipped_files(SCORERS, f"{NVARC_MODULES}/nvarc.py", f"{NVARC_MODULES}/sandbox.py", "local_sandbox.py"),
+    *shipped_files(SCORERS, f"{NVARC_MODULES}/nvarc.py", "local_sandbox.py"),
 )
 SOLUTION_PATH = "/app/solution.py"
 # NVARC gives the transform 30 seconds; the rest covers interpreter start-up and imports.
@@ -135,6 +135,9 @@ def arc_package(
         environment=required_grader_environment(context),
         timeout=GRADER_TIMEOUT,
         answer_path=answer_path,
+        empty_output=(
+            EmptyOutputPolicy.GRADE if mode == ArcMode.INDUCTIVE and answer_path is not None else EmptyOutputPolicy.ZERO
+        ),
     )
 
 
@@ -267,7 +270,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 name="tasktrove-arc_inductive",
                 source=tasktrove_source(INDUCTIVE_CONFIG),
                 convert=convert_tasktrove_inductive,
-                version="2",
+                version="3",
                 intended_use=IntendedUse.TRAIN,
                 rubric=TASKTROVE_INDUCTIVE_RUBRIC,
                 controls=TASKTROVE_CONTROLS,

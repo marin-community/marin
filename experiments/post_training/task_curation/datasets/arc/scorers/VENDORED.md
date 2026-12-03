@@ -7,14 +7,12 @@ relative paths, together with the package markers, `aime/utils.py` and `answer_e
 | File | Upstream | Note |
 | --- | --- | --- |
 | `skyrl_gym/envs/nemotron_ultra/nvarc.py` | [`nemotron_ultra/nvarc.py`](https://github.com/marin-community/MarinSkyRL/blob/d8b6e8c163def3660e9d3072c1c174226a1709fa/skyrl-gym/skyrl_gym/envs/nemotron_ultra/nvarc.py) at MarinSkyRL `d8b6e8c163def3660e9d3072c1c174226a1709fa` | Patched so transductive answers accept the first Markdown code fence and rectangular JSON arrays, in addition to the upstream whitespace and compact-row forms. Uses `verifyit.modes.extract.unwrap_fence` from the grader packages. |
-| `skyrl_gym/envs/nemotron_ultra/sandbox.py` | [`nemotron_ultra/sandbox.py`](https://github.com/marin-community/MarinSkyRL/blob/d8b6e8c163def3660e9d3072c1c174226a1709fa/skyrl-gym/skyrl_gym/envs/nemotron_ultra/sandbox.py) at the same revision | Unchanged. `nvarc.py` imports its output limit and client type; importing it needs `requests`. |
-| `local_sandbox.py` | none | Ours. `LocalSandbox.execute` replaces the NeMo Skills sandbox server: it runs the program with `python -c` under a timeout and returns the server's response fields. |
+| `local_sandbox.py` | none | Runs the transform with `python -c` under a timeout, captures its exit code, and keeps bounded stdout and the end of stderr. |
 
-`arc_grade.py` passes a `LocalSandbox()` as the `sandbox` argument of
-`nvarc.grade_inductive_arc`, so neither upstream file needs an edit or a monkeypatch. It deletes
-`/tests/config.json` before running the candidate program in the temporary directory, so the program
-cannot read the expected output; the grader's own sandbox isolates it from everything else. The program imports `numpy` in the grader's
-interpreter.
+`arc_grade.py` deletes `/tests/config.json` before running the transform through `LocalSandbox`, keeping the expected
+grid out of the transform's inputs. The wrapper serializes NumPy arrays and numeric scalars, and the scorer requires
+an exact match of a rectangular integer grid from a successful run. Inductive grading writes the extraction,
+execution, grid validation, and exact-match flags to stderr with the transform's stderr tail. The execution flag
+records whether grading reached the transform call.
 
-License: both upstream files keep NVIDIA's `SPDX-License-Identifier: Apache-2.0` headers. The MarinSkyRL
-repository is Apache-2.0.
+The vendored scorer retains NVIDIA's Apache-2.0 license header.
