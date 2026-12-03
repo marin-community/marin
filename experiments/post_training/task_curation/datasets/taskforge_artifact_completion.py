@@ -6,7 +6,6 @@
 import json
 from functools import partial
 
-from finestore.rl.curation import IndependentQC, Verdict
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.models import TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
@@ -20,6 +19,7 @@ DATASET = "taskforge-artifact-completion"
 REPO = f"timodonnell/{DATASET}"
 REVISION = "8c031fe9f495fd251b2f25c83a8c04c0f6163542"
 VERSION = "2026.12.03.1"
+ORACLE_PATH = "solution/solve.py"
 EVIDENCE_URL = f"https://huggingface.co/datasets/{REPO}/blob/{REVISION}"
 EXPERIMENT_URL = (
     "https://github.com/timodonnell/post-training-data-experiments/blob/"
@@ -49,7 +49,7 @@ def convert(row: RawRow, _context: ConversionContext, *, split: str) -> TaskSpec
         raise ValueError("Artifact-completion task and reference program have different identities")
     # Case metadata contains answers. Only the reference program is installed,
     # and only for oracle execution; the policy's resources stay byte-identical.
-    oracle = inline_resource("solution/solve.py", case["solution"].encode())
+    oracle = inline_resource(ORACLE_PATH, case["solution"].encode())
     return task.model_copy(
         update={
             "id": row.id,
@@ -60,7 +60,7 @@ def convert(row: RawRow, _context: ConversionContext, *, split: str) -> TaskSpec
 
 
 def original_solution(task: TaskSpec) -> OracleCommand:
-    return OracleCommand("python3 /solution/solve.py", answer_file=task.output_paths[0])
+    return OracleCommand(f"python3 /{ORACLE_PATH}", answer_file=task.output_paths[0])
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -75,7 +75,7 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource[CurationRec
     return RlDataSource(
         pipeline=process_rows,
         config=CurationRecipe(
-            name=f"taskforge-artifact-completion-{split}",
+            name=f"{DATASET}-{split}",
             version=VERSION,
             intended_use=use,
             source=HfSource(REPO, REVISION, (f"data/{split}.parquet",), SourceFormat.PARQUET),
@@ -106,20 +106,14 @@ def _split(split: str, count: int, use: IntendedUse) -> RlDataSource[CurationRec
                 "No training-split model accuracy is measured. Small answer spaces and fixed paths limit "
                 "diversity; artifact reward does not penalize subsequent looping. Case metadata, grader "
                 "resources and reference programs contain private answers. Atlas qualification is pending. "
+                f"External deterministic validation: {count:,}/{count:,} Docker reference programs passed; "
+                f"{6 * count:,}/{6 * count:,} invalid-answer checker calls rejected. These are not full agent "
+                "episodes; missing-file and chat-only/wrong-path checks share the absent-file input. "
+                "Scripted rollout/private-verifier controls cover 12 training and 6 calibration tasks, "
+                "four controls each. "
+                f"External validation evidence: {EVIDENCE_URL}/metadata/validation.jsonl. "
                 f"External rollout controls: {EVIDENCE_URL}/metadata/training-integration.json. "
                 f"Generation, proposals, validation and limitations: {EXPERIMENT_URL}"
-            ),
-            independent_qc=IndependentQC(
-                verdict=Verdict.GOOD,
-                method=(
-                    f"External deterministic QC: {count:,}/{count:,} Docker reference programs passed; "
-                    f"{6 * count:,}/{6 * count:,} invalid-answer checker calls rejected. "
-                    "These are not full agent episodes; missing-file and chat-only/wrong-path checks "
-                    "share the absent-file input. Full rollout/private-verifier controls cover 12 training "
-                    "and 6 calibration tasks, four controls each. No Atlas admission is claimed."
-                ),
-                reviewed=count,
-                evidence_url=f"{EVIDENCE_URL}/metadata/validation.jsonl",
             ),
         ),
     )
