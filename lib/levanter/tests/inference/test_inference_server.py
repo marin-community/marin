@@ -221,6 +221,10 @@ def test_models_endpoint_reports_the_configured_model(test_client):
 
 def test_chat_max_completion_tokens_takes_precedence(test_client):
     client, _server = test_client
+
+    schema = client.get("/openapi.json").json()["components"]["schemas"]["ChatCompletionRequest"]
+    assert {"max_tokens", "max_completion_tokens"} <= schema["properties"].keys()
+
     payload = {
         "model": TEST_MODEL_NAME,
         "messages": [{"role": "user", "content": "Hello"}],
