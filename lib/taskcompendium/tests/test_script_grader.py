@@ -30,6 +30,7 @@ from shellbox.machine import (
     RegistryImage,
     Result,
 )
+from shellbox.machine import Machine as ShellboxMachine
 from verifyit.grade import main as verifyit_main
 from verifyit.spec import NumericSpec
 
@@ -76,7 +77,7 @@ REWARD_JSON = "/logs/verifier/reward.json"
 
 
 @dataclass
-class VerifyitImageMachine:
+class VerifyitImageMachine(ShellboxMachine):
     """A ShellSim machine whose image provides the verifyit CLI.
 
     The CLI fake runs on the host against copied inputs; shell fixture graders
@@ -141,7 +142,7 @@ def answered(task: TaskSpec, answer: str) -> GradingAttempt:
 
 @pytest.fixture
 def local_artifact_factory(tmp_path):
-    class Machine:
+    class Machine(ShellboxMachine):
         def __init__(self, root, spec, archive_members, archive_failure):
             self.root = root
             self.spec = spec
@@ -448,7 +449,7 @@ jq -n --arg collected "$(cat /grader/collected.txt)" \
 
 
 @dataclass
-class SlowHookMachine:
+class SlowHookMachine(ShellboxMachine):
     """An agent machine on which ``hook`` takes ``duration`` seconds and every other command is instant."""
 
     hook: tuple[str, ...]

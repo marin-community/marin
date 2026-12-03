@@ -20,7 +20,6 @@ from evalrecords.records import (
     EvaluationSelection,
     RunStatus,
     TaskEvidence,
-    TaskMachineBackend,
     TaskMachineSettings,
 )
 from iris.client.client import IrisClient
@@ -38,6 +37,7 @@ from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.step_runner import StepRunner
 from marin.inference.iris import RemoteInferenceStartupError
 from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
+from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import PiAgent
 
 import experiments.evaluation.launch as launch_module
@@ -603,7 +603,7 @@ def test_curated_group_submission_declares_resources_and_source_egress(
             spec,
             evals=(agent_selection,),
             model=_agent_model(),
-            task_machine_backend=TaskMachineBackend.DOCKER,
+            task_machine_backend=Backend.DOCKER,
         )
     batch = prepare_evaluation_batch(spec)
     with IrisClient.remote("http://controller.invalid") as client:
@@ -824,7 +824,7 @@ def test_a_backend_override_drops_the_daytona_image_build(agent_command, agent_s
     (batch,) = submitted_batches
     (evaluation,) = batch.evaluations
     settings = evaluation.identity.eval_ref.curated.settings.task_machine
-    assert settings == TaskMachineSettings(backend=TaskMachineBackend(backend), cpus=2)
+    assert settings == TaskMachineSettings(backend=Backend(backend), cpus=2)
 
 
 @pytest.mark.parametrize("backend", [None, "docker", "local"])
@@ -837,7 +837,7 @@ def test_agent_launch_binds_daytona_credentials_only_to_daytona_task_machines(ag
     (batch,) = submitted_batches
     (evaluation,) = batch.evaluations
     curated = evaluation.identity.eval_ref.curated
-    assert curated.settings.task_machine == TaskMachineSettings(backend=TaskMachineBackend(backend or "daytona"))
+    assert curated.settings.task_machine == TaskMachineSettings(backend=Backend(backend or "daytona"))
     # The protocol caps the agent context below the served window and each reply below the model budget.
     assert curated.agent == CuratedAgentRef(
         harness="terminus-2",
@@ -920,6 +920,6 @@ def test_agent_backend_and_harness_revision_are_part_of_run_identity(tmp_path, a
 
     original = run_id(spec)
     assert run_id(replace(spec, model=replace(spec.model, evaluation_num_concurrent=8))) == original
-    assert run_id(replace(spec, task_machine_backend=TaskMachineBackend.DOCKER)) != original
+    assert run_id(replace(spec, task_machine_backend=Backend.DOCKER)) != original
     monkeypatch.setattr("experiments.evaluation.curated.EPISODE_HARNESS_REVISIONS", {"terminus-2": "changed"})
     assert run_id(spec) != original

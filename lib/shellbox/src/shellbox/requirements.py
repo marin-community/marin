@@ -164,6 +164,9 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         raise UnsupportedMachineSpec("Machine execution requires explicit command semantics")
     if requirements.network is NetworkPolicy.ALLOW and spec.network is NetworkPolicy.DENY:
         raise UnsupportedMachineSpec("The task requires network access and this request denies it")
+    capabilities = MachineCapability.from_names((*requirements.capabilities, requirements.command_semantics.value))
+    if requirements.network is NetworkPolicy.ALLOW:
+        capabilities |= MachineCapability.NETWORK
     return replace(
         spec,
         source=requirements.package_spec if requirements.package_spec is not None else spec.source,
@@ -173,8 +176,7 @@ def apply_machine_requirements(requirements: MachineRequirements, spec: MachineS
         storage_mb=spec.storage_mb if requirements.storage_mb is None else requirements.storage_mb,
         gpus=spec.gpus if requirements.gpus is None else requirements.gpus,
         required_command_user=requirements.execution_user,
-        capabilities=spec.capabilities
-        | MachineCapability.from_names((*requirements.capabilities, requirements.command_semantics.value)),
+        capabilities=spec.capabilities | capabilities,
         required_image=requirements.docker_image,
     )
 

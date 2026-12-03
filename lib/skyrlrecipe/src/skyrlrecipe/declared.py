@@ -6,12 +6,26 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, PositiveInt
 
 from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
+
+_DEFAULT_FACTORY_ORDER = ("shellsim", "docker", "daytona", "local")
+
+
+def shellbox_options(settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read training and evaluation Shellbox configuration from task sessions."""
+    configured = settings.get("factory_order")
+    order = _DEFAULT_FACTORY_ORDER if configured is None else tuple(configured)
+    training = {name: settings[name] for name in order if name in settings}
+    evaluation = training | {
+        name: None if options is None else {**(training.get(name) or {}), **options}
+        for name, options in (settings.get("evaluation_backend_options") or {}).items()
+    }
+    return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 
 class TeacherModel(Section):

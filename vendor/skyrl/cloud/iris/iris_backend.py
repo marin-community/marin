@@ -581,10 +581,8 @@ def config_task_environment(config: DictConfig) -> dict[str, str]:
     if config.runtime.entrypoint != CHECKPOINT_EXPORT_ENTRYPOINT:
         from marinskyrl.runtime_options import shellbox_configs  # noqa: PLC0415
 
-        task_sessions = OmegaConf.to_container(
-            OmegaConf.select(config, "skyrl.environment.task_sessions") or {},
-            resolve=True,
-        )
+        sessions = OmegaConf.select(config, "skyrl.environment.task_sessions")
+        task_sessions = {} if sessions is None else OmegaConf.to_container(sessions, resolve=True)
         assert isinstance(task_sessions, dict)
         training, evaluation = shellbox_configs(task_sessions)
         credential_names = [

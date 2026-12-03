@@ -427,13 +427,8 @@ def lower_package(
         ),
         labels=_labels(config, directory),
     )
-    environment = config.environment
     episode = EpisodeInputs(
         agent_timeout=config.agent.timeout_sec,
         verifier_timeout=config.verifier.timeout_sec,
-        cpus=environment.cpus,
-        memory_mb=environment.memory_mb,
-        storage_mb=environment.storage_mb,
-        network=NetworkPolicy.ALLOW if _agent_internet(config, sources) else NetworkPolicy.DENY,
     )
     return HarborTask(task, episode)

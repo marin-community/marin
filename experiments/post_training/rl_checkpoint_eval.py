@@ -142,7 +142,7 @@ def _rollout_spec(
     return TaskRolloutSpec(
         task=task,
         harness=TERMINUS_HARNESS,
-        task_machine=_machine(config.environment, lowered.episode.network),
+        task_machine=_machine(config.environment, task.environment_requirements.network or NetworkPolicy.DENY),
         verifier_machine=verifier_machine,
         limits=RolloutLimits(
             max_turns=None,

@@ -29,6 +29,8 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine import Machine as ShellboxMachine
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import (
@@ -120,7 +122,7 @@ def finished(task: TaskSpec) -> ConversationTrace:
 
 
 @dataclass
-class FileMachine:
+class FileMachine(ShellboxMachine):
     """External machine boundary with uploaded files and bounded capture reads."""
 
     files: dict[str, bytes] = field(default_factory=dict)
@@ -277,7 +279,7 @@ def test_grader_build_rejects_a_machine_not_built_from_its_dockerfile(shell_task
 
 
 @dataclass(kw_only=True)
-class LocalGradingMachine:
+class LocalGradingMachine(ShellboxProcessMachine):
     """Run grading commands as host subprocesses under ``root``, translating absolute container paths."""
 
     root: Path

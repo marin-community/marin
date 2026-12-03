@@ -15,6 +15,7 @@ import openai
 import pytest
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import Command, ExitReason, Result
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
 from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
 from taskcompendium.models import ConversationInput, ProviderRequirement, TextMessage
@@ -286,7 +287,7 @@ def available_port() -> int:
 
 
 @dataclass
-class SimulatedPiMachine:
+class SimulatedPiMachine(ShellboxProcessMachine):
     """A task machine whose image has Pi 0.87.0, and whose Pi sends one streamed chat request through the relay.
 
     The relay's guest listener runs as a local process, so the simulated Pi reaches it at the relay port. With

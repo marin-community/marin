@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.models import GradedRollout, Model, TaskRolloutSpec
 from shellbox.context import MachineLease
-from shellbox.machine import MachineTerminated, ResettableMachine
+from shellbox.machine import MachineTerminated
 
 from taskforge.resources.execution import Notify, close_resource
 
@@ -58,18 +58,15 @@ class RoundVerifier:
             leased = True
             if self.machine_lease is not None:
                 machine = self.machine_lease.machine
-                if self.machine_lease.spec != request.spec or not isinstance(machine, ResettableMachine):
-                    await self.close()
-                else:
-                    try:
-                        await machine.reset()
-                    except MachineTerminated:
+                try:
+                    if self.machine_lease.spec != request.spec or not await machine.reset():
                         await self.close()
+                except MachineTerminated:
+                    await self.close()
             if self.machine_lease is None:
                 machine = await self.lifetime.enter_async_context(request)
                 self.machine_lease = request
-                if isinstance(machine, ResettableMachine):
-                    await machine.reset()
+                await machine.reset()
             self.index += 1
             lease = self.index
             return self.machine_lease

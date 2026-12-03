@@ -14,8 +14,9 @@ import pyarrow.parquet as pq
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, CommandSemantics, DockerImage, Machine, MachineFactory, MachineSpec, PackageSpec
+from shellbox.machine import Backend, CommandSemantics, DockerImage, Machine, MachineSpec, PackageSpec
 from shellbox.requirements import apply_machine_requirements
+from shellbox.task import MachineFactory
 
 from taskcompendium.convert.answers import numeric_answer_task, source_defect
 from taskcompendium.models import (

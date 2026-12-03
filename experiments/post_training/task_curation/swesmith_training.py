@@ -73,10 +73,11 @@ def lower_swesmith_task(task: TaskSpec, machine: MachineRuntimeSpec, image_diges
             image_digests=image_digests,
             job=JobSettings(verifier_timeout=VERIFIER_TIMEOUT, setup_timeout=machine.startup_timeout),
         )
-    native, episode = lowered.task, lowered.episode
+    native = lowered.task
+    requirements = native.environment_requirements
     if native.environment_requirements.setup_commands[1:] != task.environment_requirements.setup_commands:
         raise ValueError(f"Archived setup does not match the admitted SWESmith setup: {task.id}")
-    if (episode.network, episode.cpus, episode.memory_mb, episode.storage_mb) != (
+    if (requirements.network, requirements.cpus, requirements.memory_mb, requirements.storage_mb) != (
         machine.network,
         machine.cpus,
         machine.memory_mb,

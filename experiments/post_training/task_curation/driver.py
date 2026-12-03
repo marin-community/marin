@@ -17,12 +17,12 @@ from finestore.rl.source_identity import canonical_source_id
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from iris.cluster.client.job_info import get_job_info
 from marin.execution.lazy import ArtifactStep, run
 from marin.processing.embeddings.harrier import HARRIER_DIM, HARRIER_REPO, HARRIER_REVISION, HarrierConfig, load_harrier
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
+from shellbox.backends.iris.machine import default_iris_controller_url
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
 from taskcompendium.identity import canonical_sha256
@@ -110,12 +110,14 @@ def _selected_sources(sources: tuple[str, ...]) -> dict[str, RlDataSource]:
 
 def _deployment(image_backend: str | None, controller_url: str | None, simulator_catalog: str | None) -> ShellboxConfig:
     order = [Backend.SHELLSIM]
-    options: dict[Backend, dict] = {Backend.SHELLSIM: {"pypi_catalog": simulator_catalog}}
-    if image_backend == "gvisor":
-        job = get_job_info() if controller_url is None else None
-        controller_url = controller_url or (job.controller_address if job is not None else None)
+    options: dict[Backend, dict] = {
+        Backend.SHELLSIM: {"pypi_catalog": simulator_catalog},
+        Backend.LOCAL: {"image_mode": "host_only"},
+    }
+    if image_backend == Backend.IRIS:
+        controller_url = controller_url or default_iris_controller_url()
         if controller_url is None:
-            raise click.UsageError("--image-backend gvisor requires --controller-url outside an Iris job")
+            raise click.UsageError("--image-backend iris requires --controller-url outside an Iris job")
         order.append(Backend.IRIS)
         options[Backend.IRIS] = {"controller_url": controller_url, "job_ttl": IRIS_JOB_TTL}
     elif image_backend is not None:
@@ -409,12 +411,12 @@ def _embedding_pass(
 )
 @click.option(
     "--image-backend",
-    type=click.Choice([Backend.GVISOR.value, Backend.DAYTONA.value]),
+    type=click.Choice([Backend.IRIS.value, Backend.DAYTONA.value]),
     help="Image controls: gvisor (an Iris SANDBOX job) or daytona. Omit for local and simulator controls only.",
 )
 @click.option(
     "--controller-url",
-    help="Controller for --image-backend gvisor (Iris SANDBOX jobs); defaults to the current Iris job's controller.",
+    help="Controller for --image-backend iris; defaults to the current Iris job's controller.",
 )
 @click.option(
     "--simulator-catalog",

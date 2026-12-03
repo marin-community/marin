@@ -14,6 +14,7 @@ import httpx
 import openai
 from shellbox.context import ShellboxContext
 from shellbox.machine import Command, ExitReason, Machine, NetworkPolicy, Result
+from shellbox.machine import Machine as ShellboxMachine
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.models import (
@@ -220,7 +221,7 @@ def without_stream(requests: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 @dataclass
-class ReplayMachine:
+class ReplayMachine(ShellboxMachine):
     """A task machine that answers each command with the next recorded result, and records commands and uploads.
 
     A command exchange has the script that the recorded agent ran inside ``wrapper`` as ``command``, any of

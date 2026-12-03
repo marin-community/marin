@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from shellbox.image import OCI_TAG, PreparedImage, prepared_image_config, validate_image_platform
 from shellbox.machine import MachineStartupRefused, UnsupportedMachineSpec
 
-ROOT_IMAGE_USERS = ("0", "0:0")
+ROOT_IMAGE_USERS = ("0", "0:0", "root", "root:root")
 
 
 @dataclass(frozen=True)

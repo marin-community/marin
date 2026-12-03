@@ -44,7 +44,6 @@ from shellbox.machine import (
     PackageSpec,
     Result,
 )
-from shellsim import SimulationError
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource
 
@@ -104,6 +103,10 @@ class MemoryMachine(Machine):
         if self.failure is not None:
             raise self.failure
         target.write_bytes(self.files[source])
+
+    @override
+    async def download_file(self, source: str, target: Path) -> None:
+        await self.download(source, target)
 
     @override
     async def close(self) -> None:
@@ -219,7 +222,6 @@ async def test_shellbox_unexpected_runtime_error_propagates_without_reclassifica
 @pytest.mark.parametrize(
     "failure",
     [
-        SimulationError("No such file or directory: /workspace/output"),
         GuestPathError(errno.ENOENT, "No such file", str(OUTPUT)),
     ],
 )
@@ -313,7 +315,6 @@ async def test_setup_reads_installed_resources_and_a_failing_setup_is_the_tasks(
 @pytest.mark.parametrize(
     "failure",
     [
-        SimulationError("Is a directory: /app"),
         GuestPathError(errno.EISDIR, "Is a directory", "/workspace/app"),
         GuestPathError(errno.EISDIR, "Is a directory", "/tmp/download/file"),
     ],
@@ -357,7 +358,7 @@ class TimedIrisMachine(IrisMachine):
         self.commands: list[Command] = []
 
     @override
-    async def run(self, command: Command) -> Result:
+    async def _run(self, command: Command) -> Result:
         self.commands.append(command)
         await asyncio.sleep(self.elapsed)
         return Result(self.exit_code, b"partial", b"", False, False, ExitReason.EXITED)
@@ -370,8 +371,8 @@ async def test_iris_command_is_bounded_inside_the_container(exit_code: int, elap
     result = await env.run(COMMAND, timeout=0.1)
     assert (result.exit_code, result.stdout) == (reported, "partial")
     (command,) = machine.commands
-    assert command.argv == ("sh", "-c", env_module.CONTAINED_TIMEOUT, "forge-timeout", "0.1s", COMMAND)
-    assert command.timeout == 0.1 + env_module.BACKSTOP
+    assert command.argv == ("sh", "-c", iris_backend.GUEST_TIMEOUT, "shellbox-timeout", "0.1s", "sh", "-c", COMMAND)
+    assert command.timeout == 0.1 + iris_backend.GUEST_TIMEOUT_GRACE
 
 
 @pytest.mark.parametrize(
@@ -380,23 +381,17 @@ async def test_iris_command_is_bounded_inside_the_container(exit_code: int, elap
 def test_contained_timeout_preserves_the_command(script: str, timeout: str, code: int, stdout: bytes) -> None:
     if code == 124 and shutil.which("timeout") is None:
         pytest.skip("this host has no timeout command")
-    argv = ["sh", "-c", env_module.CONTAINED_TIMEOUT, "forge-timeout", timeout, script]
+    argv = ["sh", "-c", iris_backend.GUEST_TIMEOUT, "shellbox-timeout", timeout, "sh", "-c", script]
     result = subprocess.run(argv, capture_output=True, timeout=10)
     assert (result.returncode, result.stdout) == (code, stdout)
 
 
 @pytest.mark.parametrize("code", [errno.ENOTDIR, errno.EACCES, errno.ENOENT, errno.ELOOP])
-@pytest.mark.parametrize("simulated", [False, True])
-async def test_write_backend_path_failures_are_normalized(code: int, simulated: bool) -> None:
+async def test_write_backend_path_failures_are_normalized(code: int) -> None:
     expected = type(OSError(code, os.strerror(code)))
     machine = MemoryMachine()
-    # Iris raises errno-typed errors against its remote path; ShellSim raises "<strerror>: <path>" text.
     remote = "/remote/workspace/output"
-    machine.failure = (
-        SimulationError(f"{os.strerror(code)}: {remote}")
-        if simulated
-        else GuestPathError(code, os.strerror(code), remote)
-    )
+    machine.failure = GuestPathError(code, os.strerror(code), remote)
     env = ShellboxEnv(machine, "image", Notes(), AsyncExitStack())
     with pytest.raises(expected) as caught:
         await env.write(OUTPUT, b"data")
@@ -618,7 +613,7 @@ async def test_lost_helper_reply_resends_only_a_read_or_a_fresh_name_in_place(
         assert sum(isinstance(event, Retrying) for event in events) == (resent and kind is not Fault.ADMISSION_REFUSED)
     finally:
         for script in controller.scripts:
-            for archive in re.findall(r"/tmp/forge-hydration-\w+\.tar", script):
+            for archive in re.findall(r"/tmp/\.shellbox-upload-\w+\.tar", script):
                 Path(archive).unlink(missing_ok=True)
 
 

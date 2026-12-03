@@ -3,6 +3,7 @@
 
 """Set the execution user of commands without changing the machine or its files."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from shellbox.machine import Command, HostImage, Machine, MachineSpec, ProcessMa
 
 
 @dataclass(frozen=True)
-class _UserMachine:
+class _UserMachine(Machine):
     machine: Machine
     user: str
 
@@ -23,15 +24,24 @@ class _UserMachine:
     async def upload(self, source: Path, target: str) -> None:
         await self.machine.upload(source, target)
 
+    async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
+        await self.machine.upload_files(files)
+
     async def download(self, source: str, target: Path) -> None:
         await self.machine.download(source, target)
+
+    async def download_file(self, source: str, target: Path) -> None:
+        await self.machine.download_file(source, target)
 
     async def close(self) -> None:
         await self.machine.close()
 
+    async def reset(self) -> bool:
+        return await self.machine.reset()
+
 
 @dataclass(frozen=True)
-class _UserProcessMachine(_UserMachine):
+class _UserProcessMachine(_UserMachine, ProcessMachine):
     machine: ProcessMachine
 
     async def open_process(self, command: Command) -> ProcessSession:

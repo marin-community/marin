@@ -3,11 +3,16 @@
 
 """Machine contract shared by local and remote task runtimes."""
 
+import errno
+import os
+from abc import abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Flag, StrEnum, auto
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from typing import ClassVar, Protocol, runtime_checkable
+from typing import ClassVar, Protocol
 
 from rigging.task_errors import ErrorIdentity
 
@@ -121,13 +126,6 @@ class ShellSession(Protocol):
     async def close(self) -> None: ...
 
 
-@runtime_checkable
-class BashSessionProvider(Protocol):
-    """An environment that can open an agent-owned persistent Bash session."""
-
-    async def open_bash_session(self) -> ShellSession: ...
-
-
 @dataclass(frozen=True)
 class QemuBundle:
     """A staged runtime directory and its loaded registry origin, when present."""
@@ -173,10 +171,9 @@ class HostImage:
 
 @dataclass(frozen=True)
 class MachineSpec:
-    """Machine inputs, with a provider startup timeout for Daytona.
+    """Inputs and execution requirements for a Shellbox lease.
 
-    Other factories do not apply startup_timeout. Callers enforce their own
-    deadline for the complete create operation.
+    The startup timeout covers allocation across the configured backends.
     """
 
     source: (
@@ -210,6 +207,12 @@ class MachineSpec:
 
 @dataclass(frozen=True)
 class Command:
+    """A command and its execution limits.
+
+    Set ``timeout_in_guest`` to let a backend enforce the command deadline
+    inside the guest if its outer deadline would destroy the machine.
+    """
+
     argv: tuple[str, ...]
     cwd: str | None = None
     env: dict[str, str] = field(default_factory=dict)
@@ -217,6 +220,7 @@ class Command:
     timeout: float | None = None
     output_limit_bytes: int = DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES
     user: str | None = None
+    timeout_in_guest: bool = False
 
 
 @dataclass(frozen=True)
@@ -282,6 +286,10 @@ class CommandOutcomeUnknown(MachineUnavailable):
     """The controller accepted the command, or may have, but its result was lost; rerunning it may repeat it."""
 
 
+class RequestNotSent(MachineUnavailable):
+    """The request never reached the controller and can be sent again."""
+
+
 class GuestPathError(OSError):
     """The guest reported ``errno`` for the caller's path, never a failure on the host side of a transfer."""
 
@@ -313,20 +321,35 @@ class Machine(Protocol):
 
     async def upload(self, source: Path, target: str) -> None: ...
 
+    async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
+        """Write files in order. A lost write reply makes the result unknown."""
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "file"
+            for path, data in files:
+                source.write_bytes(data)
+                try:
+                    await self.upload(source, path)
+                except RequestNotSent:
+                    raise
+                except (TimeoutError, ConnectionError, ExecSetupFailed) as error:
+                    raise CommandOutcomeUnknown(f"write outcome unknown: {error}") from error
+
     async def download(self, source: str, target: Path) -> None: ...
+
+    async def download_file(self, source: str, target: Path) -> None:
+        """Download a file, rejecting directories."""
+        probe = await self.run(Command(("sh", "-c", 'test -d "$1"', "shellbox", source)))
+        if probe.exit_code == 0:
+            raise GuestPathError(errno.EISDIR, os.strerror(errno.EISDIR), source)
+        if probe.exit_code != 1:
+            raise GuestHelperFailed(f"Could not inspect guest path {source}: {probe.stderr.decode(errors='replace')}")
+        await self.download(source, target)
 
     async def close(self) -> None: ...
 
-
-@runtime_checkable
-class ResettableMachine(Protocol):
-    """A machine that can clear task files and processes between uses while keeping its runtime.
-
-    Call ``reset`` before the first use to record the baseline, then between uses. A failed reset
-    closes the machine; machines without this capability are closed and recreated instead.
-    """
-
-    async def reset(self) -> None: ...
+    async def reset(self) -> bool:
+        """Clear task state for reuse, or return false if the machine must be recreated."""
+        return False
 
 
 class ProcessScope(Protocol):
@@ -340,23 +363,6 @@ class ProcessScope(Protocol):
     async def run(self, command: Command) -> Result: ...
 
     async def terminate(self) -> None: ...
-
-
-class ProcessScopeMachine(Machine, Protocol):
-    """A machine that can reject or create a scoped command boundary."""
-
-    async def open_process_scope(self) -> ProcessScope: ...
-
-
-class MachineFactory(Protocol):
-    """Check execution support and create a fresh machine from declared software."""
-
-    @property
-    def backend(self) -> Backend: ...
-
-    def matches(self, spec: MachineSpec) -> bool: ...
-
-    async def create(self, spec: MachineSpec) -> Machine: ...
 
 
 class ProcessSession(Protocol):
@@ -378,10 +384,10 @@ class ProcessSession(Protocol):
     async def close(self) -> None: ...
 
 
-@runtime_checkable
-class ProcessMachine(Machine, Protocol):
+class ProcessMachine(Machine):
     """A machine supporting foreground processes with persistent pipes."""
 
+    @abstractmethod
     async def open_process(self, command: Command) -> ProcessSession:
         """Start a process; stdin and timeout belong to the session, not Command."""
         ...

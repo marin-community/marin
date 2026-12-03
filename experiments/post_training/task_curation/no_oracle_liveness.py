@@ -176,7 +176,7 @@ async def run(
     output: Path,
     cgroup_parent: Path | None = None,
 ) -> None:
-    options: dict[Backend, dict] = {Backend.LOCAL: {"cgroup_parent": cgroup_parent}}
+    options: dict[Backend, dict] = {Backend.LOCAL: {"cgroup_parent": cgroup_parent, "image_mode": "host_only"}}
     if get_secret("DAYTONA_RL_API_KEY"):
         options[Backend.DAYTONA] = {"api_key_env": "DAYTONA_RL_API_KEY"}
     deployment = ShellboxConfig(order=tuple(options), options=options)

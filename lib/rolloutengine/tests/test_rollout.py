@@ -34,6 +34,8 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine import Machine as ShellboxMachine
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.requirements import machine_spec
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradingFailure, Outcome
@@ -137,7 +139,7 @@ GRADER_ENVIRONMENT = EnvironmentRequirements(
 async def test_artifact_collection_cannot_read_root_files_through_candidate_path_changes(attack):
     machines = []
 
-    class CandidateMachine:
+    class CandidateMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -340,7 +342,7 @@ async def test_agent_harness_uses_isolated_task_grading_and_engine_cleanup(answe
     for module in (engine_runtime, grading_runtime):
         monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
 
-    class TimedMachine:
+    class TimedMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -998,7 +1000,7 @@ class BuildRecordingFactory(RecordingShellSimFactory):
 
 
 class RefusingBuildFactory(BuildRecordingFactory):
-    async def create(self, spec):
+    async def create(self, _spec):
         raise UnsupportedMachineSpec("Image metadata refused at startup")
 
 
@@ -1498,7 +1500,7 @@ async def test_unregistered_or_colliding_provider_rejects_before_machine_or_mode
 
 
 async def test_command_timeouts_return_observations_and_allow_the_model_to_finish():
-    class TimeoutMachine:
+    class TimeoutMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -2593,7 +2595,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
         async def close(self):
             self.closed.set()
 
-    class Machine:
+    class Machine(ShellboxMachine):
         async def run(self, command):
             if command.argv == ("sh", "/tests/grade.sh"):
                 verifier_users.append(command.user)
@@ -2609,7 +2611,7 @@ async def test_task_machine_user_is_used_for_the_relay_and_not_the_verifier(rela
         async def close(self):
             pass
 
-    class ProcessMachine(Machine):
+    class ProcessMachine(Machine, ShellboxProcessMachine):
         async def open_process(self, command):
             relay_commands.append(command)
             if relay == "failed":
@@ -2747,7 +2749,7 @@ async def test_artifact_archive_failures_fail_grading_and_close_machines(tmp_pat
     answer.write_bytes(b"12\n")
     factory = RecordingShellSimFactory()
 
-    class Machine:
+    class Machine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
 
@@ -2845,7 +2847,7 @@ async def test_separate_verifyit_grader_uses_typed_submissions_and_task_resource
 ):
     factory = RecordingShellSimFactory()
 
-    class VerifierMachine:
+    class VerifierMachine(ShellboxMachine):
         def __init__(self, machine):
             self.machine = machine
             self.verdict = None

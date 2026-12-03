@@ -32,7 +32,6 @@ from evalrecords.records import (
     RLAttemptRef,
     RunStatus,
     TaskEvidence,
-    TaskMachineBackend,
     list_records,
     scoring_settings,
 )
@@ -81,6 +80,7 @@ from rigging.config_discovery import resolve_cluster_config
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rigging.secrets import SecretSpec, resolve_secret_spec
+from shellbox.machine import Backend
 from zephyr.context import ZephyrContext
 
 from experiments.evaluation.curated import (
@@ -197,7 +197,7 @@ class LaunchSpec:
     run_id: str | None = None
     policy_finalization: PolicyFinalization | None = None
     rl_attempt: RLAttemptRef | None = None
-    task_machine_backend: TaskMachineBackend | None = None
+    task_machine_backend: Backend | None = None
     """Replaces the task-machine backend of every curated selection that runs on task machines."""
 
 
@@ -295,7 +295,7 @@ def _resolve_definitions(
     task_evidence: TaskEvidence | None,
     retry_unscored_harbor_trials: bool,
     judge_model: ModelConfig | None,
-    task_machine_backend: TaskMachineBackend | None,
+    task_machine_backend: Backend | None,
 ) -> tuple[tuple[str, _ResolvedDefinition], ...]:
     harbor_definitions = [definition for _, definition in definitions if isinstance(definition, HarborDefinition)]
     harbor_runtime = harbor_runtime_descriptor() if harbor_definitions else None
@@ -331,8 +331,8 @@ def _resolve_definitions(
                 for host in download_hosts(source.config.recipe)
             )
             deployment = evaluation_deployment(settings.task_machine)
-            for name in deployment.credentials():
-                secret_env[name] = DAYTONA_SECRET_ENV.get(name, (f"env:{name}",))
+            for credential in deployment.credentials():
+                secret_env[credential] = DAYTONA_SECRET_ENV.get(credential, (f"env:{credential}",))
             egress_allow += deployment.egress()
             resolved.append(
                 (

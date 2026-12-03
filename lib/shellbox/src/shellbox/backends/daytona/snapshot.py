@@ -119,7 +119,7 @@ def validate_source(
 
 
 def validate_dockerfile(contents: str) -> None:
-    """Reject instructions that require an image built outside Daytona."""
+    """Require a prebuilt image for Dockerfiles that use ADD."""
     if re.search(
         r"^\s*ADD(?:\s|$)",
         contents,

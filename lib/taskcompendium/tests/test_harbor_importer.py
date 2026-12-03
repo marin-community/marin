@@ -372,13 +372,13 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
         "tags": "bash,text",
         "harbor_path": "prebuilt-separate",
     }
-    assert lowered.episode == EpisodeInputs(
-        agent_timeout=900,
-        verifier_timeout=300,
-        cpus=2,
-        memory_mb=2048,
-        storage_mb=10240,
-        network=NetworkPolicy.DENY,
+    assert lowered.episode == EpisodeInputs(agent_timeout=900, verifier_timeout=300)
+    requirements = lowered.task.environment_requirements
+    assert (requirements.cpus, requirements.memory_mb, requirements.storage_mb, requirements.network) == (
+        2,
+        2048,
+        10240,
+        NetworkPolicy.DENY,
     )
     assert TaskSpec.model_validate_json(task.model_dump_json()) == task
 
@@ -480,7 +480,11 @@ def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
     }
     assert "network" in agent.capabilities
     # Harbor fills the ${CPUS} and ${MEMORY} limits from task.toml.
-    assert (lowered.episode.cpus, lowered.episode.memory_mb, lowered.episode.network) == (1, 2048, NetworkPolicy.ALLOW)
+    assert (
+        lowered.task.environment_requirements.cpus,
+        lowered.task.environment_requirements.memory_mb,
+        lowered.task.environment_requirements.network,
+    ) == (1, 2048, NetworkPolicy.ALLOW)
 
 
 def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_path):
@@ -489,7 +493,7 @@ def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_pat
     lowered = lower(write_package(tmp_path, "package", files))
 
     assert "network" not in lowered.task.environment_requirements.capabilities
-    assert lowered.episode.network == NetworkPolicy.DENY
+    assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
 
 
 @pytest.mark.parametrize(
@@ -613,7 +617,7 @@ def test_schema_1_4_runs_the_agent_offline_and_a_separate_verifier_online(tmp_pa
     lowered = lower(write_package(tmp_path, "package", files))
 
     assert "network" not in lowered.task.environment_requirements.capabilities
-    assert lowered.episode.network == NetworkPolicy.DENY
+    assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
     placement = lowered.task.grader.placement
     assert isinstance(placement, GraderMachine)
     assert "network" in placement.environment.capabilities
@@ -668,7 +672,10 @@ def test_job_settings_replace_the_package_timeouts_and_storage(tmp_path):
     # The package's own 300-second verifier limit no longer caps its test script.
     grader = lowered.task.grader
     assert isinstance(grader, ScriptGrader) and grader.timeout == 600
-    assert (lowered.episode.storage_mb, lowered.episode.memory_mb) == (4096, 2048)
+    assert (lowered.task.environment_requirements.storage_mb, lowered.task.environment_requirements.memory_mb) == (
+        4096,
+        2048,
+    )
 
 
 @pytest.mark.parametrize(

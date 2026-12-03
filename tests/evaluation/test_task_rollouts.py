@@ -221,7 +221,8 @@ def published_corpora(tmp_path):
 async def run_evaluation(datasets, output, config, model, *, factory=None, **kwargs):
     config = config.model_copy(update={"machine_backends": () if factory is None else (Backend.SHELLSIM,)})
     machines = ShellboxContext(() if factory is None else (factory,))
-    return await evaluation.run_evaluation(datasets, output, config, model, machines=machines, **kwargs)
+    async with machines:
+        return await evaluation.run_evaluation(datasets, output, config, model, machines=machines, **kwargs)
 
 
 @pytest.fixture

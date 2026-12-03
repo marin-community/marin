@@ -512,11 +512,13 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_machine(runtime: MachineRuntimeSpec, inputs: EpisodeInputs) -> MachineRuntimeSpec:
+def episode_machine(
+    runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
+) -> MachineRuntimeSpec:
     """The run's task machine with the task's network policy and the resources it sets."""
     return runtime.model_copy(
         update={
-            "network": inputs.network,
+            "network": requirements.network or inputs.network or runtime.network,
             "cpus": runtime.cpus if inputs.cpus is None else inputs.cpus,
             "memory_mb": runtime.memory_mb if inputs.memory_mb is None else inputs.memory_mb,
             "storage_mb": runtime.storage_mb if inputs.storage_mb is None else inputs.storage_mb,
@@ -788,7 +790,7 @@ async def _score_rollout(
         budget = EpisodeBudget(min(operation.max_input_tokens or window, window), max_tokens, window)
         harness = operation.harness.kind
         engine = RolloutEngine(machines, {harness: harnesses[harness](operation.harness, budget)})
-        task_machine = episode_machine(config.task_machine, case.item.episode)
+        task_machine = episode_machine(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
@@ -1177,7 +1179,7 @@ async def run_evaluation(
                 )
                 failures += outcome is Outcome.INFRA_ERROR
 
-        async with machines, asyncio.TaskGroup() as group:
+        async with asyncio.TaskGroup() as group:
             group.create_task(produce())
             for _ in range(config.concurrency):
                 group.create_task(consume())

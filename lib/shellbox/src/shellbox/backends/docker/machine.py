@@ -22,6 +22,7 @@ from shellbox.machine import (
     MachineSpec,
     MachineStartupRefused,
     NetworkPolicy,
+    ProcessMachine,
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
@@ -33,6 +34,7 @@ from shellbox.process_session import (
     SubprocessSession,
     acquire_owned,
 )
+from shellbox.task import MachineFactory
 
 logger = logging.getLogger(__name__)
 IMAGE_PLATFORM = "linux/amd64"
@@ -144,7 +146,7 @@ def _exec_arguments(name: str, workdir: str, command: Command) -> list[str]:
     return args
 
 
-class DockerMachine:
+class DockerMachine(ProcessMachine):
     """One Docker container with a writable filesystem."""
 
     def __init__(self, name: str, spec: MachineSpec):
@@ -311,7 +313,7 @@ class DockerMachine:
             raise MachineOperationFailed(result.stderr.decode(errors="replace"))
 
 
-class DockerMachineFactory:
+class DockerMachineFactory(MachineFactory):
     """Start a Docker image as a fresh trial container."""
 
     backend: Backend = Backend.DOCKER

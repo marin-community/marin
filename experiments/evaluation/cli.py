@@ -15,7 +15,7 @@ import logging
 from pathlib import Path
 
 import click
-from evalrecords.records import RECORD_FILE, TaskEvidence, TaskMachineBackend, read_record
+from evalrecords.records import RECORD_FILE, TaskEvidence, read_record
 from iris.cli.connect import open_iris_client
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
@@ -27,6 +27,7 @@ from rigging.config_discovery import find_project_root
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import prefix_join
 from rigging.secrets import COREWEAVE_SECRET_NAMES, get_secret
+from shellbox.machine import Backend
 
 from experiments.evaluation.curated import load_evaluations
 from experiments.evaluation.evals import EvaluationDefinition, HarborDefinition, resolve_evaluations
@@ -151,7 +152,7 @@ def _print_plan(spec: LaunchSpec, batch: EvaluationBatch) -> None:
             assert curated.settings.task_machine is not None
             agent_context = (
                 f"agent={curated.agent.harness}@{curated.agent.revision}  "
-                f"task_machine={curated.settings.task_machine.backend.value}  "
+                f"task_machine={curated.settings.task_machine.backend}  "
                 f"max_input_tokens={curated.agent.max_input_tokens}  "
                 f"max_output_tokens={curated.agent.max_output_tokens}  "
             )
@@ -238,7 +239,7 @@ def cli() -> None:
 )
 @click.option(
     "--task-machine-backend",
-    type=click.Choice([backend.value for backend in TaskMachineBackend]),
+    type=click.Choice([backend.value for backend in Backend]),
     default=None,
     help="Run curated agent benchmarks' task machines on this backend. Default: each selection's, else daytona.",
 )
@@ -358,7 +359,7 @@ def launch(
         max_concurrent=max_concurrent,
         instances=instances,
         seed=seed,
-        task_machine_backend=TaskMachineBackend(task_machine_backend) if task_machine_backend is not None else None,
+        task_machine_backend=Backend(task_machine_backend) if task_machine_backend is not None else None,
         task_evidence=TaskEvidence(task_evidence) if task_evidence is not None else None,
         records_prefix=records_prefix,
         submission_cluster=EVALUATION_CONTROLLER_CLUSTER,

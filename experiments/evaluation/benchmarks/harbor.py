@@ -48,7 +48,7 @@ from taskcompendium.importers.harbor.package import (
     image_references,
     lower_package,
 )
-from taskcompendium.models import TaskSpec, grader_environment
+from taskcompendium.models import EnvironmentRequirements, TaskSpec, grader_environment
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
@@ -132,7 +132,7 @@ def package_tests(_directory: Path) -> GradingRule:
     return PackageTests()
 
 
-def require_agent_sized_verifier(config: HarborTaskConfig, episode: EpisodeInputs) -> None:
+def require_agent_sized_verifier(config: HarborTaskConfig, requirements: EnvironmentRequirements) -> None:
     """Reject a package whose separate verifier is larger than its agent's machine.
 
     A curated run gives the grader's machine the agent's size, so it would undersize such a verifier.
@@ -141,7 +141,7 @@ def require_agent_sized_verifier(config: HarborTaskConfig, episode: EpisodeInput
     if verifier is None:
         return
     for field in ("cpus", "memory_mb", "storage_mb"):
-        needed, given = getattr(verifier, field), getattr(episode, field)
+        needed, given = getattr(verifier, field), getattr(requirements, field)
         if needed is not None and (given is None or needed > given):
             raise UnsupportedHarborFeature(f"the verifier's {field} {needed} exceeds the agent's {given}")
 
@@ -177,11 +177,11 @@ class HarborConversion:
                 # A graded answer file runs no verifier machine, whatever size the package declares.
                 if grader_environment(lowered.task.grader) is not None:
                     config = read_task_config(directory, setup_timeout=job.setup_timeout)
-                    require_agent_sized_verifier(config, lowered.episode)
+                    require_agent_sized_verifier(config, lowered.task.environment_requirements)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
         task = lowered.task
-        labels = {**task.labels, EPISODE_LABEL: lowered.episode.model_dump_json()}
+        labels = {**task.labels, EPISODE_LABEL: lowered.episode.model_dump_json(exclude_unset=True)}
         return task.model_copy(update={"labels": labels, "tags": ("eval",)})
 
 

@@ -7,13 +7,13 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 from shellbox.machine import (
+    Backend,
     Command,
     ExitReason,
     Machine,
-    MachineFactory,
     MachineSpec,
     NetworkPolicy,
     UnsupportedMachineSpec,
@@ -146,11 +146,21 @@ class Task:
         await asyncio.shield(self._closing)
 
 
-@runtime_checkable
-class TaskFactory(MachineFactory, Protocol):
-    """A factory accepting singleton and multi-container task descriptions."""
+class MachineFactory(Protocol):
+    """Match machine and task requirements and create their resources."""
 
-    async def create_task(self, spec: TaskSpec) -> Task: ...
+    @property
+    def backend(self) -> Backend: ...
+
+    def matches(self, spec: MachineSpec) -> bool: ...
+
+    async def create(self, spec: MachineSpec) -> Machine: ...
+
+    def matches_task(self, spec: TaskSpec) -> bool:
+        return False
+
+    async def create_task(self, spec: TaskSpec) -> Task:
+        raise UnsupportedMachineSpec("This factory does not start grouped tasks")
 
 
 async def wait_service_ready(machine: Machine, probe: ReadinessProbe) -> None:

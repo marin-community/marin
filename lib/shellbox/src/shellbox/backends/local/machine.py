@@ -55,12 +55,13 @@ from shellbox.machine import (
     Mount,
     NetworkPolicy,
     PackageSpec,
+    ProcessMachine,
     Result,
     UnsupportedMachineSpec,
     matches_execution_requirements,
 )
 from shellbox.process_session import SubprocessSession, acquire_owned, await_cleanup, finish_owned, own_cleanup
-from shellbox.task import Task, TaskSpec, single_container_task
+from shellbox.task import MachineFactory, Task, TaskSpec, single_container_task
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +154,13 @@ NS_GET_USERNS = 0xB701
 
 class SandboxUnavailable(MachineStartupRefused):
     """The host cannot start a local sandbox."""
+
+
+class LocalImageMode(StrEnum):
+    """Which sources a Local deployment permits."""
+
+    HOST_ONLY = "host_only"
+    HOST_AND_OCI = "host_and_oci"
 
 
 class SystemDirectories(StrEnum):
@@ -463,7 +471,7 @@ class LocalProcessScope:
         self.machine._scopes.discard(self)
 
 
-class LocalMachine:
+class LocalMachine(ProcessMachine):
     """A persistent bubblewrap member, with commands entering pinned namespaces."""
 
     def __init__(
@@ -1161,7 +1169,17 @@ def matches_local_environment(spec: MachineSpec) -> bool:
         return False
 
 
-class LocalMachineFactory:
+def _check_task(spec: TaskSpec) -> None:
+    if len(spec.containers) > 1 and spec.network is not NetworkPolicy.DENY:
+        raise UnsupportedMachineSpec("Local multi-container tasks require denied external networking")
+    if any(re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", container.name) is None for container in spec.containers):
+        raise UnsupportedMachineSpec("Local container names must match [a-z][a-z0-9_-]{0,62}")
+    primary = spec.primary_container
+    if primary.entrypoint is not None or primary.arguments is not None:
+        raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
+
+
+class LocalMachineFactory(MachineFactory):
     """Run trusted commands on this host in bubblewrap sandboxes, any number of machines at a time.
 
     A machine's commands see the host's programs and private runtime configuration as
@@ -1212,6 +1230,7 @@ class LocalMachineFactory:
         umoci: Path = Path("umoci"),
         cgroup_parent: Path | None = None,
         max_idle_cgroups: int = MAX_IDLE_CGROUPS,
+        image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI,
     ):
         if ttl is not None and ttl <= 0:
             raise ValueError("Local machine TTL must be positive")
@@ -1220,6 +1239,7 @@ class LocalMachineFactory:
         self.ttl = ttl
         self._cgroup_parent = cgroup_parent
         self._max_idle_cgroups = max_idle_cgroups
+        self._image_mode = image_mode
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
@@ -1233,7 +1253,10 @@ class LocalMachineFactory:
         self.system_directories = system_directories
         self._bwrap_override = bwrap
         self._selected_bwrap: Path | None = None
-        self._system_mounts, self._system_bin_dirs = nix.system_programs()
+
+    @cached_property
+    def _system_programs(self) -> tuple[tuple[Mount, ...], tuple[Path, ...]]:
+        return nix.system_programs()
 
     @cached_property
     def cgroup_parent(self) -> Path | None:
@@ -1250,7 +1273,18 @@ class LocalMachineFactory:
         return None if parent is None else LocalCgroupPool(parent, self._max_idle_cgroups)
 
     def matches(self, spec: MachineSpec) -> bool:
+        if self._image_mode is LocalImageMode.HOST_ONLY and not isinstance(spec.source, HostImage | PackageSpec):
+            return False
         return matches_local_environment(spec)
+
+    def matches_task(self, spec: TaskSpec) -> bool:
+        if any(not self.matches(container.machine) for container in spec.containers):
+            return False
+        try:
+            _check_task(spec)
+        except UnsupportedMachineSpec:
+            return False
+        return True
 
     async def create(self, spec: MachineSpec) -> LocalMachine:
         task = await self.create_task(single_container_task(spec))
@@ -1260,13 +1294,8 @@ class LocalMachineFactory:
         """Start named containers with private filesystems and one network."""
         for container in spec.containers:
             _check_spec(container.machine)
-        if len(spec.containers) > 1 and spec.network is not NetworkPolicy.DENY:
-            raise UnsupportedMachineSpec("Local multi-container tasks require denied external networking")
-        if any(re.fullmatch(r"[a-z][a-z0-9_-]{0,62}", container.name) is None for container in spec.containers):
-            raise UnsupportedMachineSpec("Local container names must match [a-z][a-z0-9_-]{0,62}")
+        _check_task(spec)
         primary = spec.primary_container
-        if primary.entrypoint is not None or primary.arguments is not None:
-            raise UnsupportedMachineSpec("The local task's primary container does not support startup overrides")
         if self._cgroup_pool is None and any(
             MachineCapability.RETAINED_COMMAND_CANCELLATION in container.machine.capabilities
             for container in spec.containers
@@ -1365,7 +1394,7 @@ class LocalMachineFactory:
         mounts = tuple(
             dict.fromkeys(
                 (
-                    *self._system_mounts,
+                    *self._system_programs[0],
                     *(Mount(directory, PurePosixPath(directory)) for directory in read_only),
                     *(Mount(mount.host.absolute(), mount.guest) for mount in host.mounts),
                 )
@@ -1391,7 +1420,7 @@ class LocalMachineFactory:
                     *(str(directory.absolute()) for directory in host.bin_dirs),
                     *map(str, self.bin_dirs),
                     DEFAULT_PATH,
-                    *map(str, self._system_bin_dirs),
+                    *map(str, self._system_programs[1]),
                 ]
             ),
             "HOME": str(HOME),

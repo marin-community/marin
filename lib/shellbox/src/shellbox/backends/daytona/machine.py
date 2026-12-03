@@ -65,12 +65,14 @@ from shellbox.machine import (
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
+    ProcessMachine,
     ProcessScope,
     Result,
     UnsupportedMachineSpec,
     matches_execution_requirements,
 )
 from shellbox.process_session import finish_owned, own_cleanup
+from shellbox.task import MachineFactory
 
 DEFAULT_SANDBOX_TTL_MINUTES = 360
 DEFAULT_AUTO_STOP_MINUTES = 30
@@ -266,7 +268,7 @@ class DaytonaOutputUnavailable(ConnectionError):
     """A command ran, but its output could not be read back from the sandbox."""
 
 
-class DaytonaMachine:
+class DaytonaMachine(ProcessMachine):
     """One Daytona sandbox. Each command gets a fresh process and shared files."""
 
     def __init__(
@@ -758,7 +760,7 @@ class DaytonaMachine:
                 raise result
 
 
-class DaytonaMachineFactory:
+class DaytonaMachineFactory(MachineFactory):
     """Create a Daytona sandbox from a registry image or Docker build context."""
 
     backend: Backend = Backend.DAYTONA

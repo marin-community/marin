@@ -27,7 +27,7 @@ from harbor.models.trial.result import TrialResult
 from harbor.job import Job
 from harbor.trial.trial import Trial
 from shellbox.machine import Backend
-from shellbox.task import Task
+from shellbox.task import MachineFactory, Task
 from tests.unit.environments.transport import ProcessMachine, available_port
 
 
@@ -119,7 +119,7 @@ def allow_trial_agents(monkeypatch):
     monkeypatch.setattr(AgentFactory, "_AGENT_MAP", agents)
 
 
-class ProcessTaskFactory:
+class ProcessTaskFactory(MachineFactory):
     backend = Backend.LOCAL
 
     def matches(self, spec):
@@ -127,6 +127,9 @@ class ProcessTaskFactory:
 
     async def create(self, spec):
         raise AssertionError("Expected the multi-container task path")
+
+    def matches_task(self, spec):
+        return True
 
     async def create_task(self, spec):
         machine = ProcessMachine(self.root, spec.primary_container.machine)

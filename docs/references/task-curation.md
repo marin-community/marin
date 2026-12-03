@@ -844,7 +844,7 @@ uv run --with-editable './lib/taskcompendium[pipeline]' python -m \
   --review-cache CACHE_PREFIX --mode sample \
   --max-workers 64 --coordinator-memory 16g --concurrent-sources 10 \
   --normalized-shards 32 \
-  --image-backend gvisor \
+  --image-backend iris \
   --worker-image ghcr.io/marin-community/iris-task@sha256:DIGEST \
   --report-path CAMPAIGN_PREFIX/sample.json
 ```
@@ -885,7 +885,7 @@ self-contained Python environment (a uv-managed CPython 3.12 and a venv) under
 placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
 Shellbox tries ShellSim, the configured image factory, and Local in that order.
-Set `--image-backend gvisor` or `--image-backend daytona` to add a remote image factory.
+Set `--image-backend iris` or `--image-backend daytona` to add a remote image factory.
 The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.

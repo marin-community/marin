@@ -7,6 +7,7 @@ import ast
 import asyncio
 import base64
 import errno
+import io
 import logging
 import math
 import os
@@ -17,7 +18,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -26,6 +27,7 @@ from connectrpc.code import Code
 from connectrpc.errors import ConnectError
 from iris.cli.connect import ControllerEndpoint, connect_controller
 from iris.client import IrisClient, Job, Task
+from iris.cluster.client.job_info import get_job_info
 from iris.cluster.types import Entrypoint, EnvironmentSpec, ResourceSpec
 from iris.resources.state import TaskState
 from iris.rpc import controller_pb2, job_pb2
@@ -45,17 +47,21 @@ from shellbox.machine import (
     ExitReason,
     GuestHelperFailed,
     GuestPathError,
+    Machine,
     MachineCancelled,
     MachineResourceExhausted,
     MachineSpec,
+    MachineStartupRefused,
     MachineTerminated,
     MachineUnavailable,
     NetworkPolicy,
     ProcessScope,
+    RequestNotSent,
     Result,
     UnsupportedMachineSpec,
     matches_execution_requirements,
 )
+from shellbox.task import MachineFactory
 
 # The worker runs `docker exec` or `kubectl exec` with the command as argv, and Linux caps one
 # argument at 128 KiB (MAX_ARG_STRLEN). An upload chunk travels base64-encoded inside one
@@ -87,6 +93,9 @@ WRITE_FILE = (
 )
 
 logger = logging.getLogger(__name__)
+
+GUEST_TIMEOUT = 'if command -v timeout >/dev/null 2>&1; then exec timeout -k 5 "$@"; fi; shift; exec "$@"'
+GUEST_TIMEOUT_GRACE = 30.0
 
 DEFAULT_MEMORY_MB = 2048
 DEFAULT_DISK_MB = 10240
@@ -130,13 +139,15 @@ def _raise_if_unreachable(error: BaseException) -> None:
     """Report a controller that stayed unreachable through the Iris client's own retry as ``MachineUnavailable``."""
     if isinstance(error, MachineUnavailable):
         return
+    if _never_connected(error):
+        raise RequestNotSent(f"Iris request was never sent: {error}") from error
     if (isinstance(error, ConnectError) and error.code == Code.UNAVAILABLE) or isinstance(
         error, (ConnectionError, httpx.ConnectError)
     ):
         raise MachineUnavailable(f"Iris controller unavailable: {error}") from error
 
 
-def never_connected(error: BaseException) -> bool:
+def _never_connected(error: BaseException) -> bool:
     """The request failed to open a connection, so the controller never received it."""
     cause: BaseException | None = error
     while cause is not None:
@@ -234,7 +245,7 @@ class ExecOutput:
     stderr: str
 
 
-class IrisMachine:
+class IrisMachine(Machine):
     """One Iris task container; file transfer uses bounded base64 exec calls."""
 
     def __init__(
@@ -416,6 +427,23 @@ class IrisMachine:
         raise UnsupportedMachineSpec("Iris does not provide confirmed scoped descendant teardown")
 
     async def run(self, command: Command) -> Result:
+        timeout = command.timeout
+        if command.timeout_in_guest and timeout is not None and timeout > 0 and command.argv:
+            started = time.monotonic()
+            result = await self._run(
+                replace(
+                    command,
+                    argv=("sh", "-c", GUEST_TIMEOUT, "shellbox-timeout", f"{timeout:g}s", *command.argv),
+                    timeout=timeout + GUEST_TIMEOUT_GRACE,
+                    timeout_in_guest=False,
+                )
+            )
+            if result.exit_code == 137 and time.monotonic() - started >= timeout:
+                return replace(result, reason=ExitReason.TIMED_OUT)
+            return result
+        return await self._run(command)
+
+    async def _run(self, command: Command) -> Result:
         if self._closed:
             raise MachineTerminated("Machine is closed")
         if command.user is not None and command.user not in await self._user_identity():
@@ -465,7 +493,7 @@ class IrisMachine:
             except MachineTerminated:
                 raise  # The machine closed before admitting the exec.
             except Exception as error:
-                if _exec_was_refused(error) or never_connected(error):
+                if _exec_was_refused(error) or _never_connected(error):
                     raise MachineUnavailable(f"Iris exec was never sent: {error}") from error
                 raise await asyncio.to_thread(self._unattributed_outcome, repr(error), False) from error
             if (failure := _command_failure(response)) is not None:
@@ -494,7 +522,7 @@ class IrisMachine:
                         detail = f"(exit {removed.exit_code}): {removed.stderr or removed.stdout}"
                         logger.warning("Could not remove Iris command capture files %s %s", paths, detail)
 
-    async def reset(self) -> None:
+    async def reset(self) -> bool:
         """Exclusively clear task roots and non-runtime processes; preserve mount points."""
         if self.spec.workdir == "/":
             raise MachineTerminated("Cannot reset the filesystem root as a task workdir")
@@ -508,6 +536,7 @@ class IrisMachine:
         except BaseException:
             await self.close()
             raise
+        return True
 
     async def upload(self, source: Path, target: str) -> None:
         if source.is_dir():
@@ -530,6 +559,33 @@ class IrisMachine:
         data, _ = await self._download_bytes(source, caller_path=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+
+    async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
+        if len(files) < 4:
+            await super().upload_files(files)
+            return
+        remote = f"/tmp/.shellbox-upload-{uuid.uuid4().hex}"
+        archive = remote + ".tar"
+        commands = [shlex.join(("mkdir", "-p", remote)), shlex.join(("tar", "-xf", archive, "-C", remote))]
+        with io.BytesIO() as buffer:
+            with tarfile.open(fileobj=buffer, mode="w") as contents:
+                for index, (path, data) in enumerate(files):
+                    entry = tarfile.TarInfo(str(index))
+                    entry.size = len(data)
+                    contents.addfile(entry, io.BytesIO(data))
+                    commands.extend(
+                        (
+                            shlex.join(("mkdir", "-p", str(PurePosixPath(path).parent))),
+                            f"cat {shlex.quote(remote + '/' + str(index))} > {shlex.quote(path)}",
+                        )
+                    )
+            await self._upload_bytes(buffer.getvalue(), archive, caller_path=True)
+        # Redirection preserves write order, symlinks, and existing modes.
+        cleanup = shlex.join(("rm", "-rf", remote, archive))
+        script = " && ".join(commands) + f'; status=$?; {cleanup}; exit "$status"'
+        result = await self.run(Command(("sh", "-c", script), cwd="/"))
+        if result.exit_code != 0:
+            raise RuntimeError(f"Could not write files: {result.stderr.decode(errors='replace')}")
 
     async def download(self, source: str, target: Path) -> None:
         try:
@@ -577,7 +633,15 @@ class IrisMachine:
                 self.endpoint.close()
 
 
-class IrisMachineFactory:
+def default_iris_controller_url() -> str | None:
+    """Read the controller address available to the current worker."""
+    if url := os.environ.get("IRIS_CONTROLLER_URL"):
+        return url
+    job = get_job_info()
+    return job.controller_address if job is not None else None
+
+
+class IrisMachineFactory(MachineFactory):
     """Submit a CPU-only Iris SANDBOX job from a registry image.
 
     Secret references are resolved only at job submission. A factory configured
@@ -596,8 +660,8 @@ class IrisMachineFactory:
         disk_mb: int = DEFAULT_DISK_MB,
         secret_env: Mapping[str, SecretSpec] | None = None,
     ):
-        if (cluster is None) == (controller_url is None):
-            raise ValueError("Specify exactly one Iris cluster or controller URL")
+        if cluster is not None and controller_url is not None:
+            raise ValueError("Specify either an Iris cluster or a controller URL")
         self.cluster = cluster
         self.controller_url = controller_url
         self.scheduling_timeout = scheduling_timeout
@@ -662,7 +726,12 @@ class IrisMachineFactory:
             raise
 
     def _submit_sync(self, spec: MachineSpec, source: RegistryImage) -> IrisMachine:
-        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self.controller_url)
+        controller = self.controller_url
+        if self.cluster is None and controller is None:
+            controller = default_iris_controller_url()
+            if controller is None:
+                raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
+        endpoint = connect_controller(cluster_name=self.cluster, controller_url=controller)
         url, credentials = endpoint.url, endpoint.credentials
         client = None
         job = None

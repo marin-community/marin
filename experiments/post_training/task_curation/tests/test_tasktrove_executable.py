@@ -25,6 +25,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine import Machine as ShellboxMachine
 from shellbox.requirements import apply_machine_requirements
 from taskcompendium.models import (
     ConversationTrace,
@@ -129,7 +130,7 @@ def executable_task(executable_row):
 
 
 @dataclass
-class GradingMachine:
+class GradingMachine(ShellboxMachine):
     """A machine that stores uploaded files and stands in for the external grading service."""
 
     verdict_status: str = "scored"

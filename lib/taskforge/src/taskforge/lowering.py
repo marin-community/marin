@@ -154,8 +154,8 @@ def lower(
     """The ``TaskRolloutSpec`` that runs ``task`` under ``TOOL_HARNESS``.
 
     Supply a task machine exactly when the task offers shell tools, and a verifier machine exactly
-    when its grader uses a separate machine. Backend selection and software requirements are bound
-    to this host. Validation checks factory support without starting a machine. The spec keeps the
+    when its grader uses a separate machine. Shellbox checks whether the deployment can satisfy
+    the requirements and selects a backend at allocation time. The spec keeps the
     engine's exact-token trace; callers can select ``TraceMode.MESSAGES`` for text-only evidence.
 
     Raises:

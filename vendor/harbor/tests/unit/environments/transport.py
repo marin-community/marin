@@ -10,6 +10,7 @@ import signal
 import socket
 from pathlib import Path
 
+from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.machine import Command, ExitReason, MachineSpec, Result
 from shellbox.process_session import SubprocessSession, acquire_owned
 
@@ -20,7 +21,7 @@ def available_port() -> int:
         return listener.getsockname()[1]
 
 
-class ProcessMachine:
+class ProcessMachine(ShellboxProcessMachine):
     """Local subprocess transport for the external machine boundary in this regression."""
 
     def __init__(self, root: Path, spec: MachineSpec):

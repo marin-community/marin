@@ -36,6 +36,7 @@ from shellbox.machine import (
     Backend,
     Command,
     ExitReason,
+    Machine,
     MachineCapability,
     MachineSpec,
     ProcessScope,
@@ -46,6 +47,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
     matches_execution_requirements,
 )
+from shellbox.task import MachineFactory
 
 REQUEST_CHUNK_BYTES = 2048
 UPLOAD_CHUNK_BYTES = 16 * 1024
@@ -168,7 +170,7 @@ async def query_acceleration(socket: Path) -> Acceleration:
         await writer.wait_closed()
 
 
-class QemuMachine:
+class QemuMachine(Machine):
     """One microvm and its private writable disk."""
 
     def __init__(self, spec: MachineSpec, acceleration: Acceleration, *, bundle: QemuBundle):
@@ -487,7 +489,7 @@ class QemuMachine:
             self._runtime_dir = None
 
 
-class QemuMachineFactory:
+class QemuMachineFactory(MachineFactory):
     """Create a private microvm from a bundle or OCI image source."""
 
     backend: Backend = Backend.QEMU

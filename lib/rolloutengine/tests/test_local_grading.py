@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 from shellbox.backends.local.machine import LocalMachineFactory, SandboxUnavailable
-from shellbox.machine import Backend, CommandSemantics, Machine, MachineFactory, MachineSpec
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec
+from shellbox.task import MachineFactory
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import Outcome
 from taskcompendium.importers.evalchemy.code import convert_python
@@ -35,7 +36,7 @@ print(float(numeric_literal(Path('/app/answer.txt').read_text()) == 12))
 
 
 @dataclass(frozen=True)
-class DelegatingLocalFactory:
+class DelegatingLocalFactory(MachineFactory):
     base: MachineFactory
 
     @property

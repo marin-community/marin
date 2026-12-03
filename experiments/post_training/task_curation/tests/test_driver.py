@@ -168,9 +168,9 @@ def test_remote_planning_uses_cw_instead_of_ambient_gcs(tmp_path, catalog, monke
     assert not (tmp_path / "report.json").exists()
 
 
-def test_gvisor_image_backend_requires_an_in_cluster_driver(tmp_path, catalog, monkeypatch):
-    monkeypatch.setattr("experiments.post_training.task_curation.driver.get_job_info", lambda: None)
-    options = [*arguments(tmp_path), "--image-backend", "gvisor"]
+def test_iris_image_backend_requires_a_controller(tmp_path, catalog, monkeypatch):
+    monkeypatch.setattr("experiments.post_training.task_curation.driver.default_iris_controller_url", lambda: None)
+    options = [*arguments(tmp_path), "--image-backend", "iris"]
     missing = CliRunner().invoke(main, options)
     assert missing.exit_code == 2
     assert not (tmp_path / "report.json").exists()

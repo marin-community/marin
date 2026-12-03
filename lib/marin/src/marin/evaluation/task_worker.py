@@ -23,7 +23,6 @@ from rolloutengine.completion import CompletionModel
 from rolloutengine.harness.core import Harness
 from rolloutengine.harness.shell import ShellHarness
 from rolloutengine.likelihood import VllmLikelihood
-from shellbox.context import ShellboxContext
 from shellbox.machine import NetworkPolicy
 from shellbox.requirements import MachineRuntimeSpec
 from taskcompendium.evaluation.spec import EpisodeAgent, PiAgent
@@ -169,7 +168,7 @@ async def execute(
     api_key: str,
     judge_connection: JudgeConnection | None,
     *,
-    machines: ShellboxContext | None = None,
+    read_machine_secret: Callable[[str], str] = require_secret,
     responses_from: str | None = None,
 ) -> None:
     """Evaluate the supplied corpora and persist raw results, retaining completed attempts on resume.
@@ -184,7 +183,8 @@ async def execute(
         raise ValueError("Likelihood scoring needs a tokenizer BOS or EOS prefix token")
     bos = context_bos_token_id(tokenizer)
     logger.info("Likelihood contexts start with BOS token %s", bos)
-    async with model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
+    deployment = config.deployment.context(read_machine_secret, cleanup_timeout=config.limits.cleanup_timeout)
+    async with deployment as machines, model_client(endpoint, api_key, config.limits.model_turn_timeout) as client:
         await run_evaluation(
             datasets,
             output,
@@ -193,7 +193,7 @@ async def execute(
             ChatModel(client, config.model.name, max_tokens=None),
             completion_model=CompletionModel(client, config.model.name),
             likelihood=VllmLikelihood(client, config.model.name, tokenizer, config.model.context_window, prefix, bos),
-            machines=machines if machines is not None else config.deployment.context(),
+            machines=machines,
             harnesses=episode_harnesses(config, client),
             tokenizer=tokenizer,
             judge_connection=judge_connection,
@@ -225,7 +225,7 @@ def execute_with_retries(
                 endpoint,
                 api_key,
                 judge_connection,
-                machines=config.deployment.context(read_machine_secret),
+                read_machine_secret=read_machine_secret,
                 responses_from=responses_from,
             )
         ),

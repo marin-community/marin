@@ -19,7 +19,7 @@ from harbor.models.task.config import EnvironmentConfig, MCPServerConfig
 from harbor.models.trial.paths import TrialPaths
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import Backend
-from shellbox.task import Task, TaskSpec
+from shellbox.task import MachineFactory, Task, TaskSpec
 
 _RUNTIME = """
 import json, os, sys, urllib.request
@@ -46,7 +46,7 @@ ThreadingHTTPServer(('127.0.0.1',int(sys.argv[1])),Handler).serve_forever()
 """
 
 
-class ProcessTaskFactory:
+class ProcessTaskFactory(MachineFactory):
     def __init__(self, root: Path, port: int):
         self.root, self.port = root, port
         self.closed = False
@@ -58,6 +58,9 @@ class ProcessTaskFactory:
 
     async def create(self, spec):
         raise AssertionError("Expected the multi-container task path")
+
+    def matches_task(self, spec: TaskSpec) -> bool:
+        return True
 
     async def create_task(self, spec: TaskSpec) -> Task:
         actor = ProcessMachine(self.root / "actor", spec.primary_container.machine)

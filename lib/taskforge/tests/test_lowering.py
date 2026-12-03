@@ -12,8 +12,9 @@ from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, CommandSemantics, Machine, MachineFactory, MachineSpec, UnsupportedMachineSpec
+from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
+from shellbox.task import MachineFactory
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     EnvironmentRequirements,

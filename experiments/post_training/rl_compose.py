@@ -50,8 +50,10 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from rolloutengine.agents.pi.agent import PI_HARNESS
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
+from shellbox.deployment import ShellboxConfig
+from shellbox.machine import Backend
 from skyrlrecipe import RecipePatch, SkyRLRecipe, sections
-from skyrlrecipe.declared import EvaluationProfile
+from skyrlrecipe.declared import EvaluationProfile, shellbox_options
 from skyrlrecipe.documents import MISSING, get_path, merge_mappings, set_path
 from skyrlrecipe.settings import parse_setting as typed_setting_value
 from taskcompendium.identity import canonical_sha256
@@ -703,6 +705,11 @@ def run_step(
     required_env = ("WANDB_API_KEY", "WANDB_ENTITY") if wandb_entity else ("WANDB_API_KEY",)
     if preset.output_ttl_days is not None:
         required_env += ("MARIN_PREFIX",)
+    task_sessions = config.get("environment", {}).get("task_sessions", {})
+    for deployment in shellbox_options(task_sessions):
+        required_env += ShellboxConfig.model_validate(deployment).credentials()
+    for name in (*Backend, "evaluation_backend_options"):
+        task_sessions.pop(name, None)
     required_env += tuple(_recipe_env(config))
     return skyrl_step(
         spec,

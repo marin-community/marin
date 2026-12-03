@@ -354,7 +354,11 @@ class CurationRecipe:
 class CampaignMachines:
     """Configure the deployment that runs curation controls."""
 
-    deployment: ShellboxConfig = field(default_factory=lambda: ShellboxConfig(order=(Backend.SHELLSIM, Backend.LOCAL)))
+    deployment: ShellboxConfig = field(
+        default_factory=lambda: ShellboxConfig(
+            order=(Backend.SHELLSIM, Backend.LOCAL), options={Backend.LOCAL: {"image_mode": "host_only"}}
+        )
+    )
     image_cpus: int = IMAGE_MACHINE_CPUS
 
     def identity(self) -> dict[str, Any]:

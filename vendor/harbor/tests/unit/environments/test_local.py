@@ -30,11 +30,11 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
-from shellbox.task import ReadinessProbe, Task
+from shellbox.task import MachineFactory, ReadinessProbe, Task
 from tests.unit.environments.transport import ProcessMachine, available_port
 
 
-class ProcessTaskFactory:
+class ProcessTaskFactory(MachineFactory):
     """Substitute the sandbox process boundary while retaining task lifecycle."""
 
     def __init__(self, root: Path):
@@ -47,6 +47,9 @@ class ProcessTaskFactory:
 
     async def create(self, spec):
         raise AssertionError("Expected the multi-container task path")
+
+    def matches_task(self, spec):
+        return True
 
     async def create_task(self, spec):
         machine = ProcessMachine(self.root, spec.primary_container.machine)

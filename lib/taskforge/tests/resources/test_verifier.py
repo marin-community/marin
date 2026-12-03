@@ -17,11 +17,11 @@ from shellbox.machine import (
     Backend,
     Command,
     Machine,
-    MachineFactory,
     MachineSpec,
     MachineTerminated,
     Result,
 )
+from shellbox.task import MachineFactory
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ResourceGroups, ScriptGrader, StdoutReward
 from taskcompendium.runtime.resources import inline_resource
@@ -80,7 +80,8 @@ class CountedMachine(Machine):
     async def download(self, source: str, target: Path) -> None:
         await self.machine.download(source, target)
 
-    async def reset(self) -> None:
+    @override
+    async def reset(self) -> bool:
         await self.machine.run(
             Command(
                 (
@@ -90,6 +91,7 @@ class CountedMachine(Machine):
                 )
             )
         )
+        return True
 
     @override
     async def close(self) -> None:

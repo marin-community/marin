@@ -87,8 +87,13 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     if settings is None:
         return ShellboxConfig(order=(Backend.LOCAL,))
     backend = Backend(settings.backend)
-    options = settings.model_dump(mode="json", include={"image_build"})
-    return ShellboxConfig(order=(backend,), options={backend: options})
+    options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
+    if backend is Backend.LOCAL:
+        return ShellboxConfig(order=(backend,), options={backend: options})
+    return ShellboxConfig(
+        order=(backend, Backend.LOCAL),
+        options={backend: options, Backend.LOCAL: {"image_mode": "host_only"}},
+    )
 
 
 def runtime_config(

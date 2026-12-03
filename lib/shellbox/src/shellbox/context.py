@@ -14,13 +14,12 @@ from typing import Any
 from shellbox.machine import (
     Backend,
     Machine,
-    MachineFactory,
     MachineSpec,
     MachineStartupRefused,
     UnsupportedMachineSpec,
 )
 from shellbox.process_session import await_cleanup, finish_owned, own_cleanup
-from shellbox.task import Task, TaskFactory, TaskSpec
+from shellbox.task import MachineFactory, Task, TaskSpec
 
 logger = logging.getLogger(__name__)
 
@@ -28,10 +27,11 @@ logger = logging.getLogger(__name__)
 class ShellboxContext:
     """The ordered factories and active machine leases of one deployment."""
 
-    def __init__(self, factories: Iterable[MachineFactory] = ()):
+    def __init__(self, factories: Iterable[MachineFactory] = (), *, cleanup_timeout: float | None = None):
         self._factories = tuple(factories)
         self._leases: set[_Lease[Any, Any]] = set()
         self._closing = False
+        self._cleanup_timeout = cleanup_timeout
 
     async def __aenter__(self) -> "ShellboxContext":
         return self
@@ -40,7 +40,7 @@ class ShellboxContext:
         self, _type: type[BaseException] | None, error: BaseException | None, _traceback: TracebackType | None
     ) -> None:
         try:
-            cleanup = own_cleanup(self.close())
+            cleanup = own_cleanup(self.close(timeout=self._cleanup_timeout))
             if error is None:
                 await await_cleanup(cleanup)
             else:
@@ -94,7 +94,6 @@ class _Lease[Resource: (Machine, Task), Spec: (MachineSpec, TaskSpec)](ABC):
 
     @property
     def cleanup_pending(self) -> bool:
-        """Whether the lease has started cleanup and is still waiting for it."""
         return self._closing is not None and not self._closing.done()
 
     async def __aenter__(self) -> Resource:
@@ -193,7 +192,5 @@ class TaskLease(_Lease[Task, TaskSpec]):
 
     def _candidates(self) -> Iterator[tuple[Backend, Coroutine[Any, Any, Task]]]:
         for factory in self._context._factories:
-            if isinstance(factory, TaskFactory) and all(
-                factory.matches(container.machine) for container in self.spec.containers
-            ):
+            if factory.matches_task(self.spec):
                 yield factory.backend, factory.create_task(self.spec)

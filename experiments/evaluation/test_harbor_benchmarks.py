@@ -205,10 +205,10 @@ def test_a_harbor_repository_publishes_one_agent_item_per_package(tmp_path, loca
     [case] = evaluation_cases(artifact.path)
     assert isinstance(case.item.operation, AgentEpisode)
     assert case.item.operation.harness == TerminusAgent()
-    assert case.item.episode == EpisodeInputs(
-        agent_timeout=900, verifier_timeout=120, cpus=2, memory_mb=4096, network=NetworkPolicy.DENY
-    )
-    assert case.task.environment_requirements.docker_image == f"{IMAGE}@{DIGEST}"
+    assert case.item.episode == EpisodeInputs(agent_timeout=900, verifier_timeout=120)
+    requirements = case.task.environment_requirements
+    assert requirements.docker_image == f"{IMAGE}@{DIGEST}"
+    assert (requirements.cpus, requirements.memory_mb, requirements.network) == (2, 4096, NetworkPolicy.DENY)
     assert isinstance(case.task.grader, ScriptGrader) and case.task.grader.placement == AgentMachine()
 
 
@@ -240,7 +240,7 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
     artifact = run(source.pipeline(source, options), max_concurrent=1)[0]
 
     [case] = evaluation_cases(artifact.path)
-    assert case.item.episode is not None and case.item.episode.network == NetworkPolicy.DENY
+    assert case.task.environment_requirements.network == NetworkPolicy.DENY
     assert "network" not in case.task.environment_requirements.capabilities
     grader = case.task.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)

@@ -4,7 +4,6 @@
 """Bind real adapters and executable policy at the process boundary."""
 
 import logging
-import os
 from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
@@ -14,7 +13,6 @@ from typing import override
 
 import httpx
 from iris.client.client import iris_ctx
-from iris.cluster.client import get_job_info
 from iris.cluster.types import JobName
 from iris.rpc.errors import DEFAULT_RETRY_MAX_ELAPSED
 from pydantic import TypeAdapter
@@ -313,14 +311,10 @@ async def runtime(
     }
     # The wrapper owns both busy retries and empty-pool waits under one deadline.
     provider_fields.update(max_attempts=1, hold_timeout=0)
-    job = get_job_info()
-    controller = os.environ.get("IRIS_CONTROLLER_URL") or (job.controller_address if job else None)
-    if not controller:
-        raise ValueError("Iris sandboxes require a controller URL or an Iris job context")
     deployment = ShellboxConfig(
         order=(Backend.IRIS, Backend.SHELLSIM),
         options={
-            Backend.IRIS: {"controller_url": controller, "scheduling_timeout": SANDBOX_SCHEDULING_TIMEOUT},
+            Backend.IRIS: {"scheduling_timeout": SANDBOX_SCHEDULING_TIMEOUT},
             Backend.SHELLSIM: {"output": policy.setting("sandbox.output_budget_mb", int) * 1024 * 1024},
         },
     )

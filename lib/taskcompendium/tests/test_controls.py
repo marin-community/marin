@@ -25,6 +25,7 @@ from shellbox.machine import (
     Result,
     UnsupportedMachineSpec,
 )
+from shellbox.machine import Machine as ShellboxMachine
 from shellbox.requirements import apply_machine_requirements, machine_spec
 from verifyit.spec import SchemaFormat
 
@@ -62,7 +63,7 @@ AGENT_IMAGE = "agent@sha256:" + "a" * 64
 
 
 @dataclass(eq=False)
-class ImageMachine:
+class ImageMachine(ShellboxMachine):
     """A ShellSim machine standing in for ``image``; it records the paths uploaded to it."""
 
     machine: Machine

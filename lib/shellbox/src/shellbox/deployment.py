@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rigging.secrets import require_secret
@@ -16,10 +16,12 @@ from rigging.secrets import require_secret
 from shellbox.backends.daytona.connection import DaytonaConnection
 from shellbox.backends.docker.machine import DockerMachineFactory
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
-from shellbox.backends.local.machine import LocalMachineFactory
+from shellbox.backends.local.machine import LocalImageMode, LocalMachineFactory
+from shellbox.backends.qemu.image import QemuAssets
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, MachineFactory
+from shellbox.machine import Backend
+from shellbox.task import MachineFactory
 
 DAYTONA_API_KEY = "DAYTONA_API_KEY"
 DAYTONA_EGRESS = ("app.daytona.io", "*.app.daytona.io")
@@ -31,7 +33,7 @@ class _DaytonaOptions(BaseModel):
     api_key_env: str = DAYTONA_API_KEY
     ttl_minutes: int | None = None
     image_build: str = "snapshot"
-    client_factory: Callable[[], Any] | None = None
+    client_factory: Callable[[], object] | None = None
     create_timeout: float | None = None
     output_collection_timeout: float | None = None
     network_policy: dict[str, str] | None = None
@@ -48,13 +50,14 @@ class _LocalOptions(BaseModel):
     policy: Path | None = None
     max_idle_cgroups: int = 0
     ttl: float | None = None
+    image_mode: LocalImageMode = LocalImageMode.HOST_AND_OCI
 
 
 class _ShellSimOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     pypi_catalog: str | None = None
-    context: Any = None
+    context: object | None = None
     cpu: int | None = None
     disk: int | None = None
     output: int | None = None
@@ -73,7 +76,7 @@ class _QemuOptions(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     acceleration: str = "auto"
-    assets: dict[str, Any] | None = None
+    assets: QemuAssets | None = None
     bundle_cache: Path | None = None
     image_cache: Path | None = None
     authfile: Path | None = None
@@ -107,17 +110,16 @@ def _iris(options: Mapping[str, object], _read: Callable[[str], str]) -> Machine
 
 
 def _qemu(options: Mapping[str, object], _read: Callable[[str], str]) -> MachineFactory:
-    from shellbox.backends.qemu.image import QemuAssets  # noqa: PLC0415
     from shellbox.backends.qemu.machine import QemuMachineFactory  # noqa: PLC0415
 
     settings = _QemuOptions.model_validate(options)
     arguments = settings.model_dump(exclude={"assets"})
-    if settings.assets is not None:
-        arguments["assets"] = QemuAssets(**settings.assets)
-    return QemuMachineFactory(**arguments)
+    return QemuMachineFactory(assets=settings.assets, **arguments)
 
 
 def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> MachineFactory:
+    from daytona import AsyncDaytona  # noqa: PLC0415
+
     from shellbox.backends.daytona.machine import (  # noqa: PLC0415
         DEFAULT_SANDBOX_TTL_MINUTES,
         DaytonaImageBuild,
@@ -128,12 +130,12 @@ def _daytona(options: Mapping[str, object], read: Callable[[str], str]) -> Machi
     settings = _DaytonaOptions.model_validate(options)
 
     @cache
-    def connect() -> Callable[[], Any]:
+    def connect() -> Callable[[], object]:
         return DaytonaConnection(api_key=read(settings.api_key_env)).client_factory()
 
     client_factory = settings.client_factory if "client_factory" in settings.model_fields_set else lambda: connect()()
     return DaytonaMachineFactory(
-        client_factory=client_factory,
+        client_factory=cast(Callable[[], AsyncDaytona] | None, client_factory),
         image_build=DaytonaImageBuild(settings.image_build),
         ttl_minutes=DEFAULT_SANDBOX_TTL_MINUTES if settings.ttl_minutes is None else settings.ttl_minutes,
         network_policy=(
@@ -162,7 +164,7 @@ _BACKENDS = MappingProxyType(
         Backend.LOCAL: _Backend(_local),
         Backend.DOCKER: _Backend(_docker),
         Backend.GVISOR: _Backend(_gvisor),
-        Backend.IRIS: _Backend(_iris, extras=("iris",), enabled_by_default=False),
+        Backend.IRIS: _Backend(_iris, extras=("iris",)),
         Backend.QEMU: _Backend(_qemu, extras=("qemu",)),
         Backend.SHELLSIM: _Backend(_shellsim, extras=("shellsim",)),
         Backend.DAYTONA: _Backend(
@@ -188,6 +190,8 @@ class ShellboxConfig(BaseModel):
     def validate_order(self) -> "ShellboxConfig":
         if len(set(self.order)) != len(self.order):
             raise ValueError("Shellbox backends must appear only once in the deployment order")
+        if unused := self.options.keys() - set(self.order):
+            raise ValueError(f"Shellbox options have no backend in the deployment order: {sorted(unused)}")
         return self
 
     def _configured_backends(self) -> Iterator[tuple[_Backend, Mapping[str, Any]]]:
@@ -197,10 +201,13 @@ class ShellboxConfig(BaseModel):
             if (settings := self.options.get(name, defaults)) is not None:
                 yield backend, settings
 
-    def context(self, read_secret: Callable[[str], str] = require_secret) -> ShellboxContext:
+    def context(
+        self, read_secret: Callable[[str], str] = require_secret, *, cleanup_timeout: float | None = None
+    ) -> ShellboxContext:
         """Build a worker context without reading provider credentials or starting a machine."""
         return ShellboxContext(
-            backend.factory(settings, read_secret) for backend, settings in self._configured_backends()
+            (backend.factory(settings, read_secret) for backend, settings in self._configured_backends()),
+            cleanup_timeout=cleanup_timeout,
         )
 
     def credentials(self) -> tuple[str, ...]:

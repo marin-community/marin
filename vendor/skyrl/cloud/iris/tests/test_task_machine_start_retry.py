@@ -17,6 +17,7 @@ from taskcompendium.models import ResourceGroups, ScriptGrader
 from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT
 from hydra import compose, initialize_config_dir
+from shellbox.machine import Machine as ShellboxMachine
 from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, MachineStartupRefused, Result
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
@@ -42,20 +43,20 @@ class Reset(StrEnum):
 
 
 @dataclass
-class ResettingMachine:
+class ResettingMachine(ShellboxMachine):
     machine: Machine
-    reset: bool
+    connection_resets: bool
     operation: Reset
 
     @machine_errors("run")
     async def run(self, command: Command) -> Result:
-        if self.reset and self.operation is Reset.COMMAND:
+        if self.connection_resets and self.operation is Reset.COMMAND:
             raise DaytonaConnectionError("Failed to execute command: [Errno 104] Connection reset by peer")
         return await self.machine.run(command)
 
     @machine_errors("upload")
     async def upload(self, source: Path, target: str) -> None:
-        if self.reset and self.operation is Reset.UPLOAD:
+        if self.connection_resets and self.operation is Reset.UPLOAD:
             raise DaytonaConnectionError("Connection reset while uploading resources")
         await self.machine.upload(source, target)
 
@@ -84,7 +85,7 @@ class ResettingFactory:
         fails = self.creations <= self.failures
         if fails and self.reset == Reset.CREATE:
             raise DaytonaConnectionError("Failed to upload file: [Errno 104] Connection reset by peer")
-        return ResettingMachine(await ShellSimMachineFactory().create(spec), reset=fails, operation=self.reset)
+        return ResettingMachine(await ShellSimMachineFactory().create(spec), connection_resets=fails, operation=self.reset)
 
 
 @dataclass

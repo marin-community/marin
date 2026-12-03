@@ -78,14 +78,6 @@ class LocalGraderMachines:
     def identity(self) -> dict:
         return {"backend": Backend.DOCKER.value, "image": self.image}
 
-    def machine(self, environment: EnvironmentRequirements, memory_mb: int) -> tuple[LocalGraderFactory, MachineSpec]:
-        if environment.packages_lock is not None:
-            return LocalGraderFactory(Backend.LOCAL, self.image), MachineSpec(HostImage(), memory_mb=memory_mb)
-        assert environment.docker_image is not None
-        return LocalGraderFactory(Backend.DOCKER, self.image), MachineSpec(
-            DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus
-        )
-
     def context(self) -> ShellboxContext:
         return ShellboxContext(
             (
@@ -95,9 +87,11 @@ class LocalGraderMachines:
         )
 
     def machine_spec(self, environment: EnvironmentRequirements, memory_mb: int) -> MachineSpec:
-        _, spec = self.machine(environment, memory_mb)
-        if environment.package_spec is not None:
-            spec = replace(spec, source=environment.package_spec)
+        if environment.packages_lock is not None:
+            spec = MachineSpec(HostImage(), memory_mb=memory_mb)
+        else:
+            assert environment.docker_image is not None
+            spec = MachineSpec(DockerImage(environment.docker_image), memory_mb=memory_mb, cpus=self.cpus)
         return apply_machine_requirements(environment, spec)
 
 

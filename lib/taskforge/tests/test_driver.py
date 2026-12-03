@@ -131,7 +131,6 @@ async def test_iris_runtime_checks_its_deployment_without_probing_host(
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("IRIS_CONTROLLER_URL", raising=False)
-    monkeypatch.setattr(wiring, "get_job_info", lambda: SimpleNamespace(controller_address="http://controller"))
     monkeypatch.setattr(subprocess, "Popen", unexpected)
     monkeypatch.setattr(httpx.AsyncClient, "send", unexpected)
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
