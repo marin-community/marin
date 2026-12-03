@@ -335,11 +335,12 @@ user_budgets:
       - romain
       - held
       - larry
-      - wmoss
       - benjaminfeuer
       - karan
       - chrismcconnell
       - dml
+      - betsy
+      - muchanem
     budget_limit: 150000
     max_band: PRIORITY_BAND_PRODUCTION
   # Employee Interactive budget.
