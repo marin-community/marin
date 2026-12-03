@@ -8,7 +8,7 @@
     "sha256": "0fbc738db7cc4c2c84320749dd949a866abc7ac7eb7cb0b8d2bd1cc329dd4ec1",
     "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/route-correction/20261203-structured-outputs-v3/routes-manifest.json"
   },
-  "freeze_source_revision": "a3118ed747a2664d54611247f4634bead8ffd4e5",
+  "freeze_source_revision": "cb664340ddecb2c4da69f077f4c12ef7ac9fe3ce",
   "kind": "atlas-release-config",
   "migrations": [],
   "preview_base_version": 47,
