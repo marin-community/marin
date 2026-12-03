@@ -1,7 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from pathlib import Path
+import asyncio
+from pathlib import Path, PurePosixPath
 from typing import override
 
 import pytest
@@ -21,20 +22,29 @@ from shellbox.machine import (
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.runtime.resources import inline_resource
 
+from taskforge.effects.events import Event, Note
 from taskforge.effects.issues import Restart
-from taskforge.policy import GRADER_BASE_IMAGE
+from taskforge.lowering import lowering_settings, machine_backend
+from taskforge.policy import GRADER_BASE_IMAGE, load_policy
+from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.sandbox.pool import EnvMachinePool
+from taskforge.wiring import Environments
 
 
 class FakeResettableMachine:
-    def __init__(self, spec: MachineSpec, *, fail_cmd: bool = False) -> None:
+    def __init__(
+        self, spec: MachineSpec, *, fail_cmd: bool = False, fail_reset_on: int | None = None
+    ) -> None:
         self.spec = spec
         self.fail_cmd = fail_cmd
+        self.fail_reset_on = fail_reset_on
         self.resets = 0
         self.closed = False
 
     async def reset(self) -> None:
         self.resets += 1
+        if self.fail_reset_on is not None and self.resets == self.fail_reset_on:
+            raise MachineTerminated("reset failed")
 
     async def run(self, command: Command) -> Result:
         if self.fail_cmd:
@@ -59,9 +69,18 @@ class FakeResettableMachine:
 
 
 class FakeMachineFactory(MachineFactory):
-    def __init__(self, *, fail_first_cmd: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        fail_first_cmd: bool = False,
+        fail_first_second_reset: bool = False,
+        create_gate: asyncio.Event | None = None,
+    ) -> None:
         self.created: list[FakeResettableMachine] = []
         self.fail_first_cmd = fail_first_cmd
+        self.fail_first_second_reset = fail_first_second_reset
+        self.create_gate = create_gate
+        self.create_started = asyncio.Event()
 
     @property
     @override
@@ -74,7 +93,15 @@ class FakeMachineFactory(MachineFactory):
 
     @override
     async def create(self, spec: MachineSpec) -> Machine:
-        machine = FakeResettableMachine(spec, fail_cmd=self.fail_first_cmd and not self.created)
+        self.create_started.set()
+        if self.create_gate is not None:
+            await self.create_gate.wait()
+        first = not self.created
+        machine = FakeResettableMachine(
+            spec,
+            fail_cmd=self.fail_first_cmd and first,
+            fail_reset_on=2 if (self.fail_first_second_reset and first) else None,
+        )
         self.created.append(machine)
         return machine
 
@@ -103,7 +130,7 @@ def _runtime() -> MachineRuntimeSpec:
     )
 
 
-async def test_pool_reuses_and_resets_clean_grader_image() -> None:
+async def test_pool_reuses_resets_and_drains_without_disabling() -> None:
     factory = FakeMachineFactory()
     pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
     reqs = _clean_requirements()
@@ -121,11 +148,18 @@ async def test_pool_reuses_and_resets_clean_grader_image() -> None:
     await env2.close()
     assert not factory.created[0].closed
 
-    await pool.close()
+    await pool.drain()
     assert factory.created[0].closed
+    assert pool.is_poolable(reqs, rt, ())
+
+    env3 = await pool.acquire(factory, rt, reqs)
+    assert len(factory.created) == 2
+    await env3.close()
+    await pool.close()
+    assert factory.created[1].closed
 
 
-async def test_pool_discards_poisoned_machine_on_close() -> None:
+async def test_pool_discards_poisoned_machine_on_error_and_outside_reset_root_write() -> None:
     factory = FakeMachineFactory(fail_first_cmd=True)
     pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
     reqs = _clean_requirements()
@@ -139,16 +173,97 @@ async def test_pool_discards_poisoned_machine_on_close() -> None:
 
     env2 = await pool.acquire(factory, rt, reqs)
     assert len(factory.created) == 2
+    await env2.write(PurePosixPath("/etc/app.conf"), b"leak")
     await env2.close()
-    await pool.close()
     assert factory.created[1].closed
 
+    env3 = await pool.acquire(factory, rt, reqs)
+    assert len(factory.created) == 3
+    await env3.close()
+    await pool.close()
+    assert factory.created[2].closed
 
-def test_pool_rejects_source_images_setup_and_resources() -> None:
-    pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
+
+async def test_pool_discards_failed_idle_reset_and_notifies() -> None:
+    notes: list[Event[None]] = []
+    factory = FakeMachineFactory(fail_first_second_reset=True)
+    pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}), notify=notes.append)
+    reqs = _clean_requirements()
     rt = _runtime()
-    assert pool.is_poolable(_clean_requirements(), rt, ())
+
+    env1 = await pool.acquire(factory, rt, reqs)
+    await env1.close()
+
+    env2 = await pool.acquire(factory, rt, reqs)
+    assert len(factory.created) == 2
+    assert factory.created[0].closed
+    assert any(isinstance(event, Note) and "reset failed" in event.msg for event in notes)
+    await env2.close()
+    await pool.close()
+
+
+async def test_pool_caps_idle_machines_and_closes_releases_after_close() -> None:
+    factory = FakeMachineFactory()
+    pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}), max_idle_per_key=1)
+    reqs = _clean_requirements()
+    rt = _runtime()
+
+    env1, env2 = await asyncio.gather(pool.acquire(factory, rt, reqs), pool.acquire(factory, rt, reqs))
+    assert len(factory.created) == 2
+    await env1.close()
+    await env2.close()
+    assert not factory.created[0].closed
+    assert factory.created[1].closed
+
+    env3 = await pool.acquire(factory, rt, reqs)
+    await pool.close()
+    await env3.close()
+    assert factory.created[0].closed
+
+
+async def test_pool_closes_late_machine_when_acquire_is_cancelled() -> None:
+    gate = asyncio.Event()
+    factory = FakeMachineFactory(create_gate=gate)
+    pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
+    reqs = _clean_requirements()
+    rt = _runtime()
+
+    task = asyncio.create_task(pool.acquire(factory, rt, reqs))
+    await factory.create_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    gate.set()
+    for _ in range(20):
+        if factory.created and factory.created[0].closed:
+            break
+        await asyncio.sleep(0)
+    assert len(factory.created) == 1
+    assert factory.created[0].closed
+
+
+async def test_environments_pools_clean_grader_image_and_falls_back_otherwise() -> None:
+    factory = FakeMachineFactory()
+    settings = lowering_settings(load_policy(DEFAULTS_DIR))
+    pool = EnvMachinePool(cleanup_timeout=30.0, poolable_images=frozenset({GRADER_BASE_IMAGE}))
+    envs = Environments({machine_backend(_clean_requirements()).value: factory}, settings, pool)
+
+    env1 = await envs.create(_clean_requirements())
+    await env1.close()
+    env2 = await envs.create(_clean_requirements())
+    await env2.close()
+    assert len(factory.created) == 1
+
     other_image = "docker.io/library/python@sha256:" + "0" * 64
-    assert not pool.is_poolable(_clean_requirements(image=other_image), rt, ())
-    assert not pool.is_poolable(_clean_requirements(setup=("pip install foo",)), rt, ())
-    assert not pool.is_poolable(_clean_requirements(), rt, (inline_resource("a.txt", b"x"),))
+    source_env = await envs.create(_clean_requirements(image=other_image))
+    await source_env.close()
+    assert len(factory.created) == 2
+    assert factory.created[1].closed
+
+    resourced_env = await envs.create(_clean_requirements(), (inline_resource("a.txt", b"x"),))
+    await resourced_env.close()
+    assert len(factory.created) == 3
+    assert factory.created[2].closed
+
+    await pool.close()
+    assert factory.created[0].closed

@@ -175,6 +175,7 @@ async def test_unavailable_web_returns_message_without_holding() -> None:
     ctx.handle(WebFetch, partial(fetch, notify=ctx.emit), uses=(web,))
     assert "unavailable" in (await ctx.emit(WebSearch("query"))).lower()
     assert "unavailable" in (await ctx.emit(WebFetch("https://example.org"))).lower()
+    assert web.fingerprint() != UnavailableWeb("custom reason").fingerprint()
     await ctx.drain()
 
 

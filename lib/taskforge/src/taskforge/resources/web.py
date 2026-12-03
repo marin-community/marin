@@ -71,7 +71,7 @@ class UnavailableWeb(WebClient):
 
     @override
     def fingerprint(self) -> Fingerprint:
-        return Fingerprint("web", "unavailable", ReplayPolicy.CACHE)
+        return Fingerprint("web", digest(("unavailable", self.reason)), ReplayPolicy.CACHE)
 
     @override
     async def search(self, query: str) -> str:

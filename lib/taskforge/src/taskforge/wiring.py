@@ -378,6 +378,7 @@ async def runtime(
             )
             web = ParallelWeb(http)
         else:
+            logging.warning("PARALLEL_API_KEY is unset; author web tools will return unavailable")
             web = UnavailableWeb()
         resources = replace(build_resources(policy, clients, factories, web), meter=meter)
         owned.push_async_callback(resources.close)
