@@ -1,12 +1,10 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Matched two-arm Mochi RL binding for the LLM loop-judge penalty (#105).
+"""Compare Mochi RL training with and without the LLM loop-judge penalty.
 
-Both arms share one protocol: the .715/.131 optimizer settings, the .744
-static degeneration family, the #10625/#10626 marker-token penalty, and the
-pinned v2-mix-026 pool. The arms differ in exactly one lever — the loop judge
-— so the comparison attributes the incremental judge effect. See
+Both arms share the optimizer settings, static degeneration penalties,
+marker-token penalty, and pinned five-release task selection. See
 marin-logbooks issue #105 for the design record.
 """
 
@@ -64,15 +62,9 @@ _ROLE_PLAN = SkyRLRolePlan(
     entrypoint="standard",
 )
 
-# The five-release selection (#105): one family per pinned release, built by the
-# task-selection step from the recipe in experiments/post_training/task_curation/
-# recipes. Both arms consume the identical selection, supplied at run time via
-# --tasks; the selection name is pinned once it is published.
+# Both arms take the published five-release selection via --tasks.
 _SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.3"
 
-# The five-release selection (#105): one family per release, exact shares per
-# training update. 13/13/13/13/12 groups at train_batch_size 64 sum to 64; the
-# three-family fractions are exact, the last family takes the remainder.
 FIVE_RELEASE_BATCH_MIX = BatchMix(
     {
         "calibforge": Fraction(13, 64),

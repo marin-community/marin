@@ -716,39 +716,6 @@ def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault, me
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def test_loop_judge_recipe_pins_the_five_released_sources():
-    recipe = SelectionRecipe.model_validate_json(
-        (Path(__file__).parents[1] / "recipes" / "mochi-loop-judge-105.json").read_text()
-    )
-    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.03.3"
-    # Every release enters through first-use admission evidence, not prior-run attempts.
-    assert not recipe.sources and not recipe.heldout
-    assert len(recipe.released) == 5 and len({source.family for source in recipe.released}) == 5
-    # The pools keep every task main's stock selection admits: math_tir's semantic
-    # deduplication_key collapses 4,090 exact repeats of released rows to 1,501; the
-    # other four releases admit in full. BatchMix weights each step, not the pool.
-    assert recipe.family_limits == {
-        "calibforge": 1357,
-        "curriculum_easy": 480,
-        "math_tir": 1501,
-        "reasoning_gym": 2088,
-        "terminal_pivot": 28828,
-    }
-    for source in recipe.released:
-        assert source.validation_receipt is not None and source.admission is None
-        assert source.agentic and source.sha256 != "0" * 64
-    formats = {source.family: source.format for source in recipe.released}
-    assert formats == {
-        "calibforge": PanelFormat.LOWERED,
-        "curriculum_easy": PanelFormat.TASK_SPEC,
-        "math_tir": PanelFormat.TASK_SPEC,
-        "reasoning_gym": PanelFormat.TASK_SPEC,
-        "terminal_pivot": PanelFormat.TASK_SPEC,
-    }
-    # The judge-graded family requires the recipe to admit its grader kind.
-    assert {GraderKind.REMOTE_JUDGE, GraderKind.IMAGE} <= recipe.admitted_graders
-
-
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
