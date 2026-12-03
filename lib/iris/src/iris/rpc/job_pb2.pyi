@@ -766,6 +766,14 @@ class WorkerMetadata(_message.Message):
     provenance: Provenance
     def __init__(self, hostname: _Optional[str] = ..., ip_address: _Optional[str] = ..., cpu_count: _Optional[int] = ..., memory_bytes: _Optional[int] = ..., disk_bytes: _Optional[int] = ..., device: _Optional[_Union[DeviceConfig, _Mapping]] = ..., tpu_name: _Optional[str] = ..., tpu_worker_hostnames: _Optional[str] = ..., tpu_worker_id: _Optional[str] = ..., tpu_chips_per_host_bounds: _Optional[str] = ..., gpu_count: _Optional[int] = ..., gpu_name: _Optional[str] = ..., gpu_memory_mb: _Optional[int] = ..., gce_instance_name: _Optional[str] = ..., gce_zone: _Optional[str] = ..., attributes: _Optional[_Mapping[str, AttributeValue]] = ..., provenance: _Optional[_Union[Provenance, _Mapping]] = ...) -> None: ...
 
+class JobTags(_message.Message):
+    __slots__ = ("category", "gh_issue")
+    CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    GH_ISSUE_FIELD_NUMBER: _ClassVar[int]
+    category: str
+    gh_issue: str
+    def __init__(self, category: _Optional[str] = ..., gh_issue: _Optional[str] = ...) -> None: ...
+
 class EgressRule(_message.Message):
     __slots__ = ("domain", "cidr", "ports")
     DOMAIN_FIELD_NUMBER: _ClassVar[int]

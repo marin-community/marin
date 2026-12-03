@@ -24,7 +24,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.evaluation.corpus import chat_item
 from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeAgent,
@@ -49,7 +48,7 @@ from taskcompendium.importers.harbor.package import (
     image_references,
     lower_package,
 )
-from taskcompendium.models import TaskSpec
+from taskcompendium.models import TaskSpec, grader_environment
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportFailureKind, ImportRejection, IntendedUse, RawRow
 
@@ -175,8 +174,10 @@ class HarborConversion:
                     job=job,
                 )
                 # The episode has the agent's size as the job sets it, which the package's own config does not.
-                config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
-                require_agent_sized_verifier(config, lowered.episode)
+                # A graded answer file runs no verifier machine, whatever size the package declares.
+                if grader_environment(lowered.task.grader) is not None:
+                    config = read_task_config(directory, agent_user=job.agent_user, setup_timeout=job.setup_timeout)
+                    require_agent_sized_verifier(config, lowered.episode)
             except UnsupportedHarborFeature as error:
                 return ImportRejection(kind=ImportFailureKind.UNSUPPORTED, reason="harbor_feature", detail=error.reason)
         task = lowered.task
@@ -187,7 +188,7 @@ class HarborConversion:
 def harbor_item(task: TaskSpec, *, agent: AgentEpisode) -> EvaluationItem:
     """Run ``agent`` with the episode inputs the package declared."""
     episode = EpisodeInputs.model_validate_json(task.labels[EPISODE_LABEL])
-    return chat_item(task).model_copy(update={"operation": agent, "episode": episode})
+    return EvaluationItem(task_id=task.id, source_row=task.source.row, operation=agent, episode=episode)
 
 
 def image_lock(recipe: str) -> dict[str, str]:
@@ -339,12 +340,63 @@ def harbor_source(
     )
 
 
-# Terminus 2 installs tmux at startup when the image lacks it.
 TMUX_INSTALL = (
     "RUN if ! command -v tmux >/dev/null; then apt-get update"
     " && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tmux"
     " && rm -rf /var/lib/apt/lists/*; fi\n"
 )
+"""Dockerfile instructions that install tmux, which Terminus 2 otherwise installs at startup, needing the network."""
+
+
+PATCH_LARGE_FILE_BYTES = 1024 * 1024
+"""New files above this size, such as core dumps and build output, stay out of an agent's collected patch."""
+ARTIFACTS = "/logs/artifacts"
+MODEL_PATCH = f"{ARTIFACTS}/model.patch"
+
+
+WORKSPACE_TREE = "/opt/marin/workspace-tree"
+"""The git tree of the image's workspace, untracked files included, that the agent's changes are diffed against."""
+COLLECT_TIMEOUT = 600
+
+
+def workspace_git(workspace: str) -> str:
+    return f"git -c safe.directory={workspace}"
+
+
+def workspace_tree_command(workspace: str) -> str:
+    """The command that records the image's workspace in ``WORKSPACE_TREE``."""
+    git = workspace_git(workspace)
+    return (
+        f"mkdir -p {WORKSPACE_TREE.rsplit('/', 1)[0]} && cd {workspace} && {git} add -A"
+        f" && {git} write-tree > {WORKSPACE_TREE} && {git} reset -q"
+    )
+
+
+def patch_collect_command(workspace: str) -> str:
+    """The command that writes the changes since ``WORKSPACE_TREE`` to ``MODEL_PATCH``."""
+    return (
+        f'set -e; cd {workspace}; git="{workspace_git(workspace)} -c core.quotePath=false"; '
+        f"tree=$(cat {WORKSPACE_TREE}); $git add -A; "
+        '$git diff --cached --name-only --diff-filter=A "$tree" | while IFS= read -r file; do '
+        f'if [ -f "$file" ] && [ "$(wc -c < "$file")" -gt {PATCH_LARGE_FILE_BYTES} ]; then '
+        '$git rm -q --cached -- "$file"; fi; '
+        "done; "
+        f'mkdir -p {ARTIFACTS}; $git diff --cached --binary "$tree" > {MODEL_PATCH}'
+    )
+
+
+def patch_apply_step(workspace: str, *, on_failure: str = "exit 1") -> str:
+    """The verifier step that applies ``MODEL_PATCH`` to a fresh copy of the workspace it was taken against.
+
+    Such a patch fails to apply only when grading itself fails, so ``on_failure`` must end the script without a
+    reward, which records an infrastructure error rather than a zero.
+    """
+    return (
+        f"if [ -s {MODEL_PATCH} ]; then\n"
+        f'    echo "Applying the agent\'s patch, $(wc -c < {MODEL_PATCH}) bytes"\n'
+        f"    {workspace_git(workspace)} -C {workspace} apply --binary {MODEL_PATCH} || {on_failure}\n"
+        "fi\n"
+    )
 
 
 def pi_install(agent: PiAgent) -> str:
@@ -384,6 +436,7 @@ def lock_images(dataset: HarborDataset) -> dict[str, str]:
         for archive in sorted(root.glob(f"staged/{PACKAGE_ARCHIVES}")):
             package = root / "package"
             extract_package(archive.read_bytes(), package)
+            edit_package(package, dataset.edits)
             references.update(image_references(package))
             shutil.rmtree(package)
     logger.info("Resolving %d images for %s", len(references), dataset.recipe)

@@ -514,6 +514,7 @@ async def test_deadline_during_grading_keeps_captured_outputs(deadline):
     expected = RolloutOperation.ATTEMPT if deadline == "attempt_timeout" else RolloutOperation.GRADE
     assert caught.value.operation == expected
     assert caught.value.rollout.outputs == {"/workspace/report.txt": b"ready\n"}
+    assert caught.value.grade_source is TaskGradeSource.TASK_GRADING
     assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.TIMEOUT
     assert caught.value.grade.diagnostics[GRADING_DURATION_SECONDS] > 0
 
@@ -537,7 +538,7 @@ async def test_output_capture_over_the_file_budget_interrupts_grading():
     assert caught.value.operation == RolloutOperation.GRADE
     assert "file or byte budget" in str(caught.value.__cause__)
     assert caught.value.rollout.outputs == {}
-    assert caught.value.grade_source is None
+    assert caught.value.grade_source is TaskGradeSource.OUTPUT_CAPTURE
     assert caught.value.grade.diagnostics[GRADING_FAILURE] == GradingFailure.EXECUTION
     # The grader never starts, so only the task machine exists.
     assert len(factory.machines) == 1

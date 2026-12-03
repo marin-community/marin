@@ -32,10 +32,10 @@ from finestore.rl.rollouts import (
 )
 from finestore.rl.run_records import EVAL_ONLY_STEP, run_records_root
 from rigging.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord
+from rolloutengine.models import ConversationRecord, ModelRequest
 from skyrl_gym.task_records import StepReward, step_reward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
-from taskcompendium.runtime.grading import DIAGNOSTIC_OUTPUT_BYTES, ProcessDiagnostics
+from taskcompendium.runtime.grading import ProcessDiagnostics
 
 from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.training_record import TrainingRollout
@@ -114,18 +114,13 @@ class RolloutArchive:
             for index, item in enumerate(rollout.conversations)
         ]
         if (request := rollout.rejected_request) is not None:
-            tokens = request.prompt_token_ids
             conversations.append(
                 RolloutConversation(
                     attempt_id=self.attempt_id,
                     rollout_id=rollout.rollout_id,
                     conversation_index=len(conversations),
                     messages=[_message(message) for message in request.messages],
-                    unanswered_request=UnansweredRequest(
-                        prompt_token_ids=None if tokens is None else list(tokens),
-                        request_options_json=_json(request.options),
-                        context_rejected=True,
-                    ),
+                    unanswered_request=_unanswered_request(request, context_rejected=True),
                 )
             )
         attempt = RolloutAttempt(
@@ -180,13 +175,7 @@ def _metrics(values: Mapping[str, object]) -> list[RolloutMetric]:
 
 
 def _stream(value: str | None, truncated: bool) -> CapturedStream | None:
-    if value is None:
-        return None
-    data = value.encode("utf-8", errors="replace")
-    return CapturedStream(
-        text=data[:DIAGNOSTIC_OUTPUT_BYTES].decode("utf-8", errors="ignore"),
-        truncated=truncated or len(data) > DIAGNOSTIC_OUTPUT_BYTES,
-    )
+    return None if value is None else CapturedStream(text=value, truncated=truncated)
 
 
 def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
@@ -232,6 +221,8 @@ def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
 def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
     if failure is None:
         return None
+    # Engine exceptions can carry provider request details in their free-form text.
+    diagnostics = {key: value for key, value in failure.diagnostics.items() if key not in {"error", "notes"}}
     return RolloutFailure(
         exception_type=failure.exception_type,
         category=failure.category,
@@ -239,7 +230,7 @@ def _failure(failure: ErrorIdentity | None) -> RolloutFailure | None:
         operation=failure.operation,
         provider_status_code=failure.provider_status_code,
         retry_disposition=failure.retry_disposition,
-        diagnostics_json=_json(failure.diagnostics) if failure.diagnostics else None,
+        diagnostics_json=_json(diagnostics) if diagnostics else None,
     )
 
 
@@ -304,6 +295,14 @@ def _turn_grades(reward: StepReward) -> list[RolloutGrade]:
     ]
 
 
+def _unanswered_request(request: ModelRequest, *, context_rejected: bool = False) -> UnansweredRequest:
+    return UnansweredRequest(
+        prompt_token_ids=None if request.prompt_token_ids is None else list(request.prompt_token_ids),
+        request_options_json=_json(request.options),
+        context_rejected=context_rejected,
+    )
+
+
 def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, index: int) -> RolloutConversation:
     initial_messages = item.steps[0].messages[:-1] if item.steps else item.messages
     messages = [_message(message) for message in initial_messages]
@@ -320,16 +319,10 @@ def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, in
         )
         messages.append(_message(turn.message, generation))
         messages.extend(_message(message) for message in step.transition.observations)
-    unanswered = None
-    if request := item.unanswered_request:
-        unanswered = UnansweredRequest(
-            prompt_token_ids=None if request.prompt_token_ids is None else list(request.prompt_token_ids),
-            request_options_json=_json(request.options),
-        )
     return RolloutConversation(
         attempt_id=attempt_id,
         rollout_id=rollout_id,
         conversation_index=index,
         messages=messages,
-        unanswered_request=unanswered,
+        unanswered_request=None if item.unanswered_request is None else _unanswered_request(item.unanswered_request),
     )

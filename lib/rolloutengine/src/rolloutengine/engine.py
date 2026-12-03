@@ -262,16 +262,18 @@ class RolloutEngine:
         failure = None
         try:
             async with asyncio.timeout(spec.limits.verifier_timeout):
+                attempt.grade_source = TaskGradeSource.OUTPUT_CAPTURE
                 attempt.outputs = await _captured_outputs(spec, machine)
                 grader = spec.task.grader
                 if isinstance(grader, NoGrader):
+                    attempt.grade_source = None
                     attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
                 else:
+                    attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
                     submission = _grading_attempt(
                         messages, model_message_indices, attempt.outputs, stop_reason=recorder.stop_reason
                     )
                     if isinstance(submission, GradeResult):
-                        attempt.grade_source = TaskGradeSource.SUBMISSION_VALIDATION
                         attempt.grade = submission
                     else:
                         attempt.grade_source = TaskGradeSource.TASK_GRADING

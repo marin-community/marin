@@ -11,7 +11,7 @@ from pathlib import Path
 from multiprocessing.context import ForkServerContext
 
 from finestore.rl.rollouts import iter_rollouts
-from finestore.rl.run_records import read_attempts, read_evaluations, run_records_root
+from finestore.rl.run_records import EVAL_ONLY_STEP, read_attempts, read_evaluations, run_records_root
 from rolloutengine.models import TASK_ROLLOUT_COLUMN
 from marinskyrl.environment_contract import RUN_MODEL_ENV
 import fsspec
@@ -621,10 +621,10 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     archived = {
         row.attempt.rollout_id: row
         for row in iter_rollouts(
-            run_records_root(str(root / "exports")), attempt_id=attempt_id, step=-1, evaluation="eval/"
+            run_records_root(str(root / "exports")), attempt_id=attempt_id, step=EVAL_ONLY_STEP, evaluation="eval/"
         )
     }
-    task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=-1, evaluation="eval/")
+    task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=EVAL_ONLY_STEP, evaluation="eval/")
     assert {row.task_id for row in task_rows} == expected.keys()
     assert {row.model for row in task_rows} == {"cat-count-model"}
     panel_rows = pq.read_table(path.parent / "task_manifest.parquet").to_pylist()
@@ -679,7 +679,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
         assert row.attempt.native_uid != row.attempt.task_id
     assert all(
         sum(
-            len(chat.tokens(message.generation.response_token_span))
+            len(message.generation.response_token_ids)
             for chat in row.conversations
             for message in chat.messages
             if message.generation is not None

@@ -40,7 +40,7 @@ from rigging.filesystem.cluster_config import marin_temp_bucket
 from rigging.filesystem.storage_path import StoragePath, prefix_join
 from skyrlrecipe import RLEntrypoint
 from skyrlrecipe.locality import RoleTopologyMode, plan_nvlink_roles
-from skyrlrecipe.rules import static_preference_pairs_requested
+from skyrlrecipe.rules import sampled_trajectory_storage_requested
 
 from marin.evaluation.utils import discover_hf_checkpoints
 from marin.execution.artifact import Artifact
@@ -1074,10 +1074,7 @@ def _record_skyrl_run(config: SkyRLRunConfig, status: str, response: LaunchResul
     output = config.output
     launch = _parsed_config(config.launch_config_yaml)
     skyrl = cast(dict[str, object], launch["skyrl"])
-    sampled = static_preference_pairs_requested(skyrl) and not (
-        skyrl.get("entrypoint") == RLEntrypoint.GENERATE
-        and _declared_config_value(skyrl, "trainer.evaluation_runner") == "task"
-    )
+    sampled = sampled_trajectory_storage_requested(skyrl)
     records_uri = run_records_root(output.export_root)
     record_rollout_run(
         rollout_run_record(

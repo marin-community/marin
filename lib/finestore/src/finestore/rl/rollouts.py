@@ -65,8 +65,9 @@ class GraderProcess(BaseModel):
 
 
 class GraderSource(StrEnum):
-    """The producer of the result. Task grading includes answer extraction."""
+    """The stage that produced a grading result or prevented grading."""
 
+    OUTPUT_CAPTURE = "output_capture"
     SUBMISSION_VALIDATION = "submission_validation"
     TASK_GRADING = "task_grading"
     HARNESS = "harness"

@@ -197,7 +197,14 @@ def published_corpora(tmp_path):
                     summary=SummaryKind.MEAN,
                 )
                 output = tmp_path / (benchmark + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    partial(chat_item, response_selection="final_only"),
+                    context,
+                    str(source),
+                    str(output),
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
@@ -585,9 +592,10 @@ class CharacterTokenizer:
 
 def policy_item(task):
     source = source_evidence(task)
-    operation = ChatGeneration()
+    operation = ChatGeneration(response_selection="final_only")
     if "zero_shot" in source:
         operation = ChatGeneration(
+            response_selection="final_only",
             variants=(
                 ChatPromptVariant(
                     context=ConversationInput(events=(TextMessage(role="user", content=source["zero_shot"]),)),
@@ -1683,6 +1691,66 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
     assert outcomes == ["infra_error", "graded"]
 
 
+class RecordingFactory(ShellSimMachineFactory):
+    """ShellSim machines that record the spec each was created with."""
+
+    def __init__(self):
+        super().__init__()
+        self.created: list[MachineSpec] = []
+
+    async def create(self, spec):
+        self.created.append(spec)
+        return await super().create(spec)
+
+
+def convert_separately_graded_episode_row(row: RawRow, context: ConversionContext):
+    task = convert_episode_row(row, context)
+    grader = ScriptGrader(
+        argv=("sh", "-c", "true"),
+        reward=ExitCodeReward(),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.SHELL_SIMULATOR, package_spec=PackageSpec()
+            )
+        ),
+    )
+    return task.model_copy(update={"grader": grader})
+
+
+@pytest.mark.asyncio
+async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_separately_graded_episode_row)
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    factory = RecordingFactory()
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "task_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(backend="shellsim"),
+        }
+    )
+    output = str(tmp_path / "results")
+    await run_evaluation(
+        (corpus,),
+        output,
+        config,
+        model,
+        machine_factories={"shellsim": factory},
+        harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    )
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == ["graded"]
+    # The episode sets 512 MB; the agent's machine denies network as the task does, the grader as the run does.
+    assert [(spec.memory_mb, spec.network) for spec in factory.created] == [
+        (512, NetworkPolicy.DENY),
+        (512, config.verifier_machine.network),
+    ]
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 
@@ -1760,7 +1828,15 @@ def convert_ignoring_case(row: RawRow, _context: ConversionContext):
 COLORS = ("colors/0", "colors/1", "colors/2")
 
 
-def publish_colors_corpus(tmp_path, name, *, converter=convert, questions=COLORS, trials=None, item=chat_item):
+def publish_colors_corpus(
+    tmp_path,
+    name,
+    *,
+    converter=convert,
+    questions=COLORS,
+    trials=None,
+    item=partial(chat_item, response_selection="combine"),
+):
     """A colors corpus; trials default to three unseeded greedy trials, which send identical requests."""
     source = tmp_path / (name + "-source")
     source.mkdir()

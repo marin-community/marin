@@ -23,6 +23,13 @@ class WeightSyncTransport(StrEnum):
     EXPERT_BLOCK = "expert_block"
 
 
+class RayTeardownOwner(StrEnum):
+    """Choose who reclaims model workers and their weight-sync groups."""
+
+    TRAINER = "trainer"
+    CLUSTER_RUNTIME = "cluster_runtime"
+
+
 TRAJECTORY_SELECTOR_TYPE_PATH = "trainer.trajectory_selector.type"
 
 

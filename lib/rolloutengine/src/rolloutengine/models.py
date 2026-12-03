@@ -235,6 +235,7 @@ class Rollout:
 
 
 class TaskGradeSource(StrEnum):
+    OUTPUT_CAPTURE = "output_capture"
     SUBMISSION_VALIDATION = "submission_validation"
     TASK_GRADING = "task_grading"
 

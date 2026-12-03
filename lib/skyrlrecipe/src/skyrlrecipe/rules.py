@@ -10,10 +10,13 @@ from typing import Any
 PREFERENCE_PAIR_ENV_CLASS = "preference_pair"
 
 
-def static_preference_pairs_requested(config: Mapping[str, object]) -> bool:
-    """Return whether the runner replays static chosen and rejected completions."""
-    environment = config.get("environment")
-    return isinstance(environment, Mapping) and environment.get("env_class") == PREFERENCE_PAIR_ENV_CLASS
+def static_preference_pairs_requested(config: Mapping[str, Any]) -> bool:
+    """Return whether the configured environment supplies static preference pairs."""
+    match config.get("environment"):
+        case {"env_class": env_class}:
+            return env_class == PREFERENCE_PAIR_ENV_CLASS
+        case _:
+            return False
 
 
 class RLEntrypoint(StrEnum):
@@ -22,6 +25,14 @@ class RLEntrypoint(StrEnum):
     GENERATE = "generate"
     STANDARD = "standard"
     TASKCOMPENDIUM = "taskcompendium"
+
+
+def sampled_trajectory_storage_requested(config: Mapping[str, Any]) -> bool:
+    """Identify runs that keep static pairs in the sampled trajectory sink."""
+    match config:
+        case {"entrypoint": RLEntrypoint.GENERATE, "trainer": {"evaluation_runner": "task"}}:
+            return False
+    return static_preference_pairs_requested(config)
 
 
 # Source: skyrl_train/inference_engines/ray_wrapped_inference_engine.py

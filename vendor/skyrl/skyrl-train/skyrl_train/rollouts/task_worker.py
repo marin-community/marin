@@ -44,7 +44,6 @@ from verifyit.modes.grade_judge import JudgeConnection
 from rolloutengine.agents.model_relay import PromptTokenizationError
 from rolloutengine.harness.core import Harness
 from rolloutengine.machines import MachineSetupError
-from rolloutengine.recorder import FAILURE_ERROR_KEY, FAILURE_ERROR_LIMIT
 from rolloutengine.models import (
     GenerationLimitReached,
     ContextRejected,
@@ -103,7 +102,6 @@ from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_error_handling import ErrorHandlingConfig, classify_failure
 from skyrl_train.task_errors import (
     ERROR_CATEGORIES,
-    EXCEPTION_CAUSE_KEY,
     TASK_MACHINE_ERROR,
     TEMPLATE_ERROR,
     TIMED_OUT_DIAGNOSTIC,
@@ -222,16 +220,9 @@ _ERROR_STOP_REASON = "error"
 
 
 def _failure_diagnostics(error: Exception, interruption: GradedRolloutInterrupted) -> tuple[str, dict[str, object]]:
-    """Capture the exception type, bounded message, and immediate cause."""
+    """Map the interruption to a stable exception type and structured diagnostics."""
     exception_type = type(error).__name__
-    diagnostics: dict[str, object] = {
-        TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError),
-        FAILURE_ERROR_KEY: str(error)[:FAILURE_ERROR_LIMIT],
-    }
-    if error.__cause__ is not None:
-        diagnostics[EXCEPTION_CAUSE_KEY] = f"{type(error.__cause__).__name__}: {error.__cause__}"[
-            :FAILURE_ERROR_LIMIT
-        ]
+    diagnostics: dict[str, object] = {TIMED_OUT_DIAGNOSTIC: isinstance(error, TimeoutError)}
     if isinstance(error, MachineSetupError):
         diagnostics.update(
             setup_exit_code=error.exit_code,
@@ -401,9 +392,6 @@ class RemoteJudgeSettings:
 
 def _failed_attempt(task_id: str, rollout_id: str, error: Exception) -> TrainingRollout:
     failure = exception_identity(error, categories=ERROR_CATEGORIES)
-    failure = failure.model_copy(
-        update={"diagnostics": {FAILURE_ERROR_KEY: str(error)[:FAILURE_ERROR_LIMIT]}}
-    )
     return TrainingRollout(
         task_id=task_id,
         messages=(),

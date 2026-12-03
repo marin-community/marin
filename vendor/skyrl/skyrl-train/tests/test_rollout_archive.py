@@ -70,7 +70,7 @@ class Model:
 
 @pytest.mark.parametrize("phase", ["train", "eval"])
 @pytest.mark.asyncio
-async def test_worker_publishes_grader_evidence_before_buffer_admission(tmp_path, phase):
+async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_path, phase):
     command = ("sh", "-c", "echo report; echo grader-diagnostic >&2; exit 1")
     task = text_task().model_copy(
         update={
@@ -325,7 +325,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
 
 
-def test_archive_round_trips_turn_ranges_and_captured_file(tmp_path):
+def test_archive_round_trips_generations_and_captured_file(tmp_path):
     prompt = {"role": "system", "content": "Follow the instructions"}
     reply = {
         "role": "assistant",
