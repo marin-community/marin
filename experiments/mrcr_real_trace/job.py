@@ -15,7 +15,8 @@ from pathlib import Path
 
 OUTPUT = "s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/run1"
 BATCH = "mrcr-real-trace-run1"
-WORKERS = 12
+SLOTS_PER_ENDPOINT = 1  # paca's s1 holds 2 per endpoint; no measured headroom for more
+WORKERS = 6
 KEPT_TARGET = 2000
 HOURS = 13.0
 
@@ -48,7 +49,7 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
     sys.path[:0] = [str(root)]
     from transformers import AutoTokenizer
     from decontam import Guard
-    from worker import Relay, load_pool, plan_items, run, viewer_row
+    from worker import Relay, load_pool, plan_items, relay_smoke, run, viewer_row
 
     if output.startswith("s3://") and not output.startswith("s3://marin-rno2a/tmp/ttl=30d/mrcr-real-trace/"):
         raise ValueError("Unexpected output prefix")
@@ -87,7 +88,10 @@ def main(root, output=OUTPUT, *, relay_urls=None, token=None, fs=None, hours=HOU
         if relay_urls is None:
             from relay import resolve_live_relay_urls
             relay_urls = resolve_live_relay_urls()
-        relay = Relay(relay_urls, token if token is not None else os.environ.get("GLM_BULK_TOKEN", "").strip())
+        relay = Relay(relay_urls, token if token is not None else os.environ.get("GLM_BULK_TOKEN", "").strip(),
+                      slots_per_endpoint=SLOTS_PER_ENDPOINT)
+    relay_smoke(relay)
+    print(json.dumps({"event": "relay_smoke", "passed": True}), flush=True)
 
     def persist(rec):
         body = dict(run_id=run_id, record=rec)

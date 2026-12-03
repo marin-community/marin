@@ -26,6 +26,10 @@ from pathlib import Path
 MODELS = ("deepseek-v4.1-flash", "glm-5.3")
 SEED = "mrcr-real-trace-run1-20261203"
 MIN_A_DISTANCE = 4000
+# Mode A uses real multi-turn chat only. SWE/terminal traces: human follow-ups inside automated agent loops read
+# unnaturally and replies were incomplete (blinded smoke review 0/2). opencode: mostly system prompt, so the early
+# fact sits too close to the query (V10.2 smoke 0/4).
+A_BUCKETS = ("A_chat",)
 B_TOTAL_CAP = 65000
 STYLES = (
     "Start directly with the question itself.",
@@ -53,14 +57,17 @@ Return JSON: {{"usable": bool, "question": str, "source_turn_idx": int (index of
 "expected_answer": str (short)}}."""
 
 JUDGE = """You are reviewing a candidate training example: a real conversation, a final user follow-up and the assistant's
-answer. Judge five things. no_leak: the follow-up does not state, quote, paraphrase or hint at the specific answer it
+answer. Judge six things. no_leak: the follow-up does not state, quote, paraphrase or hint at the specific answer it
 asks for. requires_early: the follow-up genuinely asks about the early part of the conversation and cannot be answered
 correctly from the last third alone. unambiguous: the follow-up refers clearly to one thing in the conversation, even
 though other topics or similar items appear elsewhere. faithful: the answer is correct and consistent with what the
-conversation actually says, without invented details. natural: the follow-up reads like something this user would
+conversation actually says. Every detail the answer presents as recalled from the conversation (including reasons,
+explanations or rationale for earlier content) must actually appear there; an invented explanation of why something
+was named or chosen makes the answer unfaithful. complete: the answer actually answers the follow-up now; it does not
+end with an unfinished plan, a promise to check or verify, or a pending tool call. natural: the follow-up reads like something this user would
 really ask, and the answer reads like a natural assistant reply. Return JSON: {"no_leak": bool,
-"requires_early": bool, "unambiguous": bool, "faithful": bool, "natural": bool, "reason": str}."""
-CRITERIA = ("no_leak", "requires_early", "unambiguous", "faithful", "natural")
+"requires_early": bool, "unambiguous": bool, "faithful": bool, "complete": bool, "natural": bool, "reason": str}."""
+CRITERIA = ("no_leak", "requires_early", "unambiguous", "faithful", "complete", "natural")
 
 TAIL_JUDGE = """Two assistants answered the same final user follow-up. The FULL assistant saw the whole conversation;
 the TAIL assistant saw only the last third of it plus the follow-up. Using the whole conversation as ground truth,
@@ -109,6 +116,16 @@ class Relay:
         raise RelayError("relay incomplete")
 
 
+def relay_smoke(relay):
+    """Gate before the run: each model must return a non-empty native reasoning field and a reply."""
+    for model in MODELS:
+        answer, reasoning = relay.chat(model, [dict(role="user", content="Earlier I said my locker code is 4471. "
+                                                    "What is 17*23, and what was my locker code?")], max_tokens=4096)
+        if not answer.strip() or not reasoning.strip():
+            raise RuntimeError(f"Relay smoke failed for {model}: empty reply or native reasoning")
+    return True
+
+
 def indexed(messages):
     return json.dumps([dict(index=i, role=m["role"], content=m["content"]) for i, m in enumerate(messages)], ensure_ascii=False)
 
@@ -136,10 +153,17 @@ def tokens_of(tok, messages):
     return len(render_ids(tok, messages)) if messages else 0
 
 
+SPECIAL = re.compile(r"<\|[a-z_]+\|>")
+
+
 def load_pool(pool_dir):
     pool = {}
     for path in sorted(Path(pool_dir).glob("*.jsonl.gz")):
-        pool[path.name[:-len(".jsonl.gz")]] = [json.loads(line) for line in gzip.open(path, "rt")]
+        rows = [json.loads(line) for line in gzip.open(path, "rt")]
+        for row in rows:
+            if any(SPECIAL.search(m["content"]) for m in row["messages"]):
+                raise ValueError(f"Special-token text in pool row {row['row_id']}")
+        pool[path.name[:-len(".jsonl.gz")]] = rows
     return pool
 
 
@@ -147,12 +171,12 @@ def plan_items(pool):
     """Deterministic item list: one Mode A item per A row; one Mode B item per thread with unused fillers."""
     rng = random.Random(SEED)
     items = []
-    for bucket in sorted(b for b in pool if b.startswith("A_")):
+    for bucket in [b for b in A_BUCKETS if b in pool]:
         for row in pool[bucket]:
             n = len(row["messages"])
             items.append(dict(id=f"A-{len(items):05d}", mode="A", bucket=bucket, messages=row["messages"],
                               sources=[row["row_id"]], early_end=max(2, int(.4 * n))))
-    fillers = list(pool.get("filler", []))
+    fillers = list(pool.get("filler", []))  # pre-screened by screen_pool.py
     rng.shuffle(fillers)
     threads = list(pool.get("thread", []))
     rng.shuffle(threads)
@@ -172,14 +196,16 @@ def plan_items(pool):
         target = rng.randint(10000, 60000)
         body, sources, gap = list(thread_a), [row["row_id"]], 0
         while gap < target and fillers:
+            if row["tokens_est"] + gap + fillers[-1]["tokens_est"] > B_TOTAL_CAP:
+                break  # the next filler does not fit; keep it for the next item
             f = fillers.pop()
-            if row["tokens_est"] + gap + f["tokens_est"] > B_TOTAL_CAP:
-                continue
             body += [m for m in f["messages"] if m["role"] != "system"]
             sources.append(f["row_id"])
             gap += f["tokens_est"]
         if gap < 10000:
-            break  # fillers exhausted
+            if not fillers:
+                break  # fillers exhausted
+            continue  # too short a gap for this thread; skip it
         items.append(dict(id=f"B-{len(items):05d}", mode="B", bucket="thread", messages=body, sources=sources,
                           early_end=len(thread_a)))
     # interleave A and B so a time-limited run keeps both modes
@@ -232,14 +258,15 @@ def make(relay, tok, guard, item, k):
     except ValueError:
         return dict(rec, drop="decontam")
     n = lambda text: len(tok.encode(text, add_special_tokens=False))
-    rec.update(messages=messages, total_tokens=tokens_of(tok, messages),
+    rec.update(messages=messages, supervised_message_index=len(messages) - 1, loss_mode="final_assistant_only",
+               chat_template_kwargs=dict(enable_thinking=True), total_tokens=tokens_of(tok, messages),
                message_tokens=[n(m["content"]) + n(m.get("reasoning_content", "")) for m in messages])
     return rec
 
 
 def viewer_row(rec, batch):
     """Row in the MRCR Trace Viewer schema; also the SFT row (messages carry reasoning_content natively)."""
-    extra = {k: rec[k] for k in ("bucket", "sources", "proposer", "judge", "judge_verdict", "tail_check", "tail_answer",
+    extra = {k: rec[k] for k in ("supervised_message_index", "loss_mode", "chat_template_kwargs", "bucket", "sources", "proposer", "judge", "judge_verdict", "tail_check", "tail_answer",
                                  "proposer_expected_answer", "target_to_query_tokens", "message_tokens") if k in rec}
     return dict(trace_id=f"{batch}-{rec['id']}", track="real-retrospective" if rec["mode"] == "A" else "real-interleaved",
                 model=rec["model"], mode=rec["mode"], messages=rec["messages"], source_turn=rec["source_turn_idx"],

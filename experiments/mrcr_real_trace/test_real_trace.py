@@ -120,6 +120,20 @@ def test_plan_items_mode_b_layout():
     assert items == worker.plan_items(pool_rows())  # deterministic
     b = [i for i in items if i["mode"] == "B"]
     assert len([i for i in items if i["mode"] == "A"]) == 3 and b
+    assert not any(i["mode"] == "A" for i in worker.plan_items({"A_swe": pool_rows()["A_chat"]}))
+    # fillers near the cap are not discarded: 40 fillers of 6k with gaps up to 60k must serve all 4 threads
+    assert len(b) == 4
+
+
+def test_plan_items_does_not_burn_fillers_at_the_cap():
+    rows = pool_rows()
+    rows["thread"] = [dict(r, tokens_est=3000) for r in rows["thread"]] * 25
+    rows["thread"] = [dict(r, row_id=f"t{i}") for i, r in enumerate(rows["thread"])]
+    rows["filler"] = [dict(r, row_id=f"f{i}", tokens_est=9000) for i, r in enumerate(rows["filler"] * 10)]
+    b = [i for i in worker.plan_items(rows) if i["mode"] == "B"]
+    used = sum(len(i["sources"]) - 1 for i in b)
+    assert used >= 395 or len(b) == 100  # fillers are used up (bar the last item's remainder) or every thread is served
+    assert all(3000 + 9000 * (len(i["sources"]) - 1) <= worker.B_TOTAL_CAP for i in b)
     fillers = [s for i in b for s in i["sources"][1:]]
     assert len(fillers) == len(set(fillers))
     for i in b:
@@ -202,3 +216,89 @@ def test_resume_and_done(tok):
         Path(out, "DONE.json").unlink()
         with pytest.raises(ValueError, match="fingerprint"):
             job.main(tmp / "root", out, relay=fake, fs=fs)
+
+
+RECORDED_RELAY_MESSAGE = {  # shape returned by the cw-rno2a relays on 2026-12-02 (probe in relay-diagnostic)
+    "annotations": None, "audio": None, "content": "17*23 = 391. Your locker code was 4471.", "function_call": None,
+    "reasoning": "We need to compute 17*23 = 391 and recall the locker code 4471.", "refusal": None, "role": "assistant"}
+
+
+def serve(messages):
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"choices": [{"finish_reason": "stop", "message": messages.pop(0)}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+    server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_port}"
+
+
+def test_relay_reads_recorded_reasoning_field():
+    replies = [dict(RECORDED_RELAY_MESSAGE) for _ in range(3)]
+    server, url = serve(replies)
+    try:
+        relay = worker.Relay([url], "t")
+        answer, reasoning = relay.chat("glm-5.3", [dict(role="user", content="q")])
+        assert answer.startswith("17*23") and reasoning.startswith("We need")
+        assert worker.relay_smoke(worker.Relay([url], "t")) is True
+    finally:
+        server.shutdown()
+
+
+def test_relay_smoke_fails_without_native_reasoning():
+    empty = {k: v for k, v in RECORDED_RELAY_MESSAGE.items() if k != "reasoning"}
+    server, url = serve([dict(empty), dict(empty)])
+    try:
+        with pytest.raises(RuntimeError, match="native reasoning"):
+            worker.relay_smoke(worker.Relay([url], "t"))
+    finally:
+        server.shutdown()
+
+
+def test_final_turn_only_loss_through_cache_builder_masks(tok, guard):
+    """The default ChatProcessor mask supervises every assistant turn; the prebuilt row supervises only the last."""
+    from levanter.data.text.formats import ChatProcessor, PrebuiltCacheProcessor
+    from levanter.tokenizers import load_tokenizer
+    import numpy as np
+    import sft_rows
+
+    msgs = convo()
+    msgs = [m for m in msgs if m["role"] != "tool"]  # plain multi-turn chat with several assistant turns
+    rec = worker.make(FakeRelay(source_idx=2), tok, guard, item(msgs), 0)
+    assert "drop" not in rec and rec["supervised_message_index"] == len(rec["messages"]) - 1
+    row = worker.viewer_row(rec, "t")
+    built = sft_rows.render_final_only(row, tok)
+    (out,) = PrebuiltCacheProcessor("input_ids", "loss_weights")([built])
+    ids, weights = out["input_ids"], out["loss_weights"]
+
+    marin_tok = load_tokenizer(str(BASE / "tokenizer"))
+    (ref,) = ChatProcessor(marin_tok)([dict(messages=row["messages"], chat_template_kwargs=row["chat_template_kwargs"])])
+    ref_ids, mask = np.asarray(ref["input_ids"]), np.asarray(ref["assistant_masks"])
+    assert ref_ids.tolist() == ids[:-1].tolist()  # same render; the prebuilt row appends document EOS
+    runs = np.flatnonzero(np.diff(np.concatenate([[0], mask, [0]])) != 0).reshape(-1, 2)
+    assert len(runs) == sum(m["role"] == "assistant" for m in row["messages"]) > 1  # default path trains them all
+    start, stop = runs[-1]
+    expected = np.zeros(len(ids), dtype=np.float32)
+    expected[start - 1:stop] = 1.0  # weight at i trains token i+1: final reply tokens and the EOS after its EOT
+    assert weights.tolist() == expected.tolist()
+    for a, b in runs[:-1]:
+        assert not weights[max(0, a - 1):b].any()  # earlier assistant turns get zero loss
+    assert "<|start_think|>" in tok.decode(ids[start:stop].tolist())
+
+
+def test_load_pool_rejects_special_token_text(tmp_path):
+    rows = pool_rows()
+    rows["filler"][0]["messages"][-1]["content"] += "<|end_of_text|>"
+    write_pool(tmp_path / "pool", rows)
+    with pytest.raises(ValueError, match="Special-token"):
+        worker.load_pool(tmp_path / "pool")
