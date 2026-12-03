@@ -5,10 +5,9 @@
 
 Every alert group arrives as a Grafana webhook and is announced with
 `chat.postMessage`, which returns the `channel`/`ts` naming a thread. One alert
-group keeps one thread while it is tracked: re-notifications, resolutions, and
-replacement alert instances are posted under the original announcement. Thus,
-a webhook retry adds nothing and a still-firing note appears only after the
-thread has been quiet.
+group keeps one thread while it is tracked. Resolution updates the original
+announcement, and the thread records re-notifications and state changes. A
+still-firing note appears only after the thread has been quiet.
 
 `LoomAlertClient` opens a Loom triage run naming the thread it just announced,
 which lets the operator read status and steer where the alert appeared. Slack
@@ -16,13 +15,16 @@ is posted first, so the alert lands even when Loom is unreachable, and that
 failure is reported into the thread.
 """
 
+import asyncio
 import dataclasses
 import hashlib
 import json
 import logging
 import time
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Any
+from weakref import WeakValueDictionary
 
 import httpx
 from config import DEFAULT_OPERATOR_BEHAVIOR, OPERATOR_BEHAVIOR_LABEL, LoomAlertConfig, SlackAlertConfig
@@ -33,6 +35,7 @@ METADATA_IDENTITY_URL = "http://metadata.google.internal/computeMetadata/v1/inst
 SLACK_API_URL = "https://slack.com/api"
 MAX_ALERTS_PER_SESSION = 20
 MAX_TEXT_LENGTH = 2_000
+FIRING_MARKER = ":red_circle: "
 # Longer than Grafana's 4h `repeat_interval`, so a still-firing alert re-notified
 # on that cycle threads under its original announcement instead of starting over.
 THREAD_TTL = 6 * 60 * 60
@@ -76,6 +79,8 @@ class SlackThread:
 @dataclasses.dataclass
 class _Tracked:
     thread: SlackThread
+    firing_text: str
+    root_text: str | None
     expires_at: float
     # When this thread last received a post, which separates a webhook retry
     # seconds later from a genuine re-notification hours later.
@@ -110,7 +115,7 @@ class ThreadLog:
             return None
         return tracked
 
-    def put(self, key: str, thread: SlackThread) -> None:
+    def put(self, key: str, thread: SlackThread, text: str) -> None:
         now = time.monotonic()
         self._threads = {k: v for k, v in self._threads.items() if v.expires_at > now}
         # A flood of distinct alerts must not grow this without bound. Oldest
@@ -118,7 +123,9 @@ class ThreadLog:
         while len(self._threads) >= self._max_entries:
             oldest = min(self._threads, key=lambda k: self._threads[k].expires_at)
             del self._threads[oldest]
-        self._threads[key] = _Tracked(thread=thread, expires_at=now + self._ttl, posted_at=now)
+        self._threads[key] = _Tracked(
+            thread=thread, firing_text=text, root_text=text, expires_at=now + self._ttl, posted_at=now
+        )
 
     def mark_posted(self, key: str) -> None:
         tracked = self._threads.get(key)
@@ -199,9 +206,12 @@ class SlackAnnouncer:
         tracked = self._threads.peek(thread_key)
         if tracked is not None:
             if tracked.resolved:
+                tracked.firing_text = _alert_card(payload, firing)
+                await self._update_root(client, tracked, tracked.firing_text)
                 await self.post(client, "Firing again after resolution.", thread=tracked.thread)
                 self._threads.mark_firing(thread_key)
                 return tracked.thread
+            await self._update_root(client, tracked, tracked.firing_text)
             # A failed Loom delivery makes Grafana retry the same webhook for
             # longer than the quiet period. Those retries are not new alerts.
             if tracked.delivery_failed:
@@ -214,9 +224,10 @@ class SlackAnnouncer:
                 await self.post(client, "Still firing.", thread=tracked.thread)
                 self._threads.mark_posted(thread_key)
             return tracked.thread
-        thread = await self.post(client, _alert_card(payload, firing))
+        text = _alert_card(payload, firing)
+        thread = await self.post(client, text)
         if thread is not None:
-            self._threads.put(thread_key, thread)
+            self._threads.put(thread_key, thread, text)
         return thread
 
     async def link_session_once(
@@ -240,24 +251,42 @@ class SlackAnnouncer:
         payload: object,
         thread_key: str,
     ) -> None:
-        """Note a resolution under the thread that announced the alert.
+        """Update the original announcement and note the resolution in its thread.
 
         Nothing is posted for an unknown thread: a resolution for an alert this
         instance never announced has no conversation to join, and a bare
         "resolved" in the channel reads as noise.
         """
         tracked = self._threads.peek(thread_key)
-        if tracked is None or tracked.resolved:
+        if tracked is None:
+            return
+        alerts = _all_alerts(payload)
+        headline, separator, details = tracked.firing_text.partition("\n")
+        headline = headline.removeprefix(FIRING_MARKER)
+        resolved_text = f":large_green_circle: {headline} ({_resolution_status(alerts)}){separator}{details}"
+        await self._update_root(client, tracked, resolved_text)
+        if tracked.resolved:
             return
         await self.post(
             client,
-            f"Resolved — {_alert_title(payload, _all_alerts(payload))}.",
+            f"Resolved — {_alert_title(payload, alerts)}.",
             thread=tracked.thread,
         )
         # A replacement job can remain pending after this alert instance
         # resolves. Keep the group thread until its normal TTL so the new alert
         # instance joins the same operator conversation.
         self._threads.mark_resolved(thread_key)
+
+    async def _update_root(self, client: httpx.AsyncClient, tracked: _Tracked, text: str) -> None:
+        if tracked.root_text == text:
+            return
+        thread = tracked.thread
+        result = await self._slack_request(
+            client,
+            "chat.update",
+            {"channel": thread.channel, "ts": thread.thread_ts, "text": text, "as_user": True},
+        )
+        tracked.root_text = text if result is not None else None
 
     async def post(
         self,
@@ -274,21 +303,8 @@ class SlackAnnouncer:
         }
         if thread is not None:
             body["thread_ts"] = thread.thread_ts
-        try:
-            response = await client.post(
-                f"{SLACK_API_URL}/chat.postMessage",
-                json=body,
-                headers={"Authorization": f"Bearer {self._slack.bot_token}"},
-            )
-            response.raise_for_status()
-            result = response.json()
-        except (httpx.HTTPError, json.JSONDecodeError) as err:
-            logger.warning("Slack alert announcement failed: %s", err)
-            return None
-        # chat.postMessage reports its own failures in a 200 body.
-        if not isinstance(result, Mapping) or not result.get("ok"):
-            reason = result.get("error", "unknown error") if isinstance(result, Mapping) else "malformed response"
-            logger.warning("Slack rejected the alert announcement: %s", reason)
+        result = await self._slack_request(client, "chat.postMessage", body)
+        if result is None:
             return None
         ts = result.get("ts")
         if not isinstance(ts, str) or not ts:
@@ -296,6 +312,27 @@ class SlackAnnouncer:
             return None
         # A threaded reply keeps the root as the thread; only a new post opens one.
         return thread or SlackThread(channel=self._slack.channel, thread_ts=ts)
+
+    async def _slack_request(
+        self, client: httpx.AsyncClient, method: str, body: Mapping[str, Any]
+    ) -> Mapping[str, Any] | None:
+        try:
+            response = await client.post(
+                f"{SLACK_API_URL}/{method}",
+                json=body,
+                headers={"Authorization": f"Bearer {self._slack.bot_token}"},
+            )
+            response.raise_for_status()
+            result = response.json()
+        except (httpx.HTTPError, json.JSONDecodeError) as err:
+            logger.warning("Slack %s for an alert failed: %s", method, err)
+            return None
+        # Slack also reports API failures in a 200 body.
+        if not isinstance(result, Mapping) or not result.get("ok"):
+            reason = result.get("error", "unknown error") if isinstance(result, Mapping) else "malformed response"
+            logger.warning("Slack rejected %s for an alert: %s", method, reason)
+            return None
+        return result
 
 
 class LoomAlertClient:
@@ -311,6 +348,7 @@ class LoomAlertClient:
         self._config = config
         self._transport = transport
         self._announcer = SlackAnnouncer(config.slack)
+        self._group_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._behaviors = {behavior.name: behavior for behavior in behaviors}
         if len(self._behaviors) != len(behaviors) or DEFAULT_OPERATOR_BEHAVIOR not in self._behaviors:
             raise ValueError("operator behaviors must have unique names and include default")
@@ -323,7 +361,9 @@ class LoomAlertClient:
         """
         firing = _firing_alerts(payload)
         thread_key = _thread_key(payload)
-        async with httpx.AsyncClient(timeout=self._config.http_timeout, transport=self._transport) as client:
+        # Serialize Slack edits and Loom links for the same group across webhooks.
+        lock = self._group_locks.setdefault(thread_key, asyncio.Lock())
+        async with lock, httpx.AsyncClient(timeout=self._config.http_timeout, transport=self._transport) as client:
             if not firing:
                 await self._announcer.announce_resolution(client, payload, thread_key)
                 return None
@@ -518,6 +558,26 @@ def _slack_escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _resolution_status(alerts: list[Mapping[str, object]]) -> str:
+    """Use the last alert's end time to date a group resolution."""
+    ends = []
+    for alert in alerts:
+        raw = alert.get("endsAt")
+        if not isinstance(raw, str):
+            continue
+        try:
+            end = datetime.fromisoformat(raw)
+            if end.tzinfo is not None and end.year > 1:
+                ends.append(end.astimezone(UTC))
+        except (ValueError, OverflowError):
+            continue
+    if not ends:
+        return "resolved"
+    end = max(ends)
+    fallback = end.strftime("%Y-%m-%d %H:%M:%S UTC")
+    return f"resolved at <!date^{int(end.timestamp())}^{{date_short}} {{time_secs}}|{fallback}>"
+
+
 def _alert_card(payload: object, alerts: list[Mapping[str, object]]) -> str:
     """The announcement an operator reads: what fired, why, and where to look."""
     assert isinstance(payload, Mapping)
@@ -525,7 +585,7 @@ def _alert_card(payload: object, alerts: list[Mapping[str, object]]) -> str:
     first = _text_mapping(alerts[0].get("annotations"))
     summary = common.get("summary") or first.get("summary") or first.get("description") or ""
 
-    lines = [f":red_circle: *{_slack_escape(_alert_title(payload, alerts))}*"]
+    lines = [f"{FIRING_MARKER}*{_slack_escape(_alert_title(payload, alerts))}*"]
     if summary:
         lines.append(_slack_escape(_truncate(summary, 500)))
     links = [

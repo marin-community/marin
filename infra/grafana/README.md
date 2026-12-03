@@ -714,8 +714,11 @@ Repeated notifications for the same alert fingerprint and start time reuse the
 same Loom run, and thread a
 short "still firing" note under the original announcement. The Slack thread key is
 the Grafana notification group key. A replacement alert instance in the same group
-therefore keeps the thread even when the prior instance first resolves. Resolved
-notifications create no run and are noted on that same thread.
+therefore keeps the thread even when the prior instance first resolves. When
+the group resolves, the bridge turns the original announcement green and adds
+the latest resolution time from Grafana. The bridge also posts a resolution
+in the thread and opens no Loom run. If the group starts firing again, the
+same announcement turns red and shows the new alert details.
 Ordering is deliberate: Slack first, so an alert reaches people even when Loom is
 unreachable, and that failure is reported into the thread instead of only into
 Grafana's notification history. A Slack failure is logged and still opens the
