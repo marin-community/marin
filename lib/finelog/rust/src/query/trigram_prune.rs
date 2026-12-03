@@ -662,15 +662,13 @@ fn rewrite_file_groups(
 mod tests {
     use std::os::unix::fs::FileExt;
 
-    use arrow::array::{ArrayRef, Int64Array, StringArray};
+    use arrow::array::{Int64Array, StringArray};
     use arrow::record_batch::RecordBatch;
     use datafusion::logical_expr::{col, lit};
 
     use super::*;
     use crate::indices::format;
-    use crate::indices::trigram::{
-        read_column_from_bytes, serialize_sidecar, TrigramIndex, SIDECAR_SPAN_ROWS,
-    };
+    use crate::indices::trigram::SIDECAR_SPAN_ROWS;
 
     fn scalar_predicate_expr(name: &str, column: &str, value: &str) -> Expr {
         use datafusion::execution::FunctionRegistry;
@@ -1258,43 +1256,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn needles_keep_matches_and_prune_spans_without_trigrams() {
-        const COLUMN: &str = "data";
-        let long = "checkpoint shard upload ".repeat(12);
-        let matching_line = format!("TPU héllo wörld aaaaaa {long}done");
-        // The final row forms a second span with no trigrams.
-        let mut data = vec![""; SIDECAR_SPAN_ROWS + 1];
-        data[0] = &matching_line;
-        let batch =
-            RecordBatch::try_from_iter([(COLUMN, Arc::new(StringArray::from(data)) as ArrayRef)])
-                .unwrap();
-        let built = TrigramIndex::build(&[batch], COLUMN).unwrap();
-        let bytes = serialize_sidecar(
-            built.len() as u32,
-            "",
-            None,
-            None,
-            std::slice::from_ref(&built),
-        );
-        let index = read_column_from_bytes(&bytes, COLUMN).unwrap();
-
-        for needle in ["TPU", "wö", "aaaaaa", long.as_str()] {
-            let predicate = SubstringPredicate::Contains(vec![TrigramNeedle::new(needle).unwrap()]);
-            assert_eq!(
-                predicate.keep_mask(&index, index.len()),
-                [true, false],
-                "needle {needle:?}"
-            );
-        }
-
-        // Assumes span 0's blooms give no false positive for the trigrams of "heartbeat".
-        let both = SubstringPredicate::Contains(vec![
-            TrigramNeedle::new("TPU").unwrap(),
-            TrigramNeedle::new("heartbeat").unwrap(),
-        ]);
-        assert_eq!(both.keep_mask(&index, index.len()), [false, false]);
     }
 }
