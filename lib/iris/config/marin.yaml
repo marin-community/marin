@@ -317,24 +317,28 @@ scale_groups:
         machine_type: n2-highmem-2
 
 # ---------------------------------------------------------------------------
-# User budget tiers
+# Budget tiers by Iris job owner ID. Admin access comes from auth above.
 #
-# reconcile_user_budget_tiers upserts these tiers into user_budgets on every
-# controller start. It never deletes, so a row set with `iris user budget set`
-# outlives a restart and is overwritten only when the user is listed here.
+# Active INTERACTIVE, PRODUCTION, and SYSTEM tasks count toward spend.
+# Only INTERACTIVE tasks can be downgraded to BATCH for exceeding the limit.
 #
-# Unlisted submitters have no row and fall through to UserBudgetDefaults at
-# read time — a small INTERACTIVE budget that silently degrades to BATCH once
-# exceeded. See docs/priority-bands.md → "Max-band caps and unlisted users"
-# for the recovery path on PERMISSION_DENIED.
+# At startup, later tiers override earlier ones. Removing an ID leaves its
+# saved budget in place. Users without a saved budget use the defaults.
 # ---------------------------------------------------------------------------
 user_budgets:
-  # Admins may submit at PRIORITY_BAND_PRODUCTION, which is exempt from the budget.
-  # INTERACTIVE work counts against the budget.
-  - user_ids: [runner, power, dlwh, rav, romain, held, larry, wmoss]
+  # Production-ceiling budget.
+  - user_ids:
+      - runner
+      - power
+      - dlwh
+      - rav
+      - romain
+      - held
+      - larry
+      - wmoss
     budget_limit: 75000
     max_band: PRIORITY_BAND_PRODUCTION
-  # Researchers may submit up to PRIORITY_BAND_INTERACTIVE.
+  # Researcher Interactive budget.
   - user_ids:
       - ruili
       - quevedo
@@ -360,11 +364,11 @@ user_budgets:
       - chrismcconnell
     budget_limit: 150000
     max_band: PRIORITY_BAND_INTERACTIVE
-  # Capped at PRIORITY_BAND_BATCH; higher-band submissions are rejected.
+  # Batch ceiling.
   - user_ids: [principal:human-080]
     budget_limit: 0
     max_band: PRIORITY_BAND_BATCH
-  # Capped at PRIORITY_BAND_SCAVENGER; higher-band submissions are rejected.
+  # Scavenger ceiling.
   - user_ids: [principal:human-079]
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
