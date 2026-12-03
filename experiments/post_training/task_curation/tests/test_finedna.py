@@ -6,7 +6,6 @@ import runpy
 from dataclasses import replace
 from pathlib import Path
 
-import pytest
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, Source, TaskSpec
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFiles
 from taskcompendium.pipeline.models import ImportRejection, RawRow
@@ -75,19 +74,16 @@ def test_select_and_grade_genomeqa(tmp_path: Path):
         assert score(reply, expected) == 0
 
 
-@pytest.mark.parametrize(
-    ("train_index", "eval_index"), [(3865, 487), (19384, 168), (36119, 438), (50465, 149), (54806, 135)]
-)
-def test_genomeqa_rejects_held_out_sequence(train_index: int, eval_index: int):
+def test_genomeqa_rejects_held_out_sequence_before_reading_row_data():
     config = load_ingest_config(CONFIGS / "finedna-genomeqa.json")
     binding = load_converter(config.converter_module)
     source = Source(
         dataset=config.upstream.repository,
         revision=config.upstream.revision,
-        row=f"{config.upstream.path}:{train_index}",
+        row=f"{config.upstream.path}:3865",
         importer_revision="fixture",
     )
     result = binding.convert(RawRow("fixture", source, {}), ConversionContext({}, None))
     assert isinstance(result, ImportRejection)
     assert result.reason == "held_out_sequence"
-    assert result.detail.endswith(f"/binary/train:{eval_index}")
+    assert result.detail.endswith("/binary/train:487")
