@@ -341,6 +341,8 @@ class PreparedPolicyModel:
 @dataclass(frozen=True)
 class PreparedPolicyTokenizer:
     local_path: str
+    source_uri: str
+    revision: str | None
 
 
 TOKENIZER_METADATA_PATTERNS = (
@@ -469,7 +471,7 @@ def prepare_policy_tokenizer(args: argparse.Namespace) -> PreparedPolicyTokenize
                 raise ValueError(f"Unsupported policy tokenizer source: {tokenizer_path!r}")
             _validate_policy_tokenizer(staging, tokenizer_path)
 
-    return PreparedPolicyTokenizer(local_path)
+    return PreparedPolicyTokenizer(local_path, tokenizer_path, revision)
 
 
 def _draft_mirror_manifest(model: HuggingFaceModelCache) -> ModelManifest:
@@ -1668,20 +1670,22 @@ def _write_final_config(
             original_model_path.rstrip("/").rsplit("/", 1)[-1],
             force_add=True,
         )
-    tokenizer_path = (
-        policy_tokenizer.local_path
-        if policy_tokenizer is not None
-        else (policy_model.local_path if policy_model is not None else None)
-    )
-    if tokenizer_path is not None:
+    tokenizer = policy_tokenizer or policy_model
+    if tokenizer is not None:
         for role in ("policy", "ref"):
             OmegaConf.update(
                 skyrl,
                 f"trainer.{role}.model.tokenizer_path",
-                tokenizer_path,
+                tokenizer.local_path,
                 force_add=True,
             )
             OmegaConf.update(skyrl, f"trainer.{role}.model.tokenizer_revision", None, force_add=True)
+        OmegaConf.update(
+            skyrl,
+            "runtime.tokenizer_source",
+            {"uri": tokenizer.source_uri, "revision": None if policy_tokenizer is None else policy_tokenizer.revision},
+            force_add=True,
+        )
     if draft_model is not None:
         OmegaConf.update(
             skyrl,

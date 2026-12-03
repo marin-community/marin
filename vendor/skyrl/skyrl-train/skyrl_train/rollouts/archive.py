@@ -207,8 +207,10 @@ def _grade(grade: GradeResult, source: GraderSource) -> RolloutGrade:
     return RolloutGrade(
         source=source,
         status=GradeStatus(grade.status.value),
-        scores=[] if grade.reward is None else [grade.reward],
+        score=grade.reward,
         verdict=_verdict(grade),
+        score_min=None if grade.reward is None else grade.score_min,
+        score_max=None if grade.reward is None else grade.score_max,
         failure=failure,
         reason=grade.error,
         detail_json=None if grade.detail is None else _json(grade.detail),
@@ -255,7 +257,15 @@ def _tool_call(fields: dict[str, object]) -> RolloutToolCall:
 def _chat_message(message: Mapping[str, object]) -> ChatMessage:
     attributes = dict(message)
     role = attributes.pop("role")
-    content_json = _json(attributes.pop("content")) if "content" in attributes else None
+    content = content_json = None
+    if "content" in attributes:
+        match attributes.pop("content"):
+            case str(value):
+                # Arrow strings require UTF-8. Preserve malformed provider text in the raw message instead.
+                value.encode("utf-8")
+                content = value
+            case value:
+                content_json = _json(value)
     tool_call_id = attributes.get("tool_call_id")
     if tool_call_id is not None:
         del attributes["tool_call_id"]
@@ -267,6 +277,7 @@ def _chat_message(message: Mapping[str, object]) -> ChatMessage:
     return ChatMessage.model_validate(
         {
             "role": role,
+            "content": content,
             "content_json": content_json,
             "tool_calls": tool_calls,
             "tool_call_id": tool_call_id,
@@ -279,7 +290,7 @@ def _chat_message(message: Mapping[str, object]) -> ChatMessage:
 def _message(message: Mapping[str, object], generation: ModelGeneration | None = None) -> RolloutMessage:
     try:
         chat = _chat_message(message)
-    except (KeyError, ValidationError):
+    except (KeyError, UnicodeEncodeError, ValidationError):
         return RolloutMessage(invalid_message_json=_json(message), generation=generation)
     return RolloutMessage(message=chat, generation=generation)
 

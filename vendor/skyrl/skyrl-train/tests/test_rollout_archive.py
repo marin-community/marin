@@ -153,15 +153,17 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     assert (grade.status, grade.failure, grade.verdict) == (
         GradeStatus.INFRA_ERROR, GradeFailure.GRADER_EXIT, GradeVerdict.NOT_REPORTED
     )
-    assert grade.scores == []
+    assert grade.score is None
     assert grade.process.exit_code == 1
     assert grade.process.stdout.text == "report\n"
     assert grade.process.stderr.text == "grader-diagnostic\n"
     assert not grade.process.stderr.truncated
     reply = conversation.messages[-1]
-    assert json.loads(reply.message.content_json) == "sample response"
+    assert reply.message.content == "sample response"
+    assert reply.message.content_json is None
     assert reply.generation.prompt_token_ids == [1]
     assert reply.generation.response_token_ids == [2]
+    assert reply.generation.logprobs == [-0.5]
     assert record.attempt.input_row == input_row
 
 
@@ -213,7 +215,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
     assert record.attempt.stop_reason == "error"
     assert record.attempt.failure.operation == "model"
     [chat] = record.conversations
-    assert [json.loads(entry.message.content_json) for entry in chat.messages] == [
+    assert [entry.message.content for entry in chat.messages] == [
         "Question", "sample response", "Follow-up"
     ]
     if pinned_prompt == (1, 2, 3):
@@ -290,8 +292,8 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
     assert message.message is None
     assert json.loads(message.invalid_message_json) == {"content": "sample response\ud800"}
     [grade] = record.attempt.grades
-    assert (grade.source, grade.status, grade.scores) == (
-        GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, [0.0]
+    assert (grade.source, grade.status, grade.score) == (
+        GraderSource.SUBMISSION_VALIDATION, GradeStatus.SUBMISSION_FAILURE, 0.0
     )
 
 
@@ -321,7 +323,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
         await worker.shutdown()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [grade] = record.attempt.grades
-    assert (grade.source, grade.scores) == (GraderSource.TASK_GRADING, [1.0])
+    assert (grade.source, grade.score) == (GraderSource.TASK_GRADING, 1.0)
     assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
 
 
@@ -334,7 +336,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     }
     observation = {"role": "tool", "content": {"result": 42}, "tool_call_id": "call-1"}
     answer = {"role": "assistant", "content": "42"}
-    followup = {"role": "user", "content": "Explain the result"}
+    followup = {"role": "user", "content": "Explain the result\ud800"}
     options = {"tools": [{"name": "calculator"}]}
     episode_grade = GradeResult(Outcome.GRADED, 0.25)
     first = RolloutStep(
@@ -347,7 +349,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         options,
     )
     second = RolloutStep(
-        ModelTurn(answer, (1, 2, 3), (4,), (-0.2,), "stop"),
+        ModelTurn(answer, (1, 2, 3), (4,), (-0.2,), "stop", text="42"),
         Transition(done=False, observations=(followup,)),
         2,
         (prompt, reply, observation, answer),
@@ -374,7 +376,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
             )
         }
     )
-    verdict = GradeResult(Outcome.GRADED, 0.75, passed=True)
+    verdict = GradeResult(Outcome.GRADED, 3.0, passed=True, score_min=1.0, score_max=5.0)
     rollout = TrainingRollout(
         task_id=task.id,
         messages=conversation.messages,
@@ -411,24 +413,28 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         "peer",
     ]
     verdict, group_grade = stored.attempt.grades
-    assert (verdict.source, verdict.scores, verdict.verdict) == (GraderSource.TASK_GRADING, [0.75], GradeVerdict.PASS)
-    assert (group_grade.source, group_grade.scores) == (GraderSource.GROUP_GRADER, [0.5])
+    assert (verdict.source, verdict.score, verdict.verdict) == (GraderSource.TASK_GRADING, 3.0, GradeVerdict.PASS)
+    assert (verdict.score_min, verdict.score_max) == (1.0, 5.0)
+    assert (group_grade.source, group_grade.score) == (GraderSource.GROUP_GRADER, 0.5)
     chat, rejected = stored.conversations
     assert read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1) == rejected
     assert list(iter_rollout_conversations(records_uri, attempt_id="attempt", rollout_id="rollout")) == [chat, rejected]
-    system, call, tool, reply, _ = chat.messages
+    system, call, tool, reply, pending = chat.messages
     [turn_grade] = call.generation.grades
-    assert (turn_grade.source, turn_grade.scores) == (GraderSource.EPISODE, [0.25])
-    assert [entry.message.role for entry in chat.messages] == ["system", "assistant", "tool", "assistant", "user"]
+    assert (turn_grade.source, turn_grade.score) == (GraderSource.EPISODE, 0.25)
+    assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
+    assert json.loads(pending.invalid_message_json) == followup
     assert call.generation.prompt_token_ids == [1]
     assert reply.generation.prompt_token_ids == [1, 2, 3]
     assert reply.generation.response_token_ids == [4]
-    assert json.loads(system.message.content_json) == "Follow the instructions"
+    assert system.message.content == "Follow the instructions"
     assert call.generation.response_text == "<tool>calculator</tool>"
+    assert reply.generation.response_text is None
     [tool_call] = call.message.tool_calls
     assert tool_call.id == tool.message.tool_call_id
     assert (tool_call.name, json.loads(tool_call.arguments_json)) == ("calculator", "{}")
     assert json.loads(tool_call.attributes_json) == {"type": "function"}
+    assert tool.message.content is None
     assert json.loads(tool.message.content_json) == {"result": 42}
     assert json.loads(call.generation.request_options_json) == options
     assert json.loads(reply.generation.request_options_json) == options | {"temperature": 0}

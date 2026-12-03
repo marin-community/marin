@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from collections.abc import Mapping
 
-from finestore.rl.run_records import AttemptRecord, write_attempt
+from finestore.rl.run_records import AttemptRecord, RolloutMetadata, write_attempt
 from skyrl_gym.task_factories import EpisodeFactory
 
 from ray.util.placement_group import placement_group, PlacementGroup
@@ -311,13 +311,20 @@ class BasePPOExp:
         self._configure_log_level()
         self.tokenizer = self.get_tokenizer()
         model = cfg.trainer.policy.model
-        validate_checkpoint_vocabulary(
+        fingerprint = validate_checkpoint_vocabulary(
             self.tokenizer,
             checkpoint_path=model.path,
             checkpoint_revision=model.get("revision"),
             checkpoint_identity=model.path,
             tokenizer_identity=str(model.tokenizer_path),
             disable_fast_tokenizer=cfg.trainer.disable_fast_tokenizer,
+        )
+        tokenizer_source = cfg.get("runtime", {}).get("tokenizer_source", {})
+        self.rollout_metadata = RolloutMetadata(
+            tokenizer_uri=tokenizer_source.get("uri", model.tokenizer_path),
+            tokenizer_revision=tokenizer_source.get("revision", model.get("tokenizer_revision")),
+            tokenizer_fingerprint=fingerprint,
+            inference_backend=cfg.generator.backend,
         )
         self.train_dataset = self.get_train_dataset()
         self.eval_dataset = self.get_eval_dataset()
@@ -615,6 +622,7 @@ class BasePPOExp:
             experiment_name=self.cfg.trainer.run_name,
             backends=self.cfg.trainer.logger,
             config=self.cfg,
+            rollout_metadata=self.rollout_metadata,
         )
 
     def _setup_trainer(self, tracker):

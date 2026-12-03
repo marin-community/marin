@@ -80,8 +80,10 @@ class RolloutGrade(BaseModel):
 
     source: GraderSource
     status: GradeStatus
-    scores: list[float]
+    score: float | None
     verdict: GradeVerdict
+    score_min: float | None = None
+    score_max: float | None = None
     failure: GradeFailure | None = None
     reason: str | None = None
     detail_json: str | None = None
@@ -113,7 +115,9 @@ class RolloutToolCall(BaseModel):
 
 class ChatMessage(BaseModel):
     role: str = Field(min_length=1)
+    content: str | None = None
     content_json: str | None = None
+    """The wire value for content other than text, including explicit null."""
     tool_calls: list[RolloutToolCall] | None = None
     tool_call_id: str | None = None
     attributes_json: str | None = None

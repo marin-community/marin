@@ -139,12 +139,19 @@ records the same group and repetition with a higher retry index.
 `rollout_conversations` stores one transcript per row. Read it with
 `finestore.rl.rollouts.read_rollout_conversation` using the catalog's FineStore
 URI and the attempt ID, rollout ID and conversation index. Each transcript
-holds ordered messages and the exact request options and token IDs for each
-generation. Grades for a specific response sit with that response. Attempt rows
+holds ordered messages with plain text in `content` and structured content in
+`content_json`. Generations keep the exact request options and token IDs, with
+sampled log probabilities when the engine supplies them. Grades for a specific
+response sit with that response. Attempt rows
 hold the input artifact and pre-filter row index, the worker's outcome, and the
 attempt-level grader results with captured process streams and truncation flags.
-The run's resolved launch config holds execution settings. FineStore commits
-both tables with the captured file blobs.
+FineStore commits both tables with the captured file blobs.
+
+`finestore.rl.run_records.read_attempt(export_path, attempt_id)` returns shared
+metadata in `rollout_metadata`. The tokenizer source, revision, and vocabulary
+fingerprint identify the vocabulary for decoding token IDs. The record also
+identifies the inference backend. Use the input row to recover each task's
+grader configuration and the resolved launch config for run-wide settings.
 
 Pass the catalog's FineStore URI, attempt ID, and group ID to
 `finestore.rl.rollouts.read_rollout_group` to assemble the group's records,

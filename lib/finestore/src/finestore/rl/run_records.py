@@ -112,6 +112,15 @@ class RunIndexIdentity(BaseModel):
         return tags
 
 
+class RolloutMetadata(BaseModel):
+    """Generation metadata shared by the rollout conversations of one run attempt."""
+
+    tokenizer_uri: Identity
+    tokenizer_revision: str | None = None
+    tokenizer_fingerprint: Identity
+    inference_backend: Identity
+
+
 class AttemptRecord(BaseModel):
     """One native attempt with its receipt, startup facts and checkpoint parent."""
 
@@ -124,6 +133,7 @@ class AttemptRecord(BaseModel):
     vllm_version: str | None = None
     metrics_started_at: str | None = None
     evaluation_storage_version: Literal[1] | None = None
+    rollout_metadata: RolloutMetadata | None = None
     resumed_step: int | None = None
     parent: CheckpointReference | None = None
     config: dict[str, Any] | None = None
