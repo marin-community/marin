@@ -447,67 +447,9 @@ class BaseInstalledAgent(BaseAgent, ABC):
             timeout_sec=timeout_sec,
         )
         if result.return_code != 0:
-            redacted_command = redact_diagnostic(command)
-            # Bounded tails keep the exception cheap; the full output is
-            # redacted inside the writer thread (see _render_failure_evidence)
-            # and only the tails are redacted here for the message.
-            redacted_tail = redact_diagnostic(_command_output_tail(result.stdout))
-            redacted_err_tail = redact_diagnostic(_command_output_tail(result.stderr))
-            failure_dir = self.logs_dir / "command-failures"
-            failure_path = failure_dir / f"{uuid4().hex}.json"
-            evidence_error = None
-            try:
-                await write_required(
-                    failure_path,
-                    functools.partial(
-                        _render_failure_evidence,
-                        result.return_code,
-                        redacted_command,
-                        result.stdout,
-                        result.stderr,
-                        redact_diagnostic,
-                    ),
-                    description="redacted installed-agent command failure",
-                )
-            except Exception as error:
-                # Anything the writer raises (upload helper RuntimeErrors,
-                # provider errors, timeout errors) must not replace the
-                # command's own exit error, which trial runners match on.
-                evidence_error = error
-            self.logger.debug(
-                "Command failed",
-                extra={
-                    "return_code": result.return_code,
-                    "stdout": self._truncate_output(redacted_tail),
-                    "stderr": self._truncate_output(redacted_err_tail),
-                },
+            await self._raise_command_failure_error(
+                command=command, result=result, redact_diagnostic=redact_diagnostic
             )
-            # Report the evidence path relative to the agent logs directory:
-            # multi-step trials move everything under agent/ into the step's
-            # agent directory after the step, so an absolute path (or one
-            # including the agent/ prefix) no longer exists by the time
-            # someone reads the exception.
-            failure_relpath = failure_path.relative_to(self.logs_dir).as_posix()
-            message = (
-                f"Command failed (exit {result.return_code}): {redacted_command}\n"
-                f"stdout tail: {redacted_tail[-COMMAND_ERROR_TAIL:]}\n"
-                f"stderr tail: {redacted_err_tail[-COMMAND_ERROR_TAIL:]}\n"
-                f"Full redacted output: {failure_relpath}"
-            )
-            if evidence_error is not None:
-                message += f"\nEvidence publication failed: {redact_diagnostic(str(evidence_error))}"
-            # A return code of 128 + N (N in 1..64) is the shell's convention for
-            # "terminated by signal N" — distinct from an ordinary non-zero exit.
-            # Classify it so a signal kill (e.g. the agent's own kill -HUP hitting
-            # its process group -> exit 129; an OOM -> exit 137) is not dropped as
-            # a generic non-zero exit.
-            if 128 < result.return_code <= 128 + 64:
-                raise AgentKilledBySignalError(
-                    message,
-                    signal_number=result.return_code - 128,
-                    result=result,
-                ) from evidence_error
-            raise NonZeroAgentExitCodeError(message, result=result) from evidence_error
 
         self.logger.debug(
             "Command outputs captured",
@@ -521,6 +463,78 @@ class BaseInstalledAgent(BaseAgent, ABC):
             },
         )
         return result
+
+    async def _raise_command_failure_error(
+        self,
+        *,
+        command: str,
+        result: ExecResult,
+        redact_diagnostic: Callable[[str | None], str],
+    ) -> None:
+        """Raise the error for a command that exited non-zero.
+
+        Publishes the redacted failure evidence first (any publication
+        failure is chained beneath the command's own exit error, which
+        trial runners match on), then classifies the exit as a signal
+        kill or an ordinary non-zero exit.
+        """
+        redacted_command = redact_diagnostic(command)
+        # Bounded tails keep the exception cheap; the full output is
+        # redacted inside the writer thread (see _render_failure_evidence)
+        # and only the tails are redacted here for the message.
+        redacted_tail = redact_diagnostic(_command_output_tail(result.stdout))
+        redacted_err_tail = redact_diagnostic(_command_output_tail(result.stderr))
+        failure_path = self.logs_dir / "command-failures" / f"{uuid4().hex}.json"
+        evidence_error: Exception | None = None
+        try:
+            await write_required(
+                failure_path,
+                functools.partial(
+                    _render_failure_evidence,
+                    result.return_code,
+                    redacted_command,
+                    result.stdout,
+                    result.stderr,
+                    redact_diagnostic,
+                ),
+                description="redacted installed-agent command failure",
+            )
+        except Exception as error:
+            evidence_error = error
+        self.logger.debug(
+            "Command failed",
+            extra={
+                "return_code": result.return_code,
+                "stdout": self._truncate_output(redacted_tail),
+                "stderr": self._truncate_output(redacted_err_tail),
+            },
+        )
+        # Report the evidence path relative to the agent logs directory:
+        # multi-step trials move everything under agent/ into the step's
+        # agent directory after the step, so an absolute path (or one
+        # including the agent/ prefix) no longer exists by the time
+        # someone reads the exception.
+        failure_relpath = failure_path.relative_to(self.logs_dir).as_posix()
+        message = (
+            f"Command failed (exit {result.return_code}): {redacted_command}\n"
+            f"stdout tail: {redacted_tail[-COMMAND_ERROR_TAIL:]}\n"
+            f"stderr tail: {redacted_err_tail[-COMMAND_ERROR_TAIL:]}\n"
+            f"Full redacted output: {failure_relpath}"
+        )
+        if evidence_error is not None:
+            message += f"\nEvidence publication failed: {redact_diagnostic(str(evidence_error))}"
+        # A return code of 128 + N (N in 1..64) is the shell's convention for
+        # "terminated by signal N" — distinct from an ordinary non-zero exit.
+        # Classify it so a signal kill (e.g. the agent's own kill -HUP hitting
+        # its process group -> exit 129; an OOM -> exit 137) is not dropped as
+        # a generic non-zero exit.
+        if 128 < result.return_code <= 128 + 64:
+            raise AgentKilledBySignalError(
+                message,
+                signal_number=result.return_code - 128,
+                result=result,
+            ) from evidence_error
+        raise NonZeroAgentExitCodeError(message, result=result) from evidence_error
 
     async def exec_as_root(
         self,

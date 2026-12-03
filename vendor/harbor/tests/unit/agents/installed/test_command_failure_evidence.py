@@ -104,9 +104,17 @@ async def test_failure_evidence_records_agent_relative_path(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure_mode", "cause_type"),
+    [
+        ("local-open", PermissionError),
+        ("upload-runtime-error", RuntimeError),
+    ],
+)
 async def test_evidence_write_failure_keeps_the_command_exit_as_primary_error(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, failure_mode, cause_type
 ):
+    """OSError and cloud-upload errors alike stay chained beneath the exit error."""
     agent = MiniSweAgent(logs_dir=tmp_path)
     environment = SimpleNamespace(
         exec=AsyncMock(
@@ -115,45 +123,24 @@ async def test_evidence_write_failure_keeps_the_command_exit_as_primary_error(
             )
         )
     )
+    if failure_mode == "local-open":
 
-    def cannot_write(*args, **kwargs):
-        raise PermissionError("read-only evidence directory")
+        def cannot_write(*args, **kwargs):
+            raise PermissionError("read-only evidence directory")
 
-    monkeypatch.setattr(type(tmp_path), "open", cannot_write)
+        monkeypatch.setattr(type(tmp_path), "open", cannot_write)
+    else:
+
+        async def failing_write(*args, **kwargs):
+            raise RuntimeError("upload helper failed: provider 503")
+
+        monkeypatch.setattr("harbor.agents.installed.base.write_required", failing_write)
     with pytest.raises(NonZeroAgentExitCodeError) as caught:
         await agent.exec_as_agent(environment, command="false")
-    assert isinstance(caught.value.__cause__, PermissionError)
+    assert isinstance(caught.value.__cause__, cause_type)
     assert caught.value.result.return_code == 2
     assert "dependency failed" in str(caught.value)
     assert "Evidence publication failed" in str(caught.value)
-
-
-@pytest.mark.asyncio
-async def test_evidence_upload_runtime_error_keeps_the_command_exit_primary(
-    tmp_path, monkeypatch
-):
-    """Cloud-upload RuntimeErrors and provider errors stay secondary too."""
-    agent = MiniSweAgent(logs_dir=tmp_path)
-    environment = SimpleNamespace(
-        exec=AsyncMock(
-            return_value=SimpleNamespace(
-                return_code=2, stdout="", stderr="dependency failed"
-            )
-        )
-    )
-
-    async def failing_write(*args, **kwargs):
-        raise RuntimeError("upload helper failed: provider 503")
-
-    monkeypatch.setattr(
-        "harbor.agents.installed.base.write_required", failing_write
-    )
-    with pytest.raises(NonZeroAgentExitCodeError) as caught:
-        await agent.exec_as_agent(environment, command="false")
-    assert isinstance(caught.value.__cause__, RuntimeError)
-    assert "provider 503" in str(caught.value.__cause__)
-    assert caught.value.result.return_code == 2
-    assert "dependency failed" in str(caught.value)
 
 
 @pytest.mark.asyncio
