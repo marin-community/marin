@@ -66,14 +66,14 @@ from levanter.callbacks.profiler import ProfilerConfig, XlaDumpUploadConfig
 from levanter.callbacks.progress_watchdog import ProgressWatchdogConfig
 from levanter.callbacks.watch import WatchConfig
 from levanter.checkpoint import (
+    CheckpointCandidate,
     Checkpointer,
     CheckpointerConfig,
     CheckpointMetadataProvider,
     CheckpointRetention,
     discover_checkpoint_candidates,
     is_checkpoint_path,
-    latest_checkpoint_path,
-    load_checkpoint_metadata,
+    latest_checkpoint_candidate,
     load_checkpoint_or_initialize,
 )
 from levanter.config import JsonAtom
@@ -277,15 +277,6 @@ class WrappedLossFunction:
         return _ensure_scalar(loss.mean()), wrapped_metrics
 
 
-@dataclass(frozen=True)
-class CheckpointLoadPlan:
-    """Checkpoint inputs and restore behavior for trainer startup."""
-
-    paths: list[str]
-    load: bool
-    discover_latest: bool = True
-
-
 class Trainer:
     config: "TrainerConfig"
     optimizer: GradientTransformation
@@ -484,8 +475,7 @@ class Trainer:
         model_init = _unify_model_and_model_init(model, model_init)
         assert model_init is not None
 
-        # first try to load a full trainer state checkpoint
-        checkpoint_plan = self.checkpoint_load_plan
+        checkpoint = self.checkpoint_to_load
 
         def init_state_and_model(model_init, training_key):
             model = model_init()
@@ -502,7 +492,7 @@ class Trainer:
             )
             return state
 
-        if model is not None and not checkpoint_plan.load:
+        if model is not None and checkpoint is None:
             # The concrete model is on its target mesh. Avoid a compiled init/merge with
             # another live copy of its parameters.
             return init_state_and_model(model_init, training_key)
@@ -512,18 +502,18 @@ class Trainer:
 
         state = load_checkpoint_or_initialize(
             init_state_and_model,
-            checkpoint_plan.paths,
-            discover_latest=checkpoint_plan.discover_latest,
+            self.checkpoint_search_paths if checkpoint is None else [checkpoint],
+            discover_latest=False,
             axis_mapping=self.parameter_axis_mapping,
             mesh=self.device_mesh,
             is_checkpointed=saveable_train_state,
-            do_load=checkpoint_plan.load,
+            do_load=checkpoint is not None,
             allow_partial=self.config.allow_partial_checkpoint,
         )(model_init, training_key)
 
         return state
 
-    def _resolve_checkpoint_override(self, search_paths: list[str], *, load_checkpoint: bool) -> str | None:
+    def _check_checkpoint_override(self, search_paths: list[str], source: CheckpointCandidate | None) -> None:
         # Removing the override can make a retry select a checkpoint from an omitted output root.
         searched_roots = {StoragePath(path) for path in search_paths}
         omitted_roots = [
@@ -532,31 +522,29 @@ class Trainer:
             if StoragePath(root) not in searched_roots
         ]
         if not omitted_roots:
-            return None
+            return
 
         output_candidates = discover_checkpoint_candidates(omitted_roots[0], *omitted_roots[1:])
         if not output_candidates:
-            return None
+            return
 
         latest = output_candidates[-1]
-        if not load_checkpoint:
+        if source is None:
             raise FileNotFoundError(
                 f"No complete checkpoint found in {search_paths}, while this run's checkpoint output contains "
                 f"{latest.path}. Use the default checkpoint search to resume this run."
             )
 
-        source = latest_checkpoint_path(search_paths[0], *search_paths[1:])
-        if latest.step > int(load_checkpoint_metadata(source)["step"]):
+        if latest.step > source.step:
             raise ValueError(
-                f"Cannot restore {source} while this run's checkpoint output contains the newer checkpoint "
+                f"Cannot restore {source.path} while this run's checkpoint output contains the newer checkpoint "
                 f"{latest.path}. To roll back, configure fresh checkpoint destinations and use "
                 "trainer.initialize_from with the default checkpoint search."
             )
-        return source
 
     @cached_property
-    def checkpoint_load_plan(self) -> CheckpointLoadPlan:
-        """Resolve checkpoint loading once for this trainer's startup."""
+    def checkpoint_to_load(self) -> str | None:
+        """Resolve which checkpoint to restore at startup, if any."""
         checkpoint_search_paths = self.checkpoint_search_paths
         load_checkpoint = self.config.load_checkpoint
         if load_checkpoint is True and not any(StoragePath(path).exists() for path in checkpoint_search_paths):
@@ -573,16 +561,17 @@ class Trainer:
             if not is_checkpoint_path(checkpoint_path):
                 raise ValueError(f"initialize_from must be a checkpoint path, got {checkpoint_path}")
 
+        source = None
+        if load_checkpoint:
+            source = latest_checkpoint_candidate(checkpoint_search_paths[0], *checkpoint_search_paths[1:])
         if (
             self._checkpointer is not None
             and self.config.load_checkpoint_path is not None
             and self.config.load_checkpoint is not False
         ):
-            source = self._resolve_checkpoint_override(checkpoint_search_paths, load_checkpoint=load_checkpoint)
-            if source is not None:
-                return CheckpointLoadPlan([source], load=True, discover_latest=False)
+            self._check_checkpoint_override(checkpoint_search_paths, source)
 
-        return CheckpointLoadPlan(checkpoint_search_paths, load=load_checkpoint)
+        return source.path if source is not None else None
 
     @property
     def checkpoint_search_paths(self) -> list[str]:
@@ -1012,8 +1001,8 @@ class TrainerConfig:
     """One checkpoint root/path, or ordered roots searched for the newest checkpoint.
 
     If None, search the checkpointer's permanent and temporary roots.
-    Trainer refuses an override when an omitted checkpoint destination contains a complete
-    checkpoint and the override resolves to an earlier step or finds no checkpoint.
+    Unless load_checkpoint is False, Trainer refuses an override when an omitted checkpoint
+    destination holds a complete checkpoint and the override selects an earlier step or finds no checkpoint.
     To start a recovery run from a fixed step, use fresh destinations and initialize_from.
     """
 
