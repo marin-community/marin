@@ -102,30 +102,21 @@ def _grading_attempt(
 
 async def _grade_rollout(
     spec: TaskRolloutSpec,
-    messages: tuple[dict[str, Any], ...],
-    model_message_indices: tuple[int, ...],
-    outputs: dict[str, bytes],
+    attempt: GradingAttempt,
     machine: Machine | None,
     factories: Mapping[str, MachineFactory],
     cleanup: _Cleanup,
     resources: AsyncExitStack,
     *,
-    stop_reason: str,
     verifier: Callable[[MachineSpec], Awaitable[Machine]] | None = None,
 ) -> GradeResult:
     """Grade locally, through the judge service, in the task machine, or in a verifier machine.
 
-    ``outputs`` holds the task's ``output_paths`` that the engine captured after the harness ended. The
-    caller can supply a verifier machine or let the attempt provision one. Grading in the task machine runs
-    after the harness has returned.
+    The caller can supply a verifier machine or let the attempt provision one.
     """
     task = spec.task
     grader = task.grader
-    if isinstance(grader, NoGrader):
-        return GradeResult(Outcome.UNAVAILABLE, None, grader.reason)
-    attempt = _grading_attempt(messages, model_message_indices, outputs, stop_reason=stop_reason)
-    if isinstance(attempt, GradeResult):
-        return attempt
+    assert not isinstance(grader, NoGrader)
     if isinstance(grader, VerifyitGrader) and grades_with_judge(grader):
         return await asyncio.to_thread(grade_remote_judge_answer, task, attempt, judge_connection(spec))
     placement = grader.placement

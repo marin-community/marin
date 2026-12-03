@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { verifierTests } from '../src/utils/samples.ts'
+import { startsExpanded } from '../src/utils/jsonTree.ts'
+import { stepMatches, stepSummary, toolArguments, transcriptFromTrajectory } from '../src/utils/transcript.ts'
+
+const trajectory = {
+  agent: { name: 'terminus', version: '2', model_name: 'snowball' },
+  final_metrics: { total_prompt_tokens: 300, extra: { note: 'ignored' } },
+  steps: [
+    { step_id: 1, timestamp: '2026-11-01T10:00:00Z', source: 'user', message: [{ type: 'text', text: 'Fix the merge.' }] },
+    {
+      step_id: 2,
+      timestamp: '2026-11-01T10:01:05Z',
+      source: 'agent',
+      reasoning_content: 'Inspect the repository first.',
+      message: 'Looking at the log.',
+      tool_calls: [
+        { tool_call_id: 'a', function_name: 'bash', arguments: { command: 'git log --oneline' } },
+        { tool_call_id: 'b', function_name: 'read_file', arguments: { path: 'README.md' } },
+      ],
+      observation: {
+        results: [
+          { source_call_id: 'b', content: 'readme body' },
+          { source_call_id: 'a', content: 'abc123 initial\n\n\n\n\n' },
+          { content: 'terminal screen' },
+        ],
+      },
+      metrics: { prompt_tokens: 120, completion_tokens: 40, prompt_token_ids: [1, 2, 3] },
+    },
+  ],
+}
+
+test('each tool call carries its own result and unclaimed observations stay separate', () => {
+  const transcript = transcriptFromTrajectory(trajectory)
+  const [user, agent] = transcript.steps
+
+  assert.equal(user.message, 'Fix the merge.')
+  assert.deepEqual(agent.calls.map((call) => [call.name, call.result]), [
+    ['bash', 'abc123 initial'],
+    ['read_file', 'readme body'],
+  ])
+  assert.deepEqual(agent.outputs, ['terminal screen'])
+  assert.equal(agent.reasoning, 'Inspect the repository first.')
+  assert.equal(agent.elapsed, 65)
+  assert.deepEqual(agent.usage, [['prompt_tokens', 120], ['completion_tokens', 40]])
+  assert.deepEqual(transcript.totals, [['total_prompt_tokens', 300]])
+})
+
+test('a tool call without a recorded observation has no result', () => {
+  const transcript = transcriptFromTrajectory({
+    steps: [{ step_id: 1, source: 'agent', tool_calls: [{ tool_call_id: 'x', function_name: 'submit', arguments: {} }] }],
+  })
+  assert.equal(transcript.steps[0].calls[0].result, null)
+})
+
+test('text recorded as both message and reasoning is shown once', () => {
+  const [step] = transcriptFromTrajectory({
+    steps: [{ step_id: 1, source: 'agent', message: 'Run the tests.', reasoning_content: 'Run the tests.' }],
+  }).steps
+  assert.equal(step.message, 'Run the tests.')
+  assert.equal(step.reasoning, '')
+})
+
+test('search covers messages, reasoning, tool arguments and output', () => {
+  const [user, agent] = transcriptFromTrajectory(trajectory).steps
+  for (const query of ['looking at', 'REPOSITORY', '--oneline', 'readme body', 'terminal screen']) {
+    assert.equal(stepMatches(agent, query), true, query)
+    assert.equal(stepMatches(user, query), false, query)
+  }
+  assert.equal(stepMatches(user, '  '), true)
+  assert.equal(stepSummary(agent), 'bash, read_file')
+  assert.equal(stepSummary(user), 'Fix the merge.')
+})
+
+test('tool arguments separate short values from long text and mark edits', () => {
+  const shown = toolArguments({ path: 'a.py', old_str: 'x = 1', new_str: 'x = 2', script: 'a\nb', options: { force: true } })
+  assert.deepEqual(shown.map((argument) => [argument.name, argument.block, argument.tone]), [
+    ['path', false, null],
+    ['old_str', true, 'removed'],
+    ['new_str', true, 'added'],
+    ['script', true, null],
+    ['options', true, null],
+  ])
+  assert.deepEqual(shown.at(-1).structure, { force: true })
+  assert.equal(shown[0].structure, null)
+})
+
+test('a nested group starts expanded only when it is small', () => {
+  assert.equal(startsExpanded({ force: true, paths: ['a.py', 'b.py'] }), true)
+  assert.equal(startsExpanded({ patch: { body: 'x'.repeat(100_000) } }), false)
+})
+
+test('verifier tests are read from pytest summary and verbose lines', () => {
+  const log = [
+    'tests/test_outputs.py::test_merge PASSED [ 50%]',
+    'tests/test_outputs.py::test_history FAILED [100%]',
+    '=========== short test summary info ===========',
+    'FAILED tests/test_outputs.py::test_history - AssertionError',
+    '1 failed, 1 passed in 0.2s',
+  ].join('\n')
+  assert.deepEqual(verifierTests(log), [
+    { name: 'tests/test_outputs.py::test_merge', outcome: 'PASSED' },
+    { name: 'tests/test_outputs.py::test_history', outcome: 'FAILED' },
+  ])
+})
