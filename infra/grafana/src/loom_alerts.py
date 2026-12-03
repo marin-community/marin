@@ -36,8 +36,7 @@ SLACK_API_URL = "https://slack.com/api"
 MAX_ALERTS_PER_SESSION = 20
 MAX_TEXT_LENGTH = 2_000
 FIRING_MARKER = ":red_circle: "
-# Longer than Grafana's 4h `repeat_interval`, so a still-firing alert re-notified
-# on that cycle threads under its original announcement instead of starting over.
+# Covers the default route's 4h repeat interval so those repeats reuse the thread.
 THREAD_TTL = 6 * 60 * 60
 # A thread stays quiet for this long after a post. Longer than Grafana's webhook
 # retry window, so retries of one notification add nothing; far shorter than its
@@ -246,12 +245,7 @@ class SlackAnnouncer:
         payload: object,
         thread_key: str,
     ) -> None:
-        """Update the original announcement and note the resolution in its thread.
-
-        Nothing is posted for an unknown thread: a resolution for an alert this
-        instance never announced has no conversation to join, and a bare
-        "resolved" in the channel reads as noise.
-        """
+        """Update the announcement and post a resolution reply for a tracked group."""
         tracked = self._threads.peek(thread_key)
         if tracked is None:
             return
