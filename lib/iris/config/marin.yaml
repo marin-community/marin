@@ -336,10 +336,20 @@ user_budgets:
       - held
       - larry
       - wmoss
-    budget_limit: 75000
+      - benjaminfeuer
+      - karan
+      - chrismcconnell
+    budget_limit: 150000
     max_band: PRIORITY_BAND_PRODUCTION
-  # Researcher Interactive budget.
+  # Employee Interactive budget.
   - user_ids:
+      - tim
+      - eczech
+    budget_limit: 150000
+    max_band: PRIORITY_BAND_INTERACTIVE
+  # Collaborator Batch ceiling.
+  - user_ids:
+      - principal:human-080
       - ruili
       - quevedo
       - pc0618
@@ -347,8 +357,6 @@ user_budgets:
       - ahmedah
       - ahmed
       - rohith
-      - tim
-      - eczech
       - tonyhlee
       - kevin
       - calvinxu
@@ -357,18 +365,12 @@ user_budgets:
       - kaiyue
       - ryan
       - marinazh
-      - benjaminfeuer
       - morrisy
       - loom
-      - karan
-      - chrismcconnell
-    budget_limit: 150000
-    max_band: PRIORITY_BAND_INTERACTIVE
-  # Batch ceiling.
-  - user_ids: [principal:human-080]
     budget_limit: 0
     max_band: PRIORITY_BAND_BATCH
   # Scavenger ceiling.
-  - user_ids: [principal:human-079]
+  - user_ids:
+      - principal:human-079
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
