@@ -20,6 +20,7 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 
 import httpx
@@ -49,6 +50,7 @@ from shellbox.machine import (
     GuestPathError,
     Machine,
     MachineCancelled,
+    MachineCapability,
     MachineResourceExhausted,
     MachineSpec,
     MachineStartupRefused,
@@ -633,7 +635,7 @@ class IrisMachine(Machine):
                 self.endpoint.close()
 
 
-def default_iris_controller_url() -> str | None:
+def _default_iris_controller_url() -> str | None:
     """Read the controller address available to the current worker."""
     if url := os.environ.get("IRIS_CONTROLLER_URL"):
         return url
@@ -683,7 +685,7 @@ class IrisMachineFactory(MachineFactory):
             return False
         return matches_execution_requirements(
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES,
+            capabilities=LINUX_PROCESS_CAPABILITIES & ~MachineCapability.PERSISTENT_PROCESS,
             image_reference=source.reference,
         )
 
@@ -725,13 +727,16 @@ class IrisMachineFactory(MachineFactory):
                 error.add_note(f"Sandbox cleanup failed: {cleanup_error}")
             raise
 
+    @cached_property
+    def _controller(self) -> str | None:
+        if self.cluster is not None:
+            return None
+        return self.controller_url or _default_iris_controller_url()
+
     def _submit_sync(self, spec: MachineSpec, source: RegistryImage) -> IrisMachine:
-        controller = self.controller_url
-        if self.cluster is None and controller is None:
-            controller = default_iris_controller_url()
-            if controller is None:
-                raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
-        endpoint = connect_controller(cluster_name=self.cluster, controller_url=controller)
+        if self.cluster is None and self._controller is None:
+            raise MachineStartupRefused("Iris requires a controller URL or an active Iris job")
+        endpoint = connect_controller(cluster_name=self.cluster, controller_url=self._controller)
         url, credentials = endpoint.url, endpoint.credentials
         client = None
         job = None

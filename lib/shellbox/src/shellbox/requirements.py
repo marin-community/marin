@@ -186,6 +186,7 @@ def machine_spec(
     runtime: MachineRuntimeSpec | None = None,
     *,
     package_workspace: str = DEFAULT_MACHINE_WORKDIR,
+    required_capabilities: MachineCapability = MachineCapability.NONE,
 ) -> MachineSpec:
     """Bind the task requirements and deployment settings into one request."""
     if requirements.docker_image is not None:
@@ -216,4 +217,4 @@ def machine_spec(
             gpus=runtime.gpus,
             startup_timeout=runtime.startup_timeout,
         )
-    return apply_machine_requirements(requirements, spec)
+    return apply_machine_requirements(requirements, replace(spec, capabilities=required_capabilities))

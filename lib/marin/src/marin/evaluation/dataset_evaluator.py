@@ -49,6 +49,7 @@ from marin.rollouts.evaluation import EvaluationRunConfig, ModelIdentity
 
 RUN_CLEANUP_TIMEOUT = 60
 VERIFIER_TIMEOUT = 600
+CURATED_IMAGE_BACKENDS = (Backend.DAYTONA, Backend.DOCKER, Backend.LOCAL)
 
 
 PI_THINKING_FORMAT = "thinking_format"
@@ -87,6 +88,8 @@ def evaluation_deployment(settings: TaskMachineSettings | None) -> ShellboxConfi
     if settings is None:
         return ShellboxConfig(order=(Backend.LOCAL,))
     backend = Backend(settings.backend)
+    if backend not in CURATED_IMAGE_BACKENDS:
+        raise ValueError(f"The curated evaluation launcher does not configure the {backend} image backend")
     options = settings.model_dump(mode="json", include={"image_build"}, exclude_none=True)
     if backend is Backend.LOCAL:
         return ShellboxConfig(order=(backend,), options={backend: options})

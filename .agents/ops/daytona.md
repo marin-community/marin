@@ -12,10 +12,10 @@ the RL key. Resolve the credential through the launcher's supported secret
 indirection and verify that the coordinator and rollout workers receive it.
 
 Checkpoint evaluation uses the Daytona **eval** account for declarative image
-builds. The evaluation TaskSpecs select the `daytona-eval` backend and training
-tasks select `daytona`. Keep both credentials separately named through the
-coordinator and task launcher. A `DaytonaValidationError` about declarative
-builds identifies an account or build permission failure.
+builds. The worker uses the same Daytona backend for both accounts. Evaluation
+settings override the credential and image build mode in its deployment.
+A `DaytonaValidationError` about declarative builds identifies an account or
+build permission failure.
 
 The keys live in Google Secret Manager in project `hai-gcp-models`:
 `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for validation.
@@ -32,18 +32,12 @@ export DAYTONA_EVAL_API_KEY="$(gcloud secrets versions access latest \
 : "${DAYTONA_EVAL_API_KEY:?Eval secret resolution failed}"
 ```
 
-The Marin RL coordinator allowlist forwards both names. Under
-`environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`,
-`eval_api_key_env: DAYTONA_EVAL_API_KEY`, and `eval_image_build: declarative`.
-The task launcher reads those fields and rejects missing credentials. These
-paths are relative to `skyrl` in the generated launch config. Shellbox fixes the
-provider endpoint and target for both accounts.
-
-With [the explicit coordinator-secret declaration](https://github.com/marin-community/marin/pull/10333),
-also set `IrisSkyRLExecution.required_env_vars` to
-`("DAYTONA_RL_API_KEY", "DAYTONA_EVAL_API_KEY")` to reject missing credentials
-before coordinator submission. A field
-ending in `_env` takes the variable name, not the Secret Manager URI or key value.
+Under `environment.task_sessions.daytona`, set `api_key_env: DAYTONA_RL_API_KEY`.
+Under `environment.task_sessions.evaluation_backend_options.daytona`, set
+`api_key_env: DAYTONA_EVAL_API_KEY` and `image_build: declarative`.
+The coordinator and worker get credential names from the configured Shellbox
+deployments. These paths are relative to `skyrl` in the generated launch config.
+An `api_key_env` field takes an environment variable name.
 At each process boundary, check only `bool(os.environ.get(name))` for these two
 names; do not log their values. Account access still requires a successful
 provider preflight.
@@ -420,8 +414,8 @@ Re-measure with the production path, not a reimplementation:
 `experiments/post_training/task_curation/daytona_identity.py` materializes each
 task's environment, builds the `MachineSpec` through Harbor's mapping
 (`harbor.environments.daytona.machine_spec`), names it with
-`shellbox.backends.daytona.machine.snapshot_identity`, and runs
-`daytona_execution_failure` per task. Record the resulting count, the ten-snapshot
+`shellbox.backends.daytona.snapshot.snapshot_request_for_spec`, and checks
+the declared requirements in Shellbox. Record the resulting count, the ten-snapshot
 threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
 procedure creates or deletes a snapshot; cleanup stays with the operator

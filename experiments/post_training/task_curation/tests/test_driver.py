@@ -168,14 +168,6 @@ def test_remote_planning_uses_cw_instead_of_ambient_gcs(tmp_path, catalog, monke
     assert not (tmp_path / "report.json").exists()
 
 
-def test_iris_image_backend_requires_a_controller(tmp_path, catalog, monkeypatch):
-    monkeypatch.setattr("experiments.post_training.task_curation.driver.default_iris_controller_url", lambda: None)
-    options = [*arguments(tmp_path), "--image-backend", "iris"]
-    missing = CliRunner().invoke(main, options)
-    assert missing.exit_code == 2
-    assert not (tmp_path / "report.json").exists()
-
-
 def test_quick_cli_plans_then_converts_once_in_request_order(tmp_path, monkeypatch):
     monkeypatch.delenv("GLM_BULK_TOKEN", raising=False)
     output, cache = tmp_path / "output", tmp_path / "downloads"

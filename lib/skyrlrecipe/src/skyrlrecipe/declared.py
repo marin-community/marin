@@ -6,17 +6,22 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypedDict
 
 from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, PositiveInt
 
 from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
 
-_DEFAULT_FACTORY_ORDER = ("shellsim", "docker", "daytona", "local")
+_DEFAULT_FACTORY_ORDER = ("shellsim", "daytona", "docker", "local")
 
 
-def shellbox_options(settings: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+class _DeploymentOptions(TypedDict):
+    order: tuple[str, ...]
+    options: dict[str, dict[str, Any] | None]
+
+
+def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _DeploymentOptions]:
     """Read training and evaluation Shellbox configuration from task sessions."""
     configured = settings.get("factory_order")
     order = _DEFAULT_FACTORY_ORDER if configured is None else tuple(configured)

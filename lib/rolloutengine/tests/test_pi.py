@@ -13,12 +13,13 @@ from typing import Any
 import httpx
 import openai
 import pytest
+from shellbox.deployment import ShellboxConfig
 from shellbox.http_service import HttpRequest, HttpResponse
-from shellbox.machine import Command, ExitReason, Result
+from shellbox.machine import Backend, Command, CommandSemantics, ExitReason, Result, UnsupportedMachineSpec
 from shellbox.machine import ProcessMachine as ShellboxProcessMachine
 from shellbox.process_session import SubprocessSession
 from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
-from taskcompendium.models import ConversationInput, ProviderRequirement, TextMessage
+from taskcompendium.models import ConversationInput, EnvironmentRequirements, ProviderRequirement, TextMessage
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
@@ -32,6 +33,7 @@ from rolloutengine.agents.pi.agent import (
     mcp_servers,
     pi_harness,
 )
+from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
 from rolloutengine.models import (
     TOTAL_TURN_TIMEOUT_STOP_REASON,
@@ -41,6 +43,7 @@ from rolloutengine.models import (
     Prompt,
     RolloutEnded,
     RolloutInterrupted,
+    TaskRolloutSpec,
     TokenUsage,
     TraceMode,
 )
@@ -50,6 +53,7 @@ from rolloutengine.test_support import (
     ReplayEndpoint,
     ReplayMachine,
     arithmetic_task,
+    machine_runtime,
     recorded_commands,
     recorded_requests,
     replay_rollout,
@@ -191,6 +195,28 @@ def test_chat_prompt_keeps_openai_parameters_and_moves_server_arguments_to_extra
 
 async def unavailable_tokenizer(payload: dict[str, Any]) -> Any:
     raise AssertionError("This request does not tokenize")
+
+
+def test_pi_requires_a_machine_that_can_run_its_process_relay():
+    environment = EnvironmentRequirements(
+        command_semantics=CommandSemantics.LINUX_PROCESS, docker_image=f"example.invalid/pi@sha256:{'1' * 64}"
+    )
+    spec = TaskRolloutSpec(
+        task=task(environment_requirements=environment),
+        harness="pi",
+        task_machine=machine_runtime(),
+        verifier_machine=None,
+        limits=rollout_limits(),
+    )
+    options = PiOptions(
+        model=MODEL, thinking_format=PiThinkingFormat.CHAT_TEMPLATE, max_input_tokens=2048, max_output_tokens=256
+    )
+    harnesses = {"pi": pi_harness(options, unavailable_tokenizer)}
+    iris = ShellboxConfig(order=(Backend.IRIS,)).context()
+    with pytest.raises(UnsupportedMachineSpec):
+        RolloutEngine(iris, harnesses).check(spec)
+    docker = ShellboxConfig(order=(Backend.DOCKER,)).context()
+    RolloutEngine(docker, harnesses).check(spec)
 
 
 def turn(message: dict[str, Any], stop_reason: str = "stop", **metadata) -> ModelTurn:

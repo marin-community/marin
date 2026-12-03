@@ -54,7 +54,7 @@ def setup_user(spec: MachineSpec) -> str | None:
 
 
 def with_user(machine: Machine, user: str | None) -> Machine:
-    """Set the default user for commands that do not specify one."""
+    """Set the default command user when a user is supplied."""
     if user is None:
         return machine
     machine = without_user(machine)

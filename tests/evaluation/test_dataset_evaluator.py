@@ -11,21 +11,20 @@ import pytest
 from evalrecords.records import (
     CuratedAgentRef,
     CuratedSettings,
-    TaskMachineBackend,
     TaskMachineSettings,
 )
-from marin.evaluation.dataset_evaluator import DatasetEvaluator, runtime_config
+from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS, DatasetEvaluator, runtime_config
 from marin.evaluation.hardware import Platform
 from marin.evaluation.model_config import AgentConfig, GenerationConfig, ModelConfig, ServeConfig, load_model_config
 from marin.evaluation.task_worker import (
-    DAYTONA_API_KEY,
-    DAYTONA_EGRESS,
     JUDGE_API_KEY,
     JUDGE_ENDPOINT,
 )
 from marin.inference.types import InferenceBackendState
 from openai import OpenAI
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
+from shellbox.deployment import DAYTONA_API_KEY, DAYTONA_EGRESS
+from shellbox.machine import Backend
 
 from experiments.evaluation.evals import resolve_evaluations
 from experiments.evaluation.launch import LaunchSpec, prepare_evaluation_batch
@@ -156,12 +155,12 @@ def test_runs_take_terminus_reasoning_replay_from_the_models_catalog_entry(
     assert ("terminus_interleaved_thinking" in config.model_dump(mode="json")) is interleaved
 
 
-@pytest.mark.parametrize("backend", list(TaskMachineBackend))
+@pytest.mark.parametrize("backend", CURATED_IMAGE_BACKENDS)
 def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_for_daytona(created, submitted, backend):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
     settings = CuratedSettings(task_machine=TaskMachineSettings(backend=backend, cpus=2, memory_mb=4096))
     evaluator = DatasetEvaluator(("s3://corpora/agent",), model, settings, agent=AGENT)
-    daytona = backend is TaskMachineBackend.DAYTONA
+    daytona = backend is Backend.DAYTONA
     # The launcher grants the eval-org key only to Daytona evaluations.
     env_vars = {DAYTONA_API_KEY: "eval-org-key"} if daytona else {}
 
@@ -169,7 +168,7 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
 
     _, args, _ = submitted["entrypoint"].resolve()
     task_machine = args[2].task_machine
-    assert (args[2].machine_backends[0], task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
+    assert (args[2].deployment.order[0], task_machine.cpus, task_machine.memory_mb) == (backend, 2, 4096)
     environment = submitted["environment"]
     assert (environment.secrets.get(DAYTONA_API_KEY) == "eval-org-key") is daytona
     assert (tuple(submitted["egress_allow"]) == DAYTONA_EGRESS) is daytona
@@ -178,7 +177,7 @@ def test_agent_worker_runs_planned_task_machines_with_daytona_credentials_only_f
 
 def test_agent_worker_receives_task_secrets_as_secrets_its_run_may_resolve(created, submitted):
     model = replace(MODEL, serve=ServeConfig(max_model_len=SERVED_CONTEXT))
-    settings = CuratedSettings(task_machine=TaskMachineSettings(backend=TaskMachineBackend.LOCAL))
+    settings = CuratedSettings(task_machine=TaskMachineSettings(backend=Backend.LOCAL))
     evaluator = DatasetEvaluator(
         ("s3://corpora/agent",), model, settings, agent=AGENT, task_secrets=("SEC_EDGAR_API_KEY",)
     )

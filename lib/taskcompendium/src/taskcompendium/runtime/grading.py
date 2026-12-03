@@ -28,7 +28,7 @@ from uuid import uuid4
 
 from shellbox.context import MachineLease
 from shellbox.http_service import forward_http_posts
-from shellbox.machine import Command, ExitReason, Machine, ProcessMachine, Result
+from shellbox.machine import Command, ExitReason, Machine, MachineCapability, Result
 from shellbox.requirements import apply_machine_requirements
 from shellbox.users import setup_user, with_user
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
@@ -478,6 +478,13 @@ def _grader_machine_grading(
     return grading, placement
 
 
+def verifier_capabilities(grader: ScriptGrader | VerifyitGrader) -> MachineCapability:
+    """A script judge uses a guest relay so its real credential stays on the host."""
+    if isinstance(grader, ScriptGrader) and grader.judge is not None:
+        return MachineCapability.PYTHON | MachineCapability.PERSISTENT_PROCESS
+    return MachineCapability.NONE
+
+
 def _grading_files(
     task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrading, submissions: list[StagedFile]
 ) -> list[StagedFile]:
@@ -531,7 +538,8 @@ async def grade_in_sandbox(
     execution limit applies only to the grading command, so slow staging cannot consume its budget.
     """
     grading, placement = _grader_machine_grading(task, task_machine, timeout)
-    machines = Sandbox(machines.context, apply_machine_requirements(placement.environment, machines.spec))
+    request = replace(machines.spec, capabilities=machines.spec.capabilities | verifier_capabilities(grading.grader))
+    machines = Sandbox(machines.context, apply_machine_requirements(placement.environment, request))
     machines.context.check(machines.spec)
     answer_file = None if grading.spec is None else verifyit_answer_file(grading.spec)
     answers = _answer_files(task, attempt, grading)
@@ -672,7 +680,8 @@ async def grade_empty_in_sandbox(
     unsupported. Machine failures propagate.
     """
     grading, placement = _grader_machine_grading(task, None, timeout)
-    machines = Sandbox(machines.context, apply_machine_requirements(placement.environment, machines.spec))
+    request = replace(machines.spec, capabilities=machines.spec.capabilities | verifier_capabilities(grading.grader))
+    machines = Sandbox(machines.context, apply_machine_requirements(placement.environment, request))
     if isinstance(grading.grader, ScriptGrader):
         answer_file = grading.grader.answer_path
     else:
@@ -756,7 +765,7 @@ async def _grade_staged(
                 judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
                 connection = judge_connection
                 relay = nullcontext()
-                if judge is not None and connection is not None and isinstance(lease.machine, ProcessMachine):
+                if judge is not None and connection is not None:
                     relay = _relay_script_judge(lease.machine, connection, judge.request_timeout)
                     connection = replace(connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
                 env = _grading_env(grading, attempt, connection)

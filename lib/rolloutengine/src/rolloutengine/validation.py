@@ -4,7 +4,7 @@
 """Reject a spec that no harness can run, before an attempt acquires resources."""
 
 from shellbox.context import ShellboxContext
-from shellbox.machine import CommandSemantics
+from shellbox.machine import CommandSemantics, MachineCapability
 from shellbox.requirements import machine_spec
 from taskcompendium.models import (
     CONVERSATION_ANSWERS,
@@ -13,10 +13,12 @@ from taskcompendium.models import (
     EnvironmentRequirements,
     GraderMachine,
     NoGrader,
+    ScriptGrader,
     TaskSpec,
     VerifyitGrader,
     grades_with_judge,
 )
+from taskcompendium.runtime.grading import verifier_capabilities
 
 from rolloutengine.grading import judge_connection
 from rolloutengine.models import TaskRolloutSpec
@@ -52,6 +54,8 @@ def task_machine_reason(task: TaskSpec) -> str | None:
 def validate_spec(
     spec: TaskRolloutSpec,
     machines: ShellboxContext,
+    *,
+    required_capabilities: MachineCapability = MachineCapability.NONE,
 ) -> None:
     """Check the machine selections against the task's environments, resources, and grader."""
     task = spec.task
@@ -74,13 +78,22 @@ def validate_spec(
         raise ValueError("The task's grader does not use a verifier machine")
     task_resources = task.resources.all + task.resources.worker
     staged = task.resources.verifier if isinstance(placement, AgentMachine) else ()
-    selections = [(spec.task_machine, task.environment_requirements, task_resources + staged)]
-    if grader_environment is not None:
-        selections.append((spec.verifier_machine, grader_environment, task_resources + task.resources.verifier))
-    for selection, requirements, resources in selections:
+    if required_capabilities and spec.task_machine is None:
+        raise ValueError("The harness requires a task machine")
+    selections = [(spec.task_machine, task.environment_requirements, task_resources + staged, required_capabilities)]
+    if grader_environment is not None and isinstance(grader, ScriptGrader | VerifyitGrader):
+        selections.append(
+            (
+                spec.verifier_machine,
+                grader_environment,
+                task_resources + task.resources.verifier,
+                verifier_capabilities(grader),
+            )
+        )
+    for selection, requirements, resources, capabilities in selections:
         if selection is None:
             continue
-        machines.check(machine_spec(requirements, selection))
+        machines.check(machine_spec(requirements, selection, required_capabilities=capabilities))
         if requirements.command_semantics == CommandSemantics.SHELL_SIMULATOR and any(
             resource.mtime_ns is not None for resource in resources
         ):

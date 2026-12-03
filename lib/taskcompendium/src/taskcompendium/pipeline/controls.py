@@ -124,11 +124,12 @@ def control_suite(
     return CheckSuite(
         id="controls",
         revision=CONTROLS_REVISION,
-        parameters={
+        parameters=controls_identity(controls),
+        runtime_parameters={
             **(machines.identity() if machines is not None else {}),
-            **controls_identity(controls),
             **({"judge_base_url": judge_connection.base_url} if judge_connection is not None else {}),
         },
+        reuse_trials=judge_connection is None,
         run=partial(run_controls, controls=controls, machines=machines, judge_connection=judge_connection),
     )
 

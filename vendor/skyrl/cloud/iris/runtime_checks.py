@@ -29,8 +29,8 @@ def main() -> None:
         case "agents":
             import memray  # noqa: F401
             from rolloutengine.engine import RolloutEngine  # noqa: F401
-            import daytona  # noqa: F401
-            import shellsim  # noqa: F401
+            import daytona  # noqa: F401, PLC0415
+            import shellsim  # noqa: F401, PLC0415
         case "vllm":
             import quack.activation  # noqa: F401
             import torch

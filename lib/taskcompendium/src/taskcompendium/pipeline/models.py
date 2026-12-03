@@ -222,10 +222,14 @@ class VerificationReport:
 
 @dataclass(frozen=True)
 class CheckSuite:
+    """Control execution and its report metadata. Runtime parameters are used for trial identity."""
+
     id: str
     revision: str
     parameters: Mapping[str, Any]
     run: Callable[[TaskSpec], VerificationReport]
+    runtime_parameters: Mapping[str, Any] = field(default_factory=dict)
+    reuse_trials: bool = True
 
 
 class Quality(StrEnum):

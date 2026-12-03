@@ -58,6 +58,7 @@ class MachineCapability(Flag):
     GIT_REPOSITORY = auto()
     CUSTOM_USER = auto()
     RETAINED_COMMAND_CANCELLATION = auto()
+    PERSISTENT_PROCESS = auto()
 
     @classmethod
     def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
@@ -77,6 +78,7 @@ LINUX_PROCESS_CAPABILITIES = (
     _COMMON_CAPABILITIES
     | MachineCapability.LINUX_PROCESS
     | MachineCapability.PROCESS
+    | MachineCapability.PERSISTENT_PROCESS
     | MachineCapability.NETWORK
     | MachineCapability.GIT_REPOSITORY
 )

@@ -15,6 +15,7 @@ import pytest
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
 from shellbox.machine import NetworkPolicy
+from shellbox.requirements import machine_spec
 from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.spec import AgentEpisode, EpisodeInputs, PiAgent, TerminusAgent
 from taskcompendium.importers.harbor.package import JobSettings
@@ -337,22 +338,13 @@ def test_swebench_pro_grading_that_cannot_apply_the_patch_leaves_no_reward(tmp_p
     assert (reward_file.read_text().strip() if reward_file.exists() else None) == reward
 
 
-@pytest.mark.parametrize(
-    ("agent", "verifier", "rejected"),
-    [
-        ("cpus = 2\nmemory_mb = 4096", "cpus = 2\nmemory_mb = 4096", False),
-        ("cpus = 2\nmemory_mb = 4096", "cpus = 1", False),
-        ("cpus = 2\nmemory_mb = 4096", "memory_mb = 8192", True),
-        ("cpus = 2", "storage_mb = 20480", True),
-    ],
-    ids=["same-size", "smaller", "more-memory", "disk-the-agent-leaves-unset"],
-)
-def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path, agent, verifier, rejected):
+def test_a_package_keeps_separate_agent_and_verifier_resources(tmp_path):
     directory = tmp_path / "package"
     write_package(
         directory,
-        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n{verifier}\n'
-        f'[environment]\ndocker_image = "{IMAGE}"\n{agent}\n',
+        f'[verifier]\nenvironment_mode = "separate"\n[verifier.environment]\ndocker_image = "{IMAGE}"\n'
+        "cpus = 4\nmemory_mb = 8192\nstorage_mb = 20480\n"
+        f'[environment]\ndocker_image = "{IMAGE}"\ncpus = 2\nmemory_mb = 4096\n',
     )
     row = RawRow(
         id="row",
@@ -362,9 +354,12 @@ def test_a_package_whose_verifier_is_larger_than_its_agent_is_rejected(tmp_path,
 
     task = HarborConversion(package_tests, {IMAGE: DIGEST})(row, ConversionContext({}, None))
 
-    assert isinstance(task, ImportRejection) == rejected
-    if rejected:
-        assert task.kind is ImportFailureKind.UNSUPPORTED
+    assert isinstance(task, TaskSpec)
+    assert isinstance(task.grader, ScriptGrader) and isinstance(task.grader.placement, GraderMachine)
+    agent = machine_spec(task.environment_requirements)
+    verifier = machine_spec(task.grader.placement.environment)
+    assert (agent.cpus, agent.memory_mb, agent.storage_mb) == (2, 4096, None)
+    assert (verifier.cpus, verifier.memory_mb, verifier.storage_mb) == (4, 8192, 20480)
 
 
 def test_a_judged_answer_file_ignores_the_size_of_the_verifier_it_replaces(tmp_path):

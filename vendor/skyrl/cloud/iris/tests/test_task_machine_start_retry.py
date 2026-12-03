@@ -337,7 +337,9 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     class FailedCleanupFactory(ResettingFactory):
         async def create(self, spec):
             self.creations += 1
-            return FailedCleanupMachine(await ShellSimMachineFactory().create(spec), reset=True, operation=Reset.UPLOAD)
+            return FailedCleanupMachine(
+                await ShellSimMachineFactory().create(spec), connection_resets=True, operation=Reset.UPLOAD
+            )
 
     factory = FailedCleanupFactory(failures=1)
     waits = []
@@ -364,9 +366,7 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     try:
         (result,) = await worker.generate(request)
     finally:
-        with pytest.raises(ExceptionGroup) as shutdown:
-            await worker.shutdown()
-    assert shutdown.value.subgroup(lambda error: error is close_error) is not None
+        await worker.shutdown()
     assert factory.creations == 1
     assert waits == []
     assert not result.steps

@@ -19,6 +19,7 @@ from evalrecords.records import RECORD_FILE, TaskEvidence, read_record
 from iris.cli.connect import open_iris_client
 from iris.rpc import job_pb2
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
+from marin.evaluation.dataset_evaluator import CURATED_IMAGE_BACKENDS
 from marin.evaluation.harbor.runner import canonical_served_name
 from marin.evaluation.hardware import Platform, default_platform
 from marin.evaluation.model_config import ModelConfig, load_model_config
@@ -239,7 +240,7 @@ def cli() -> None:
 )
 @click.option(
     "--task-machine-backend",
-    type=click.Choice([backend.value for backend in Backend]),
+    type=click.Choice([backend.value for backend in CURATED_IMAGE_BACKENDS]),
     default=None,
     help="Run curated agent benchmarks' task machines on this backend. Default: each selection's, else daytona.",
 )

@@ -8,7 +8,7 @@ import json
 import pickle
 import tarfile
 import time
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -81,6 +81,7 @@ import rolloutengine.engine as engine_runtime
 import rolloutengine.event_delivery as event_delivery_runtime
 from rolloutengine.cleanup import finish_cleanup
 from rolloutengine.engine import RolloutEngine
+from rolloutengine.harness.core import Harness
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
@@ -838,7 +839,7 @@ async def test_a_new_conversation_replaces_the_model_options(next_options):
     initial_options = {"tool_choice": "required", "parallel_tool_calls": False}
     revised_messages = ({"role": "user", "content": "Return 12 without tools."},)
 
-    class Restarting:
+    class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -1934,7 +1935,7 @@ async def test_token_budget_stops_model_requests_and_grades_the_last_response(us
 
 
 async def test_token_budget_skips_a_new_conversation_and_grades_the_last_response():
-    class Restarting:
+    class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3059,7 +3060,7 @@ async def test_dropped_events_leave_index_gaps_and_delivered_events_keep_their_e
             if isinstance(event.payload, ToolCallCompleted):
                 room.set()
 
-    class Burst:
+    class Burst(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3367,7 +3368,7 @@ async def test_a_harness_runs_alone_on_a_local_machine():
 
 
 async def test_a_harness_that_ignores_a_limit_runs_until_the_turn_deadline():
-    class Stubborn:
+    class Stubborn(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3449,7 +3450,7 @@ async def test_an_agent_that_does_not_stop_is_a_cleanup_error_and_is_kept_until_
 
 
 async def test_recorded_step_data_keeps_the_tool_deadline():
-    class SlowTool:
+    class SlowTool(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3469,7 +3470,7 @@ async def test_recorded_step_data_keeps_the_tool_deadline():
 
 @pytest.mark.parametrize("error", [RuntimeError, TimeoutError])
 async def test_a_harness_failure_after_the_turn_deadline_is_not_a_normal_stop(error):
-    class FailingOnCancel:
+    class FailingOnCancel(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3493,7 +3494,7 @@ async def test_a_harness_failure_after_the_turn_deadline_is_not_a_normal_stop(er
 async def test_observations_recorded_before_a_new_conversation_stay_in_the_earlier_one():
     note = {"role": "user", "content": "Noted."}
 
-    class Restarting:
+    class Restarting(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3581,6 +3582,14 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     monkeypatch.setenv(BASE_URL_ENV, "http://judge.invalid/v1")
     monkeypatch.setenv(API_KEY_ENV, "runtime-private-key")
     monkeypatch.setenv(MODEL_ENV, "ambient-must-not-win" if source_model else "fixture-judge")
+    relay_credentials = []
+
+    @asynccontextmanager
+    async def relay(_machine, *, upstream, headers, **_options):
+        relay_credentials.append((upstream, headers["Authorization"]))
+        yield
+
+    monkeypatch.setattr(grading_runtime, "forward_http_posts", relay)
     source_task = judge_task()
     judge = JudgeSpec(
         references=("12",),
@@ -3590,12 +3599,12 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
         model=source_model,
     )
     script = (
-        b'test "$VERIFYIT_JUDGE_API_KEY" = runtime-private-key || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
-        b'test "$VERIFYIT_JUDGE_BASE_URL" = http://judge.invalid/v1 || exit 1\n'
-        b"test -f /tests/judge.toml || exit 1\n"
-        b'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
-    )
+        f'test "$VERIFYIT_JUDGE_API_KEY" = {grading_runtime.JUDGE_RELAY_KEY} || exit 1\n'
+        'test "$VERIFYIT_JUDGE_MODEL" = fixture-judge || exit 1\n'
+        f'test "$VERIFYIT_JUDGE_BASE_URL" = {grading_runtime.JUDGE_RELAY_URL} || exit 1\n'
+        "test -f /tests/judge.toml || exit 1\n"
+        'printf \'{"status":"scored","reward":1,"detail":{"model":"fixture-judge"}}\' > /logs/verifier/verdict.json\n'
+    ).encode()
     task = source_task.model_copy(
         update={
             "grader": ScriptGrader(
@@ -3617,6 +3626,7 @@ async def test_script_judge_runs_in_its_own_machine_with_runtime_connection(monk
     )
     record = await engine(ReplayModel([{"role": "assistant", "content": "twelve"}]), {"local": factory}).run_task(spec)
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0), record.grade
+    assert relay_credentials == [("http://judge.invalid/v1", "Bearer runtime-private-key")]
     assert len(factory.machines) == 1
     assert "runtime-private-key" not in spec.model_dump_json()
     assert "runtime-private-key" not in json.dumps(record.grade.diagnostics)
@@ -3636,7 +3646,7 @@ def test_a_judge_connection_never_reaches_the_serialized_spec():
 
 
 async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_loop():
-    class SwallowsDeadline:
+    class SwallowsDeadline(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3663,7 +3673,7 @@ async def test_a_harness_that_catches_its_tool_deadline_cannot_block_the_event_l
 
 @pytest.mark.parametrize("asks_again", [False, True])
 async def test_a_harness_that_catches_its_attempt_deadline_gets_no_more_turns(asks_again):
-    class SwallowsDeadline:
+    class SwallowsDeadline(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3692,7 +3702,7 @@ async def test_a_harness_that_catches_its_attempt_deadline_gets_no_more_turns(as
 
 
 async def test_a_turn_with_recorded_observations_takes_no_reply():
-    class RecordsThenReplies:
+    class RecordsThenReplies(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3771,7 +3781,7 @@ async def test_the_engine_grades_a_service_the_agent_left_before_it_releases_the
 
 
 async def test_a_harness_that_fails_after_a_model_failure_is_a_harness_failure():
-    class GivesUp:
+    class GivesUp(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3909,7 +3919,7 @@ async def test_a_token_contract_error_in_a_handler_ends_the_attempt():
 async def test_final_observations_replace_a_cancelled_reply():
     final = {"role": "user", "content": "Final result."}
 
-    class CancelsItsReply:
+    class CancelsItsReply(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -3931,7 +3941,7 @@ async def test_final_observations_replace_a_cancelled_reply():
 
 
 async def test_a_harness_cannot_change_the_record_after_its_turn_deadline():
-    class RecordsLate:
+    class RecordsLate(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4015,7 +4025,7 @@ async def test_a_cancelled_reply_starts_a_new_tool_deadline():
 
 
 async def test_a_harness_records_step_data_only_between_model_requests():
-    class RecordsDuringARequest:
+    class RecordsDuringARequest(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4089,7 +4099,7 @@ async def test_a_turn_after_the_model_turn_deadline_is_a_model_failure(answers):
 
 
 async def test_a_new_conversation_cut_off_by_the_end_of_the_harness_is_recorded_once():
-    class StartsAgainInTheBackground:
+    class StartsAgainInTheBackground(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4211,7 +4221,7 @@ async def test_a_length_cut_tool_call_is_graded_without_execution():
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 0.0)
 
 
-class StartsTwice:
+class StartsTwice(Harness):
     context_recovery = ContextRecovery.NEVER
 
     def check(self, task, limits):
@@ -4241,7 +4251,7 @@ async def test_a_model_failure_in_a_new_conversation_grades_the_earlier_one():
     assert caught.value.rollout.metrics == {"score": 1.0}
 
 
-class RecordsAfterARefusal:
+class RecordsAfterARefusal(Harness):
     """Records a final reward after the session refuses the second request."""
 
     context_recovery = ContextRecovery.NEVER
@@ -4294,7 +4304,7 @@ async def test_a_harness_records_a_final_reward_after_the_session_refuses_a_requ
 
 
 async def test_recording_after_a_failed_first_request_raises_the_refusal_again():
-    class RecordsAfterAFailedFirstRequest:
+    class RecordsAfterAFailedFirstRequest(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):
@@ -4324,7 +4334,7 @@ async def test_recording_after_a_failed_first_request_raises_the_refusal_again()
 async def test_a_pinned_prompt_that_does_not_start_with_the_served_tokens_is_not_sent():
     recorded = []
 
-    class PinsOtherTokens:
+    class PinsOtherTokens(Harness):
         context_recovery = ContextRecovery.NEVER
 
         def check(self, task, limits):

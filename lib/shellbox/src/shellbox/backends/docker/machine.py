@@ -390,6 +390,8 @@ class DockerMachineFactory(MachineFactory):
                     "--storage-opt is supported only" in detail or "storage-opt is not supported" in detail
                 ):
                     raise MachineStartupRefused(detail)
+                if self.runtime is not None and f"unknown or invalid runtime name: {self.runtime}" in detail:
+                    raise MachineStartupRefused(detail)
                 raise MachineOperationFailed(detail)
             prepared = await docker("exec", name, "/bin/sh", "-c", "command -v setsid")
             if prepared.exit_code:

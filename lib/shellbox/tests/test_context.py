@@ -92,3 +92,19 @@ def test_offline_backend_cannot_satisfy_an_explicit_network_requirement():
     spec = machine_spec(requirements.model_copy(update={"network": NetworkPolicy.ALLOW}), runtime)
     with pytest.raises(UnsupportedMachineSpec):
         deployment.check(spec)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_does_not_remain_registered_in_the_deployment():
+    class Machine(DockerMachine):
+        async def close(self) -> None:
+            raise RuntimeError("close failed")
+
+    class Factory(DockerMachineFactory):
+        async def create(self, spec: MachineSpec) -> Machine:
+            return Machine("fixture", spec)
+
+    async with ShellboxContext((Factory(),)) as deployment:
+        with pytest.raises(RuntimeError, match="close failed"):
+            async with deployment.allocate_machine(MachineSpec(DockerImage("fixture"))):
+                pass

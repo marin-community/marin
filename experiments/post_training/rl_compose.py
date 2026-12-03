@@ -522,16 +522,13 @@ def _checkpoint_session_patch(config: RecipePatch) -> RecipePatch:
         "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
         "image_build": "declarative",
     }
-    task_sessions = {
-        "evaluation_backend_options": {"daytona": evaluation_daytona},
+    task_sessions: dict[str, object] = {
         "retry": retry,
         "agent_harnesses": {TERMINUS_HARNESS: dict(CHECKPOINT_HARNESS_OPTIONS)},
     }
-    if get_path(config.to_skyrl(), "environment.task_sessions.daytona.api_key_env") is MISSING:
-        task_sessions["daytona"] = {
-            "api_key_env": DAYTONA_EVAL_API_KEY_ENV,
-            "ttl_minutes": CHECKPOINT_DAYTONA_TTL,
-        }
+    order = get_path(config.to_skyrl(), "environment.task_sessions.factory_order")
+    if order is MISSING or order is None or "daytona" in order:
+        task_sessions["evaluation_backend_options"] = {"daytona": evaluation_daytona}
     return RecipePatch(environment=sections.Environment(task_sessions=task_sessions))
 
 

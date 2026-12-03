@@ -22,7 +22,6 @@ from marin.processing.embeddings.harrier import HARRIER_DIM, HARRIER_REPO, HARRI
 from rigging.filesystem.cluster_config import marin_prefix
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.backends.iris.machine import default_iris_controller_url
 from shellbox.deployment import ShellboxConfig
 from shellbox.machine import Backend
 from taskcompendium.identity import canonical_sha256
@@ -115,9 +114,6 @@ def _deployment(image_backend: str | None, controller_url: str | None, simulator
         Backend.LOCAL: {"image_mode": "host_only"},
     }
     if image_backend == Backend.IRIS:
-        controller_url = controller_url or default_iris_controller_url()
-        if controller_url is None:
-            raise click.UsageError("--image-backend iris requires --controller-url outside an Iris job")
         order.append(Backend.IRIS)
         options[Backend.IRIS] = {"controller_url": controller_url, "job_ttl": IRIS_JOB_TTL}
     elif image_backend is not None:

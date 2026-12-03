@@ -17,6 +17,7 @@ from shellbox.machine import (
     Command,
     ExitReason,
     Machine,
+    MachineCapability,
     Result,
 )
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
@@ -105,6 +106,8 @@ async def _prepare_machine(
     machines: ShellboxContext,
     cleanup: _Cleanup,
     owned: AsyncExitStack,
+    *,
+    required_capabilities: MachineCapability = MachineCapability.NONE,
 ) -> Machine | None:
     """Prepare a task machine with its resources and setup commands."""
     if runtime is None:
@@ -112,7 +115,7 @@ async def _prepare_machine(
     user = requirements.execution_user
 
     async with asyncio.timeout(runtime.startup_timeout):
-        spec = machine_spec(requirements, runtime)
+        spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities)
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, dict(os.environ))
 
         lease = await _acquire_machine(runtime, machines.allocate_machine(spec), cleanup, owned)

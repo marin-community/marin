@@ -101,10 +101,11 @@ class RolloutEngine:
 
     def check(self, spec: TaskRolloutSpec) -> None:
         """Check the task, harness, and machine requirements before any machine starts."""
-        validate_spec(spec, self.machines)
         if spec.harness not in self.harnesses:
             raise ValueError(f"Unknown harness: {spec.harness!r}")
-        self.harnesses[spec.harness].check(spec.task, spec.limits)
+        harness = self.harnesses[spec.harness]
+        validate_spec(spec, self.machines, required_capabilities=harness.required_machine_capabilities)
+        harness.check(spec.task, spec.limits)
 
     async def run_task(
         self,
@@ -205,6 +206,7 @@ class RolloutEngine:
                 self.machines,
                 attempt.cleanup,
                 resources,
+                required_capabilities=attempt.harness.required_machine_capabilities,
             )
         except Exception as error:
             raise _Interrupted(RolloutOperation.START) from error
