@@ -26,9 +26,9 @@ class SupportsTokenUpdateScale(Protocol):
 class SpecialTokenScaledAdamConfig(AdamConfig):
     """Multiply selected embedding and LM-head updates after the Adam step.
 
-    The multiplier applies to Adam's final update, so it acts as a per-token learning-rate
-    multiplier: weight decay on those rows scales with it, and ``update_rms_clipping`` or
-    ``clip_update_norm`` does not bound the scaled rows.
+    The multiplier applies to Adam's normalized step, before weight decay and update clipping. Weight
+    decay is therefore the same for every row, and ``update_rms_clipping`` or ``clip_update_norm``
+    sees the scaled rows.
     """
 
     token_ids: tuple[int, ...]
@@ -41,13 +41,14 @@ class SpecialTokenScaledAdamConfig(AdamConfig):
         if self.multiplier <= 0:
             raise ValueError(f"multiplier must be positive, got {self.multiplier}")
 
-    def build(self, num_train_steps: int) -> optax.GradientTransformationExtraArgs:
-        adam = super().build(num_train_steps)
+    def _preconditioner(self) -> optax.GradientTransformation:
+        adam = super()._preconditioner()
 
-        def update(updates, state, params=None, **extra_args):
-            updates, state = adam.update(updates, state, params, **extra_args)
+        def update(updates, state, params=None):
+            updates, state = adam.update(updates, state, params)
             if not isinstance(updates, SupportsTokenUpdateScale):
                 raise ValueError(f"{type(updates).__name__} does not support special-token update scaling")
             return updates.scale_token_updates(self.token_ids, self.multiplier), state
 
-        return optax.GradientTransformationExtraArgs(adam.init, update)
+        # Reusing Adam's init keeps the optimizer state identical to plain Adam's.
+        return optax.GradientTransformation(adam.init, update)

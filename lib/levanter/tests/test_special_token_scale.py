@@ -32,7 +32,7 @@ MODEL_CONFIG = SnowballConfig(
     sliding_window=4,
     attention_implementation="reference",
 )
-ADAM = AdamConfig(learning_rate=0.5, weight_decay=0.0, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
+ADAM = AdamConfig(learning_rate=0.5, weight_decay=0.1, warmup=0.0, lr_schedule="constant", max_grad_norm=None)
 SCALED = SpecialTokenScaledAdamConfig(**asdict(ADAM), token_ids=(1, 30), multiplier=4.0)
 
 
@@ -47,12 +47,18 @@ def test_scaled_adam_step_scales_token_updates_and_preserves_state_layout():
         updates, state = optimizer.update(grads, state, params, obj_fn=None, loss=jnp.array(1.0))
         assert jax.tree.structure(state) == jax.tree.structure(ADAM.build(10).init(params))
 
-    # Unit gradients give updates of approximately -learning_rate on the first Adam step.
-    expected = np.full((MODEL_CONFIG.vocab_size, MODEL_CONFIG.hidden_dim), -ADAM.learning_rate)
-    expected[list(SCALED.token_ids)] *= SCALED.multiplier
-    np.testing.assert_allclose(updates.transformer.token_embed, expected, rtol=1e-5)
-    np.testing.assert_allclose(updates.transformer.output_proj, expected.T, rtol=1e-5)
-    np.testing.assert_allclose(updates.transformer.blocks[0].mlp.router, -ADAM.learning_rate, rtol=1e-5)
+    # Unit gradients give an Adam step of approximately 1. Only that step is scaled; weight decay is not.
+    adam_step = np.ones((MODEL_CONFIG.vocab_size, MODEL_CONFIG.hidden_dim))
+    adam_step[list(SCALED.token_ids)] *= SCALED.multiplier
+
+    def expected(step, param):
+        return -ADAM.learning_rate * (step + ADAM.weight_decay * np.asarray(param))
+
+    transformer, updated = params.transformer, updates.transformer
+    np.testing.assert_allclose(updated.token_embed, expected(adam_step, transformer.token_embed), rtol=1e-5)
+    np.testing.assert_allclose(updated.output_proj, expected(adam_step.T, transformer.output_proj), rtol=1e-5)
+    router = transformer.blocks[0].mlp.router
+    np.testing.assert_allclose(updated.blocks[0].mlp.router, expected(1.0, router), rtol=1e-5)
 
     tracker = DictTracker()
     with current_tracker(tracker):
