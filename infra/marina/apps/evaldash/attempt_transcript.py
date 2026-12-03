@@ -9,7 +9,7 @@ puts that evidence into the same shape as an agent run's.
 """
 
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
@@ -34,25 +34,28 @@ def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
-def _turns(conversation: Mapping[str, Any], messages: Sequence[Mapping[str, Any]]) -> Iterator[Mapping[str, Any]]:
-    """The recorded model turns, when there is exactly one for each assistant message."""
-    turns = [step.get("turn") or {} for step in conversation.get("steps") or ()]
-    replies = sum(message.get("role") == "assistant" for message in messages)
-    return iter(turns if len(turns) == replies else ())
+def _turns(conversation: Mapping[str, Any]) -> dict[int, Mapping[str, Any]]:
+    """Each recorded model turn by the index of the message it produced.
+
+    A step records the conversation up to and including its reply, so the reply is its last message.
+    An assistant message with no turn came from the task's prompt.
+    """
+    return {len(step["messages"]) - 1: step.get("turn") or {} for step in conversation.get("steps") or ()}
 
 
 def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     """Build the trajectory of an attempt's conversations from its evidence blob.
 
-    Each assistant message becomes an agent step carrying its turn's reasoning, token usage and stop
-    reason. A tool message joins the agent step that called it; every other message is its own step.
+    Each assistant message becomes an agent step, carrying its turn's reasoning, token usage and stop
+    reason when the model produced it. A tool message joins the agent step that called it; every
+    other message is its own step.
     """
     steps: list[dict[str, Any]] = []
     prompt_tokens = completion_tokens = 0
     for conversation in evidence.get("conversations") or ():
         messages = conversation.get("messages") or ()
-        turns = _turns(conversation, messages)
-        for message in messages:
+        turns = _turns(conversation)
+        for index, message in enumerate(messages):
             role = message.get("role")
             if role == "tool" and steps and steps[-1]["source"] == "agent":
                 results = steps[-1].setdefault("observation", {"results": []})["results"]
@@ -64,7 +67,7 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 "message": message.get("content"),
             }
             if role == "assistant":
-                turn = next(turns, {})
+                turn = turns.get(index, {})
                 usage = turn.get("usage") or {}
                 prompt_tokens += usage.get("prompt_tokens") or 0
                 completion_tokens += usage.get("completion_tokens") or 0

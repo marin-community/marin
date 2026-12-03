@@ -41,7 +41,7 @@ from finestore.eval import (
     sample_from_archive_row,
     samples_schema,
 )
-from finestore.layout import FormatVersionError
+from finestore.layout import BlobTables, FormatVersionError
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView
 from finestore.reader import ReadView
 from fsspec.core import url_to_fs
@@ -57,6 +57,9 @@ CACHE_TTL = 120.0
 # A lazily-loaded trajectory is capped so one request cannot pull an unbounded object into memory.
 # Trajectories run tens of KB to a few MB; 16 MiB leaves headroom while refusing a pathological file.
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+# An attempt's evidence repeats the conversation on every step, so it is far larger than the
+# transcript served from it; evidence past this size is refused before it is read.
+MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 
 # The finestore reference scheme a migrated sample uses for its trajectory.
 _ARCHIVE_URI_PREFIX = "finestore://"
@@ -595,10 +598,23 @@ def _resolve_attempt_trajectory(results_path: str, uri: str, max_bytes: int) -> 
     The cap applies to the trajectory: evidence repeats the conversation on every step, so the blob
     is far larger than what is served.
     """
-    raw = _archive_view(results_path).read_blob(uri.removeprefix(_ATTEMPT_URI_PREFIX))
-    if raw is None:
-        return _unavailable_artifact(uri, "attempt evidence is not present in the archive")
-    text = json.dumps(attempt_trajectory(json.loads(raw)))
+    name = uri.removeprefix(_ATTEMPT_URI_PREFIX)
+    try:
+        reader = _archive_view(results_path)
+        descriptor = reader.point(BlobTables.DESCRIPTORS, name=name)
+        if descriptor is None:
+            return _unavailable_artifact(uri, "attempt evidence is not present in the archive")
+        if descriptor["size"] > MAX_EVIDENCE_BYTES:
+            return _unavailable_artifact(
+                uri,
+                f"attempt evidence is {descriptor['size']} bytes; exceeds the {MAX_EVIDENCE_BYTES}-byte cap",
+                size=descriptor["size"],
+                truncated=True,
+            )
+        text = json.dumps(attempt_trajectory(json.loads(reader.read_blob(name))))
+    except Exception as exc:
+        logger.info("attempt evidence resolve failed for %s: %s", uri, exc)
+        return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
     size = len(text.encode())
     if size > max_bytes:
         return _unavailable_artifact(
@@ -699,8 +715,9 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
         return response
 
     if uri.startswith(_ATTEMPT_URI_PREFIX):
+        # An over-cap answer is cached too: reaching it means reading and parsing the whole evidence.
         response = _resolve_attempt_trajectory(results_path, uri, max_bytes)
-        if response.available:
+        if response.available or response.truncated:
             _artifact_cache.put(cache_key, response)
         return response
 

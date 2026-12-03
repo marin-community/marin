@@ -301,19 +301,21 @@ def _attempt_evidence(index: int, score: float) -> dict:
     """A curated attempt's evidence blob: the exchange, with reasoning and usage on the model's turn."""
     answer = f"The answer is {42 if score else 0}."
     reply = {"role": "assistant", "content": answer}
+    messages = [{"role": "user", "content": f"Solve problem {index}. Give the final answer."}, reply]
     return {
         "conversations": [
             {
-                "messages": [{"role": "user", "content": f"Solve problem {index}. Give the final answer."}, reply],
+                "messages": messages,
                 "steps": [
                     {
+                        "messages": messages,
                         "turn": {
                             "message": reply,
                             "text": answer,
                             "metadata": {"reasoning": f"Problem {index} asks for a sum; adding the terms."},
                             "usage": {"prompt_tokens": 16, "completion_tokens": 8},
                             "stop_reason": "stop",
-                        }
+                        },
                     }
                 ],
             }

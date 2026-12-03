@@ -19,16 +19,16 @@ const target = computed(() => gradedReference.value ?? props.sample.target_text)
 </script>
 
 <template>
-  <div v-if="sample.extracted || target" class="grid gap-3 sm:grid-cols-2">
-    <div v-if="sample.extracted" class="rounded border p-3" :class="extractedClass">
+  <div v-if="sample.extracted !== null || target !== null" class="grid gap-3 sm:grid-cols-2">
+    <div v-if="sample.extracted !== null" class="rounded border p-3" :class="extractedClass">
       <h4 class="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-1">Extracted</h4>
-      <p class="text-sm font-mono whitespace-pre-wrap">{{ sample.extracted }}</p>
+      <p class="text-sm font-mono whitespace-pre-wrap">{{ sample.extracted || '—' }}</p>
     </div>
-    <div v-if="target" class="rounded border p-3" :class="targetClass">
+    <div v-if="target !== null" class="rounded border p-3" :class="targetClass">
       <h4 class="text-[10px] font-semibold uppercase tracking-wider text-text-muted mb-1">
         {{ gradedReference === null ? 'Target' : 'Graded reference' }}
       </h4>
-      <p class="text-sm font-mono whitespace-pre-wrap">{{ target }}</p>
+      <p class="text-sm font-mono whitespace-pre-wrap">{{ target || '—' }}</p>
     </div>
   </div>
 
