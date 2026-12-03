@@ -68,16 +68,11 @@ The Grug trainer variants coordinate SIGTERM at each completed step. Most
 variants save to the permanent checkpoint root and wait for the commit before
 exiting. The pipeline variant uses its canonical checkpoint root.
 
-Hero EP writes a recovery checkpoint to the rolling root when it has a lifecycle
-TTL of at most two days and retries search that root. It reuses a checkpoint
-already committed at the current step. On a permanent checkpoint milestone,
-the retry recomputes the step so the regular policy can commit it permanently.
-Normal completion writes the final checkpoint to the permanent root.
-
-The CoreWeave hero SFT and scaling launchers write new rolling checkpoints
-under a two-day TTL and still search their previous roots. Two days gives
-a retry more room to queue than a one-day TTL and limits how long interrupted
-writes occupy storage.
+Hero EP writes a recovery checkpoint to the rolling root when checkpoint loading
+is enabled and retries search that root. It reuses a checkpoint already committed
+at the current step. On a permanent checkpoint milestone, the retry recomputes
+the step so the regular policy can commit it permanently. Normal completion writes
+the final checkpoint to the permanent root.
 
 Retries must use the same run ID and checkpoint roots. Discovery requires a
 completed `metadata.json`. The trainer exits with SIGTERM status so Iris
