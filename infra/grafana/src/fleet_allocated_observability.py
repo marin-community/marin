@@ -50,7 +50,7 @@ FLEET_ALLOCATED_FORWARDING_LAG_MS = 2 * 60 * 1000
 FLEET_ALLOCATED_LIVE_SAMPLE_MS = 10 * 60 * 1000
 FLEET_ALLOCATED_MIN_BUCKET_MS = 60 * 1000
 FLEET_ALLOCATED_MAX_POINTS = 360
-# One row per accelerator type, band, user and interval: 28,981 rows over 7 days when cluster was also a key.
+# One row per cluster, accelerator type, band, user and interval: 28,981 rows over 7 days.
 FLEET_ALLOCATED_MAX_SOURCE_ROWS = 200_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
 FLEET_ALLOCATED_TOP_USERS = 10
@@ -133,7 +133,7 @@ def _lookback(start_ms: int, end_ms: int) -> str:
 
 
 def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
-    """Hub SQL: allocated attempts clipped to the range, summed per job attributes and interval."""
+    """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
     lookback = _lookback(start_ms, end_ms)
     attempt_rows = f'{lookback} AND "cluster" IN ({sql_values(clusters)})'
     return f"""
@@ -155,11 +155,11 @@ clipped AS (
     WHERE a.started_at IS NOT NULL
       AND (a.finished_at IS NOT NULL OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL))
 )
-SELECT c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
+SELECT a."cluster", c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
        SUM(c.accelerators_per_task) AS chips
 FROM clipped a JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
 WHERE a.started < a.ended AND c.accelerators_per_task > 0
-GROUP BY 1, 2, 3, 4, 5, 6
+GROUP BY 1, 2, 3, 4, 5, 6, 7
 """
 
 
@@ -172,12 +172,12 @@ def _allocated_table_sql(start_ms: int, end_ms: int, bucket_ms: int) -> str:
     )
     return f"""
 CREATE TABLE allocated AS
-SELECT b.bucket, i.accelerator_kind, i.accelerator_type, i.priority_band, i.user_id,
+SELECT b.bucket, i."cluster", i.accelerator_kind, i.accelerator_type, i.priority_band, i.user_id,
        SUM(i.chips * {overlap_hours}) AS chip_hours
 FROM intervals i
 JOIN (SELECT range AS bucket FROM range(epoch_ms({first}), epoch_ms({end_ms}), INTERVAL '{bucket_ms} milliseconds')) b
   ON i.started < b.bucket + INTERVAL '{bucket_ms} milliseconds' AND i.ended > b.bucket
-GROUP BY 1, 2, 3, 4, 5
+GROUP BY 1, 2, 3, 4, 5, 6
 """
 
 
