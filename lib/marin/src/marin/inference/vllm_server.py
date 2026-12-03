@@ -1081,8 +1081,8 @@ _VLLM_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     # outer inference readiness timeout remains the whole-server failure boundary.
     ("VLLM_ENGINE_READY_TIMEOUT_S", "1500"),
     # tpu-inference otherwise puts each whole MoE expert weight on one device and, across hosts,
-    # pulls every slice back to host before placing it. Host staging cuts Snowball v0.1 weight load
-    # on a v4-32 from about 540 s to about 300 s per host.
+    # pulls every slice back to host before placing it. Host staging places each shard straight from
+    # host memory on its own host's devices.
     ("MOE_STAGE_WEIGHTS_ON_HOST", "1"),
 )
 
