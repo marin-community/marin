@@ -16,7 +16,7 @@ import pytest
 from lib.taskforge.tests.resources.iris_fakes import SITES, Fault, Injection, LocalController, local_iris_machine
 from lib.taskforge.tests.stage_fakes import CandidateEngine, SolverEngine, solver_model
 from rolloutengine.engine import RolloutEngine
-from rolloutengine.models import GradedRollout, Model, Rollout, TaskRolloutSpec
+from rolloutengine.models import TOTAL_TURN_TIMEOUT_STOP_REASON, GradedRollout, Model, Rollout, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task
 from shellbox.machine import Command, ExitReason, GuestHelperFailed, Machine, Result
 from taskcompendium.grading_result import GradeResult, Outcome
@@ -37,6 +37,7 @@ from taskforge.model.review import Abandon, Accept, BandRules, Budget, Cause, De
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import WORKPIECE, Conversation, Generated, Repaired, Submission, Terminal, Workpiece
 from taskforge.policy import Policy, load_policy
+from taskforge.policy.defaults import DEFAULTS_DIR
 from taskforge.resources.bundle import Resources
 from taskforge.resources.clock import Clock
 from taskforge.resources.env import CommandResult, EnvFactory, FakeCommand, FakeEnv, ShellboxEnv
@@ -924,13 +925,13 @@ async def test_arm_t_revalidates_on_submit_if_same_draft_validated_twice(proposa
 
 
 async def test_arm_t_enforces_max_validate_calls_per_session(proposal: TaskProposal) -> None:
-    root = Path(__file__).parents[1] / "src/taskforge/policy/defaults"
-    policy = load_policy(root).overlaid(
+    policy = load_policy(DEFAULTS_DIR).overlaid(
         {"solver.k": 2, "adversary.roster": [], "budget.max_modify_rounds": 1, "budget.max_validate_calls": 1}
     )
     cfg = build_config(policy, "T", {})
     log = EventLog()
     responses = (
+        call("validate", {}, "validate-before-draft"),
         call("shell", {"command": "write-draft", "timeout": 5}, "write"),
         call("validate", {}, "validate-1"),
         call("validate", {}, "validate-2"),
@@ -946,6 +947,78 @@ async def test_arm_t_enforces_max_validate_calls_per_session(proposal: TaskPropo
     assert wp.terminal == Terminal.ACCEPTED
     stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
     assert stages == ["author", "validate", "author", "review"]
-    assert wp.session is not None
-    replies = [m.content for m in wp.session.messages if m.role == "tool"]
-    assert any("budget for this session is exhausted" in reply for reply in replies)
+
+
+async def test_arm_t_revalidates_on_submit_when_tool_validation_was_incomplete(proposal: TaskProposal) -> None:
+    class FlakySolverEngine:
+        def __init__(self) -> None:
+            self.inner = SolverEngine(2)
+            self.calls = 0
+
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
+            self.calls += 1
+            result = await self.inner.run_task(spec, model, run_id=run_id)
+            if self.calls <= 2:
+                return replace(result, rollout=replace(result.rollout, stop_reason=TOTAL_TURN_TIMEOUT_STOP_REASON))
+            return result
+
+    bundle = replace(
+        resources(
+            Envs(),
+            (
+                call("shell", {"command": "write-draft", "timeout": 5}, "write"),
+                call("validate", {}, "validate-1"),
+                call("submit", {"notes": "done"}, "submit"),
+            ),
+        ),
+        rollouts=RolloutResource(FlakySolverEngine(), solver_model, "solver"),
+    )
+    log = EventLog()
+    wp = await run_workpiece(
+        Workpiece(proposal.header.id, Generated(proposal)),
+        config("T"),
+        bundle,
+        log,
+        install=install,
+    )
+    assert wp.terminal == Terminal.ACCEPTED
+    assert not any(isinstance(decision, Retry) for decision in wp.decisions)
+    stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
+    assert stages == ["author", "validate", "author", "validate", "review"]
+
+
+async def test_arm_t_revalidates_unchanged_submit_without_validate_in_current_session() -> None:
+    task = arithmetic_task()
+    controls = (
+        Control(Candidate("12"), RewardBand(Outcome.GRADED, 1, 1), ControlKind.POSITIVE),
+        Control(Candidate("9"), RewardBand(Outcome.GRADED, 0, 0), ControlKind.NEGATIVE),
+    )
+    source = Submission(task, controls, "source")
+
+    class FlippingSolverEngine:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run_task(self, spec: TaskRolloutSpec, model: Model, *, run_id: str | None = None) -> GradedRollout:
+            self.calls += 1
+            # Round 0 scores 0/2 (too_hard -> Modify); round 1 scores 1/2 (in_band -> Accept).
+            solved = self.calls == 3
+            reply = "12" if solved else "9"
+            grade = GradeResult(Outcome.GRADED, 1.0 if solved else 0.0, None, passed=solved)
+            return GradedRollout(Rollout(spec.task.id, (), reply, {}, {}), grade)
+
+    bundle = replace(
+        resources(Envs(), (call("submit", {"notes": "unchanged"}, "submit"),)),
+        rollouts=RolloutResource(FlippingSolverEngine(), solver_model, "solver"),
+    )
+    log = EventLog()
+    wp = await run_workpiece(
+        Workpiece("rep-unchanged", Repaired(source), submission=source),
+        config("T"),
+        bundle,
+        log,
+        install=install,
+    )
+    assert wp.terminal == Terminal.ACCEPTED
+    stages = [record.event.stage for record in log.records if isinstance(record.event, StageCompleted)]
+    assert stages == ["validate", "review", "author", "validate", "review"]

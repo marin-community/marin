@@ -10,12 +10,13 @@ from taskforge.config import Transitions, transition
 from taskforge.harness.protocol import Returned, Stopped, Submitted
 from taskforge.harness.tools.validate import ValidateRequest
 from taskforge.model.llm import Message, Role, ToolCall
-from taskforge.model.review import Abandon, Accept, BandOutcome, Budget, Incomplete, Modify, Reject, Retry
+from taskforge.model.review import Abandon, Accept, BandOutcome, BandRules, Budget, Incomplete, Modify, Reject, Retry
 from taskforge.model.stage import Stage
 from taskforge.model.workpiece import Conversation, Generated, Repaired, Terminal, Workpiece
 from taskforge.policy import Policy
 from taskforge.stages.exits import Decided, Validated
-from taskforge.stages.summary import validation_path, validation_summary
+from taskforge.stages.rules import assess
+from taskforge.stages.summary import executed_validate_calls, validation_path, validation_summary
 
 
 def submitted(wp: Workpiece, result: Submitted) -> Workpiece:
@@ -41,14 +42,19 @@ def validated(wp: Workpiece, result: Validated, *, tool: bool, workdir: str, out
     return wp.with_(evidence=(*wp.evidence, result.result), session=session)
 
 
-def after_submit(wp: Workpiece) -> Stage:
-    """Reuse the latest Arm T tool validation when the author submitted the exact same draft unchanged."""
-    if wp.submission is None or not wp.evidence:
+def after_submit(wp: Workpiece, *, band: BandRules) -> Stage:
+    """Reuse this session's Arm T tool validation when the draft is unchanged and evidence is complete."""
+    if wp.submission is None or not wp.evidence or wp.session is None:
+        return Stage.VALIDATE
+    executed = executed_validate_calls(wp.session)
+    if executed < 1 or executed > len(wp.evidence):
         return Stage.VALIDATE
     latest = wp.evidence[-1]
-    if latest.task_digest != wp.submission.digest or latest.lowering_error is not None:
+    if latest.task_digest != wp.submission.digest:
         return Stage.VALIDATE
-    if sum(ev.task_digest == wp.submission.digest for ev in wp.evidence) != 1:
+    if sum(ev.task_digest == wp.submission.digest for ev in wp.evidence[-executed:]) != 1:
+        return Stage.VALIDATE
+    if isinstance(assess(latest, band, wp.origin), Incomplete):
         return Stage.VALIDATE
     return Stage.REVIEW
 
@@ -117,12 +123,14 @@ def stopped(wp: Workpiece, result: Stopped) -> Workpiece:
     return wp.with_(session=result.session, terminal=Terminal.ABANDONED, decisions=(*wp.decisions, decision))
 
 
-def transitions(arm: str, budget: Budget, policy: Policy) -> Transitions:
+def transitions(arm: str, band: BandRules, budget: Budget, policy: Policy) -> Transitions:
     if arm not in ("S", "T"):
         raise ValueError(f"Unknown arm {arm!r}")
     edges = dict(
         (
-            transition(Stage.AUTHOR, Submitted, after_submit if arm == "T" else Stage.VALIDATE, submitted),
+            transition(
+                Stage.AUTHOR, Submitted, partial(after_submit, band=band) if arm == "T" else Stage.VALIDATE, submitted
+            ),
             transition(Stage.AUTHOR, Stopped, None, stopped),
             transition(
                 Stage.VALIDATE,

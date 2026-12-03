@@ -40,7 +40,7 @@ from taskforge.resources.env import (
     write_files,
 )
 from taskforge.resources.execution import close_resource
-from taskforge.stages.summary import validation_path
+from taskforge.stages.summary import executed_validate_calls, validation_path
 
 AUTHOR_IMAGE_FALLBACK = "Author falls back to author.image"
 """The prefix of the note an author session records when it leaves its task's failed environment."""
@@ -222,6 +222,17 @@ def author_tools(base: Mapping[str, Tool[object]], origin: Origin, policy: Polic
             return wrapped
 
 
+def _apply_validate_budget(
+    tools: Mapping[str, Tool[object]], session: Conversation, limit: int | None
+) -> Mapping[str, Tool[object]]:
+    """Bound Arm T ``validate`` tool calls in ``session`` by executed validations."""
+    validate_tool = tools.get(ValidateTool.name)
+    if limit is None or not isinstance(validate_tool, ValidateTool):
+        return tools
+    remaining = max(0, limit - executed_validate_calls(session))
+    return {**tools, ValidateTool.name: replace(validate_tool, remaining_calls=remaining)}
+
+
 async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, resources: Resources) -> Exit:
     policy = config.policy
     workdir = PurePosixPath(policy.setting("author.workdir", str))
@@ -268,11 +279,7 @@ async def author(ctx: Context, workpiece: Workpiece, config: TaskforgeConfig, re
                 ),
                 tuple(tool.schema for tool in tools.values()),
             )
-            validate_limit = policy.setting("budget.max_validate_calls", int)
-            validate_tool = tools.get("validate")
-            if validate_limit > 0 and isinstance(validate_tool, ValidateTool):
-                used = sum(1 for msg in session.messages for call in msg.tool_calls if call.name == "validate")
-                tools = {**tools, "validate": replace(validate_tool, remaining_calls=max(0, validate_limit - used))}
+            tools = _apply_validate_budget(tools, session, config.budget.max_validate_calls)
             if setup_failure is not None:
                 await ctx.emit(Note(f"{AUTHOR_IMAGE_FALLBACK}: {setup_failure}"))
                 notice = policy.prompt("author.environment_failure").render(

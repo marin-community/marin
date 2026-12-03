@@ -277,8 +277,13 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
             for name in adversaries
         }
     )
+    raw_validate_calls = policy.setting("budget.max_validate_calls", int)
+    if raw_validate_calls < 0:
+        raise ValueError("budget.max_validate_calls must be nonnegative")
     budget = Budget(
-        policy.setting("budget.max_modify_rounds", int), policy.setting("budget.max_validation_retries", int)
+        policy.setting("budget.max_modify_rounds", int),
+        policy.setting("budget.max_validation_retries", int),
+        raw_validate_calls or None,
     )
     band = BandRules(
         policy.setting("band.low", float),
@@ -299,7 +304,7 @@ def build_config(policy: Policy, arm: str, factories: Mapping[str, MachineFactor
         default_review,
         band,
         budget,
-        transitions(arm, budget, policy),
+        transitions(arm, band, budget, policy),
     )
 
 
