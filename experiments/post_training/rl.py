@@ -72,6 +72,7 @@ from marin.rl.skyrl_records import (
     read_stored_skyrl_attempts,
 )
 from pydantic import BaseModel, TypeAdapter
+from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
 from rigging.provenance import Provenance, git_output, username_segment
 from skyrlrecipe.documents import MISSING, get_path
@@ -1222,6 +1223,7 @@ def _preset_config_command(table: presets.ModelPresets) -> click.Command:
     @click.argument("preset")
     def describe(preset: str) -> None:
         selected = table.by_name.get(preset)
+        configure_coreweave_s3()
         with redirect_stdout(sys.stderr):
             config = rl_gate.compose_preset(selected) if selected is not None else None
         click.echo(json.dumps(config))
