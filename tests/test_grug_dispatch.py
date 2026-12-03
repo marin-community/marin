@@ -4,6 +4,8 @@
 from types import SimpleNamespace
 
 from fray.cluster import ResourceConfig
+from fray.types import JobTags
+from iris.cluster.types import JobCategory
 from rigging.timing import Duration
 
 from experiments.grug import dispatch
@@ -35,3 +37,16 @@ def test_dispatch_forwards_allocator_environment_and_typed_grace(monkeypatch):
 
     assert submitted[0].termination_grace == Duration.from_seconds(90)
     assert "IRIS_PREEMPTION_GRACE_SECONDS" not in submitted[0].environment.env_vars
+
+
+def test_dispatch_tags_the_train_job_training(monkeypatch):
+    submitted = []
+    job = SimpleNamespace(wait=lambda **_: None)
+    client = SimpleNamespace(submit=lambda request: submitted.append(request) or job)
+    monkeypatch.setattr(dispatch, "current_client", lambda: client)
+
+    dispatch.dispatch_grug_training_run(
+        run_id="tag-test", config=object(), local_entrypoint=_noop, resources=ResourceConfig.with_cpu()
+    )
+
+    assert submitted[0].tags == JobTags(category=JobCategory.TRAINING)
