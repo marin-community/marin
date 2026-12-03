@@ -901,9 +901,9 @@ def sources() -> list[RlDataSource]:
                     "provenance. Rows are grouped by the taskcompendium deduplication_key and the "
                     "first row of each group in source order is kept, with every survivor's bytes "
                     "unchanged. Selection-time dedup previously collapsed the release to the same "
-                    "1,501 tasks, so the training population is unchanged. 40 rows fail closed on "
-                    "their own reference (reward 0 against their positive control, so they can "
-                    "never pay a false reward); they are retained. The release manifest and "
+                    "1,501 tasks, so the training population is unchanged. Nine of the 40 parent "
+                    "rows that fail closed on their own reference (reward 0 against their positive "
+                    "control) survive deduplication. The release manifest and "
                     "per-group lineage receipts record the kept and dropped rows."
                 ),
                 dataset=mathtir_dedup,
