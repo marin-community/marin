@@ -296,6 +296,7 @@ def test_a_job_request_without_tracking_fields_sends_no_tags():
     client.submit(JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop)))
     client.create_actor_group(_DummyActor, name="group", count=1)
     assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [None, None]
+    assert fake_iris.submit.call_args_list[0].kwargs["description"] is None
 
 
 def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_given():
@@ -316,15 +317,7 @@ def test_tracking_fields_reach_iris_as_job_tags_with_the_issue_as_given():
         job_pb2.JobTags(category="inference", gh_issue="Marin-Community/marin#7"),
         job_pb2.JobTags(category="data-processing"),
     ]
-
-
-def test_an_unknown_tracking_category_fails_at_submit():
-    client, fake_iris = _recording_iris_client()
-    with pytest.raises(ValueError, match="'post-training'; expected one of pre-training, sft, rl"):
-        client.submit(
-            JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop), tracking_category="post-training")
-        )
-    fake_iris.submit.assert_not_called()
+    assert fake_iris.submit.call_args_list[0].kwargs["description"] == "Made-up serving note."
 
 
 class TestImagePlumbing:

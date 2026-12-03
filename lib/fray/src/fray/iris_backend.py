@@ -41,7 +41,6 @@ from iris.cluster.platforms.k8s.coreweave_topology import COSCHEDULE_LEAFGROUP, 
 from iris.cluster.types import (
     CoschedulingConfig,
     EnvironmentSpec,
-    JobCategory,
     ResourceSpec,
     tpu_device,
 )
@@ -168,13 +167,10 @@ def convert_constraints(resources: ResourceConfig) -> list[Constraint]:
 def convert_job_tags(tracking_category: str | None, tracking_gh_issue: str | None) -> job_pb2.JobTags | None:
     """Iris job tags for a Fray tracking category and GitHub issue; None when neither is set.
 
-    The issue is passed as given: ``IrisClient.submit`` checks it and sends the lowercase issue URL.
-    A category outside ``JobCategory`` raises ValueError.
+    Both are passed as given: ``IrisClient.submit`` checks them and sends the issue as its lowercase URL.
     """
     if tracking_category is None and tracking_gh_issue is None:
         return None
-    if tracking_category is not None and tracking_category not in JobCategory:
-        raise ValueError(f"Unknown tracking category {tracking_category!r}; expected one of {', '.join(JobCategory)}")
     return job_pb2.JobTags(category=tracking_category, gh_issue=tracking_gh_issue)
 
 
