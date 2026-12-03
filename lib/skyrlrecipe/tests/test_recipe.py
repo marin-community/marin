@@ -19,15 +19,12 @@ def base_recipe():
     )
 
 
-def test_evaluation_options_preserve_the_recipe_order_and_ignore_unconfigured_backends():
+def test_evaluation_options_override_settings_in_the_same_backend_order():
     training, evaluation = declared.shellbox_options(
         {
             "factory_order": ["docker", "daytona"],
             "daytona": {"api_key_env": "TRAIN_KEY", "ttl_minutes": 90},
-            "evaluation_backend_options": {
-                "daytona": {"api_key_env": "EVAL_KEY", "image_build": "declarative"},
-                "qemu": {"image_cache": "/unused"},
-            },
+            "evaluation_backend_options": {"daytona": {"api_key_env": "EVAL_KEY", "image_build": "declarative"}},
         }
     )
 

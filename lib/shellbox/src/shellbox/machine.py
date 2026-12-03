@@ -320,7 +320,7 @@ _CLASSIFY_PATH = (
 
 
 def write_file_script(write: str) -> str:
-    """Write a file, classifying the guest path only if the write fails."""
+    """Return a shell script that classifies guest path errors on failed writes."""
     return (
         "case $p in */*) d=${p%/*}; d=${d:-/};; *) d=.;; esac; "
         f'if {{ [ -d "$d" ] || mkdir -p -- "$d"; }} && {write}; then exit 0; fi; '
@@ -330,7 +330,7 @@ def write_file_script(write: str) -> str:
 
 
 def read_file_script(read: str) -> str:
-    """Inspect a readable file and classify failures on the guest path."""
+    """Return a shell script that checks the guest path before reading a file."""
     return (
         f'if [ ! -d "$p" ] && [ -r "$p" ]; then {read}; exit; fi; '
         + _CLASSIFY_PATH.format(access="r", missing="exit 102")

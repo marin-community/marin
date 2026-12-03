@@ -1,10 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import override
 
 import pytest
 from rolloutengine.test_support import arithmetic_task, machine_runtime, rollout_limits
@@ -12,9 +10,8 @@ from shellbox.backends.gvisor.machine import GvisorMachineFactory
 from shellbox.backends.local.machine import LocalMachineFactory
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
-from shellbox.machine import Backend, CommandSemantics, Machine, MachineSpec, UnsupportedMachineSpec
+from shellbox.machine import CommandSemantics, UnsupportedMachineSpec
 from shellbox.requirements import machine_spec
-from shellbox.task import MachineFactory
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     EnvironmentRequirements,
@@ -47,21 +44,6 @@ from taskforge.model.controls import CONTROLS, Candidate, Control, ControlKind, 
 from taskforge.policy import GRADER_BASE_IMAGE, load_policy
 from taskforge.resources.env import ReadFile
 from taskforge.wiring import submit_gate
-
-
-@dataclass(frozen=True, slots=True)
-class AvailableFactory(MachineFactory):
-    backend: Backend
-
-    @override
-    def matches(self, spec: MachineSpec) -> bool:
-        """The Iris container backend supports this fixture; lowering starts no machine."""
-        return True
-
-    @override
-    async def create(self, spec: MachineSpec) -> Machine:
-        raise AssertionError("Lowering must not create a machine")
-
 
 SOURCE_IMAGE = "docker.io/swerebench/sweb.eval.x86_64.astropy_1776_astropy-12907@sha256:" + "b" * 64
 
@@ -106,7 +88,7 @@ def test_source_images_admit_only_the_source_tasks_own_images(
         ),
     )
     settings = LoweringSettings(machine_runtime(), rollout_limits(), source_images=frozenset(source_images))
-    factories = ShellboxContext(AvailableFactory(backend) for backend in (Backend.GVISOR, Backend.SHELLSIM))
+    factories = ShellboxContext((GvisorMachineFactory(),))
     if refused is not None:
         with pytest.raises(InvalidTaskSpec, match=f"{refused} must be"):
             lower(task, settings, factories)
@@ -126,7 +108,7 @@ def test_missing_workdir_resolves_before_machine_creation(directory: str | None)
     )
     policy = load_policy(Path(__file__).parents[1] / "src/taskforge/policy/defaults")
     task = arithmetic_task(environment_requirements=declared.model_copy(update={"capabilities": ("shell",)}))
-    spec = lower(task, lowering_settings(policy), ShellboxContext((AvailableFactory(Backend.GVISOR),)))
+    spec = lower(task, lowering_settings(policy), ShellboxContext((GvisorMachineFactory(),)))
     assert spec.task.environment_requirements.working_directory == (directory or "/workspace")
     assert spec.task_machine is not None
     assert machine_spec(spec.task.environment_requirements, package_workspace="/workspace").workdir == (
@@ -148,7 +130,7 @@ def test_policy_memory_and_actual_grader_timeout_reach_both_machine_specs() -> N
         timeout=900,
     )
     task = arithmetic_task(grader=package, environment_requirements=requirements(image=GRADER_BASE_IMAGE))
-    spec = lower(task, settings, ShellboxContext((AvailableFactory(Backend.GVISOR),)))
+    spec = lower(task, settings, ShellboxContext((GvisorMachineFactory(),)))
     assert spec.task_machine is not None and spec.verifier_machine is not None
     assert spec.task_machine.memory_mb == spec.verifier_machine.memory_mb == memory_mb
     assert spec.task_machine.cpus == spec.verifier_machine.cpus == 1
@@ -200,9 +182,6 @@ async def test_authored_interface_errors_return_tool_feedback(
         task = arithmetic_task().model_copy(update={"grader": grader})
         message = "needs non-empty criteria" if defect == "checklist" else "needs non-empty reference answers"
     settings = LoweringSettings(machine_runtime(), rollout_limits())
-    factories = ShellboxContext((AvailableFactory(Backend.SHELLSIM),))
-    with pytest.raises(InvalidTaskSpec, match=message):
-        lower(task, settings, factories)
     controls = (Control(Candidate("12"), RewardBand(Outcome.GRADED, 1), ControlKind.POSITIVE),)
     files = {"/task.json": task.model_dump_json().encode(), "/controls.json": CONTROLS.dump_json(controls)}
 
@@ -211,7 +190,8 @@ async def test_authored_interface_errors_return_tool_feedback(
 
     ctx = Context(log=EventLog())
     ctx.handle(ReadFile, read)
-    tool = tool_type(partial(submit_gate, settings=settings, machines=factories), "/task.json", "/controls.json")
+    gate = partial(submit_gate, settings=settings, machines=ShellboxContext())
+    tool = tool_type(gate, "/task.json", "/controls.json")
     result = await tool(ctx, {})
     assert isinstance(result, ToolResult) and message in result.content
     await ctx.drain()

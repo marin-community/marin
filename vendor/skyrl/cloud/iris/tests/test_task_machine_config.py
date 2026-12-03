@@ -42,6 +42,12 @@ def test_local_options_alone_cannot_enable_the_backend():
         machines.check(MachineSpec(HostImage()))
 
 
+def test_evaluation_overrides_require_an_enabled_backend():
+    config = composed_config({"factory_order": ["local"], "evaluation_backend_options": {"daytona": {}}})
+    with pytest.raises(ValueError, match="no backend in the deployment order"):
+        machine_contexts(config.environment.task_sessions)
+
+
 @pytest.mark.parametrize(
     "key,error",
     [

@@ -72,7 +72,7 @@ class RoundVerifier:
         return machine
 
     async def grade(self, cleanup: AsyncExitStack, verifier: Verifier) -> GradeResult:
-        """Run a staged verifier while holding the round's lock."""
+        """Run a staged verifier. The caller holds the round's lock."""
         try:
             async with asyncio.timeout_at(verifier.startup_deadline):
                 machine = await self._machine(verifier.request)

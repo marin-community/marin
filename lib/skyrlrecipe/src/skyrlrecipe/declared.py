@@ -28,8 +28,7 @@ def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _
     training = {name: settings[name] for name in order if name in settings}
     evaluation = dict(training)
     for name, options in (settings.get("evaluation_backend_options") or {}).items():
-        if name in order:
-            evaluation[name] = {**training.get(name, {}), **options}
+        evaluation[name] = {**training.get(name, {}), **options}
     return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 
