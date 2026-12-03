@@ -33,6 +33,13 @@ def test_a_resolved_one_trial_selection_builds_its_own_corpus():
     assert one_trial_corpus.name != default_corpus.name
 
 
+def test_an_explicit_default_trial_count_resolves_as_the_default():
+    default = resolve_selection(EvaluationSelection(benchmark="gpqa-diamond"), PromptFormat.CHAT)
+    count = selection_dataset(EvaluationSelection(benchmark="gpqa-diamond"), PromptFormat.CHAT).protocol.trials.count
+
+    assert resolve_selection(EvaluationSelection(benchmark="gpqa-diamond", trials=count), PromptFormat.CHAT) == default
+
+
 def test_an_undeclared_trial_count_fails_at_resolution():
     with pytest.raises(ValueError):
         selection_dataset(EvaluationSelection(benchmark="gpqa-diamond", trials=2), PromptFormat.CHAT)

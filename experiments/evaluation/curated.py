@@ -85,7 +85,12 @@ def selection_dataset(selection: EvaluationSelection, model_format: PromptFormat
 
 
 def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat | None) -> ResolvedEvaluationSelection:
+    """The selection as it runs; a trial count is kept only when it is not the benchmark's default."""
     dataset = selection_dataset(selection, model_format)
+    trials = selection.trials
+    if trials is not None:
+        default = selection_dataset(selection.model_copy(update={"trials": None}), model_format)
+        trials = None if default.protocol.trials.count == trials else trials
     form = {"chat_generation": PromptFormat.CHAT, "text_generation": PromptFormat.COMPLETION}.get(
         dataset.protocol.operation
     )
@@ -93,7 +98,7 @@ def resolve_selection(selection: EvaluationSelection, model_format: PromptFormat
         benchmark=selection.benchmark,
         protocol=dataset.protocol_name,
         num_fewshot=dataset.protocol.num_fewshot,
-        trials=selection.trials,
+        trials=trials,
         prompt_format=form,
         partitions=selection.partitions,
     )
