@@ -8,16 +8,16 @@ from copy import deepcopy
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from types import SimpleNamespace
 
 import click
 import pytest
 import yaml
 from click.testing import CliRunner
-from fray.types import ANY_REGION
+from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
-from marin.experiment.tracking import TrackingOptions
 from marin.rl.skyrl import IrisSkyRLExecution, skyrl_execution
 from marin.rl.skyrl_records import RESOLVED_LAUNCH_FILENAME
 from rigging.filesystem.storage_path import StoragePath
@@ -295,14 +295,14 @@ def test_resume_inherits_the_source_runs_initializer(
     resume_args = ("--resume", f"{source.name}@{source.version}")
     composed = []
     if not explicit_init:
-        compose_preset = rl_gate.compose_preset
+        validated_preset_config = rl_gate.validated_preset_config
 
-        def record_composition(preset, inputs):
-            config = compose_preset(preset, inputs)
+        def record_composition(*args):
+            config = validated_preset_config(*args)
             composed.append(config)
             return config
 
-        monkeypatch.setattr(rl_gate, "compose_preset", record_composition)
+        monkeypatch.setattr(rl_gate, "validated_preset_config", record_composition)
     planned = plan(table, preset.name, *resume_args)
     assert planned.exit_code == 0, (planned.output, planned.exception)
     assert f"  model: {source_model['identity']}\n" in planned.output
@@ -409,6 +409,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _cluster: durable)
     fake_s3(monkeypatch)
     monkeypatch.setattr(rl, "_status", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(rl, "_launch_issue", lambda *_args: None)
     monkeypatch.setattr(sys, "argv", [module, *argv])
     monkeypatch.delitem(sys.modules, module)
     submitted = []
@@ -422,8 +423,9 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv, tracking):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description):
         assert entry_module == module
+        assert tags == JobTags(category="rl") and description is None
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
         preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
@@ -593,22 +595,57 @@ def test_mochi_agentic_plan_collects_attempts_with_exports_disabled(selection, t
     assert document["run"]["export_hf"] is False
 
 
-_ISSUE_73 = "https://github.com/marin-community/marin/issues/73"
-_ISSUE_7 = "https://github.com/marin-community/marin/issues/7"
+@pytest.mark.parametrize(
+    "text",
+    ["73", "marin-community/marin#73", "Marin-Community/Marin#73", "https://github.com/marin-community/marin/issues/73"],
+)
+def test_the_issue_option_takes_a_number_the_short_form_or_the_url(text):
+    assert rl._issue_number(None, None, text) == 73
 
 
 @pytest.mark.parametrize(
-    ("flags", "issue", "tags"),
+    ("text", "message"),
     [
-        (TrackingOptions(), None, TrackingOptions(category="rl")),
-        (TrackingOptions(), 73, TrackingOptions(category="rl", gh_issue=_ISSUE_73)),
-        (
-            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7, description="Made-up note."),
-            73,
-            TrackingOptions(category="ci-testing", gh_issue=_ISSUE_7, description="Made-up note."),
-        ),
+        ("other-org/other-repo#73", "is not in marin-community/marin"),
+        ("https://github.com/other-org/other-repo/issues/73", "is not in marin-community/marin"),
+        ("0", "is not an issue"),
+        ("#73", "is not an issue"),
+        ("https://github.com/marin-community/marin/pull/73", "is not an issue"),
     ],
-    ids=["untagged", "issue-only", "flags-win"],
 )
-def test_issue_supplies_the_issue_tag_unless_a_tracking_flag_names_one(flags, issue, tags):
-    assert rl._launch_tracking(flags, issue) == tags
+def test_the_issue_option_refuses_another_repository_and_other_forms(text, message):
+    with pytest.raises(click.BadParameter, match=message):
+        rl._issue_number(None, None, text)
+
+
+@pytest.mark.parametrize(
+    ("stored", "flag", "expected"),
+    [
+        ({"a": None, "b": None}, None, None),
+        ({"a": None, "b": None}, 73, 73),
+        ({"a": 73, "b": None}, None, 73),
+        ({"a": 73, "b": 73}, 73, 73),
+        ({"a": 73, "b": 74}, None, None),
+    ],
+    ids=["new-run", "flag", "resume-without-flag", "resume-with-flag", "runs-stored-under-two-issues"],
+)
+def test_a_launch_keeps_the_issue_its_runs_are_stored_under(monkeypatch, stored, flag, expected):
+    monkeypatch.setattr(
+        rl.rl_publication,
+        "read_attempts",
+        lambda export, view=None: {"attempt": SimpleNamespace(issue=stored[export.split("/")[-2]])},
+    )
+    runs = tuple(SimpleNamespace(path=lambda prefix, name=name: f"{prefix}/{name}") for name in stored)
+    preset = SNOWBALL.by_name["train-long"]
+
+    assert rl._launch_issue(rl.RLExperiment(runs=runs), preset, flag) == expected
+
+
+def test_a_launch_refuses_an_issue_other_than_the_stored_one(monkeypatch):
+    monkeypatch.setattr(
+        rl.rl_publication, "read_attempts", lambda export, view=None: {"attempt": SimpleNamespace(issue=73)}
+    )
+    run = SimpleNamespace(path=lambda prefix: f"{prefix}/a")
+
+    with pytest.raises(click.BadParameter, match="conflicting lineage issues"):
+        rl._launch_issue(rl.RLExperiment(runs=(run,)), SNOWBALL.by_name["train-long"], 74)

@@ -30,6 +30,7 @@ from iris.client.client import IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.types import JobName
 from iris.resources.state import JobState
+from iris.rpc import job_pb2
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply, materialized_config, run
 from marin.rl import skyrl as skyrl_api
@@ -82,10 +83,10 @@ def test_snowball_plans_generation_and_training_launches(selection, tmp_path, mo
     launch_paths = {}
 
     def collect_plan(paths, **_):
-        # A CLI plan discards the composed config. Validate the emitted documents in one native process.
-        (source,) = paths
-        shutil.copyfile(source, launch_path)
-        return []
+        # A status command discards the composed configs. Validate the emitted launches in one native process.
+        planned, _nominal = paths
+        shutil.copyfile(planned, launch_path)
+        return [{}, {}]
 
     table = snowball_model.SNOWBALL
     name, version = "tests/evaluation-init", "2026.11.17"
@@ -837,9 +838,12 @@ def test_submission_exit_codes_and_publication_retries(
     set_job_info(None)
     result = CliRunner().invoke(selected, invoked)
     assert result.exit_code == expected, (result.output, result.exception)
+    # "data-short" passes no --issue; its run is already stored under issue 73, like a retry.
+    launch_tags = job_pb2.JobTags(category="rl", gh_issue="https://github.com/marin-community/marin/issues/73")
+    assert [call.kwargs["tags"] for call in client.submit.call_args_list] == [launch_tags] * client.submit.call_count
     if "candidate-compose" in case:
         assert "native configuration cannot be composed:" in result.output and "gspo" in result.output.lower()
-        assert "Compose document 1/1" in result.output
+        assert "Compose document 1/2" in result.output
     if case == "unexpected":
         assert "KeyError" in result.output and "grader_kind_counts" in result.output
     if case == "child":
@@ -906,6 +910,8 @@ def test_submission_exit_codes_and_publication_retries(
         repeated.output,
         repeated.exception,
     )
+    # The retry passed no --issue: its coordinator is still tagged with the run's stored issue.
+    assert [call.kwargs["tags"] for call in client.submit.call_args_list] == [launch_tags] * client.submit.call_count
     recovered = printed_status(repeated.stdout)
     assert recovered["publication"]["unserved_records"] == [] and recovered["publication"]["errors"] == []
     assert {row["attempt_id"]: row["issue"] for row in recovered["runs"]} == (

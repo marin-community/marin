@@ -41,16 +41,17 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 import click
+from fray.types import JobTags
 from iris.cli.tracking import description_option, tracking_options
 
 from marin.execution.artifact import is_mutable_version, validate_version
 from marin.execution.build_context import BuildContext, VersionCodex, build_context
 from marin.execution.lazy import ArtifactStep, lower, run
-from marin.experiment.tracking import TrackingOptions
 
 BuildResult = ArtifactStep | Mapping[str, ArtifactStep] | list[ArtifactStep] | tuple[ArtifactStep, ...]
 
-BuildRunner = Callable[[list[ArtifactStep], int, TrackingOptions], None]
+# Called with the handles, ``--max-concurrent``, the ``--tracking-*`` tags and ``--description``.
+BuildRunner = Callable[[list[ArtifactStep], int, JobTags, str | None], None]
 
 
 def _version_callback(ctx: click.Context, param: click.Parameter, value: str) -> str:
@@ -124,17 +125,23 @@ def _print_plan(handles: list[ArtifactStep]) -> None:
         click.echo(f"  {handle.name}@{handle.version}{flag}")
 
 
-def _run_locally(handles: list[ArtifactStep], max_concurrent: int, _tracking: TrackingOptions) -> None:
+def _run_locally(handles: list[ArtifactStep], max_concurrent: int, _tags: JobTags, _description: str | None) -> None:
     run(*handles, max_concurrent=max_concurrent)
 
 
-def build_options_with_runner(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
+def build_options_with_runner(
+    fn: Callable[..., BuildResult],
+    runner: BuildRunner,
+    *,
+    tag_options: Callable[[Callable[..., None]], Callable[..., None]] = tracking_options,
+) -> Callable[..., None]:
     """Add shared build options and delegate ``--run`` to a domain-specific runner.
 
     Also adds the ``--tracking-*`` and ``--description`` options, for a runner that submits Iris jobs; it
-    receives them as a :class:`TrackingOptions`.
+    receives the tags as a ``JobTags`` and the description beside them. A launcher with its own issue
+    option passes the ``iris.cli.tracking`` options it wants as ``tag_options``.
     """
-    return tracking_options(description_option(_build_wrapper(fn, runner)))
+    return tag_options(description_option(_build_wrapper(fn, runner)))
 
 
 def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Callable[..., None]:
@@ -182,7 +189,7 @@ def _build_wrapper(fn: Callable[..., BuildResult], runner: BuildRunner) -> Calla
         if not do_run:
             _print_plan(handles)
             return
-        runner(handles, max_concurrent, TrackingOptions(tracking_category, tracking_gh_issue, description))
+        runner(handles, max_concurrent, JobTags(category=tracking_category, gh_issue=tracking_gh_issue), description)
 
     return wrapper
 

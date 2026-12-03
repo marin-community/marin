@@ -15,13 +15,13 @@ from unittest.mock import MagicMock
 import click
 import pytest
 from click.testing import CliRunner
+from fray.types import JobTags
 from iris.client.client import IrisClient, IrisContext, iris_ctx_scope
 from iris.cluster.client.job_info import JobInfo, set_job_info
 from iris.cluster.types import JobName
 from iris.rpc import job_pb2
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import OUT, ArtifactStep, apply
-from marin.experiment.tracking import TrackingOptions
 from marin.rl.cli import _coordinator_request, rl_build_options
 from marin.rl.skyrl import IrisSkyRLExecution
 from rigging.timing import Duration
@@ -61,7 +61,8 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         ("--version", "2026.09.21", "--run", "--max-concurrent", "3"),
         Path("/workspace/marin"),
         {"DAYTONA_API_KEY": "secret"},
-        TrackingOptions(),
+        JobTags(),
+        None,
     )
 
     assert cluster_config == "lib/iris/config/marin.yaml"
@@ -105,6 +106,10 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     set_job_info(info)
     try:
         with iris_ctx_scope(IrisContext.from_job_info(info)):
+            refused = CliRunner().invoke(direct, ["--version", "2026.09.21", "--run", "--description", "Made-up note."])
+            assert refused.exit_code == 2, (refused.output, refused.exception)
+            assert "Inside an Iris job it runs the graph in place and they would be ignored" in refused.output
+            assert not Path(step.path(str(tmp_path)), "result.txt").exists()
             result = CliRunner().invoke(direct, ["--version", "2026.09.21", "--run"])
         assert result.exit_code == 0, (result.output, result.exception)
         assert Path(step.path(str(tmp_path)), "result.txt").read_text() == "completed"
@@ -167,7 +172,8 @@ def test_coordinator_request_requires_a_skyrl_step() -> None:
             ("--run",),
             Path("/workspace/marin"),
             {},
-            TrackingOptions(),
+            JobTags(),
+            None,
         )
 
 
