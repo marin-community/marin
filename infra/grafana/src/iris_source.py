@@ -211,10 +211,13 @@ class IrisSource:
             if len(backends) != 1:
                 continue
             availability = backends[0].get("availability", {})
-            if availability.get("version") not in _CAPACITY_VERSIONS_WITH_BANDS:
-                continue
             if int(availability.get("observationEpochMs", 0)) < cutoff_ms:
                 continue
+            version = availability.get("version")
+            if version not in _CAPACITY_VERSIONS_WITH_BANDS:
+                raise UpstreamError(
+                    "iris", f"{peer['peerId']}: unsupported capacity snapshot version {version}", status_code=502
+                )
             held = {entry["band"]: entry.get("amounts", {}) for entry in availability.get("heldByBand", [])}
             for chip_type, raw_total in availability.get("totalAmounts", {}).items():
                 total = int(raw_total)

@@ -305,6 +305,28 @@ def test_preemptible_capacity_counts_idle_and_low_priority_chips_from_fresh_peer
     ]
 
 
+def test_preemptible_capacity_surfaces_unsupported_snapshot_schema():
+    peer = {
+        "peerId": "cw-new",
+        "reachable": True,
+        "backends": [
+            {
+                "kind": "kubernetes",
+                "availability": {
+                    "version": 4,
+                    "observationEpochMs": str(int(datetime.now(UTC).timestamp() * 1000)),
+                },
+            }
+        ],
+    }
+    source = _iris(lambda request: httpx.Response(200, json={"peers": [peer]}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 502
+    assert response.json()["error"] == "cw-new: unsupported capacity snapshot version 4"
+
+
 # --- GithubSource ----------------------------------------------------------
 
 
