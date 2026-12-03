@@ -32,7 +32,7 @@ from iris.cluster.types import Entrypoint
 from iris.jax.multigpu import IRIS_MULTIGPU_PROCESS_INDEX_ENV, MultiGpuHook
 from jax.experimental import multihost_utils
 from jax.random import PRNGKey
-from jax.sharding import NamedSharding, PartitionSpec as P
+from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from levanter.testing.helpers import skip_if_no_torch
 from rigging.filesystem.storage_path import StoragePath
 from rigging.port_lease import allocate_tcp_port
@@ -55,6 +55,7 @@ from levanter.compat.hf_checkpoints import (
 )
 from levanter.models.gpt2 import Gpt2Config, Gpt2LMHeadModel
 from levanter.grug.sharding import compact_grug_mesh
+from levanter.testing.devices import use_test_devices
 from levanter.testing.helpers import use_test_mesh
 from levanter.testing.tokenizer import llama3_style_chat_tokenizer
 from levanter.utils.byte_budget import HostByteBudget
@@ -803,7 +804,7 @@ class TinyVisionModel(ModuleWithStateDictSerialization, VisionModelWithHfSeriali
         return {with_prefix(prefix, "weight"): self.weight}
 
 
-@pytest.mark.parametrize("prefix", [None, "vision_model"])
+@pytest.mark.parametrize("prefix", [None, "", "vision_model"])
 def test_vision_converter_restores_weights_and_missing_buffers(tmp_path, prefix):
     config = TinyVisionConfig(width=2)
     reference_config = config.to_hf_config()
@@ -811,7 +812,7 @@ def test_vision_converter_restores_weights_and_missing_buffers(tmp_path, prefix)
     reference_config.auto_map = {"AutoModel": "modeling_reference.ReferenceVisionModel"}
     reference_config.save_pretrained(tmp_path)
     weights = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.float32)
-    safetensors.numpy.save_file({with_prefix(prefix, "weight"): weights}, str(tmp_path / SAFE_TENSORS_MODEL))
+    safetensors.numpy.save_file({with_prefix(prefix or None, "weight"): weights}, str(tmp_path / SAFE_TENSORS_MODEL))
     converter = HfVisionCheckpointConverter(
         TinyVisionConfig,
         reference_checkpoint=str(tmp_path),
@@ -849,39 +850,59 @@ def test_vision_converter_accepts_dynamic_config_class_name(tmp_path):
     assert issubclass(converter.HfConfigClass, HfViTConfig)
 
 
-def test_vision_converter_exports_bundled_processor(tmp_path, local_gpt2_tokenizer_path):
-    processor = transformers.CLIPProcessor(
-        image_processor=transformers.CLIPImageProcessorPil(crop_size={"height": 48, "width": 48}),
-        tokenizer=transformers.AutoTokenizer.from_pretrained(local_gpt2_tokenizer_path),
+def test_vision_converter_exports_image_processor(tmp_path):
+    image_processor = transformers.ViTImageProcessorPil(size={"height": 48, "width": 48})
+    converter = HfVisionCheckpointConverter(
+        TinyVisionConfig, HfConfigClass=HfViTConfig, image_processor=image_processor
     )
-    converter = HfVisionCheckpointConverter(TinyVisionConfig, HfConfigClass=HfViTConfig, processor=processor)
     with use_test_mesh():
         model = TinyVisionModel.init(TinyVisionConfig(width=2), key=PRNGKey(0))
         converter.save_pretrained(model, str(tmp_path), save_reference_code=False)
 
-    restored = transformers.AutoProcessor.from_pretrained(tmp_path, local_files_only=True)
-    assert isinstance(restored, transformers.CLIPProcessor)
-    assert restored.image_processor.crop_size == {"height": 48, "width": 48}
-    assert restored.tokenizer.get_vocab() == processor.tokenizer.get_vocab()
+    restored = transformers.ViTImageProcessorPil.from_pretrained(tmp_path, local_files_only=True)
+    assert restored.size == {"height": 48, "width": 48}
+    assert not (tmp_path / "tokenizer.json").exists()
 
 
+@pytest.mark.multidevice
 @pytest.mark.parametrize("resize", [False, True])
-def test_lm_converter_preserves_or_resizes_checkpoint_vocabulary(tmp_path, local_gpt2_tokenizer_path, resize):
+def test_lm_converter_preserves_or_resizes_checkpoint_vocabulary(tmp_path, resize):
     config = Gpt2Config(max_seq_len=8, hidden_dim=8, num_layers=1, num_heads=1, use_flash_attention=False)
-    converter = HfLmCheckpointConverter(Gpt2Config, HfConfigClass=HfGpt2Config, tokenizer=local_gpt2_tokenizer_path)
-    checkpoint_vocab = converter.Vocab.resize(converter.Vocab.size + 3)
-    with use_test_mesh():
+    tokenizer = llama3_style_chat_tokenizer()
+    tokenizer.add_tokens(["world"])
+    converter = HfLmCheckpointConverter(Gpt2Config, HfConfigClass=HfGpt2Config, tokenizer=tokenizer)
+    checkpoint_vocab = converter.Vocab.resize(converter.Vocab.size + 1)
+    with use_test_devices(2) as devices, use_test_mesh(mesh=Mesh(np.array(devices), ("data",))) as mesh:
         original = Gpt2LMHeadModel.init(checkpoint_vocab, config, key=PRNGKey(7))
         converter.save_pretrained(original, str(tmp_path), save_reference_code=False)
+        loaded = converter.load_pretrained(
+            Gpt2LMHeadModel,
+            ref=str(tmp_path),
+            axis_mapping={"vocab": "data"} if resize else None,
+            resize_vocab_to_match_tokenizer=resize,
+        )
+        expected_size = converter.Vocab.size if resize else checkpoint_vocab.size
+        assert loaded.Vocab.size == expected_size
+        actual_embeddings = loaded.embeddings.token_embeddings.weight.array
         if resize:
-            loaded = converter.load_pretrained(
-                Gpt2LMHeadModel, ref=str(tmp_path), resize_vocab_to_match_tokenizer=True
-            )
-        else:
-            loaded = converter.load_pretrained(Gpt2LMHeadModel, ref=str(tmp_path))
-    expected_size = converter.Vocab.size if resize else checkpoint_vocab.size
-    assert loaded.Vocab.size == expected_size
-    np.testing.assert_array_equal(
-        loaded.embeddings.token_embeddings.weight.array,
-        original.embeddings.token_embeddings.weight.array[:expected_size],
+            assert actual_embeddings.sharding.is_equivalent_to(NamedSharding(mesh, P("data", None)), ndim=2)
+        np.testing.assert_array_equal(
+            actual_embeddings,
+            original.embeddings.token_embeddings.weight.array[:expected_size],
+        )
+
+
+def test_lm_export_applies_config_overrides_after_tokenizer_metadata(tmp_path):
+    config = Gpt2Config(max_seq_len=8, hidden_dim=8, num_layers=1, num_heads=1, use_flash_attention=False)
+    tokenizer = llama3_style_chat_tokenizer()
+    converter = HfLmCheckpointConverter(
+        Gpt2Config, HfConfigClass=HfGpt2Config, tokenizer=tokenizer, config_overrides={"eos_token_id": 4}
     )
+
+    with use_test_mesh():
+        model = Gpt2LMHeadModel.init(converter.Vocab, config, key=PRNGKey(0))
+        converter.save_pretrained(model, str(tmp_path), save_reference_code=False)
+
+    saved = HfGpt2Config.from_pretrained(tmp_path)
+    assert saved.eos_token_id == 4
+    assert saved.bos_token_id == tokenizer.bos_token_id

@@ -39,6 +39,7 @@ from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
 from levanter.checkpoint import CheckpointerConfig, load_checkpoint
+from levanter.compat.hf_checkpoints import _load_pretrained_model
 from levanter.field_dtype_overrides import with_field_dtype_overrides
 from levanter.data.dataset import ListAsyncDataset
 from levanter.data.text.datasets import DirectDatasetComponent, LmDataConfig
@@ -312,13 +313,17 @@ def test_snowball_load_pretrained_machinery_is_exact():
     Vocab = Axis("vocab", cfg.vocab_size)
     with jax.set_mesh(compact_grug_mesh(expert_axis_size=1)):
         src = SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(5))
-        sd = to_torch_compatible_state_dict(src)
-
-        def restore(state_dict):
-            template = SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(0))
-            return from_torch_compatible_state_dict(template, state_dict)
-
-        loaded = hax.named_jit(restore)(sd)
+        state_dict = to_torch_compatible_state_dict(src, prefix="model")
+        # Restore donates its input buffers, so keep the source model's weights out of the state dict.
+        host_state_dict = jax.device_get(state_dict)
+        converter = SimpleNamespace(ignore_prefix="model", load_state_dict=lambda _ref, _dtype: host_state_dict)
+        loaded = _load_pretrained_model(
+            converter,
+            lambda: SnowballLMHeadModel.init(Vocab, cfg, key=jax.random.key(0)),
+            ref=None,
+            axis_mapping=None,
+            dtype=None,
+        )
 
         ids = _device_batched_ids(cfg.vocab_size, 8)
         run = hax.named_jit(lambda m, x: m(x))

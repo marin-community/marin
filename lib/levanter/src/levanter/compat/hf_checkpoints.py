@@ -771,7 +771,13 @@ class HfCheckpointIO(Generic[LevConfig]):
             config_overrides = cast(dict, mergedeep.merge({}, self.config_overrides, config_overrides))
         return dataclasses.replace(self, config_overrides=config_overrides)  # type: ignore
 
-    def _merge_hf_config(self, config: HfConfig, *, fallback_architecture: Optional[str] = None) -> dict:
+    def _merge_hf_config(
+        self,
+        config: HfConfig,
+        *,
+        fallback_architecture: Optional[str] = None,
+        derived_config: Optional[dict] = None,
+    ) -> dict:
         """Merge reference metadata and explicit overrides into an exported config."""
         dict_config = config.to_dict()
 
@@ -795,10 +801,7 @@ class HfCheckpointIO(Generic[LevConfig]):
                 if value is not None:
                     dict_config[key] = value
 
-        if self.config_overrides:
-            dict_config = cast(dict, mergedeep.merge({}, dict_config, self.config_overrides))
-
-        return dict_config
+        return cast(dict, mergedeep.merge({}, dict_config, derived_config or {}, self.config_overrides or {}))
 
     def _resolve_save_reference_code(self, save_reference_code: Optional[bool]) -> bool:
         """Determine whether reference code should be bundled with the checkpoint."""
@@ -1286,7 +1289,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
         def initialize():
             return model_cls.init(Vocab, config, key=PRNGKey(0))
 
-        lev_model = _load_pretrained_model(self, initialize, ref, axis_mapping, dtype)
+        transform = None
         if Vocab.size != tokenizer_Vocab.size:
             logger.info(
                 "Model vocab size (%d) does not match tokenizer vocab size (%d).",
@@ -1296,25 +1299,20 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
             if resize_vocab_to_match_tokenizer:
                 logger.info("Resizing model vocabulary to %d tokens.", tokenizer_Vocab.size)
 
-                @haliax.named_jit(axis_resources=axis_mapping, out_axis_resources=axis_mapping)
-                def resize(model):
+                def resize_vocab(model):
                     return model.resize_vocab(tokenizer_Vocab.size)
 
-                lev_model = resize(lev_model)
+                transform = resize_vocab
             else:
                 logger.info("Leaving model vocabulary unchanged.")
-        return lev_model
+
+        return _load_pretrained_model(self, initialize, ref, axis_mapping, dtype, transform=transform)
 
     def _build_hf_config_dict(self, model: ModelWithHfSerializationMixin) -> dict:
         """Construct the Hugging Face config dictionary for the provided model."""
         config = model.config.to_hf_config(model.Vocab.size)
-        dict_config = self._merge_hf_config(
-            config,
-            fallback_architecture=_causal_lm_architecture_name(self.HfConfigClass),
-        )
-
+        tokenizer_dependent_config = {}
         if self.tokenizer:
-            tokenizer_dependent_config = {}
             suppress_tokens = []
             if self.tokenizer.pad_token_id is not None:
                 tokenizer_dependent_config["pad_token_id"] = self.tokenizer.pad_token_id
@@ -1328,11 +1326,13 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
                 suppress_tokens.append(self.tokenizer.bos_token_id)
             if len(suppress_tokens) > 0:
                 tokenizer_dependent_config["begin_suppress_tokens"] = list(set(suppress_tokens))
-            dict_config = mergedeep.merge({}, dict_config, tokenizer_dependent_config)
 
-        dict_config = _add_legacy_rope_keys(dict_config)
-
-        return dict_config
+        dict_config = self._merge_hf_config(
+            config,
+            fallback_architecture=_causal_lm_architecture_name(self.HfConfigClass),
+            derived_config=tokenizer_dependent_config,
+        )
+        return _add_legacy_rope_keys(dict_config)
 
     def _load_reference_generation_config(self) -> GenerationConfigDict | None:
         if self.reference_checkpoint is None:
@@ -1446,7 +1446,7 @@ class HfLmCheckpointConverter(HfCheckpointIO[MConfig]):
 class HfVisionCheckpointConverter(HfCheckpointIO[VisionConfig]):
     """Convert standalone vision encoder checkpoints."""
 
-    processor: Optional["ProcessorMixin | BaseImageProcessor"] = None
+    image_processor: Optional[BaseImageProcessor] = None
 
     def __init__(
         self,
@@ -1457,8 +1457,10 @@ class HfVisionCheckpointConverter(HfCheckpointIO[VisionConfig]):
         trust_remote_code: bool = False,
         ignore_prefix: Optional[str] = None,
         *,
-        processor: Optional["ProcessorMixin | BaseImageProcessor"] = None,
+        image_processor: Optional[BaseImageProcessor] = None,
     ):
+        if image_processor is not None and not isinstance(image_processor, BaseImageProcessor):
+            raise TypeError("image_processor must be a Hugging Face BaseImageProcessor")
         ref = _coerce_to_rr(reference_checkpoint) if reference_checkpoint is not None else None
         hf_class = self._infer_config_class(HfConfigClass, ref, trust_remote_code)
         self.__default_init__(  # type: ignore
@@ -1468,7 +1470,7 @@ class HfVisionCheckpointConverter(HfCheckpointIO[VisionConfig]):
             config_overrides=config_overrides,
             trust_remote_code=trust_remote_code,
             ignore_prefix=ignore_prefix,
-            processor=processor,
+            image_processor=image_processor,
         )
 
     def load_pretrained(
@@ -1512,21 +1514,24 @@ class HfVisionCheckpointConverter(HfCheckpointIO[VisionConfig]):
             export_host_budget_bytes=export_host_budget_bytes,
             max_concurrent_shards=max_concurrent_shards,
             dtype=dtype,
-            save_extra_metadata=self.processor.save_pretrained if self.processor is not None else None,
+            save_extra_metadata=self.image_processor.save_pretrained if self.image_processor is not None else None,
             **hf_upload_kwargs,
         )
 
 
-def _load_pretrained_model(converter, initialize, ref, axis_mapping, dtype):
+def _load_pretrained_model(converter, initialize, ref, axis_mapping, dtype, *, transform: Callable | None = None):
     state_dict = converter.load_state_dict(ref, dtype)
     prefix = converter.ignore_prefix
-    if prefix and not any(k.startswith(f"{prefix}.") for k in state_dict):
+    if not prefix or not any(k.startswith(f"{prefix}.") for k in state_dict):
         prefix = None
 
     def restore(state_dict):
         # Initialize inside JIT so buffers omitted from the checkpoint retain their values.
         # XLA eliminates initialization of parameters replaced by checkpoint weights.
         model = from_torch_compatible_state_dict(initialize(), state_dict, prefix=prefix)
+        if transform is not None:
+            # The checkpoint vocabulary can be indivisible under the output axis mapping.
+            model = transform(model)
         return haliax.shard_with_axis_mapping(model, axis_mapping)
 
     restore = haliax.named_jit(
