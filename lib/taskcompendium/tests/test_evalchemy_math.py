@@ -97,6 +97,10 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
         ("**Double-check:** 3 + 4 + 9 = 16 eggs total.\n\nSo the final answer is 18.", "How much?", "18", 1),
         ("She earns $18 per day.\n\nCheck: 9 + 3 + 4 = 16.", "How much?", "18", 1),
         ("She earns $18 per day (check: 9 + 3 + 4 = 16).", "How much?", "18", 1),
+        ("There are **9 eggs** left, at $2 each. The answer is 18.", "How much?", "18", 1),
+        ("Answer: 12\nLet me correct that calculation.\nAnswer: 18", "How much?", "18", 1),
+        ("Answer: 12\nLet me correct that calculation.\nAnswer: 18", "How much?", "12", 0),
+        ("**Answer:** Allen's age 10 years from now will be **109**.", "How old?", "109", 1),
     ],
 )
 def test_gsm8k_flexible_extract_prefers_the_conclusion(response, question, answer, reward):

@@ -199,6 +199,13 @@ def validate_harness_generation(profile: str, references: tuple[tuple[str, ...],
         raise InvalidTask("Only DROP accepts multi-span references")
 
 
+def _emphasized_scalar(text: str) -> str | None:
+    for bold in reversed(_GSM_BOLD.findall(text)):
+        if _ANNOTATED_SCALAR.fullmatch(bold.strip()):
+            return bold.strip()
+    return None
+
+
 def _gsm8k_flexible_answer(response: str) -> str:
     response = final_text(truncate_response(response, GSM8K_STOPS))
     boxed = last_boxed_answer(response.replace(r"\fbox", r"\boxed"))
@@ -218,13 +225,18 @@ def _gsm8k_flexible_answer(response: str) -> str:
     if len(paragraphs) > 1 and paragraphs[-1].startswith("(") and paragraphs[-1].endswith(")"):
         paragraphs.pop()
     last_paragraph = paragraphs[-1]
-    # Prefer an emphasized result within the final answer before reading numbers from its prose.
-    for bold in reversed(_GSM_BOLD.findall(last_paragraph)):
-        if _ANNOTATED_SCALAR.fullmatch(bold.strip()):
-            return bold.strip()
-    conclusion = _GSM_CONCLUSION.search(last_paragraph.replace("**", ""))
-    if conclusion and (number := _GSM_NUMERIC_CANDIDATE.search(conclusion["answer"])):
-        return number.group()
+    # An explicit answer in the final paragraph outranks emphasis elsewhere, and a later answer
+    # line corrects an earlier one. Within an answer line, an emphasized scalar is the result.
+    for line in reversed(last_paragraph.splitlines()):
+        if conclusion := _GSM_CONCLUSION.match(line.replace("**", "")):
+            if scalar := _emphasized_scalar(line):
+                return scalar
+            if number := _GSM_NUMERIC_CANDIDATE.search(conclusion["answer"]):
+                return number.group()
+    if matches := _GSM_FINAL_ANSWER.findall(last_paragraph.replace("**", "")):
+        return matches[-1]
+    if scalar := _emphasized_scalar(last_paragraph):
+        return scalar
     if matches := _GSM_FINAL_ANSWER.findall(response.replace("**", "")):
         return matches[-1]
     if matches := _GSM_NUMERIC_CANDIDATE.findall(response):
