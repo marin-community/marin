@@ -351,9 +351,13 @@ user_budgets:
   - user_ids: [loom]
     budget_limit: 75000
     max_band: PRIORITY_BAND_INTERACTIVE
-  # Collaborator Batch ceiling.
+  # Existing Batch grant.
+  - user_ids: [principal:human-080]
+    budget_limit: 0
+    max_band: PRIORITY_BAND_BATCH
+  # Collaborator Scavenger ceiling.
   - user_ids:
-      - principal:human-080
+      - principal:human-079
       - ruili
       - quevedo
       - pc0618
@@ -369,10 +373,5 @@ user_budgets:
       - kaiyue
       - marinazh
       - morrisy
-    budget_limit: 0
-    max_band: PRIORITY_BAND_BATCH
-  # Scavenger ceiling.
-  - user_ids:
-      - principal:human-079
     budget_limit: 0
     max_band: PRIORITY_BAND_SCAVENGER
