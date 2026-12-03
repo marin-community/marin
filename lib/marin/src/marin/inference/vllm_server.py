@@ -1080,6 +1080,10 @@ _VLLM_ENV_DEFAULTS: tuple[tuple[str, str], ...] = (
     # to stream on a busy cluster. Keep the frontend alive through load and initialization; Marin's
     # outer inference readiness timeout remains the whole-server failure boundary.
     ("VLLM_ENGINE_READY_TIMEOUT_S", "1500"),
+    # tpu-inference otherwise puts each whole MoE expert weight on one device and, across hosts,
+    # pulls every slice back to host before placing it. Host staging cuts Snowball v0.1 weight load
+    # on a v4-32 from about 540 s to about 300 s per host.
+    ("MOE_STAGE_WEIGHTS_ON_HOST", "1"),
 )
 
 
