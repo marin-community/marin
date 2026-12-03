@@ -299,11 +299,11 @@ def test_fleet_allocated_names_the_top_users_of_the_shown_buckets_only(monkeypat
 @pytest.mark.parametrize(
     "params",
     [
-        {"to": START + 7 * DAY + 1},
+        {"to": START + 14 * DAY + 1},
         {"generations": "H100,not-a-chip"},
         {"clusters": "not-a-cluster"},
     ],
-    ids=["range over 7 days", "unknown generation", "unknown cluster"],
+    ids=["range over 14 days", "unknown generation", "unknown cluster"],
 )
 def test_fleet_allocated_rejects_a_long_range_or_unknown_scope_before_any_hub_query(params):
     client, queries = recording_hub_client(_database())

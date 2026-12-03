@@ -450,7 +450,7 @@ unchanged for longer than that is missed. Tasks whose chips are not known are le
 a job without a config row, or an accelerator job whose config stores 0 chips per task. The charts
 drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
 end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
-forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 7 days, and the dashboard opens on 6
+forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 14 days, and the dashboard opens on 6
 hours with auto-refresh off. The chip-type dropdown offers the route's generations (a GPU type, or
 a TPU slice's generation). Each cluster and chip type is its own row with its own scale, so chips of
 different types are never added together. The user chart names the nineteen users with the most

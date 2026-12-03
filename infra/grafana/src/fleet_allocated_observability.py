@@ -42,7 +42,7 @@ from vllm_observability import sql_string, sql_values
 # A 7-day range took 12.9 s on the hub and a 6-hour one 5.4 s (2026-12-02), against the bridge's
 # 20 s query timeout.
 _MS_PER_HOUR = 3_600_000
-FLEET_ALLOCATED_MAX_WINDOW_MS = 7 * 24 * _MS_PER_HOUR
+FLEET_ALLOCATED_MAX_WINDOW_MS = 14 * 24 * _MS_PER_HOUR
 # A job's config is written once, at submit, and an attempt's row when it changes; a job submitted, or
 # an attempt last changed, earlier than this before the range is not seen.
 FLEET_ALLOCATED_LOOKBACK_MS = 14 * 24 * _MS_PER_HOUR
@@ -52,7 +52,8 @@ FLEET_ALLOCATED_FORWARDING_LAG_MS = 2 * 60 * 1000
 FLEET_ALLOCATED_LIVE_SAMPLE_MS = 10 * 60 * 1000
 FLEET_ALLOCATED_MIN_BUCKET_MS = 60 * 1000
 FLEET_ALLOCATED_MAX_POINTS = 360
-# One row per cluster, accelerator type, band, user and interval: 28,981 rows over 7 days.
+# One row per cluster, accelerator type, band, user and interval: 58,631 rows over 14 days ending
+# 2026-12-03, in 12.3 s on the hub.
 FLEET_ALLOCATED_MAX_SOURCE_ROWS = 200_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
 # The users named in the per-user chart, with "others" twenty legend entries; the panel plugin's user
