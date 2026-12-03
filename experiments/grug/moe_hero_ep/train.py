@@ -485,7 +485,8 @@ class GrugRunConfig:
     # GPU processes per task: > 1 runs one JAX process per GPU (multi-controller)
     # via the iris.jax.multigpu_main supervisor instead of one process per node.
     processes_per_task: int = 1
-    termination_grace_seconds: int = 60
+    # Launchers omit the dispatch grace from recipe fingerprints.
+    termination_grace_seconds: int | None = field(default=None, metadata={"fingerprint_omit_value": None})
     # Retry budgets for the training job. The two are separate gates and the job fails when either
     # one trips, thus raise them together. The defaults make a failure terminal, which is what a run
     # that cannot resume wants: a retry would repeat it from step 0. Only a run that both saves and
@@ -1937,7 +1938,9 @@ def run_grug(config: GrugRunConfig) -> None:
         processes_per_task=config.processes_per_task,
         max_retries_failure=config.max_retries_failure,
         max_task_failures=config.max_task_failures,
-        termination_grace=Duration.from_seconds(config.termination_grace_seconds),
+        termination_grace=Duration.from_seconds(
+            60 if config.termination_grace_seconds is None else config.termination_grace_seconds
+        ),
     )
 
 

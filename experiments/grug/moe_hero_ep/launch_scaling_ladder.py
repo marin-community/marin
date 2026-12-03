@@ -460,7 +460,7 @@ def build_ladder_run(
         )
         return GrugRunConfig(
             model=model,
-            termination_grace_seconds=HERO_TERMINATION_GRACE_SECONDS,
+            termination_grace_seconds=None if ctx.is_fingerprint else HERO_TERMINATION_GRACE_SECONDS,
             flops_baseline=flops_baseline,
             data=(
                 harrier_long_context_data_config(

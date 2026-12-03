@@ -524,7 +524,7 @@ def build_sft_run(
         )
         return GrugRunConfig(
             model=model,
-            termination_grace_seconds=HERO_TERMINATION_GRACE_SECONDS,
+            termination_grace_seconds=None if ctx.is_fingerprint else HERO_TERMINATION_GRACE_SECONDS,
             data=data,
             resources=ctx.runtime_arg("train_resources"),
             tensorstore_cache_bytes=HERO_TENSORSTORE_CACHE_BYTES,
