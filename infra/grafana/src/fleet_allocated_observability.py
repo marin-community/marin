@@ -50,7 +50,7 @@ FLEET_ALLOCATED_FORWARDING_LAG_MS = 2 * 60 * 1000
 FLEET_ALLOCATED_LIVE_SAMPLE_MS = 10 * 60 * 1000
 FLEET_ALLOCATED_MIN_BUCKET_MS = 60 * 1000
 FLEET_ALLOCATED_MAX_POINTS = 360
-# One row per cluster, accelerator type, band, user and interval: 28,981 rows over 7 days.
+# One row per accelerator type, band, user and interval: 28,981 rows over 7 days when cluster was also a key.
 FLEET_ALLOCATED_MAX_SOURCE_ROWS = 200_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
 FLEET_ALLOCATED_TOP_USERS = 10
@@ -133,7 +133,7 @@ def _lookback(start_ms: int, end_ms: int) -> str:
 
 
 def _attempt_intervals_sql(clusters: tuple[str, ...], start_ms: int, end_ms: int) -> str:
-    """Hub SQL: allocated attempts clipped to the range, summed per cluster, job attributes and interval."""
+    """Hub SQL: allocated attempts clipped to the range, summed per job attributes and interval."""
     lookback = _lookback(start_ms, end_ms)
     attempt_rows = f'{lookback} AND "cluster" IN ({sql_values(clusters)})'
     return f"""
@@ -148,20 +148,18 @@ live AS (
       AND {_ROW_CLUSTER} IN ({sql_values(clusters)})
 ),
 clipped AS (
-    SELECT a."cluster", a.job_id, a.submitted_at_ms, a.finished_at IS NULL AND l.task_id IS NULL AS unsampled,
+    SELECT a."cluster", a.job_id, a.submitted_at_ms,
            greatest(a.started_at, to_timestamp_millis({start_ms})) AS started,
            least(COALESCE(a.finished_at, to_timestamp_millis({end_ms})), to_timestamp_millis({end_ms})) AS ended
     FROM attempt a LEFT JOIN live l USING ("cluster", task_id, attempt_id)
     WHERE a.started_at IS NOT NULL
-      AND (a.finished_at IS NOT NULL OR a.state IN ({sql_values(_RUNNING_STATES)}))
+      AND (a.finished_at IS NOT NULL OR (a.state IN ({sql_values(_RUNNING_STATES)}) AND l.task_id IS NOT NULL))
 )
-SELECT a."cluster", c.job_id IS NULL OR COALESCE(c.accelerators_per_task, 0) = 0 AS unknown_chips,
-       a.unsampled, c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
-       SUM(COALESCE(c.accelerators_per_task, 0)) AS chips
-FROM clipped a LEFT JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
-WHERE a.started < a.ended
-  AND (c.job_id IS NULL OR c.accelerators_per_task > 0 OR c.accelerator_kind IN ({sql_values((GPU_KIND, TPU_KIND))}))
-GROUP BY 1, 2, 3, 4, 5, 6, 7, 8, 9
+SELECT c.accelerator_kind, c.accelerator_type, c.priority_band, o.user_id, a.started, a.ended,
+       SUM(c.accelerators_per_task) AS chips
+FROM clipped a JOIN cfg c USING ({_JOB_KEY}) LEFT JOIN owner o USING ({_JOB_KEY})
+WHERE a.started < a.ended AND c.accelerators_per_task > 0
+GROUP BY 1, 2, 3, 4, 5, 6
 """
 
 
@@ -174,13 +172,12 @@ def _allocated_table_sql(start_ms: int, end_ms: int, bucket_ms: int) -> str:
     )
     return f"""
 CREATE TABLE allocated AS
-SELECT b.bucket, i."cluster", i.unknown_chips, i.unsampled, i.accelerator_kind, i.accelerator_type,
-       i.priority_band, i.user_id,
+SELECT b.bucket, i.accelerator_kind, i.accelerator_type, i.priority_band, i.user_id,
        SUM(i.chips * {overlap_hours}) AS chip_hours
 FROM intervals i
 JOIN (SELECT range AS bucket FROM range(epoch_ms({first}), epoch_ms({end_ms}), INTERVAL '{bucket_ms} milliseconds')) b
   ON i.started < b.bucket + INTERVAL '{bucket_ms} milliseconds' AND i.ended > b.bucket
-GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+GROUP BY 1, 2, 3, 4, 5
 """
 
 
@@ -206,7 +203,7 @@ def fleet_allocated_dataset(
 SELECT bucket, {_generation_sql()} AS generation,
        lower(replace(COALESCE(priority_band, {sql_string(UNKNOWN)}), 'PRIORITY_BAND_', '')) AS band,
        COALESCE(user_id, {sql_string(UNKNOWN)}) AS user_id, chip_hours
-FROM allocated WHERE NOT unknown_chips AND NOT unsampled"""
+FROM allocated"""
     selected = f"SELECT * FROM ({configured}) WHERE generation IN ({sql_values(generations)})"
     chips_allocated = f"sum(chip_hours) / {bucket_ms / _MS_PER_HOUR}"
     first_whole = -(-start_ms // bucket_ms) * bucket_ms
