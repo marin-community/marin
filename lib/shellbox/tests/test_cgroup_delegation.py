@@ -173,8 +173,8 @@ def test_scope_without_a_memory_controller_still_contains_the_worker(tmp_path, m
 
     assert delegated_cgroup_parent() == scope
     cgroup = LocalCgroupPool(scope, max_idle=0).acquire(cpus=1, memory_mb=1024)
-    assert cgroup_limits_applied(cgroup.path, cpus=1, memory_mb=None)
-    assert not cgroup_limits_applied(cgroup.path, cpus=None, memory_mb=1024)
+    assert (cgroup.path / "cpu.max").read_text().split() == [str(CPU_PERIOD)] * 2
+    assert not (cgroup.path / "memory.max").exists()
     assert cgroup.close_if_empty()
     assert (scope / "worker" / "cgroup.procs").read_text().split() == ["1234"]
     assert "memory" not in (scope / "cgroup.subtree_control").read_text().split()
