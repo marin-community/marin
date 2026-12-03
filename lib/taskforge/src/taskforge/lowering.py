@@ -5,6 +5,7 @@
 
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
@@ -21,7 +22,9 @@ from taskcompendium.models import (
     GraderMachine,
     ScriptGrader,
     TaskSpec,
+    TextMessage,
     VerifyitGrader,
+    format_conversation,
     judge_spec,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
@@ -344,3 +347,98 @@ def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:
         candidate.files for candidate in candidates
     ):
         raise ValueError("Candidate files require a task machine")
+
+
+# Unicode word tokens plus contiguous runs in unsegmented CJK scripts.
+_CJK_RUN_PATTERN = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+")
+_WORD_TOKEN_PATTERN = re.compile(r"\w+", re.UNICODE)
+MIN_JACCARD_TOKENS = 6
+"""Skip token-overlap gating on very short prompts where one surgical token edit swings Jaccard sharply."""
+
+
+def _prompt_text(task: TaskSpec) -> str:
+    """Extract model-visible question text without synthetic conversation role prefixes."""
+    user_messages = [
+        event.content.strip() for event in task.context.events if isinstance(event, TextMessage) and event.role == "user"
+    ]
+    if user_messages:
+        return "\n\n".join(user_messages)
+    text_messages = [event.content.strip() for event in task.context.events if isinstance(event, TextMessage)]
+    if text_messages:
+        return "\n\n".join(text_messages)
+    return format_conversation(task.context.events)
+
+
+def _prompt_tokens(text: str) -> frozenset[str]:
+    """Unicode-aware token set with character bigrams for unsegmented CJK scripts."""
+    tokens: set[str] = set()
+    for match in _WORD_TOKEN_PATTERN.finditer(text.lower()):
+        token = match.group(0)
+        if _CJK_RUN_PATTERN.fullmatch(token):
+            if len(token) == 1:
+                tokens.add(token)
+            else:
+                tokens.update(token[i : i + 2] for i in range(len(token) - 1))
+        else:
+            tokens.add(token)
+            for run in _CJK_RUN_PATTERN.findall(token):
+                if len(run) == 1:
+                    tokens.add(run)
+                else:
+                    tokens.update(run[i : i + 2] for i in range(len(run) - 1))
+    return frozenset(tokens)
+
+
+def prompt_token_jaccard(original: str, revised: str) -> float:
+    """Unicode-aware token Jaccard similarity between two task prompts."""
+    original_tokens = _prompt_tokens(original)
+    revised_tokens = _prompt_tokens(revised)
+    if not original_tokens and not revised_tokens:
+        return 1.0
+    if not original_tokens or not revised_tokens:
+        return 0.0
+    return len(original_tokens & revised_tokens) / len(original_tokens | revised_tokens)
+
+
+def check_repair_preservation(
+    original: TaskSpec,
+    revised: TaskSpec,
+    *,
+    min_prompt_token_jaccard: float,
+    max_prompt_length_ratio: float,
+    max_prompt_length_slack: int,
+) -> tuple[str, ...]:
+    """Check structural and prompt preservation bounds for a repaired source task."""
+    findings: list[str] = []
+    if revised.answer_type != original.answer_type:
+        findings.append(f"Repair must preserve answer_type {original.answer_type!r}; got {revised.answer_type!r}.")
+    if set(revised.environment_requirements.capabilities) != set(original.environment_requirements.capabilities):
+        findings.append(
+            f"Repair must preserve environment_requirements.capabilities "
+            f"{list(original.environment_requirements.capabilities)}; "
+            f"got {list(revised.environment_requirements.capabilities)}."
+        )
+    if judge_spec(original.grader) is None and judge_spec(revised.grader) is not None:
+        findings.append(
+            "Repair must not replace a deterministic grader with an LLM judge grader; "
+            "fix the original deterministic grader or reference answer instead."
+        )
+    original_text = _prompt_text(original)
+    revised_text = _prompt_text(revised)
+    if max_prompt_length_ratio > 0:
+        max_chars = max(int(len(original_text) * max_prompt_length_ratio), len(original_text) + max_prompt_length_slack)
+        if len(revised_text) > max_chars:
+            findings.append(
+                f"Repair expanded the prompt from {len(original_text)} to {len(revised_text)} characters "
+                f"(limit {max_chars}). Keep the original task from original_task.json instead of adding "
+                "passages, extra sub-questions, or rewriting the problem."
+            )
+    if min_prompt_token_jaccard > 0 and len(_prompt_tokens(original_text)) >= MIN_JACCARD_TOKENS:
+        jaccard = prompt_token_jaccard(original_text, revised_text)
+        if jaccard < min_prompt_token_jaccard:
+            findings.append(
+                f"Repair rewrote too much of the prompt (token overlap {jaccard:.2f} < {min_prompt_token_jaccard:.2f}). "
+                "Preserve the original question in original_task.json and make only the minimal surgical edit "
+                "needed to fix the defect."
+            )
+    return tuple(findings)

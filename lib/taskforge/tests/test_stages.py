@@ -17,9 +17,11 @@ from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
 from shellbox.machine import ExitReason, Result
+from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, GradingFailure, Outcome
-from taskcompendium.models import EnvironmentRequirements, TaskResource, TaskSpec
+from taskcompendium.models import AnswerType, EnvironmentRequirements, TaskResource, TaskSpec, TextMessage
 from taskcompendium.runtime.resources import inline_resource
+from verifyit.spec import JudgeSpec
 
 from taskforge.arms import decided, validated
 from taskforge.config import TaskforgeConfig, WorkspaceHydration
@@ -31,9 +33,9 @@ from taskforge.harness.loop import AgenticHarness
 from taskforge.harness.protocol import Returned, Stopped, StopReason, Submitted
 from taskforge.harness.tools import adversary_tools
 from taskforge.harness.tools.adversary import AdversaryClaim, AdversaryReport
-from taskforge.lowering import lowering_settings, machine_backend, requirements
+from taskforge.lowering import check_repair_preservation, lowering_settings, machine_backend, requirements
 from taskforge.model.controls import CONTROL, CONTROLS, Candidate, Control, ControlKind, RewardBand
-from taskforge.model.llm import Completion, Message, Role, ToolCall, Usage
+from taskforge.model.llm import Completion, FinishReason, Message, Role, ToolCall, Usage
 from taskforge.model.proposal import (
     REQUIRED_HEADINGS,
     ResearchNeed,
@@ -53,6 +55,8 @@ from taskforge.model.review import (
     ControlResult,
     Incomplete,
     Modify,
+    Reject,
+    RejectKind,
     Retry,
     SearchLimit,
     TrialResult,
@@ -330,12 +334,12 @@ async def test_source_author_works_in_author_image_when_the_task_environment_wil
     class SourceSetupFails(Environments):
         @override
         async def create(
-            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()
+            self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = (), *, role: str = ""
         ) -> FakeEnv:
             if requirements.docker_image == image:
                 self.requested.append(requirements)
                 raise EnvironmentSetupFailed("Environment setup command failed: exited, exit=128")
-            return await super().create(requirements)
+            return await super().create(requirements, role=role)
 
     harness = RecordingHarness(Stopped(StopReason.FINISHED, Conversation((), ())))
     setup = config(harness)
@@ -917,7 +921,7 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
 def test_generation_limit_is_failed_solver_evidence(workpiece: Workpiece, grade: GradeResult | None) -> None:
     result = replace(evidence(), solver=(TrialResult(0, grade, Cause.GENERATION_LIMIT), evidence().solver[0]))
     setup = build_config(load_policy(DEFAULTS_DIR), "S", {})
-    band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}))
+    band = BandRules(0.5, 0.5, frozenset({BandOutcome.IN_BAND}), harden_repaired_too_easy=False)
     assert isinstance(default_review(workpiece.with_(evidence=(result,)), band, setup.budget), Accept)
     assert result.solver[0].cause is Cause.GENERATION_LIMIT and result.solver[0].grade is grade
     unavailable = replace(result, controls=(ControlResult(0, None, False, Cause.NO_GRADE),))
@@ -1000,3 +1004,158 @@ async def test_adversary_window_exhaustion_passes_and_notes_only_an_accept(
     assert len(client.requests) == 1
     assert isinstance(bundle.envs, Environments) and bundle.envs.created[0].closed
     await ctx.drain()
+
+
+def test_repaired_too_easy_review_decisions(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    repaired = Workpiece("rep", Repaired(workpiece.submission), submission=workpiece.submission)
+    setup = build_config(load_policy(DEFAULTS_DIR), "S", {})
+
+    no_controls = replace(evidence(3), controls=())
+    intake = default_review(repaired.with_(evidence=(no_controls,)), setup.band, setup.budget)
+    assert isinstance(intake, Modify) and NO_CONTROLS in intake.findings
+    assert not any("too_easy" in finding for finding in intake.findings)
+
+    accepted = decide(repaired.with_(round=1, evidence=(evidence(3),)))
+    assert accepted.terminal is Terminal.ACCEPTED and accepted.accepted_with is BandOutcome.TOO_EASY
+    assert accepted.too_easy_baseline is None and accepted.round == 1
+
+    opt_in_band = replace(setup.band, harden_repaired_too_easy=True)
+    hardening = default_review(repaired.with_(round=1, evidence=(evidence(3),)), opt_in_band, setup.budget)
+    assert isinstance(hardening, Modify) and hardening.placement is BandOutcome.TOO_EASY
+
+    reject_band = replace(setup.band, accepted=frozenset({BandOutcome.IN_BAND}), harden_repaired_too_easy=False)
+    rejected = default_review(repaired.with_(round=1, evidence=(evidence(3),)), reject_band, setup.budget)
+    assert isinstance(rejected, Reject) and rejected.category is RejectKind.TASK
+
+    too_hard = default_review(repaired.with_(round=1, evidence=(evidence(0),)), setup.band, setup.budget)
+    assert isinstance(too_hard, Modify) and too_hard.placement is BandOutcome.TOO_HARD
+
+
+def _with_prompt(task: TaskSpec, prompt: str) -> TaskSpec:
+    return task.model_copy(
+        update={"context": task.context.model_copy(update={"events": (TextMessage(role="user", content=prompt),)})}
+    )
+
+
+@pytest.mark.parametrize(
+    "case,expected_violation",
+    [
+        ("surgical_edit", False),
+        ("short_math_number_fix", False),
+        ("english_replacement", True),
+        ("cjk_replacement", True),
+        ("prompt_expansion", True),
+        ("deterministic_to_judge", True),
+        ("answer_type_change", True),
+        ("capabilities_change", True),
+    ],
+)
+def test_check_repair_preservation_cases(case: str, expected_violation: bool) -> None:
+    base_prompt = (
+        "A rectangle on a 5 by 4 unit grid is formed by choosing two horizontal and two vertical grid lines. "
+        "How many distinct rectangles can be formed on this grid?"
+    )
+    original = _with_prompt(arithmetic_task(), base_prompt)
+    revised = original
+    if case == "surgical_edit":
+        revised = _with_prompt(
+            original,
+            base_prompt.replace("two horizontal and two vertical", "two distinct horizontal and two distinct vertical"),
+        )
+    elif case == "short_math_number_fix":
+        original = _with_prompt(arithmetic_task(), "Compute 5 + 7.")
+        revised = _with_prompt(original, "Compute 5 + 8.")
+    elif case == "english_replacement":
+        revised = _with_prompt(original, "Completely unrelated olympiad geometry question about circles.")
+    elif case == "cjk_replacement":
+        original = _with_prompt(arithmetic_task(), "计算这个五乘四网格中可以组成的矩形总数并给出最终整数答案。")
+        revised = _with_prompt(original, "请证明任意素数分布满足某种完全不同的数论不等式并写出详细过程。")
+    elif case == "prompt_expansion":
+        revised = _with_prompt(original, base_prompt + " " + "extra passage text " * 60)
+    elif case == "deterministic_to_judge":
+        revised = original.model_copy(
+            update={"grader": verifyit_package(JudgeSpec(references=("150",), exact_gate=False)).grader}
+        )
+    elif case == "answer_type_change":
+        other = AnswerType.TEXT if original.answer_type is AnswerType.NUMBER else AnswerType.NUMBER
+        revised = original.model_copy(update={"answer_type": other})
+    elif case == "capabilities_change":
+        revised = original.model_copy(
+            update={
+                "environment_requirements": original.environment_requirements.model_copy(
+                    update={"capabilities": ("shell",)}
+                )
+            }
+        )
+
+    findings = check_repair_preservation(
+        original,
+        revised,
+        min_prompt_token_jaccard=0.35,
+        max_prompt_length_ratio=2.5,
+        max_prompt_length_slack=600,
+    )
+    assert bool(findings) is expected_violation
+
+
+async def test_repaired_author_hydrates_original_task_and_gates_submit_and_validate(workpiece: Workpiece) -> None:
+    assert workpiece.submission is not None
+    long_prompt = (
+        "A rectangle on a 5 by 4 unit grid is formed by choosing two horizontal and two vertical grid lines. "
+        "How many distinct rectangles can be formed on this grid?"
+    )
+    original_task = _with_prompt(workpiece.submission.task, long_prompt)
+    original = replace(workpiece.submission, task=original_task)
+    repaired = Workpiece(
+        "rep",
+        Repaired(original),
+        submission=original,
+        decisions=(Modify((NO_CONTROLS,)),),
+    )
+    replaced_task = _with_prompt(original_task, "Completely unrelated olympiad geometry problem about triangles.")
+    surgical_task = _with_prompt(original_task, long_prompt + " Give an exact integer.")
+
+    responses = (
+        Completion(
+            "",
+            (
+                ToolCall(
+                    "write-bad",
+                    "write_file",
+                    json.dumps({"path": "/workspace/task.json", "content": replaced_task.model_dump_json()}),
+                ),
+            ),
+            FinishReason.TOOL_CALLS,
+        ),
+        Completion("", (ToolCall("val-bad", "validate", "{}"),), FinishReason.TOOL_CALLS),
+        Completion("", (ToolCall("sub-bad", "submit", json.dumps({"notes": "replaced"})),), FinishReason.TOOL_CALLS),
+        Completion(
+            "",
+            (
+                ToolCall(
+                    "write-good",
+                    "write_file",
+                    json.dumps({"path": "/workspace/task.json", "content": surgical_task.model_dump_json()}),
+                ),
+            ),
+            FinishReason.TOOL_CALLS,
+        ),
+        Completion("", (ToolCall("sub-good", "submit", json.dumps({"notes": "surgical"})),), FinishReason.TOOL_CALLS),
+    )
+    setup = build_config(load_policy(DEFAULTS_DIR), "T", {})
+    ctx = Context(log=EventLog())
+    bundle = replace(resources(ctx), inference=FakeInference(responses))
+    install(ctx, bundle)
+    outcome = await author(ctx, repaired, setup, bundle)
+    await ctx.drain()
+
+    assert isinstance(outcome, Submitted)
+    assert outcome.submission.task == surgical_task
+    assert isinstance(bundle.envs, Environments)
+    env_files = bundle.envs.created[0].files
+    assert PurePosixPath("/workspace/original_task.json") in env_files
+    assert TaskSpec.model_validate_json(env_files[PurePosixPath("/workspace/original_task.json")]) == original_task
+    # Both validate and submit rejected the replaced draft in-session before the surgical edit succeeded.
+    tool_ids = {msg.tool_call_id for msg in outcome.session.messages if msg.role == Role.TOOL}
+    assert {"val-bad", "sub-bad"} <= tool_ids

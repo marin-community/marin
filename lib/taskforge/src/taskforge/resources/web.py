@@ -63,6 +63,25 @@ class ParallelWeb(WebClient):
         return await self._post("/extract", {"urls": [url]})
 
 
+@dataclass(frozen=True, slots=True)
+class UnavailableWeb(WebClient):
+    """Web client used when no API key is configured; returns an actionable tool reply instead of holding."""
+
+    reason: str = "Web tools unavailable: PARALLEL_API_KEY is not configured."
+
+    @override
+    def fingerprint(self) -> Fingerprint:
+        return Fingerprint("web", digest(("unavailable", self.reason)), ReplayPolicy.CACHE)
+
+    @override
+    async def search(self, query: str) -> str:
+        return self.reason
+
+    @override
+    async def fetch(self, url: str) -> str:
+        return self.reason
+
+
 class FakeWeb(WebClient):
     def __init__(self, searches: Mapping[str, str], pages: Mapping[str, str], *, identity: str = "fake") -> None:
         self.searches, self.pages, self.identity = dict(searches), dict(pages), identity
