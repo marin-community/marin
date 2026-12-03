@@ -3,7 +3,7 @@
 
 """Build executed-admission routes from a source's sealed execution receipts.
 
-A source whose r40-era admission predates the November-30 build-route strictness
+A source whose legacy admission predates the November-30 build-route strictness
 still carries sealed execution evidence: the grading receipt that classified its
 whole population, and the definition-qualification index that MATCHED its current
 definition with an executed static probe. This module binds that evidence into
