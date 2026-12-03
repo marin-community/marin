@@ -247,11 +247,12 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               v-model:step="step"
               :sample="row"
               :run-id="runId"
-            />
+            >
+              <!-- A generation row whose attempt recorded no conversation still has its prompt and output. -->
+              <template v-if="row.kind === 'generation'" #fallback><GenerativeSample :sample="row" /></template>
+              <template v-if="row.kind === 'generation'" #after><AnswerStrip class="mt-4" :sample="row" /></template>
+            </AgenticSample>
             <GenerativeSample v-else :sample="row" />
-            <div v-if="row.kind === 'generation' && row.trajectory_uri" class="mt-4 space-y-4">
-              <AnswerStrip :sample="row" />
-            </div>
           </template>
           <ScoringPanel v-else-if="tab === 'scoring'" :sample="row" :run-id="runId" :primary-metric="primaryMetric" />
           <SampleMetadata v-else-if="tab === 'metadata'" :sample="row" :run-id="runId" />

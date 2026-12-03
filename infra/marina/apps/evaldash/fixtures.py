@@ -1131,7 +1131,9 @@ def build_native_fixtures(dest: str) -> list[str]:
                     result_blob = None
                     if not likelihood:
                         result_blob = f"evaluation/attempts/{dataset}-{index}.json"
-                        transaction.write_object(result_blob, json.dumps(_attempt_evidence(index, score)).encode())
+                        # The last attempt recorded no conversation, as a continuation-likelihood attempt does.
+                        evidence = _attempt_evidence(index, score) if index < 2 else {"scores": []}
+                        transaction.write_object(result_blob, json.dumps(evidence).encode())
                     attempt = Attempt(
                         dataset=dataset,
                         task_id=str(index),

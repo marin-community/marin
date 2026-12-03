@@ -77,3 +77,9 @@ def test_curated_generation_sample_shows_its_conversation_with_reasoning_apart(j
     expect(page.get_by_text("adding the terms")).to_be_visible()
     expect(page.get_by_text("Extracted", exact=True)).to_be_visible()
     journey.shoot("curated-generation-sample")
+
+
+def test_curated_sample_without_a_recorded_conversation_keeps_its_prompt_and_output(journey: Journey) -> None:
+    journey.visit("/runs/native-fixture-gsm8k-0shot/samples?task=gsm8k-0shot&filter=all&i=2")
+    journey.sees("Solve problem 2. Show your work and give the final answer.").sees("Let me work through problem 2.")
+    expect(journey.page.get_by_text("Extracted", exact=True)).to_be_visible()
