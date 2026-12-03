@@ -14,7 +14,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from enum import IntEnum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from jsonschema.validators import validator_for
 
@@ -23,6 +23,7 @@ from verifyit.reasoning_markup import COMPLETED_STOP_REASON, REASONING_DELIMITER
 
 TOOL_OPEN = "<tool_call>"
 TOOL_CLOSE = "</tool_call>"
+CLOSURE_VIOLATIONS_KEY: Final = "closure_violations"
 _CLOSERS = dict((*REASONING_DELIMITERS, (TOOL_OPEN, TOOL_CLOSE), ("```", "```")))
 _MARKERS = re.compile("|".join(re.escape(item) for item in dict.fromkeys((*_CLOSERS, *_CLOSERS.values()))))
 _JSON_TOKEN = re.compile(
@@ -273,8 +274,7 @@ def _compile_payload(
                 FailureClass.RAW_JSON if raw_json else FailureClass.UNCLOSED,
                 Layer.JSON,
                 "json_syntax",
-                len(text) if at_eof else payload.start + error.pos,
-                at_eof=at_eof,
+                payload.start + error.pos,
                 raw_json=raw_json,
             )
         ]
@@ -322,23 +322,30 @@ def compile_structure(
     braces in reasoning are never treated as JSON submissions.
     """
     start = len(text) - len(text.lstrip())
+    submission_pending = False
     if submission_schema is not None:
         for opening, closing in REASONING_DELIMITERS:
             if text.startswith(opening, start):
                 end_reasoning = text.find(closing, start + len(opening))
                 if end_reasoning >= 0:
                     start = end_reasoning + len(closing)
+                else:
+                    submission_pending = True
                 break
         else:
+            initial_start = start
             first_object = text.find("{", start)
             for match in _MARKERS.finditer(text, start):
                 if first_object >= 0 and match.start() >= first_object:
                     break
                 if match.group() in dict(REASONING_DELIMITERS).values():
                     start = match.end()
+            submission_pending = prompt_reasoning_closer is not None and start == initial_start
     first_object = text.find("{", start)
     raw_start = first_object if submission_schema is not None and first_object >= 0 else None
     violations, payloads = _markup(text, stop_reason, prompt_reasoning_closer, raw_start)
+    if submission_pending:
+        return tuple(violations)
     if submission_schema is not None:
         # Reasoning precedes the submission; fenced JSON is accepted by task parsers.
         content = text[start:].strip()

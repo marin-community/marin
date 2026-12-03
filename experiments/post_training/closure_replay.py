@@ -21,21 +21,23 @@ import zipfile
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
+from enum import StrEnum
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 from finestore.reader import ReadView
 from finestore.rl.rollouts import ROLLOUT_ATTEMPTS_TABLE, GradeVerdict, iter_rollouts
-from finestore.rl.run_records import LaunchState, read_attempts
+from finestore.rl.run_records import RUN_RECORDS_SUBDIRECTORY, LaunchState, read_attempts
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.s3_compat import configure_coreweave_s3
+from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.agents.terminus.agent import TERMINUS_HARNESS
-from rolloutengine.agents.terminus.terminus_json_plain_parser import TERMINUS_SUBMISSION_SCHEMA
+from rolloutengine.agents.terminus.terminus_json_plain_parser import terminus_submission_schema
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 from transformers import AutoTokenizer
 from verifyit.closure_compiler import FailureClass, StructuralViolation, compile_structure, localize_sampled_tokens
-from verifyit.reasoning_markup import REASONING_DELIMITERS, TURN_END_MARKERS
+from verifyit.reasoning_markup import TURN_END_MARKERS, reasoning_closer_from_prompt
 
 TOKENIZER = "marin-community/marin-tokenizer-tools"
 TOKENIZER_REVISION = "3f6879acdaf3dae7874b2d48c7d11b9d8c6faf09"
@@ -74,45 +76,48 @@ class ReplaySource:
     attempt_id: str | None = None
 
 
+def _completed_sources(directory: StoragePath, names: set[str]) -> list[ReplaySource]:
+    candidates = []
+    records = directory / RUN_RECORDS_SUBDIRECTORY
+    if RUN_RECORDS_SUBDIRECTORY in names:
+        view = ReadView(str(records))
+        if ROLLOUT_ATTEMPTS_TABLE in view.table_names():
+            for attempt in read_attempts(str(directory), view=view).values():
+                if attempt.result is not None and attempt.result.state == LaunchState.SUCCEEDED:
+                    candidates.append(
+                        ReplaySource(str(directory), attempt.result.finished_at or "", str(records), attempt.attempt_id)
+                    )
+    status = directory / ".executor_status"
+    if "trajectories-retained" in names and status.name in names and status.read_text().strip() == "SUCCESS":
+        candidates.append(ReplaySource(str(directory / "trajectories-retained"), status.mtime().isoformat()))
+    return candidates
+
+
 def discover_sources(roots: list[str]) -> list[ReplaySource]:
     """Inspect shallow run metadata regionally, pruning model and archive trees."""
     candidates = []
     for root in roots:
-        fs, key = filesystem_for(root)
-        if not fs.exists(key):
+        root_path = StoragePath(root)
+        if not root_path.exists():
             continue
-        pending = [(key.rstrip("/"), 0)]
+        pending = [(root_path, 0)]
         visited = 0
         while pending:
             directory, depth = pending.pop()
             visited += 1
             if visited > 5000:
                 raise ValueError("Regional source discovery exceeded its directory budget")
-            children = fs.ls(directory, detail=True)
-            names = {item["name"].rsplit("/", 1)[-1]: item for item in children}
-            uri = "s3://" + directory
-            if "run-records" in names:
-                view = ReadView(uri + "/run-records")
-                if ROLLOUT_ATTEMPTS_TABLE in view.table_names():
-                    for attempt in read_attempts(uri, view=view).values():
-                        if attempt.result is not None and attempt.result.state == LaunchState.SUCCEEDED:
-                            candidates.append(
-                                ReplaySource(
-                                    uri, attempt.result.finished_at or "", uri + "/run-records", attempt.attempt_id
-                                )
-                            )
-            if "trajectories-retained" in names and ".executor_status" in names:
-                status = fs.cat(directory + "/.executor_status").decode().strip()
-                if status == "SUCCESS":
-                    modified = fs.info(directory + "/.executor_status")["LastModified"].isoformat()
-                    candidates.append(ReplaySource(uri + "/trajectories-retained", modified))
+            # A bulk detail listing avoids a separate HEAD per child directory.
+            fs, key = filesystem_for(str(directory))
+            names = {item["name"].rsplit("/", 1)[-1]: item for item in fs.ls(key, detail=True)}
+            candidates.extend(_completed_sources(directory, set(names)))
             if depth < 6:
                 pending.extend(
-                    (item["name"], depth + 1)
+                    (directory / name, depth + 1)
                     for name, item in names.items()
                     if item["type"] == "directory"
                     and name not in _DISCOVERY_EXCLUDES
-                    and name not in {"run-records", "trajectories-retained"}
+                    and name not in {RUN_RECORDS_SUBDIRECTORY, "trajectories-retained"}
                 )
     return sorted(candidates, key=lambda source: source.completed_at, reverse=True)
 
@@ -165,14 +170,12 @@ def _check_pinned_oracle(output_uri: str) -> None:
         ]
         result = subprocess.run(command, check=False)
         if output.exists():
-            fs, key = filesystem_for(output_uri + ".oracle.json")
-            fs.pipe(key, output.read_bytes())
+            StoragePath(output_uri + ".oracle.json").write_bytes(output.read_bytes())
         result.check_returncode()
 
 
 def science_trajectories(taxonomy_uri: str) -> Iterator[ReplayTrajectory]:
-    fs, key = filesystem_for(taxonomy_uri)
-    payload = fs.cat(key)
+    payload = StoragePath(taxonomy_uri).read_bytes()
     if hashlib.sha256(payload).hexdigest() != TAXONOMY_SHA256:
         raise ValueError("Science taxonomy differs from the audited 56-attempt manifest")
     taxonomy = json.loads(payload)
@@ -185,7 +188,7 @@ def science_trajectories(taxonomy_uri: str) -> Iterator[ReplayTrajectory]:
             raise ValueError(f"Science attempt changed: {row['task_id']}")
         attempt = json.loads(blob)
         # This panel comprises the terminal zero-action failures. Earlier turns
-        # are not the examples that motivated the 17/56 localization finding.
+        # are outside the terminal zero-action failure panel named by the manifest.
         turn = attempt["conversations"][-1]["steps"][-1]["turn"]
         reasoning = turn["metadata"].get("reasoning") or ""
         content = turn["message"].get("content") or ""
@@ -216,14 +219,14 @@ def _sample_spans(mask: list[int]) -> Iterator[tuple[int, int]]:
 
 def retained_trajectories(root: str, tokenizer) -> Iterator[ReplayTrajectory]:
     """Read legacy retention ZIPs in place; preserve their original token streams."""
-    fs, key = filesystem_for(root)
-    archives = sorted(fs.glob(f"{key.rstrip('/')}/*/archives/**/*.zip"))
+    root_path = StoragePath(root)
+    archives = sorted((root_path / "*/archives/**/*.zip").glob(), key=str)
     if not archives:
-        archives = sorted(fs.glob(f"{key.rstrip('/')}/archives/**/*.zip"))
+        archives = sorted((root_path / "archives/**/*.zip").glob(), key=str)
     if not archives:
         raise ValueError("No retained archives found under the explicit retained root")
     for path in archives:
-        with zipfile.ZipFile(BytesIO(fs.cat(path))) as archive:
+        with zipfile.ZipFile(BytesIO(path.read_bytes())) as archive:
             manifest = json.loads(archive.read("manifest.json"))
             for entry in manifest["records"]:
                 record = json.loads(gzip.decompress(archive.read(entry["entry"])))
@@ -242,9 +245,7 @@ def retained_trajectories(root: str, tokenizer) -> Iterator[ReplayTrajectory]:
                     text = _sample_text(sampled, stop, tokenizer)
                     prompt_ids = record["prompt"]["token_ids"] if start == 0 else ids[:start]
                     prompt = tokenizer.decode(prompt_ids, skip_special_tokens=False)
-                    closer = next(
-                        (close for opening, close in REASONING_DELIMITERS if prompt.rstrip().endswith(opening)), None
-                    )
+                    closer = reasoning_closer_from_prompt(prompt)
                     turns.append(ReplayTurn(text, sampled, stop, (), None, closer))
                 yield ReplayTrajectory(record["record_id"], _passed(record), tuple(turns))
 
@@ -262,10 +263,11 @@ def native_trajectories(root: str, attempt_id: str, tokenizer) -> Iterator[Repla
                 sampled = tuple(generation.response_token_ids)
                 text = _sample_text(sampled, generation.stop_reason, tokenizer)
                 prompt = tokenizer.decode(generation.prompt_token_ids, skip_special_tokens=False)
-                closer = next(
-                    (close for opening, close in REASONING_DELIMITERS if prompt.rstrip().endswith(opening)), None
-                )
-                schema = TERMINUS_SUBMISSION_SCHEMA if record.attempt.harness == TERMINUS_HARNESS else None
+                closer = reasoning_closer_from_prompt(prompt)
+                # SkyRL binds terminus-2 only through TaskAgentHarnesses, whose
+                # TerminusOptions always selects the JSON parser. These are SkyRL
+                # native records, not arbitrary RolloutEngine Terminus sessions.
+                schema = terminus_submission_schema() if record.attempt.harness == TERMINUS_HARNESS else None
                 response_format = options.get("response_format") or {}
                 if response_format.get("type") == "json_schema":
                     schema = response_format["json_schema"]["schema"]
@@ -277,69 +279,121 @@ def native_trajectories(root: str, attempt_id: str, tokenizer) -> Iterator[Repla
         yield ReplayTrajectory(record.attempt.rollout_id, passed, tuple(turns))
 
 
-def replay(trajectories: Iterator[ReplayTrajectory], tokenizer, weights: ClosureCompilerConfig) -> dict[str, Any]:
-    counts = {outcome: Counter() for outcome in ("passed", "failed", "unknown")}
-    rows = []
-    exact = 0
-    schema_turns = 0
-    total_turns = 0
-    unknown_stop_turns = 0
-    for trajectory in trajectories:
-        errors: list[StructuralViolation] = []
-        located = []
-        for turn in trajectory.turns:
-            total_turns += 1
-            unknown_stop_turns += turn.stop_reason == "unknown"
-            schema_turns += bool(turn.tools or turn.submission_schema is not None)
-            compiled = compile_structure(
-                turn.text,
-                turn.stop_reason,
-                tools=turn.tools,
-                submission_schema=turn.submission_schema,
-                prompt_reasoning_closer=turn.prompt_closer,
-            )
-            errors.extend(compiled)
-            located.extend(localize_sampled_tokens(compiled, turn.token_ids, tokenizer))
-        has_exact_tokens = bool(trajectory.turns) and all(turn.token_ids for turn in trajectory.turns)
-        exact += has_exact_tokens
-        outcome = "unknown" if trajectory.passed is None else "passed" if trajectory.passed else "failed"
-        classes = Counter()
-        for error in errors:
-            classes[str(int(error.failure_class))] += 1
-            if error.raw_json and error.failure_class != FailureClass.RAW_JSON:
-                classes[str(FailureClass.RAW_JSON.value)] += 1
-        counts[outcome].update(classes)
-        mass = min(weights.max_penalty, sum(weights.weight(error) for error in errors))
-        charge = mass if trajectory.passed is False and has_exact_tokens else 0.0
-        rows.append(
-            {
-                "id": trajectory.identity,
-                "outcome": outcome,
-                "classes": dict(classes),
-                "exact_tokens": has_exact_tokens,
-                "diagnostic_mass": mass,
-                "realized_penalty": charge,
-                "localized_violations": len(located),
-            }
+class ReplayOutcome(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class ReplayRow:
+    id: str
+    outcome: ReplayOutcome
+    classes: dict[str, int]
+    exact_tokens: bool
+    diagnostic_mass: float
+    realized_penalty: float
+    localized_violations: int
+    total_turns: int
+    advertised_schema_turns: int
+    unknown_stop_turns: int
+
+
+def _replay_trajectory(trajectory: ReplayTrajectory, tokenizer, weights: ClosureCompilerConfig) -> ReplayRow:
+    errors: list[StructuralViolation] = []
+    located = []
+    for turn in trajectory.turns:
+        compiled = compile_structure(
+            turn.text,
+            turn.stop_reason,
+            tools=turn.tools,
+            submission_schema=turn.submission_schema,
+            prompt_reasoning_closer=turn.prompt_closer,
         )
-    penalty_mass = [row["realized_penalty"] for row in rows]
+        errors.extend(compiled)
+        located.extend(localize_sampled_tokens(compiled, turn.token_ids, tokenizer))
+    has_exact_tokens = bool(trajectory.turns) and all(turn.token_ids for turn in trajectory.turns)
+    outcome = (
+        ReplayOutcome.UNKNOWN
+        if trajectory.passed is None
+        else ReplayOutcome.PASSED if trajectory.passed else ReplayOutcome.FAILED
+    )
+    classes = Counter()
+    for error in errors:
+        classes[str(int(error.failure_class))] += 1
+        if error.raw_json and error.failure_class != FailureClass.RAW_JSON:
+            classes[str(FailureClass.RAW_JSON.value)] += 1
+    mass = min(weights.max_penalty, sum(weights.weight(error) for error in errors))
+    return ReplayRow(
+        id=trajectory.identity,
+        outcome=outcome,
+        classes=dict(classes),
+        exact_tokens=has_exact_tokens,
+        diagnostic_mass=mass,
+        realized_penalty=mass if trajectory.passed is False and has_exact_tokens else 0.0,
+        localized_violations=len(located),
+        total_turns=len(trajectory.turns),
+        advertised_schema_turns=sum(bool(turn.tools or turn.submission_schema is not None) for turn in trajectory.turns),
+        unknown_stop_turns=sum(turn.stop_reason == "unknown" for turn in trajectory.turns),
+    )
+
+
+def replay(trajectories: Iterator[ReplayTrajectory], tokenizer, weights: ClosureCompilerConfig) -> dict[str, Any]:
+    rows = [_replay_trajectory(trajectory, tokenizer, weights) for trajectory in trajectories]
+    counts = {outcome: Counter() for outcome in ReplayOutcome}
+    for row in rows:
+        counts[row.outcome].update(row.classes)
+    schema_turns = sum(row.advertised_schema_turns for row in rows)
+    schema_failures = counts[ReplayOutcome.FAILED][str(FailureClass.SCHEMA.value)]
+    raw_failures = counts[ReplayOutcome.FAILED][str(FailureClass.RAW_JSON.value)]
     return {
         "weights": asdict(weights),
         "counts": {key: dict(value) for key, value in counts.items()},
-        "trajectories": rows,
-        "total_turns": total_turns,
-        "unknown_stop_turns": unknown_stop_turns,
+        "trajectories": [asdict(row) for row in rows],
+        "total_turns": sum(row.total_turns for row in rows),
         "advertised_schema_turns": schema_turns,
-        "exact_token_trajectories": exact,
-        "trajectory_counts": dict(Counter(row["outcome"] for row in rows)),
-        "false_positive_trajectories": sum(row["outcome"] == "passed" and bool(row["classes"]) for row in rows),
-        "penalty_mean": sum(penalty_mass) / len(rows) if rows else 0.0,
-        "penalty_max": max(penalty_mass, default=0.0),
+        "unknown_stop_turns": sum(row.unknown_stop_turns for row in rows),
+        "exact_token_trajectories": sum(row.exact_tokens for row in rows),
+        "trajectory_counts": dict(Counter(row.outcome for row in rows)),
+        "false_positive_trajectories": sum(row.outcome == ReplayOutcome.PASSED and bool(row.classes) for row in rows),
+        "penalty_mean": sum(row.realized_penalty for row in rows) / len(rows) if rows else 0.0,
+        "penalty_max": max((row.realized_penalty for row in rows), default=0.0),
         "compiler_sha256": hashlib.sha256(Path(inspect.getfile(compile_structure)).read_bytes()).hexdigest(),
-        "class_3_nonzero": counts["failed"]["3"] > 0,
-        "class_4_nonzero": counts["failed"]["4"] > 0,
-        "mix_lock_supported": schema_turns > 0 and counts["failed"]["3"] > 0 and counts["failed"]["4"] > 0,
+        "class_3_nonzero": schema_failures > 0,
+        "class_4_nonzero": raw_failures > 0,
+        "mix_lock_supported": schema_turns > 0 and schema_failures > 0 and raw_failures > 0,
     }
+
+
+@dataclass(frozen=True)
+class SelectedReplay:
+    source: str
+    trajectories: Iterator[ReplayTrajectory]
+    selection: ReplaySource | None = None
+
+
+def _selected_replay(args: argparse.Namespace, tokenizer) -> SelectedReplay:
+    if args.discover_root:
+        candidates = discover_sources(args.discover_root)
+        StoragePath(args.output_uri + ".selection.json").write_text(
+            json.dumps([asdict(candidate) for candidate in candidates], indent=2)
+        )
+        if not candidates:
+            raise ValueError("No completed retained run found; inspect the regional selection receipt")
+        selected = candidates[0]
+        if selected.native_records is not None:
+            assert selected.attempt_id is not None
+            return SelectedReplay(
+                selected.native_records,
+                native_trajectories(selected.native_records, selected.attempt_id, tokenizer),
+                selected,
+            )
+        return SelectedReplay(selected.root, retained_trajectories(selected.root, tokenizer), selected)
+    if args.native_records:
+        return SelectedReplay(args.native_records, native_trajectories(args.native_records, args.attempt_id, tokenizer))
+    if args.retained_root:
+        return SelectedReplay(args.retained_root, retained_trajectories(args.retained_root, tokenizer))
+    return SelectedReplay(SCIENCE_ARCHIVE, science_trajectories(args.science_taxonomy))
 
 
 def main() -> None:
@@ -358,31 +412,14 @@ def main() -> None:
         _check_pinned_oracle(args.output_uri)
     weights = ClosureCompilerConfig.from_section(json.loads(args.weights_json))
     tokenizer = AutoTokenizer.from_pretrained(TOKENIZER, revision=TOKENIZER_REVISION)
-    selection = None
-    if args.discover_root:
-        candidates = discover_sources(args.discover_root)
-        fs, key = filesystem_for(args.output_uri + ".selection.json")
-        fs.pipe(key, json.dumps([asdict(candidate) for candidate in candidates], indent=2).encode())
-        if not candidates:
-            raise ValueError("No completed retained run found; inspect the regional selection receipt")
-        selection = candidates[0]
-        args.native_records = selection.native_records
-        args.attempt_id = selection.attempt_id
-        args.retained_root = None if selection.native_records else selection.root
-    if args.native_records:
-        if args.attempt_id is None:
-            parser.error("--native-records requires --attempt-id")
-        trajectories = native_trajectories(args.native_records, args.attempt_id, tokenizer)
-    elif args.retained_root:
-        trajectories = retained_trajectories(args.retained_root, tokenizer)
-    else:
-        trajectories = science_trajectories(args.science_taxonomy)
-    result = replay(trajectories, tokenizer, weights)
-    result["source"] = args.native_records or args.retained_root or SCIENCE_ARCHIVE
-    if selection is not None:
-        result["selection"] = asdict(selection)
-    fs, key = filesystem_for(args.output_uri)
-    fs.pipe(key, json.dumps(result, indent=2).encode())
+    if args.native_records and args.attempt_id is None:
+        parser.error("--native-records requires --attempt-id")
+    selected = _selected_replay(args, tokenizer)
+    result = replay(selected.trajectories, tokenizer, weights)
+    result["source"] = selected.source
+    if selected.selection is not None:
+        result["selection"] = asdict(selected.selection)
+    StoragePath(args.output_uri).write_text(json.dumps(result, indent=2))
     print(json.dumps({key: value for key, value in result.items() if key != "trajectories"}))
 
 

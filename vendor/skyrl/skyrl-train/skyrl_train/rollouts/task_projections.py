@@ -18,7 +18,7 @@ from skyrl_gym.verification import (
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError
-from verifyit.closure_compiler import StructuralViolation
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
@@ -271,7 +271,7 @@ class WholeTaskProjection:
             classes,
             metrics,
         )
-        _attach_reasoning_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
+        _attach_structural_violations(batch, rollouts, ends_attempt=[True] * len(rollouts))
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -321,7 +321,7 @@ class StepTaskProjection:
         batch = _training_batch(samples, decisions, required, self.runner_config, self.tokenizer, classes, metrics)
         batch["trajectory_ids"] = projected_ids
         batch["is_last_step"] = final_steps
-        _attach_reasoning_violations(batch, samples, ends_attempt=final_steps)
+        _attach_structural_violations(batch, samples, ends_attempt=final_steps)
         _merge_task_metrics(batch, rollouts, request)
         return batch
 
@@ -539,7 +539,7 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
     )
 
 
-def _attach_reasoning_violations(
+def _attach_structural_violations(
     batch: TrajectoryBatch,
     rows: Sequence[TrainingRollout],
     ends_attempt: Sequence[bool],
@@ -549,11 +549,11 @@ def _attach_reasoning_violations(
     ]
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
     if any(
-        step.turn.metadata.get("closure_violations")
+        step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY)
         for row in rows
         for step in row.steps
     ):
-        batch["closure_violations"] = [
+        batch[CLOSURE_VIOLATIONS_KEY] = [
             [
                 replace(
                     StructuralViolation(**error),
@@ -563,7 +563,7 @@ def _attach_reasoning_violations(
                     + error["token_index"],
                 )
                 for step in row.steps
-                for error in step.turn.metadata.get("closure_violations", ())
+                for error in step.turn.metadata.get(CLOSURE_VIOLATIONS_KEY, ())
             ]
             for row in rows
         ]

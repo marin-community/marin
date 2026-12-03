@@ -47,8 +47,9 @@ Callers with generation stop metadata remove configured terminal markers before 
 `verifyit.closure_compiler` locates reasoning, tool-envelope, JSON syntax and advertised-schema
 violations without replacing the production parser. It requires the `schema` extra. Raw JSON
 submissions need an explicit schema; ordinary prose is not treated as JSON. Token localization
-uses cumulative decoding of the original sampled IDs. A length stop excuses only unfinished EOF
-closures. SkyRL's `trajectory_reward_shaping.closure_compiler` charges failed trajectories through
+uses cumulative decoding of the original sampled IDs. Unfinished EOF closures are diagnosed only
+for `stop`; length and unknown stops receive no EOF charge. SkyRL's
+`trajectory_reward_shaping.closure_compiler` charges failed trajectories through
 `loop_advantages`, with per-layer weights and one trajectory cap. Passing outcomes keep zero compiler
 penalty even when a parser repairs or tolerates a structural diagnostic.
 

@@ -10,6 +10,7 @@ import importlib.metadata
 import importlib.util
 import inspect
 import json
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from transformers import AutoTokenizer
@@ -24,7 +25,7 @@ HERMES_SHA256 = "5f92ff06b90a080341c9a313349cb7401064dd65de728306d9f475ba770fa8b
 DELEGATING_SHA256 = "543860ba3b779367611450e6721f8b3232619aab21357eec8e639e95e2c181a8"
 
 
-def check_oracle(plugin: Path) -> dict:
+def _installed_parser(plugin: Path):
     if importlib.metadata.version("vllm") != PARSER_VERSION:
         raise ValueError("Installed parser version differs from the pinned production release")
     if hashlib.sha256(plugin.read_bytes()).hexdigest() != PLUGIN_SHA256:
@@ -42,6 +43,21 @@ def check_oracle(plugin: Path) -> dict:
     factory = parser_module.ParserManager.get_parser(
         tool_parser_name="hermes", reasoning_parser_name="grug_multi_think", enable_auto_tools=True
     )
+    assert factory is not None
+    return factory
+
+
+@dataclass(frozen=True)
+class OracleComparison:
+    fixture: str
+    oracle_accepted: bool
+    compiler_valid: bool
+    classes: tuple[int, ...]
+    agreement: bool
+
+
+def check_oracle(plugin: Path) -> dict:
+    factory = _installed_parser(plugin)
     tokenizer = AutoTokenizer.from_pretrained(TOKENIZER, revision=TOKENIZER_REVISION)
     schema = {"type": "object", "required": ["mode"], "properties": {"mode": {"enum": ["safe"]}}}
     tools = [{"type": "function", "function": {"name": "run", "parameters": schema}}]
@@ -66,25 +82,24 @@ def check_oracle(plugin: Path) -> dict:
         accepted = bool(calls)
         if accepted:
             accepted = all(
-                call.function.name == "run"
-                and grade_json_schema_candidate(schema, json.loads(call.function.arguments)).reward == 1.0
+                call.name == "run" and grade_json_schema_candidate(schema, json.loads(call.arguments)).reward == 1.0
                 for call in calls
             )
         errors = compile_structure(text, "stop", tools=tools)
         rows.append(
-            {
-                "fixture": name,
-                "oracle_accepted": accepted,
-                "compiler_valid": not errors,
-                "classes": sorted({int(error.failure_class) for error in errors}),
-                "agreement": accepted == (not errors),
-            }
+            OracleComparison(
+                name,
+                accepted,
+                not errors,
+                tuple(sorted({int(error.failure_class) for error in errors})),
+                accepted == (not errors),
+            )
         )
     return {
         "parser_version": PARSER_VERSION,
         "plugin_sha256": PLUGIN_SHA256,
-        "fixtures": rows,
-        "all_agree": all(row["agreement"] for row in rows),
+        "fixtures": [asdict(row) for row in rows],
+        "all_agree": all(row.agreement for row in rows),
     }
 
 

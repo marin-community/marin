@@ -6,16 +6,19 @@ from dataclasses import dataclass, fields
 from typing import Any
 
 from verifyit.closure_compiler import FailureClass, Layer, StructuralViolation
+from skyrlrecipe.sections import ClosureCompiler
+
+_DEFAULTS = ClosureCompiler()
 
 
 @dataclass(frozen=True)
 class ClosureCompilerConfig:
-    enabled: bool = False
-    markup_weight: float = 0.25
-    json_weight: float = 0.25
-    schema_weight: float = 0.15
-    stray_weight: float = 0.10
-    max_penalty: float = 1.0
+    enabled: bool = _DEFAULTS.enabled
+    markup_weight: float = float(_DEFAULTS.markup_weight)
+    json_weight: float = float(_DEFAULTS.json_weight)
+    schema_weight: float = float(_DEFAULTS.schema_weight)
+    stray_weight: float = float(_DEFAULTS.stray_weight)
+    max_penalty: float = float(_DEFAULTS.max_penalty)
 
     @property
     def charges_tokens(self) -> bool:
