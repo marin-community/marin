@@ -1,10 +1,9 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Real loop/OverlayFS enforcement; run explicitly in a privileged Linux worker."""
+"""Real XFS project-quota enforcement; run explicitly in a privileged Linux worker."""
 
 import asyncio
-import json
 import os
 import subprocess
 import sys
@@ -20,7 +19,6 @@ from shellbox.machine import (
     Command,
     CommandSemantics,
     ExitReason,
-    HostImage,
     MachineDiskFull,
     MachineSpec,
     MachineTerminated,
@@ -37,45 +35,59 @@ class ProbeRequirements:
 
 pytestmark = [pytest.mark.manual, pytest.mark.asyncio]
 
-
-# Large ext4 writes can fail with a usable tail block remaining. Exhaust that
-# tail in the guest before asserting a failed command at the actual block limit.
+# XFS can fail a large write with a usable tail block remaining. Exhaust that
+# tail in the guest before asserting a failed command at the actual limit.
 # Keep diagnostics off quota-backed spools: closing a nonempty spool would free
-# its blocks before the host observes the final filesystem state.
+# its blocks before the host observes the final quota state.
 OVERFLOW_SCRIPT = (
     '/bin/dd if=/dev/zero of="$1" bs=1048576 count=128 2>/dev/null; '
     'while :; do /bin/dd if=/dev/zero bs=1 count=1024 >> "$1" 2>/dev/null || exit; done'
 )
 
+# The manual suite runs on a privileged Linux worker with a dedicated XFS
+# prjquota test volume; XFS_PROJECT_QUOTA_VOLUME names its mount point.
+XFS_PROJECT_QUOTA_VOLUME = Path(os.environ.get("XFS_PROJECT_QUOTA_VOLUME", "/mnt/xfs-quota-test"))
+
+
+def _xfs_volume(tmp_path: Path) -> Path:
+    if not XFS_PROJECT_QUOTA_VOLUME.is_dir():
+        pytest.skip("Set XFS_PROJECT_QUOTA_VOLUME to an XFS prjquota mount for this suite")
+    return XFS_PROJECT_QUOTA_VOLUME / tmp_path.name
+
 
 @dataclass(frozen=True)
 class DiskState:
-    loops: tuple[str, ...] = ()
-    mounts: tuple[str, ...] = ()
     allocations: tuple[str, ...] = ()
+    projects: tuple[int, ...] = ()
 
 
 def disk_state(root: Path) -> DiskState:
-    loops = json.loads(subprocess.check_output(["losetup", "--json", "--output", "NAME,BACK-FILE"], text=True))
+    """Live allocations and the project IDs still stamped on them."""
+    allocations = sorted(root.glob(f"{disk_lifecycle.ALLOCATION_PREFIX}*"))
     return DiskState(
-        loops=tuple(row["name"] for row in loops["loopdevices"] if str(root) in row["back-file"]),
-        mounts=tuple(row for row in Path("/proc/self/mountinfo").read_text().splitlines() if str(root) in row),
-        allocations=tuple(str(path) for path in root.glob(f"{disk_lifecycle.ALLOCATION_PREFIX}*")),
+        allocations=tuple(str(path) for path in allocations),
+        projects=tuple(sorted(disk_lifecycle.project_attributes(path)[1] for path in allocations)),
     )
 
 
 async def test_local_disk_verified_pool_is_shared_by_concurrent_host_requests(tmp_path):
-    first, second = await asyncio.gather(
-        verified_local_disk_pool(tmp_path / "disks"), verified_local_disk_pool(tmp_path / "disks")
-    )
+    root = _xfs_volume(tmp_path) / "disks"
+    first, second = await asyncio.gather(verified_local_disk_pool(root), verified_local_disk_pool(root))
     assert first is second
     assert disk_state(first.root) == DiskState()
 
 
-async def test_local_disk_ext4_image_cache_releases_cache_and_sandbox_allocations(tmp_path, executable_oci_image):
-    cache_pool = LocalDiskPool(tmp_path / "cache-disks")
+async def test_local_disk_pool_rejects_non_prjquota_root(tmp_path):
+    # tmp_path sits on the host's default filesystem (ext4/overlay/tmpfs),
+    # which cannot host XFS project quotas; the pool must reject it.
+    with pytest.raises(UnsupportedMachineSpec):
+        LocalDiskPool(tmp_path / "disks")
+
+
+async def test_local_disk_image_cache_releases_cache_and_sandbox_allocations(tmp_path, executable_oci_image):
+    cache_pool = LocalDiskPool(_xfs_volume(tmp_path) / "cache-disks")
     cache_disk = cache_pool.create(128)
-    root = tmp_path / "disks"
+    root = _xfs_volume(tmp_path) / "disks"
     try:
         factory = LocalMachineFactory(disk_root=root, image_cache=cache_disk.data / "images")
         machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
@@ -89,37 +101,11 @@ async def test_local_disk_ext4_image_cache_releases_cache_and_sandbox_allocation
     assert disk_state(cache_pool.root) == DiskState()
 
 
-async def test_local_disk_overlay_image_cache_rejection_at_construction(tmp_path):
-    cache_pool = LocalDiskPool(tmp_path / "cache-disks")
-    cache_disk = cache_pool.create(128)
-    root = tmp_path / "disks"
-    try:
-        lower = tmp_path / "cache-lower"
-        lower.mkdir()
-        cache = cache_disk.overlay(lower)
-        # The factory validates the image cache's filesystem at construction, before
-        # any disk allocation or guest creation.
-        try:
-            LocalMachineFactory(disk_root=root, image_cache=cache / "images")
-        except UnsupportedMachineSpec:
-            pass
-        else:
-            pytest.fail("LOCAL quotas accepted an OverlayFS image cache")
-        assert disk_state(root) == DiskState()
-    finally:
-        cache_disk.close()
-    assert disk_state(cache_pool.root) == DiskState()
-
-
-@pytest.mark.parametrize("image_kind", ["host", "oci"])
-async def test_local_disk_command_timeout_releases_spools_before_unmount(
-    tmp_path, executable_oci_image, monkeypatch, image_kind
-):
+async def test_local_disk_command_timeout_releases_spools_before_reclaim(tmp_path, executable_oci_image, monkeypatch):
     monkeypatch.setattr("shellbox.backends.local.machine.delegated_cgroup_parent", lambda: None)
-    pool = LocalDiskPool(tmp_path / "disks")
+    pool = LocalDiskPool(_xfs_volume(tmp_path) / "disks")
     factory = LocalMachineFactory(disk_root=pool.root, image_cache=tmp_path / "images")
-    image = HostImage() if image_kind == "host" else executable_oci_image
-    machine = await factory.create(MachineSpec(image, workdir="/app", storage_mb=64))
+    machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
     try:
         result = await machine.run(Command(("/bin/sleep", "60"), timeout=1))
         assert result.reason is ExitReason.TIMED_OUT
@@ -132,7 +118,7 @@ async def test_local_disk_exhaustion_does_not_prevent_command_quiescence(tmp_pat
     parent = delegated_cgroup_parent()
     if parent is None:
         pytest.skip("Command quiescence requires a delegated worker cgroup")
-    pool = LocalDiskPool(tmp_path / "disks")
+    pool = LocalDiskPool(_xfs_volume(tmp_path) / "disks")
     factory = LocalMachineFactory(disk_root=pool.root, image_cache=tmp_path / "images", cgroup_parent=parent)
     machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
     try:
@@ -153,7 +139,7 @@ async def test_local_disk_exhaustion_does_not_prevent_command_quiescence(tmp_pat
 
 @pytest.mark.parametrize("path", ["/app/fill", "/tmp/fill", "/dev/shm/fill", "/usr/fill"])
 async def test_local_disk_overflow_returns_failure_and_neighbor_survives(tmp_path, executable_oci_image, path):
-    root = tmp_path / "disks"
+    root = _xfs_volume(tmp_path) / "disks"
     factory = LocalMachineFactory(disk_root=root, image_cache=tmp_path / "images")
     spec = MachineSpec(executable_oci_image, workdir="/app", storage_mb=64)
     with pytest.raises(UnsupportedMachineSpec):
@@ -165,7 +151,6 @@ async def test_local_disk_overflow_returns_failure_and_neighbor_survives(tmp_pat
         assert (await machine.run(Command(("/bin/mkdir", "-p", str(Path(path).parent))))).exit_code == 0
         result = await machine.run(Command(("/bin/sh", "-c", OVERFLOW_SCRIPT, "sh", path)))
         assert result.exit_code != 0
-        assert os.statvfs(machine.root).f_bavail == 0
         session = await machine.open_process(Command(("/bin/rm", path)))
         try:
             assert await session.wait() == 0
@@ -181,14 +166,15 @@ async def test_local_disk_overflow_returns_failure_and_neighbor_survives(tmp_pat
 
 @pytest.mark.parametrize("storage_mb", [64, 512])
 async def test_local_disk_low_headroom_preserves_command_exit_status(tmp_path, executable_oci_image, storage_mb):
-    root = tmp_path / "disks"
+    root = _xfs_volume(tmp_path) / "disks"
     factory = LocalMachineFactory(disk_root=root, image_cache=tmp_path / "images")
     machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=storage_mb))
-    initial = os.statvfs(machine.root)
-    allocation = initial.f_bavail * initial.f_bsize - 2 * 1024 * 1024
+    allocation = storage_mb * 1024 * 1024
     try:
         await asyncio.to_thread(
-            subprocess.run, ["fallocate", "-l", str(allocation), str(machine.root / "app/fill")], check=True
+            subprocess.run,
+            ["fallocate", "-l", str(allocation - 2 * 1024 * 1024), str(machine.root / "app/fill")],
+            check=True,
         )
         assert (await machine.run(Command(("/bin/sh", "-c", "exit 7"), output_limit_bytes=0))).exit_code == 7
         assert (await machine.run(Command(("/bin/true",)))).exit_code == 0
@@ -205,7 +191,7 @@ FILL_INODES = (
 
 
 async def test_local_disk_full_inodes_block_spools_but_allow_recovery(tmp_path, executable_oci_image):
-    root = tmp_path / "disks"
+    root = _xfs_volume(tmp_path) / "disks"
     factory = LocalMachineFactory(disk_root=root, image_cache=tmp_path / "images")
     machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
     try:
@@ -228,7 +214,7 @@ async def test_local_disk_full_inodes_block_spools_but_allow_recovery(tmp_path, 
 
 
 async def test_local_disk_stdin_exhaustion_preserves_error_and_allows_next_command(tmp_path, executable_oci_image):
-    root = tmp_path / "disks"
+    root = _xfs_volume(tmp_path) / "disks"
     factory = LocalMachineFactory(disk_root=root, image_cache=tmp_path / "images")
     machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
     try:
@@ -242,7 +228,7 @@ async def test_local_disk_stdin_exhaustion_preserves_error_and_allows_next_comma
 
 
 async def test_local_disk_failed_command_with_reclaimed_space_is_an_ordinary_failure(tmp_path, executable_oci_image):
-    pool = LocalDiskPool(tmp_path / "disks")
+    pool = LocalDiskPool(_xfs_volume(tmp_path) / "disks")
     factory = LocalMachineFactory(disk_root=pool.root, image_cache=tmp_path / "images")
     machine = await factory.create(MachineSpec(executable_oci_image, workdir="/app", storage_mb=64))
     try:
@@ -264,28 +250,23 @@ async def test_local_disk_failed_command_with_reclaimed_space_is_an_ordinary_fai
     assert disk_state(pool.root) == DiskState()
 
 
-async def test_local_disk_startup_reclaims_crashed_guardian_and_keeps_live_neighbor(tmp_path):
-    pool = LocalDiskPool(tmp_path / "disks")
+async def test_local_disk_startup_reclaims_crashed_owner_and_keeps_live_neighbor(tmp_path):
+    pool = LocalDiskPool(_xfs_volume(tmp_path) / "disks")
     crashed = pool.create(64)
     neighbor = pool.create(64)
     try:
         (neighbor.data / "answer").write_text("preserved")
-        crashed.guardian.kill()
-        crashed.guardian.wait(timeout=5)
-        assert os.path.ismount(crashed.data)
+        crashed.lease.close()  # The owner died; the kernel released its flock.
         LocalDiskPool(pool.root)
         assert not crashed.directory.exists()
         assert (neighbor.data / "answer").read_text() == "preserved"
     finally:
-        assert crashed.guardian.stdin is not None
-        crashed.guardian.stdin.close()
-        crashed.errors.close()
         neighbor.close()
     assert disk_state(pool.root) == DiskState()
 
 
-async def test_local_disk_expired_sandbox_releases_mounts_and_loop(tmp_path, executable_oci_image):
-    pool = LocalDiskPool(tmp_path / "disks")
+async def test_local_disk_expired_sandbox_releases_quota_binding(tmp_path, executable_oci_image):
+    pool = LocalDiskPool(_xfs_volume(tmp_path) / "disks")
     factory = LocalMachineFactory(disk_root=pool.root, image_cache=tmp_path / "images", ttl=0.1)
     machine = await factory.create(MachineSpec(executable_oci_image, storage_mb=64))
     try:
@@ -296,28 +277,17 @@ async def test_local_disk_expired_sandbox_releases_mounts_and_loop(tmp_path, exe
     assert disk_state(pool.root) == DiskState()
 
 
-async def test_local_disk_owner_crash_triggers_guardian_cleanup(tmp_path):
-    root = tmp_path / "disks"
+async def test_local_disk_owner_crash_triggers_pool_reclaim(tmp_path):
+    root = _xfs_volume(tmp_path) / "disks"
     program = (
         "import os\nfrom pathlib import Path\n"
         "from shellbox.backends.local.disk import LocalDiskPool\n"
         f"disk=LocalDiskPool(Path({str(root)!r})).create(64)\n"
-        "print(disk.guardian.pid, flush=True)\nos._exit(0)\n"
+        "print(disk.directory, flush=True)\nos._exit(0)\n"
     )
     process = await asyncio.create_subprocess_exec(sys.executable, "-c", program, stdout=asyncio.subprocess.PIPE)
     stdout, _ = await process.communicate()
     assert process.returncode == 0
-    try:
-        descriptor = os.pidfd_open(int(stdout))
-    except ProcessLookupError:
-        pass  # The guardian already completed cleanup and was reaped.
-    else:
-        loop = asyncio.get_running_loop()
-        exited = loop.create_future()
-        loop.add_reader(descriptor, lambda: not exited.done() and exited.set_result(None))
-        try:
-            await asyncio.wait_for(exited, 10)
-        finally:
-            loop.remove_reader(descriptor)
-            os.close(descriptor)
+    assert Path(stdout.decode().strip()).exists()
+    LocalDiskPool(root)
     assert disk_state(root) == DiskState()

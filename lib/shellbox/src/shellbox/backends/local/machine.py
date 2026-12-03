@@ -27,7 +27,6 @@ from shellbox.backends.local.images import (
     PreparedLocalImage,
     cached_local_image,
     prepare_local_image,
-    require_native_image_cache,
 )
 from shellbox.backends.local.python_environment import DEFAULT_PYTHON_VERSION, resolve_python_environment
 from shellbox.backends.local.runtime import LocalMachine, _log_task_failure
@@ -119,8 +118,9 @@ class LocalMachineFactory:
     there. When the scope directly contains the worker's processes, discovery moves them into a child
     leaf group so the scope can enable controllers for children; sandbox groups become siblings of
     that leaf and never reach a parent above the container. Unavailable limits produce warnings.
-    ``cgroup_parent`` overrides discovery. An absolute ``disk_root`` enables host-probed ext4
-    loop filesystems for declared storage_mb, including all writable layers.
+    ``cgroup_parent`` overrides discovery. An absolute ``disk_root`` on the worker's XFS
+    prjquota filesystem enables host-probed project quotas for declared storage_mb,
+    including all writable layers.
 
     ``bwrap`` names the executable to use. By default the factory takes the first of the bundled bwrap
     and any bwrap on ``PATH`` that can build a sandbox on this host, and raises ``SandboxUnavailable``
@@ -164,12 +164,8 @@ class LocalMachineFactory:
         self.image_cache = process_image_cache(image_cache or Path.home() / ".cache/shellbox/images", authfile, policy)
         if disk_root is not None:
             # The storage admission decision runs at construction: the pool probe is
-            # identity-cached, so per-trial factories re-use the verified pool, and an
-            # unsupported image cache fails before any disk allocation or guest creation.
+            # identity-cached, so per-trial factories re-use the verified pool.
             _verified_local_disk_pool(self.disk_root)
-            local_lowers = self.image_cache.directory / "local-lowers"
-            local_lowers.mkdir(parents=True, exist_ok=True)
-            require_native_image_cache(local_lowers)
         self.umoci = umoci
         self.read_only = tuple(directory.absolute() for directory in read_only)
         missing = [str(directory) for directory in self.read_only if not directory.is_dir()]

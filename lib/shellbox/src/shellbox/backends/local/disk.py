@@ -1,14 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Verified per-sandbox ext4 filesystems for privileged LOCAL workers."""
+"""Verified XFS project quotas for privileged LOCAL workers."""
 
 import asyncio
 import errno
 import fcntl
-import json
 import os
-import select
 import shutil
 import subprocess
 import sys
@@ -27,8 +25,11 @@ from shellbox.machine import MachineDiskFull, UnsupportedMachineSpec
 
 PROBE_STORAGE_MB = 64
 POOL_CACHE_SIZE = 16
-GUARD_SOURCE = Path(disk_lifecycle.__file__).read_text()
 POOL_CACHE_LOCK = threading.Lock()
+# XFS project IDs are uint32. The pool allocates from the upper half so its
+# IDs cannot collide with the low IDs /etc/projid names on any distribution,
+# and never with project 0, on which limits are not enforced.
+PROJECT_ID_MIN = 1 << 31
 
 
 @dataclass(frozen=True)
@@ -76,12 +77,13 @@ def _pool_entry(key: PoolIdentity) -> _PoolEntry:
 
 @dataclass
 class LocalDisk:
-    """A bounded filesystem whose guardian owns mount and loop-device cleanup."""
+    """A bounded directory tree whose project quota charges every guest write."""
 
     directory: Path
-    guardian: subprocess.Popen[bytes]
-    errors: BinaryIO
-    resources: ExitStack
+    project: int
+    mount: Path
+    pool: "LocalDiskPool"
+    lease: BinaryIO
 
     @property
     def data(self) -> Path:
@@ -95,6 +97,8 @@ class LocalDisk:
         upper.mkdir()
         work.mkdir()
         root = self.directory / disk_lifecycle.ROOT_DIRECTORY
+        # upper and work inherit the sandbox project through PROJINHERIT, so
+        # every copy-up write is charged even though overlayfs creates files itself.
         disk_lifecycle.run(
             "mount",
             "-t",
@@ -119,23 +123,15 @@ class LocalDisk:
             yield output
 
     def close(self) -> None:
-        """Release the filesystem and surface any guardian cleanup failure."""
-        assert self.guardian.stdin is not None
-        self.guardian.stdin.close()
-        code = self.guardian.wait(timeout=disk_lifecycle.CLEANUP_TIMEOUT + disk_lifecycle.COMMAND_TIMEOUT)
-        self.errors.seek(0)
-        detail = self.errors.read().decode(errors="replace")
-        self.resources.close()
-        if code:
-            raise RuntimeError(f"Local disk guardian failed; allocation retained for startup recovery: {detail}")
+        """Release the allocation; the pool reclaims its directory and project ID."""
+        self.pool._release(self)
 
 
-def _validated_root(root: Path) -> Path:
+def _validated_root(root: Path) -> tuple[Path, Path]:
+    """Return the validated root and its XFS mount point."""
     if sys.platform != "linux" or os.geteuid() != 0:
         raise UnsupportedMachineSpec("LOCAL disk enforcement requires a privileged Linux worker")
-    if not disk_lifecycle.LOOP_CONTROL.exists():
-        raise UnsupportedMachineSpec("LOCAL disk enforcement requires /dev/loop-control in the privileged worker")
-    for program in ("mkfs.ext4", "mount", "umount", "losetup", "findmnt"):
+    for program in ("xfs_quota", "mount", "umount", "findmnt"):
         if shutil.which(program) is None:
             raise UnsupportedMachineSpec(f"LOCAL disk enforcement requires host executable {program}")
     root = root.resolve()
@@ -147,72 +143,113 @@ def _validated_root(root: Path) -> Path:
     propagation = disk_lifecycle.run("findmnt", "--noheadings", "--output", "PROPAGATION", "--target", str(root))
     if "shared" in propagation:
         raise UnsupportedMachineSpec("LOCAL disk root must be in a private/slave pod mount namespace")
-    return root
+    filesystem, options = disk_lifecycle.filesystem_properties(root)
+    if filesystem != "xfs" or not ({"prjquota", "pquota"} & set(options.split(","))):
+        raise UnsupportedMachineSpec("LOCAL disk enforcement requires an XFS filesystem mounted with prjquota")
+    return root, disk_lifecycle.mount_point(root)
 
 
 class LocalDiskPool:
-    """A host capability: construction verifies mount, overlay, ENOSPC and cleanup.
+    """A host capability: construction verifies quota enforcement and cleanup.
 
-    Use a private directory on the worker's disk, shared by its LOCAL factories.
-    Allocations with released leases are reclaimed at construction and before each allocation.
+    Use a directory on the worker's XFS prjquota filesystem, shared by its
+    LOCAL factories. Allocations with released leases are reclaimed at
+    construction and before each allocation; project IDs are read back from
+    the filesystem, so a stale allocation is never skipped by the ID scan.
     """
 
     def __init__(self, root: Path):
-        self.root = _validated_root(root)
-        with (self.root / disk_lifecycle.POOL_LOCK_FILE).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        self.root, self.mount = _validated_root(root)
+        with _pool_lock(self.root):
             self._reclaim()
-        self._verify_filesystem()
-
-    def _verify_filesystem(self) -> None:
-        try:
-            self._probe()
-        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
-            raise UnsupportedMachineSpec(f"LOCAL disk enforcement host probe failed: {error}") from error
+        self._verify_quota()
 
     def _reclaim(self) -> None:
         for directory in self.root.glob(f"{disk_lifecycle.ALLOCATION_PREFIX}*"):
             try:
                 lease_file = (directory / disk_lifecycle.LEASE_FILE).open("a")
             except FileNotFoundError:
-                continue  # A live guardian finished removing its allocation.
+                continue  # A live allocation finished removing its directory.
             with lease_file as lease:
                 try:
-                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(lease, fcntl.LOCK_NB | fcntl.LOCK_EX)
                 except BlockingIOError:
                     continue
                 if directory.exists():
-                    disk_lifecycle.reclaim(directory)
+                    self._reclaim_directory(directory)
+
+    def _reclaim_directory(self, directory: Path) -> None:
+        """Clear one allocation's quota binding and remove its files, keeping the ID reusable."""
+        project = self._directory_project(directory)
+        if project:
+            disk_lifecycle.clear_project_limit(self.mount, project)
+            disk_lifecycle.project_clear(self.mount, directory, project)
+        disk_lifecycle.reclaim(directory)
+
+    def _verify_quota(self) -> None:
+        try:
+            self._probe()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            raise UnsupportedMachineSpec(f"LOCAL disk enforcement host probe failed: {error}") from error
 
     def create(self, storage_mb: int) -> LocalDisk:
-        """Create a filesystem backed by a storage_mb MiB image; metadata consumes part of its capacity."""
-        with (self.root / disk_lifecycle.POOL_LOCK_FILE).open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        """Create a sandbox directory whose project hard limit is ``storage_mb`` MiB."""
+        with _pool_lock(self.root):
             self._reclaim()
             directory = Path(tempfile.mkdtemp(prefix=disk_lifecycle.ALLOCATION_PREFIX, dir=self.root))
-            with ExitStack() as resources:
-                errors = resources.enter_context(tempfile.TemporaryFile())
-                guardian = subprocess.Popen(
-                    [sys.executable, "-I", "-S", "-c", GUARD_SOURCE, str(directory), str(storage_mb)],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=errors,
-                )
-                disk = LocalDisk(directory, guardian, errors, resources.pop_all())
-                assert guardian.stdout is not None
-                try:
-                    if not select.select([guardian.stdout], [], [], disk_lifecycle.COMMAND_TIMEOUT)[0]:
-                        raise TimeoutError("LOCAL disk guardian did not finish filesystem creation")
-                    if json.loads(guardian.stdout.readline()) != json.loads(disk_lifecycle.READY_MESSAGE):
-                        raise RuntimeError("LOCAL disk guardian failed to create filesystem")
-                except BaseException:
-                    disk.close()
-                    raise
-                finally:
-                    guardian.stdout.close()
-                return disk
+            lease = (directory / disk_lifecycle.LEASE_FILE).open("a")
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX)
+                # Stamp the directory before creating anything inside it, so
+                # every entry inherits the project through PROJINHERIT.
+                project = self._allocate_project()
+                disk_lifecycle.set_project(self.mount, directory, project)
+                data = directory / disk_lifecycle.DATA_DIRECTORY
+                data.mkdir()
+                (directory / disk_lifecycle.ROOT_DIRECTORY).mkdir()
+                disk_lifecycle.set_project_limit(self.mount, project, storage_mb=storage_mb)
+                shared = data / disk_lifecycle.SHARED_MEMORY_DIRECTORY
+                shared.mkdir(mode=disk_lifecycle.STICKY_WORLD_WRITABLE)
+                shared.chmod(disk_lifecycle.STICKY_WORLD_WRITABLE)
+            except BaseException:
+                self._reclaim_directory(directory)
+                lease.close()
+                raise
+        return LocalDisk(directory, project, self.mount, self, lease)
+
+    def _allocate_project(self) -> int:
+        """Pick an unused project ID from the pool's range, by live allocation."""
+        taken = self._live_projects()
+        for candidate in range(PROJECT_ID_MIN, 1 << 32):
+            if candidate not in taken:
+                return candidate
+        raise RuntimeError("No free XFS project ID remains in the pool's range")
+
+    def _live_projects(self) -> set[int]:
+        """Project IDs stamped on live allocations, from the filesystem itself."""
+        return {
+            project for project in (self._directory_project(directory) for directory in self._allocations()) if project
+        }
+
+    def _allocations(self) -> Iterator[Path]:
+        yield from self.root.glob(f"{disk_lifecycle.ALLOCATION_PREFIX}*")
+
+    def _directory_project(self, directory: Path) -> int:
+        """The project ID stamped on one allocation directory, or 0 when absent."""
+        try:
+            return disk_lifecycle.project_attributes(directory)[1]
+        except OSError:
+            return 0
+
+    def _release(self, disk: LocalDisk) -> None:
+        """Synchronously reclaim one allocation; its lease flock is already released."""
+        with _pool_lock(self.root):
+            disk.lease.close()
+            if disk.directory.exists():
+                self._reclaim_directory(disk.directory)
 
     def _probe(self) -> None:
+        disk_lifecycle.quota_state(self.mount)
         disk = self.create(PROBE_STORAGE_MB)
         try:
             lower = disk.directory / "lower"
@@ -225,9 +262,16 @@ class LocalDiskPool:
                     for _ in range(PROBE_STORAGE_MB + 1):
                         output.write(bytes(disk_lifecycle.MEBIBYTE))
                 except OSError as error:
-                    if error.errno != errno.ENOSPC:
+                    if error.errno not in (errno.ENOSPC, errno.EDQUOT):
                         raise
                 else:
-                    raise RuntimeError("Fixed-size ext4 filesystem did not return ENOSPC")
+                    raise RuntimeError("XFS project quota did not return EDQUOT/ENOSPC")
         finally:
             disk.close()
+
+
+@contextmanager
+def _pool_lock(root: Path) -> Iterator[None]:
+    with (root / disk_lifecycle.POOL_LOCK_FILE).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield

@@ -45,15 +45,15 @@ def task_setup_command(profile: RuntimeProfile) -> str:
 
 
 def local_disk_setup_script() -> str:
-    """Return shell setup installing the ext4 tools the verified pool requires.
+    """Return shell setup installing the XFS quota tools the verified pool requires.
 
     The pool creates and validates the disk root itself at factory construction
-    (absolute path, ownership, mode and mount propagation), so the script only
-    installs missing host tools.
+    (absolute path, ownership, mode, prjquota mount and quota enforcement), so
+    the script only installs missing host tools.
     """
     return """set -euo pipefail
-if ! command -v mkfs.ext4 >/dev/null; then
+if ! command -v xfs_quota >/dev/null; then
   apt-get update
-  apt-get install -y --no-install-recommends e2fsprogs
+  apt-get install -y --no-install-recommends xfsprogs
 fi
 """

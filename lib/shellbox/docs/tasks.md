@@ -229,32 +229,40 @@ memory settings. Backends reject resource overrides that they cannot apply.
 
 LOCAL can enforce declared storage with
 `LocalMachineFactory(disk_root=Path("/cache/shellbox-disks"))`.
-The factory verifies ext4 loop mounts, OverlayFS, ENOSPC and cleanup before its
-first disk allocation. Verification runs off the event loop and is shared by
-worker process, mount namespace and root directory identity in a bounded cache.
-The filesystem charges writable image layers, scratch, workdirs, `/dev/shm` and
+The root must live on an XFS filesystem mounted with `prjquota`; each sandbox
+gets a directory bound to its own XFS project ID, and the project's hard block
+limit is the declared storage. The factory verifies the mount, quota
+enforcement, OverlayFS, ENOSPC and cleanup before its first disk allocation.
+Verification runs off the event loop and is shared by worker process, mount
+namespace and root directory identity in a bounded cache.
+The quota charges writable image layers, scratch, workdirs, `/dev/shm` and
 command spools. Shared read-only image layers remain outside it.
 
-For quota-enabled OCI guests, put `image_cache` on a native worker filesystem,
-such as an ext4 volume. An OverlayFS cache, including a container's writable
-image layer, is rejected before guest startup: nested OverlayFS lowers can
-retain the quota loop after teardown. The disk pool itself may live on a
-different filesystem. The cache is shared outside each sandbox's storage limit.
-Pass `image_cache=Path("/cache/shellbox-images")` to the factory, or set
+The image cache can live on any filesystem, including a container's writable
+OverlayFS layer: the quota no longer attaches to loop-backed filesystems, so a
+nested OverlayFS lower cannot retain quota state after teardown. The cache is
+shared outside each sandbox's storage limit. Pass
+`image_cache=Path("/cache/shellbox-images")` to the factory, or set
 `skyrl.environment.task_sessions.local.image_cache` to that absolute path.
 
-SkyRL requires an absolute `disk_root`. Its launcher provisions `e2fsprogs` when
+SkyRL requires an absolute `disk_root`. Its launcher provisions `xfsprogs` when
 absent from the pinned task image, requiring package-mirror access during startup.
 Direct LOCAL workers install these host tools before creating a factory.
 
-The worker requires Linux 5.8 or newer, root in a privileged pod,
-`/dev/loop-control`, permission to create block device nodes, available loop devices, `mkfs.ext4`, `mount`, `umount`, `losetup`, `findmnt` and `umoci`. The
-root must be root-owned mode 0700 in a private or slave mount namespace.
-The guardian creates a missing node for the kernel-selected free minor, attaches
-its own image atomically with autoclear enabled, and retains a device reference
-until the mount succeeds. It never overwrites an existing node. Run
+The worker requires Linux 5.8 or newer, root in a privileged pod, and the
+`xfs_quota`, `mount`, `umount` and `findmnt` executables. The root must be
+root-owned mode 0700 on an XFS `prjquota` mount, in a private or slave mount
+namespace. XFS project quota accounting and enforcement must both be on; the
+pool probes this at construction and refuses the root otherwise. Each sandbox
+directory is stamped with a project ID from the upper half of the uint32 range
+and PROJINHERIT, so every entry created below it is charged to the sandbox's
+limit. Project IDs are allocated by scanning live allocations under the pool
+lock, so a crashed worker's stale allocation is reclaimed — and its ID reused —
+by the next pool construction. Run
 `lib/shellbox/tests/test_local_disk.py` explicitly with `-m manual` in that worker
-to verify overflow, neighbor isolation, recovery and cleanup.
+to verify overflow, neighbor isolation, recovery and cleanup. The suite needs a
+scratch XFS `prjquota` volume named by `XFS_PROJECT_QUOTA_VOLUME` for its own
+roots.
 
 Guest commands that exhaust storage return their exit status and captured output.
 A command that cannot allocate its spool or stdin raises `MachineDiskFull`, which
