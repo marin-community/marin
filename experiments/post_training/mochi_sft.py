@@ -88,6 +88,7 @@ V10_1_262K_176NODE = replace(
             run_id="mochi-sft-v10-1",
             prepared_data=V10_1,
             updates=524,
+            replay_fraction=0.0,
             source_revision=None,
             version="2026.12.01",
         )

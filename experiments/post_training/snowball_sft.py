@@ -90,7 +90,6 @@ MIXTURE_RESOURCES = replace(
     regions=("US-EAST-02A",),
     target_cluster="cw-us-east-02a",
 )
-MIXTURE_TOKENIZER = SFT_MIX_TOKENIZER
 MIXTURE_SEQ_LEN = 262_144
 MIXTURE_BATCH_SIZE = 256
 
@@ -136,9 +135,9 @@ MIXTURE_SPEC = replace(
     OPENTHOUGHTS_SPEC,
     name=f"checkpoints/snowball/{_MIXTURE_NAME}",
     version="2026.11.19.1",
-    model=replace(_BASE_MODEL, tokenizer_path=MIXTURE_TOKENIZER, task_timeout_seconds=72_000),
+    model=replace(_BASE_MODEL, tokenizer_path=SFT_MIX_TOKENIZER, task_timeout_seconds=72_000),
     datasets=(),
-    prepared_data=PreparedData(_DATA, _MANIFEST, MIXTURE_TOKENIZER),
+    prepared_data=PreparedData(_DATA, _MANIFEST, SFT_MIX_TOKENIZER),
     mesh=snowball_mesh(MIXTURE_NODES),
     seq_len=MIXTURE_SEQ_LEN,
     num_train_steps=204,
@@ -148,8 +147,8 @@ MIXTURE_SPEC = replace(
     xla_flags=("--xla_gpu_shard_autotuning=false",),
 )
 MIXTURE_262K_32NODE = SFTPreset(_MIXTURE_NAME, MIXTURE_SPEC, MIXTURE_RESOURCES)
-# 360 updates match Exp4's SFT exposure: 360 x 256 x 262,144 = 24.16B positions, about 17 h at
-# Exp4's 172 s/update. The deadline leaves room for startup and the HF export.
+# 360 updates match the SFT exposure of long-loop round 4 (Exp4 in #11337): 360 x 256 x 262,144
+# = 24.16B positions, about 17 h at that run's 172 s/update. The deadline leaves room for startup and the HF export.
 V10_1_262K_32NODE = SFTPreset(
     "v10-1-262k-32node",
     replace(

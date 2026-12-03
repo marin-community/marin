@@ -84,6 +84,7 @@ from experiments.grug.moe_hero_ep.train import (
     WatchMode,
     run_grug,
 )
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER
 from experiments.sft.launcher import PreparedData
 
 logger = logging.getLogger(__name__)
@@ -91,7 +92,7 @@ logger = logging.getLogger(__name__)
 SFT_WANDB_PROJECT = "marin_moe_sft"
 # CoreWeave copies of gs://marin-us-central2/grug_sft/stores/full-ab-packed-2026.09.29.json, the 10.05 stores.
 SFT_STORES_MANIFEST = Path(__file__).with_name("hero_sft_stores_2026_09_29.json")
-SFT_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
+SFT_TOKENIZER = SFT_MIX_TOKENIZER
 # The 10.05 run's 64,000-sequence mixture blocks, rounded up to whole training steps.
 SFT_TARGET_BLOCK_SIZE = 64_000
 SFT_COMPONENT_PREFIX = "sft/source/"
@@ -393,6 +394,8 @@ def build_sft_run(
     allocation = sft_resources(dp_racks)
     if (prepared_data is None) != (updates is None):
         raise ValueError("prepared_data and updates must be set together")
+    if prepared_data is not None and replay_fraction != 0:
+        raise ValueError("prepared_data carries its own mixture, so replay_fraction must be 0")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
         raise ValueError("prepared_data.tokenizer must match the Mochi SFT tokenizer")
     if muon_lr <= 0 or adam_lr <= 0:

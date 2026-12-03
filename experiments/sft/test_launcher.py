@@ -24,12 +24,12 @@ from rigging.timing import Duration
 
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.sft_launch import GrugModel
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER
 from experiments.post_training.snowball_sft import (
     HF_MODEL,
     HF_REVISION,
     MIXTURE_262K_32NODE,
     MIXTURE_SPEC,
-    MIXTURE_TOKENIZER,
     OPENTHOUGHTS_32K_4NODE,
     OPENTHOUGHTS_SPEC,
     SNOWBALL_SFT,
@@ -206,7 +206,7 @@ def test_snowball_262k_mixture_binds_the_published_mixture(tmp_path, monkeypatch
     [pod_config] = configs
     config = pod_config.train_config
     assert config.initialize_from_hf == mirror_path
-    assert config.data.tokenizer == MIXTURE_TOKENIZER
+    assert config.data.tokenizer == SFT_MIX_TOKENIZER
     assert model.relative_path == f"{DEFAULT_HF_CHECKPOINTS_PATH}/step-203"
 
     [request] = requests
