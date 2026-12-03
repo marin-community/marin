@@ -23,22 +23,7 @@ const record = computed(() => {
 const transcript = computed(() => {
   if (!record.value || Array.isArray(record.value)) return null;
   const trajectory = skyrlTurnsToTrajectory(record.value);
-  if (!trajectory) return null;
-  const result = transcriptFromTrajectory(trajectory);
-  const shownThinking = new Set<string>();
-  for (const step of result.steps) {
-    if (step.source !== "agent") continue;
-    const pattern = /<\|start_think\|>(.*?)(?:<\|end_think\|>|$)/gs;
-    const tagged = [...step.message.matchAll(pattern)].map((match) => match[1]);
-    const thinking = [step.reasoning, ...tagged].map((part) => part.trim()).filter(Boolean);
-    step.reasoning = thinking.filter((part) => {
-      if (shownThinking.has(part)) return false;
-      shownThinking.add(part);
-      return true;
-    }).join("\n\n");
-    step.message = step.message.replace(pattern, "").trim();
-  }
-  return result;
+  return trajectory ? transcriptFromTrajectory(trajectory) : null;
 });
 const shown = computed(() => transcript.value?.steps.filter((step) => stepMatches(step, query.value)) ?? []);
 const instance = computed(() => record.value?.trajectory?.instance_id ?? record.value?.uid);
