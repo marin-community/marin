@@ -22,6 +22,9 @@ from taskcompendium.models import (
 )
 from verifyit.spec import RUBRIC_CHECKLIST, ExactSpec, JudgeSpec, PytestSpec
 
+from experiments.post_training.task_curation.datasets.arc import arc
+from experiments.post_training.task_curation.datasets.nemotron_ultra import components
+from experiments.post_training.task_curation.datasets.tasktrove import code, math, nl2bash, python_tests
 from experiments.post_training.task_curation.derived_contract_census import (
     DerivedContractCensusInput,
     census_source,
@@ -207,3 +210,30 @@ def test_binder_drops_declared_shape_tags_that_the_measurement_contradicts(tmp_p
     assert bound.info.derived_contract is not None
     assert not ({"agentic", "multi-turn"} & set(bound.info.tags))
     assert {"single-turn", "reply-only"} <= set(bound.info.tags)
+
+
+def test_source_tables_never_declare_single_character_tags():
+    """A one-element tuple typo char-spreads through pydantic into meaningless tags.
+
+    The shape-tag strips left ``tags=("deprecated")`` — a plain string — at
+    fourteen sites; the catalog then read ``('d', 'e', 'p', …)`` and the
+    ``"deprecated" in tags`` status test silently failed, flipping a Deprecated
+    source to Available and into the drift gate (2026-12-03, ea4707cf66). Every
+    tag in every static source table must be a real multi-character label, and
+    every table must build without registry reads so this test stays offline.
+    """
+    tables = {
+        module.__name__: module.sources()
+        for module in (
+            arc,
+            code,
+            math,
+            nl2bash,
+            python_tests,
+            components,
+        )
+    }
+    for module_name, sources in tables.items():
+        for source in sources:
+            for tag in source.info.tags:
+                assert len(tag) > 1, f"{module_name}: single-character tag {tag!r} on {source.info.id}"
