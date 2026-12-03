@@ -35,6 +35,7 @@ from experiments.post_training.rl_tests.fixtures import (
 )
 from experiments.post_training.snowball_rl import SNOWBALL
 from experiments.post_training.snowball_sft import MIXTURE_262K_32NODE
+from tests.rl.micro210_fixture import policy_fixture_reference
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
 
 
@@ -520,6 +521,9 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "learning-medium", ("--checkpoint-every", "1"), "gated presets do not accept", None),
         ("snowball", "learning-medium", ("--export", "none"), "gated presets do not accept", None),
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
+        ("snowball", "learning-medium", ("--control", "test-batch", "--micro210"), "controls use only", None),
+        ("snowball", "train-long", ("--micro210", "--export", "none"), "selects no export", None),
+        ("snowball", "train-long", ("--micro210",), "multiple Iris routes", "micro210"),
         ("snowball", "speed-short", ("--sft", "unknown"), "does not accept --sft", None),
         (
             "snowball",
@@ -548,6 +552,8 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 def test_command_refusals(selection, table, name, options, error, mode, request, monkeypatch):
     if mode == "expired":
         request.getfixturevalue("stored_checkpoint")
+    if mode == "micro210":
+        monkeypatch.setattr("experiments.evaluation.micro210_policy.POLICY_REFERENCE", policy_fixture_reference())
     if mode == "cross-backend":
         monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _cluster: "s3://marin-us-east-02a/marin")
         monkeypatch.setenv("MARIN_PREFIX", "gs://marin-us-central2/fixture")

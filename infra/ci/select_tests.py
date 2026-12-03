@@ -92,6 +92,7 @@ CI_BROAD_TRIGGERS: frozenset[str] = frozenset({"infra/ci/select_tests.py", ".git
 BROAD_TRIGGERS = LOCAL_BROAD_TRIGGERS | CI_BROAD_TRIGGERS
 
 _NATIVE_CONFIG = ("vendor/skyrl/cloud/iris/", "vendor/skyrl/skyrl-train/skyrl_train/config/")
+_SKYRL_SOURCES = ("vendor/skyrl/", "lib/skyrlrecipe/")
 # Tests that the import graph misses, by scope: a change under one of a test's prefixes selects it.
 # Marin's launch tests read SkyRL's native configuration files, and the grader-interpreter sweep
 # imports every verifyit module at run time rather than through static imports.
@@ -102,8 +103,12 @@ DIRECT_TEST_TRIGGERS: dict[str, dict[str, tuple[str, ...]]] = {
             "vendor/skyrl/marinskyrl/checkpoint_paths.py",
             "vendor/skyrl/skyrl-train/skyrl_train/utils/tracking.py",
         ),
-        "experiments/post_training/rl_tests/test_rl.py": ("vendor/skyrl/", "lib/skyrlrecipe/"),
+        "experiments/post_training/rl_tests/test_rl.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_submission.py": _SKYRL_SOURCES,
+        "experiments/post_training/rl_tests/test_rl_train_long.py": _SKYRL_SOURCES,
         "experiments/post_training/rl_tests/test_rl_gate.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_gate_configuration.py": _NATIVE_CONFIG,
+        "experiments/post_training/rl_tests/test_rl_gate_report.py": _NATIVE_CONFIG,
         "experiments/post_training/rl_tests/test_rl_publication.py": _NATIVE_CONFIG,
     },
     "verifyit": {"lib/verifyit/tests/test_grader_interpreters.py": ("lib/verifyit/src/verifyit/",)},
@@ -318,8 +323,14 @@ TPU_MARKER_ENVIRONMENT = {
     "platform_python_implementation": "CPython",
 }
 TPU_CONFLICT_EXTRA = "extra-14-marin-levanter-tpu"
+# The TPU job's `uv run --package marin-levanter --frozen --group test --extra tpu` installs the
+# requested `test` group plus uv's implicit default `dev` group; neither the root nor Levanter
+# sets `default-groups`.
+LEVANTER_TPU_GROUPS = ("test", "dev")
 UV_LOCK_VERSION = 1
-UV_LOCK_REVISION = 3
+# uv writes lockfile revision 3 (0.8.4 to 0.12.21) or 5 (0.12.22 and later). Revision 5 adds
+# only dependency-group metadata, which the TPU graph does not read.
+UV_LOCK_REVISIONS = frozenset({3, 5})
 PACKAGE_IDENTITY_FIELDS = ("name", "version", "source")
 LEVANTER_TORCH_SUITE = "levanter-torch"
 LEVANTER_TPU_SUITE = "levanter-tpu"
@@ -634,7 +645,7 @@ def _lock_graph(lock: dict) -> tuple[set[str], set[str]]:
     """Resolved package records and dependency edges installed by the TPU command."""
     if (
         lock.get("version") != UV_LOCK_VERSION
-        or lock.get("revision", UV_LOCK_REVISION) != UV_LOCK_REVISION
+        or lock.get("revision") not in UV_LOCK_REVISIONS
         or not isinstance(lock.get("package"), list)
     ):
         raise ValueError("unsupported uv lockfile")
@@ -677,9 +688,10 @@ def _lock_graph(lock: dict) -> tuple[set[str], set[str]]:
             dependency_lists.append(optional[extra])
         if is_root:
             groups = package.get("dev-dependencies", {})
-            if "test" not in groups:
-                raise ValueError("Levanter test group absent from lockfile")
-            dependency_lists.append(groups["test"])
+            for group in LEVANTER_TPU_GROUPS:
+                if group not in groups:
+                    raise ValueError("Levanter dependency group absent from lockfile")
+                dependency_lists.append(groups[group])
 
         for dependencies in dependency_lists:
             if not isinstance(dependencies, list):
