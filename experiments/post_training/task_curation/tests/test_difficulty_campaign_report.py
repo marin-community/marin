@@ -84,6 +84,30 @@ def _build_ledger(tmp_path, rows) -> str:
     return str(ledger)
 
 
+def _pool_row(solver: Solver, attempt: str, gpu_hours: float, receipt_path, recorded_at: str = RECORDED_AT):
+    """An engine-pool COST row; TPU pools carry a tpu-accounting receipt as evidence."""
+    return LedgerRow(
+        REGISTRY_REVISION,
+        f"engine-pool:{solver.value}",
+        None,
+        solver,
+        attempt,
+        Outcome.COST,
+        None,
+        "pool-registry",
+        gpu_hours,
+        recorded_at,
+        evidence_uri=str(receipt_path),
+    )
+
+
+def _tpu_receipt(tmp_path, chip_hours: float) -> str:
+    path = tmp_path / "tpu-accounting" / f"{chip_hours!r}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"chip_hours": chip_hours, "solver": "small"}))
+    return str(path)
+
+
 def test_campaign_section_counts_reasons_and_window_delta(tmp_path):
     ledger = _build_ledger(
         tmp_path,
@@ -118,6 +142,37 @@ def test_campaign_section_counts_reasons_and_window_delta(tmp_path):
     assert report["population"]["cells"] == 1
     assert report["campaign_id"] == "fixture-campaign"
     assert report["cost"]["budget_limit_gpu_hours"] is None
+
+
+def test_campaign_cost_reads_tpu_accounting_receipts(tmp_path):
+    """TPU pool rows carry gpu_hours=0; the spend lives in their tpu-accounting receipts."""
+    receipt_a = _tpu_receipt(tmp_path, 12.5)
+    receipt_b = _tpu_receipt(tmp_path, 4.0)
+    gpu_pool = _pool_row(Solver.HOSTED, "gpu-pool-1", 3.25, tmp_path / "engine-pool:hosted.json")
+    ledger = _build_ledger(
+        tmp_path,
+        [
+            _pool_row(Solver.SMALL, "tpu-pool-a", 0.0, receipt_a, recorded_at="2026-12-02T06:00:00+00:00"),
+            _pool_row(Solver.SMALL, "tpu-pool-b", 0.0, receipt_b, recorded_at="2026-12-01T06:00:00+00:00"),
+            gpu_pool,
+        ],
+    )
+    since = datetime(2026, 12, 2, 0, tzinfo=UTC)
+    report = drep.build_campaign_report(ledger, since=since)
+    cost = report["cost"]
+    # the TPU rows' own gpu_hours are 0 by construction; the receipts carry the spend
+    assert cost["pool_gpu_hours_recorded"] == 3.25
+    assert cost["pool_chip_hours_recorded"] == 16.5
+    assert cost["pool_cost_rows"] == 3
+    # only the in-window receipt counts toward the window total
+    assert cost["pool_chip_hours_since"] == 12.5
+    assert cost["pool_gpu_hours_since"] == 3.25  # the GPU-era row is inside the window
+    small = report["solvers"]["small"]
+    assert small["pool_chip_hours_since"] == 12.5
+    # a pool row without a tpu-accounting receipt contributes its own gpu_hours
+    text = "\n".join(drep.render_campaign_section(report))
+    assert "pool_chip_hours_recorded=16.5" in text
+    assert "pool_chip_hours_since=12.5" in text
 
 
 def test_campaign_section_prior_rows_change_the_delta(tmp_path):
