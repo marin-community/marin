@@ -373,17 +373,19 @@ _TILE_MAP_GENERIC_CONFIGS: dict[RaggedLayout, TritonBlockConfig] = {
     ),
 }
 _TILE_MAP_CONFIGS: dict[GpuFamily, dict[RaggedLayout, TritonBlockConfig]] = {
-    # Swept on MI350X (gfx950) at the June (G=32, K and N of 1280-2560) and Mixtral-like (G=8, 4096x14336)
-    # expert shapes; see lib/levanter/scripts/bench/bench_ragged_dot_triton.py.
+    # Swept on MI355X (gfx950) with the AMD jax 0.12.2.dev20261201 build at the June expert shapes (G=32,
+    # 131,072 rows, K and N of 1280-2560), choosing the config with the least time summed over the gate|up and down
+    # weights; see lib/levanter/scripts/bench/bench_ragged_dot_triton.py. Per pair of weights: forward 3.12 ms,
+    # dlhs 2.87 ms, drhs 3.75 ms.
     GpuFamily.AMD_INSTINCT: {
         RaggedLayout.FWD: TritonBlockConfig(
-            block_m=256, block_n=256, block_k=64, num_warps=8, num_stages=2, num_xcds=1, group_m=2
+            block_m=128, block_n=256, block_k=32, num_warps=4, num_stages=2, num_xcds=8, group_m=4
         ),
         RaggedLayout.DLHS: TritonBlockConfig(
-            block_m=256, block_n=256, block_k=64, num_warps=8, num_stages=2, num_xcds=1, group_m=4
+            block_m=128, block_n=256, block_k=128, num_warps=4, num_stages=1, num_xcds=8, group_m=4
         ),
         RaggedLayout.DRHS: TritonBlockConfig(
-            block_m=256, block_n=128, block_k=64, num_warps=4, num_stages=1, num_xcds=8, group_m=8
+            block_m=128, block_n=256, block_k=32, num_warps=4, num_stages=3, num_xcds=8, group_m=4
         ),
     },
     # Swept on H100 and GB200 at the same shapes.
