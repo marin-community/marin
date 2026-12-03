@@ -86,6 +86,8 @@ PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
 # Daytona's proxy reports a started sandbox whose runner cannot reach the container as a 400 with this text.
 CONTAINER_UNREACHABLE_MESSAGE = "failed to resolve container ip"
+# Go context errors in a sandbox's error reason: the provider stopped the build, not the task's Dockerfile.
+PROVIDER_BUILD_INTERRUPTIONS = ("context canceled", "context deadline exceeded")
 # The exit trap records the command's status, so a request that lost its connection can still read it.
 RUN_COMMAND = (
     'pidfile=$1; completed=$2; shift 2; echo $$ > "$pidfile"; '
@@ -161,22 +163,23 @@ async def _provider_failed_start(
 ) -> bool:
     """Whether the sandbox's state shows that it failed to start on the provider's side.
 
-    ``ERROR`` is a provider failure. ``BUILD_FAILED`` is one only for a snapshot, whose image was already built; a
-    sandbox built from an image can fail on the task's own Dockerfile, which a retry cannot repair.
+    ``ERROR`` is a provider failure. ``BUILD_FAILED`` is one for a snapshot, whose image was already built, or when the
+    provider interrupted the build; otherwise a sandbox built from an image failed on the task's own Dockerfile, which
+    a retry cannot repair.
     """
     assert params.name is not None
     try:
-        state = (await client.get(params.name)).state
+        sandbox = await client.get(params.name)
     except DaytonaError:
         return False
-    return state == SandboxState.ERROR or (
-        state == SandboxState.BUILD_FAILED and isinstance(params, CreateSandboxFromSnapshotParams)
+    if sandbox.state == SandboxState.ERROR:
+        return True
+    if sandbox.state != SandboxState.BUILD_FAILED:
+        return False
+    reason = (sandbox.error_reason or "").lower()
+    return isinstance(params, CreateSandboxFromSnapshotParams) or any(
+        interruption in reason for interruption in PROVIDER_BUILD_INTERRUPTIONS
     )
-    if state == SandboxState.ERROR or (
-        state == SandboxState.BUILD_FAILED and isinstance(params, CreateSandboxFromSnapshotParams)
-    ):
-        return state
-    return None
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
