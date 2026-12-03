@@ -874,7 +874,7 @@ def test_run_skyrl_returns_exported_policy_and_records_catalog(monkeypatch: pyte
     assert catalog_rows[0].run_id == config.run_id
     assert catalog_rows[0].attempt_id == config.attempt_id
     assert catalog_rows[0].status == "succeeded"
-    assert catalog_rows[0].rollout_uri == f"{output.attempts_root}/trajectories"
+    assert catalog_rows[0].rollout_uri == run_records_root(output.export_root)
     assert catalog_rows[0].job_id == "01KTEST"
 
 
@@ -1169,7 +1169,7 @@ def test_launcher_failure_reports_the_launcher_stderr(monkeypatch: pytest.Monkey
 
     assert len(catalog_rows) == 1
     assert catalog_rows[0].status == "failed"
-    assert catalog_rows[0].rollout_uri.endswith("/attempts/trajectories")
+    assert catalog_rows[0].rollout_uri == run_records_root(config.output.export_root)
 
 
 def test_launcher_logs_reach_stderr_while_the_run_is_live(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -64,7 +64,7 @@ from rolloutengine.models import (
 )
 from rolloutengine.validation import task_machine_reason
 from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineFactory, MachineTerminated, NetworkPolicy
-from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_protocol, text_prompt
+from taskcompendium.evaluation.corpus import EvaluationCase, EvaluationCorpus, evaluation_protocol, text_prompt
 from taskcompendium.evaluation.metrics import likelihood_metrics
 from taskcompendium.evaluation.response import completion_text
 from taskcompendium.evaluation.selection import (
@@ -189,6 +189,7 @@ class EvaluationRunConfig(RunModel):
     concurrency: int = Field(default=DEFAULT_EVALUATION_CONCURRENCY, gt=0)
     limits: RolloutLimits
     source_limit: int | None = Field(default=None, gt=0)
+    source_rows: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
     seed: int | None = None
     task_machine: MachineRuntimeSpec | None = None
     """The backend and default resources of task machines; agent episodes require one."""
@@ -1068,7 +1069,14 @@ async def run_evaluation(
             cases.clear()
 
         async def produce() -> None:
-            for root, protocol, manifest in corpora:
+            opened = [(EvaluationCorpus(root), protocol, manifest) for root, protocol, manifest in corpora]
+            listed = frozenset(config.source_rows)
+            # Every corpus is checked before the first is dispatched, so a listed row no corpus holds sends nothing.
+            # Selection reuses the row index each corpus caches here.
+            held = [corpus.select(listed) if listed else () for corpus, _, _ in opened]
+            if missing := listed - {row.source_row for rows in held for row in rows}:
+                raise KeyError(f"No corpus of this run has the source rows {sorted(missing)}")
+            for (corpus, protocol, manifest), held_rows in zip(opened, held, strict=True):
                 dataset_id = canonical_sha256(manifest.model_dump(mode="json", exclude_none=True))
                 published_protocol = protocol
                 protocol = effective_protocol(protocol, config)
@@ -1076,12 +1084,13 @@ async def run_evaluation(
                 cases: list[tuple[EvaluationCase, Selection]] = []
                 selected = 0
                 for decision in select_cases(
-                    root,
+                    corpus,
                     published_protocol,
                     dataset_id=dataset_id,
                     context_window=config.model.context_window,
                     max_tokens=config.max_tokens,
                     limit=config.source_limit,
+                    source_rows=listed,
                     tokenizer=tokenizer,
                     chat_template_kwargs=(
                         protocol.sampling.chat_template_kwargs if protocol.sampling is not None else None
@@ -1103,7 +1112,8 @@ async def run_evaluation(
                         await dispatch(protocol, dataset_id, records, cases)
                 if records:
                     await dispatch(protocol, dataset_id, records, cases)
-                if not selected:
+                # A fixed subset may leave a partition with none of its rows.
+                if not selected and (held_rows or not listed):
                     raise ValueError(f"No evaluation rows are eligible under this run: {protocol.benchmark}")
             for _ in range(config.concurrency):
                 await queue.put(None)

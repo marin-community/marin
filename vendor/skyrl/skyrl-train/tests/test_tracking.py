@@ -7,8 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import wandb
-from finestore.rl.run_records import RunIndexIdentity
-from finestore.rl.run_records import read_attempt
+from finestore.rl.run_records import RolloutMetadata, RunIndexIdentity, read_attempt
 from loguru import logger
 from omegaconf import OmegaConf
 
@@ -17,8 +16,14 @@ os.environ["RAY_ENABLE_UV_RUN_RUNTIME_ENV"] = "0"
 
 import ray
 from skyrl_train.entrypoints import main_base
+from skyrl_train.config.utils import get_default_config
 from skyrl_train.entrypoints.main_base import BasePPOExp
+from skyrl_train.entrypoints.main_generate import EvalOnlyEntrypoint
+from skyrl_train.tokenizer import tokenizer_vocabulary_fingerprint
 from skyrl_train.utils.tracking import Tracking
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from transformers import PreTrainedTokenizerFast
 
 
 @dataclass
@@ -139,6 +144,34 @@ def test_close_preserves_workload_result_and_reports_upload_timeout(
         assert upload.uploaded == (role != slow_role)
         assert upload.elapsed < 120
     assert len(warnings) == int(slow_role is not None)
+
+
+def test_attempt_metadata_uses_the_original_tokenizer_source(tmp_path):
+    tokenizer_path = tmp_path / "staged-tokenizer"
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(WordLevel({"[UNK]": 0, "hello": 1}, unk_token="[UNK]")),
+        unk_token="[UNK]",
+        eos_token="[UNK]",
+    )
+    tokenizer.save_pretrained(tokenizer_path)
+    source = {"uri": "org/tokenizer", "revision": "a" * 40}
+    cfg = get_default_config()
+    cfg.data.val_data = []
+    cfg.trainer.export_path = str(tmp_path / "exports")
+    cfg.trainer.logger = ["console"]
+    cfg.trainer.policy.model.path = str(tokenizer_path)
+    OmegaConf.update(cfg, "runtime.tokenizer_source", source, force_add=True)
+
+    experiment = EvalOnlyEntrypoint(cfg)
+    with experiment.get_tracker():
+        attempt = read_attempt(cfg.trainer.export_path, cfg.runtime.attempt_id)
+        assert attempt is not None
+        assert attempt.rollout_metadata == RolloutMetadata(
+            tokenizer_uri=source["uri"],
+            tokenizer_revision=source["revision"],
+            tokenizer_fingerprint=tokenizer_vocabulary_fingerprint(tokenizer),
+            inference_backend=cfg.generator.backend,
+        )
 
 
 def test_failed_training_keeps_attempt_timing(tmp_path, monkeypatch):
