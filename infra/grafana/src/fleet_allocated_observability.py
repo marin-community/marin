@@ -130,6 +130,27 @@ SELECT * REPLACE (CASE WHEN user_id IN ({top_users}) THEN user_id ELSE {sql_stri
 FROM ({selected})"""
 
 
+def _with_idle_buckets(view: str, series: str, first_whole: int, last_whole: int, bucket_ms: int) -> str:
+    """``view`` plus a row for each whole bucket where a chart row has no chips, so idle stretches draw as zero.
+
+    A filler row's ``series`` is NULL, which no band or user can be, since both are COALESCEd to
+    ``UNKNOWN``; the panel's ``allocationPoints`` (marin-infra-panel ``data.ts``) reads a missing
+    series as a filler. Only cluster and chip-type rows with chips somewhere in the view get fillers.
+    """
+    return f"""
+WITH v AS ({view}),
+grid AS (SELECT range AS bucket FROM range(epoch_ms({first_whole}), epoch_ms({last_whole + bucket_ms}),
+                                           INTERVAL '{bucket_ms} milliseconds')),
+chart_rows AS (SELECT DISTINCT "cluster", generation FROM v)
+SELECT * FROM v
+UNION ALL
+SELECT g.bucket, r."cluster", r.generation, NULL AS {series}, 0.0 AS chips_allocated
+FROM grid g CROSS JOIN chart_rows r
+WHERE NOT EXISTS (
+    SELECT 1 FROM v WHERE v.bucket = g.bucket AND v."cluster" = r."cluster" AND v.generation = r.generation)
+ORDER BY 1, 2, 3, 4 NULLS FIRST"""
+
+
 def _lookback(start_ms: int, end_ms: int) -> str:
     return f"ts >= to_timestamp_millis({start_ms - FLEET_ALLOCATED_LOOKBACK_MS}) AND ts < to_timestamp_millis({end_ms})"
 
@@ -226,15 +247,23 @@ FROM allocated"""
         setup_sql=(_allocated_table_sql(start_ms, end_ms, bucket_ms),),
         views={
             # One row of the chart per cluster and chip type: chips of different types are never added.
-            "by_cluster_band": (
+            "by_cluster_band": _with_idle_buckets(
                 f'SELECT bucket, "cluster", generation, band, {chips_allocated} AS chips_allocated '
-                f"FROM ({selected}) WHERE {whole} GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4"
+                f"FROM ({selected}) WHERE {whole} GROUP BY 1, 2, 3, 4",
+                "band",
+                first_whole,
+                last_whole,
+                bucket_ms,
             ),
             # The top users are taken over every cluster and chip type in the selection.
-            "by_cluster_user": (
+            "by_cluster_user": _with_idle_buckets(
                 f"""
 SELECT bucket, "cluster", generation, user_id, {chips_allocated} AS chips_allocated
-FROM ({_with_top_users(selected)}) WHERE {whole} GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4"""
+FROM ({_with_top_users(selected)}) WHERE {whole} GROUP BY 1, 2, 3, 4""",
+                "user_id",
+                first_whole,
+                last_whole,
+                bucket_ms,
             ),
         },
         max_result_rows=FLEET_ALLOCATED_MAX_RESULT_ROWS,

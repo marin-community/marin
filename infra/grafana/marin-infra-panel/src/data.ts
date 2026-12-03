@@ -249,7 +249,7 @@ export function allocationPoints(frame: DataFrame, seriesField: 'band' | 'user')
     bucket: requiredNumber(row, 'bucket'),
     cluster: requiredString(row, 'cluster'),
     generation: requiredString(row, 'generation'),
-    series: requiredString(row, seriesField),
+    series: optionalString(row, seriesField),
     chips: requiredNumber(row, 'chips_allocated'),
   }));
 }

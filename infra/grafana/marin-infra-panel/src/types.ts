@@ -126,6 +126,7 @@ export interface AllocationPoint {
   bucket: number;
   cluster: string;
   generation: string;
-  series: string;
+  /** Missing on the bridge's idle-bucket filler rows (``_with_idle_buckets`` in fleet_allocated_observability.py). */
+  series?: string;
   chips: number;
 }

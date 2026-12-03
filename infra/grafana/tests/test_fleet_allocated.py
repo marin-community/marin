@@ -210,6 +210,34 @@ def test_fleet_allocated_gives_each_cluster_its_own_row_for_a_shared_chip_type()
     assert chips == pytest.approx({(GPU_CLUSTER, "H100", "interactive"): 8, ("cw-rno2a", "H100", "interactive"): 4})
 
 
+def test_fleet_allocated_fills_a_chart_rows_idle_buckets_with_zero_and_leaves_totals_unchanged(monkeypatch):
+    monkeypatch.setattr(fleet_allocated_observability, "FLEET_ALLOCATED_TOP_USERS", 1)
+    database = _database()
+    # 4 H100s on cw-rno2a in the buckets at minutes 0 and 6 only.
+    _job(database, "cw-rno2a", "/user-q/gpu", "user-q", "PRIORITY_BAND_BATCH", "gpu", "H100", 4, START - DAY)
+    _attempt(database, "cw-rno2a", "/user-q/gpu/0", START - DAY, minutes=2)
+    _attempt(database, "cw-rno2a", "/user-q/gpu/1", START - DAY, minutes=2, started_ms=START + 6 * MINUTE)
+    client, _ = recording_hub_client(database)
+    params = {"clusters": f"marin,{GPU_CLUSTER},cw-rno2a", "generations": "H100", "bucket_ms": 2 * MINUTE}
+    with client:
+        bands = _get(client, "by_cluster_band", **params)
+        users = _get(client, "by_cluster_user", **params)
+
+    # Whole buckets run from minute 0 to 8. cw-rno2a's idle ones are NULL-series rows with zero chips;
+    # user-b's H100s on cw-us-east-02a cover every bucket, so that row gets none. marin has no H100s: no row.
+    for rows, series in ((bands, "band"), (users, "user_id")):
+        idle = sorted(((row["bucket"] - START) // MINUTE, row["cluster"]) for row in rows if row[series] is None)
+        assert idle == [(2, "cw-rno2a"), (4, "cw-rno2a"), (8, "cw-rno2a")]
+        assert {row["chips_allocated"] for row in rows if row[series] is None} == {0}
+        assert {row["cluster"] for row in rows} == {GPU_CLUSTER, "cw-rno2a"}
+    total = sum(row["chips_allocated"] for row in bands)
+    named = sum(row["chips_allocated"] for row in users if row["user_id"] not in (None, "others"))
+    others = sum(row["chips_allocated"] for row in users if row["user_id"] == "others")
+    assert total == pytest.approx(8 * 5 + 4 * 2)
+    assert others == pytest.approx(total - named)
+    assert others == pytest.approx(4 * 2)
+
+
 @pytest.mark.parametrize(
     "params",
     [

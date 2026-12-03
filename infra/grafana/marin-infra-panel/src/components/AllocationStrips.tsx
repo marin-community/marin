@@ -81,7 +81,7 @@ function medianInterval(buckets: number[]): number {
   return differences.length === 0 ? FALLBACK_INTERVAL : differences[Math.floor(differences.length / 2)];
 }
 
-function seriesFor(points: AllocationPoint[], seriesField: 'band' | 'user'): Series[] {
+function seriesFor(points: Array<AllocationPoint & { series: string }>, seriesField: 'band' | 'user'): Series[] {
   const present = new Set(points.map((point) => point.series));
   if (seriesField === 'band') {
     const known = BAND_COLORS.filter(([band]) => present.has(band)).map(([band, color]) => ({ key: band, label: band, color }));
@@ -100,8 +100,15 @@ function seriesFor(points: AllocationPoint[], seriesField: 'band' | 'user'): Ser
   return present.has(OTHER_USERS) ? [...series, { key: OTHER_USERS, label: 'other users', color: OTHER_COLOR }] : series;
 }
 
+/**
+ * Idle-bucket filler points (no series) only place their bucket on the grid and their row on the
+ * chart; they never become a series, a legend entry or chips.
+ */
 export function allocationStrips(points: AllocationPoint[], seriesField: 'band' | 'user'): Strips {
-  const series = seriesFor(points, seriesField);
+  const series = seriesFor(
+    points.filter((point): point is AllocationPoint & { series: string } => point.series !== undefined),
+    seriesField
+  );
   const seriesIndex = new Map(series.map((entry, index) => [entry.key, index]));
   const buckets = [...new Set(points.map((point) => point.bucket))].sort((a, b) => a - b);
   const bucketIndex = new Map(buckets.map((bucket, index) => [bucket, index]));
@@ -114,7 +121,9 @@ export function allocationStrips(points: AllocationPoint[], seriesField: 'band' 
       chips: buckets.map(() => series.map(() => 0)),
       peak: 0,
     };
-    row.chips[bucketIndex.get(point.bucket)!][seriesIndex.get(point.series)!] += point.chips;
+    if (point.series !== undefined) {
+      row.chips[bucketIndex.get(point.bucket)!][seriesIndex.get(point.series)!] += point.chips;
+    }
     rowsByKey.set(key, row);
   }
   const rows = [...rowsByKey.values()].sort((a, b) =>

@@ -246,7 +246,7 @@ test('a single eval at zero tokens stays visible with a finite axis', () => {
 
 const MINUTE = 60_000;
 
-function allocationFrame(series: 'band' | 'user', rows: Array<[number, string, string, string, number]>) {
+function allocationFrame(series: 'band' | 'user', rows: Array<[number, string, string, string | null, number]>) {
   return frame('A', rows.map(([bucket, cluster, generation, name, chips]) => ({
     bucket, cluster, generation, [series]: name, chips_allocated: chips,
   })));
@@ -326,6 +326,40 @@ test('allocation hover names the row, the series, its chips and the bucket', () 
 
   fireEvent.mouseMove(canvas, { clientX: 300, clientY: 20 });
   expect(screen.getByRole('tooltip')).toHaveTextContent('batch: 2.0 chips');
+  contextSpy.mockRestore();
+});
+
+test('idle buckets from the bridge draw flat at zero, keep the bucket width and show no hover', () => {
+  const context = {
+    setTransform: jest.fn(), clearRect: jest.fn(), fillRect: jest.fn(), fillText: jest.fn(),
+    beginPath: jest.fn(), moveTo: jest.fn(), lineTo: jest.fn(), closePath: jest.fn(), fill: jest.fn(),
+  } as unknown as CanvasRenderingContext2D;
+  const contextSpy = jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
+  // The bridge sends a row with no series and zero chips for each idle bucket.
+  const frames = [allocationFrame('band', [
+    [0, 'cw-a', 'H100', 'production', 8],
+    [MINUTE, 'cw-a', 'H100', null, 0],
+    [2 * MINUTE, 'cw-a', 'H100', null, 0],
+    [3 * MINUTE, 'cw-a', 'H100', 'production', 8],
+  ])];
+
+  // Four 1-minute buckets over x = 140..896, 189 px each; the row's plot runs from y = 3 to 223.
+  render(<AllocationStrips frames={frames} width={900} height={246} />);
+  const canvas = screen.getByRole('img');
+  jest.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 900, bottom: 220, width: 900, height: 220, toJSON: () => ({}),
+  });
+
+  expect(within(screen.getByRole('list', { name: 'Legend' })).getAllByRole('listitem').map((item) => item.textContent))
+    .toEqual(['production']);
+  const lineTo = (context.lineTo as jest.Mock).mock.calls as Array<[number, number]>;
+  // Between the two idle buckets both edges of the area sit on the row's zero line, not on a ramp.
+  expect(lineTo.filter(([x]) => x === 518).map(([, y]) => y)).toEqual([223, 223, 223, 223]);
+  fireEvent.mouseMove(canvas, { clientX: 420, clientY: 200 });
+  expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  fireEvent.mouseMove(canvas, { clientX: 800, clientY: 200 });
+  expect(screen.getByRole('tooltip')).toHaveTextContent('00:03 to');
+  expect(screen.getByRole('tooltip')).toHaveTextContent('00:04 UTC');
   contextSpy.mockRestore();
 });
 

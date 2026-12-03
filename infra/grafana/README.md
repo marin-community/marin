@@ -436,7 +436,8 @@ Power is attributed to a run by joining the node agent's `node_name` to the
 `(idle / unattributed)`, which is the number worth driving down.
 
 `utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
-band and by user, one row per cluster and chip type. Allocated means chips of running Iris task
+band and by user, one row per cluster and chip type that has chips allocated somewhere in the range;
+within a row, buckets with no chips draw as zero. Allocated means chips of running Iris task
 attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Both charts are
 `marin-infra-panel` views (`allocation`) reading `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
 from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
