@@ -33,12 +33,23 @@ from experiments.post_training.task_curation.curriculum import (
     served_catalog_sources,
     weighted_curriculum,
 )
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN, LoweredSpec
 
 CAMPAIGN = Path(__file__).with_name("campaign")
 SEED = 20261020
 VALIDATION_SIZE = 0
 CATALOG_LOAD_ID = "54405be9b4db4c2d9828549469abe759"
 POOL_BATCH_SIZE = 64
+RETAINED_SCHEMA = pa.schema(
+    [
+        pa.field("id", pa.string()),
+        pa.field("path", pa.string()),
+        pa.field("task_spec", pa.string()),
+        pa.field("task_sha256", pa.string()),
+        pa.field("runtime", pa.string()),
+    ]
+)
+"""The retained-row schema every campaign cohort is verified and lowered through."""
 logger = logging.getLogger(__name__)
 
 
@@ -175,6 +186,40 @@ def retained_task(row: dict, label: str) -> TaskSpec:
     return task
 
 
+def retained_cohort(local: Path, output: Path, label: str) -> Path:
+    """Normalize a published cohort to the retained schema: envelope releases included.
+
+    A rebuilt cohort publishes one ``lowered_task_spec`` envelope row per task instead of the
+    retained ``task_spec``/``task_sha256``/``runtime`` columns. The envelope is read through
+    ``LoweredSpec`` and rewritten once at the publication boundary, so verification, lowering
+    and pool publication consume one schema for every cohort.
+    """
+    source = pq.ParquetFile(local)
+    if LOWERED_TASK_SPEC_COLUMN in source.schema_arrow.names:
+        if "task_spec" in source.schema_arrow.names:
+            raise ValueError(f"Cohort declares both retention schemas: {label}")
+        with pq.ParquetWriter(output, RETAINED_SCHEMA, compression="zstd") as writer:
+            for batch in source.iter_batches(batch_size=POOL_BATCH_SIZE, columns=[LOWERED_TASK_SPEC_COLUMN, "path"]):
+                rows = []
+                for row in batch.to_pylist():
+                    document = json.loads(row[LOWERED_TASK_SPEC_COLUMN])
+                    task = LoweredSpec.from_document(document).task
+                    encoded = task.model_dump_json()
+                    rows.append(
+                        {
+                            "id": task.id,
+                            "path": row["path"],
+                            "task_spec": encoded,
+                            "task_sha256": hashlib.sha256(encoded.encode()).hexdigest(),
+                            "runtime": json.dumps(document.get("runtime") or {}),
+                        }
+                    )
+                if rows:
+                    writer.write_table(pa.Table.from_pylist(rows, schema=RETAINED_SCHEMA))
+        return output
+    return local
+
+
 def partition_parquets(mix: CampaignMix, paths: dict[str, Path], version: str, destination: StoragePath) -> dict:
     """Publish every literal source row for training, without a validation holdout."""
     identities = {}
@@ -253,7 +298,8 @@ def prepare_source(label: str, pin: dict, lowered: Path, launch_document: str) -
     with local.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != metadata.etag:
             raise ValueError(f"Atlas release changed: {label}")
-    source = pq.ParquetFile(local)
+    retained = retained_cohort(local, lowered.with_suffix(".retained.parquet"), label)
+    source = pq.ParquetFile(retained)
     if source.metadata.num_rows != pin["count"]:
         raise ValueError(f"Atlas population changed: {label}")
     for batch in source.iter_batches(batch_size=POOL_BATCH_SIZE, columns=["task_spec", "task_sha256"]):
@@ -267,7 +313,7 @@ def prepare_source(label: str, pin: dict, lowered: Path, launch_document: str) -
             "python",
             "-m",
             "experiments.post_training.long_loop.campaign_runtime",
-            str(local),
+            str(retained),
             str(lowered),
             str(settings),
         ]

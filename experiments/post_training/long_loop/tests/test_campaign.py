@@ -41,12 +41,14 @@ from experiments.post_training.long_loop.campaign_data import (
     load_mix,
     partition_mix,
     partition_parquets,
+    retained_cohort,
     retained_task,
 )
 from experiments.post_training.long_loop.campaign_runtime import bind_runtime, lower_parquet
 from experiments.post_training.long_loop.execution_policy import RlStopping, rl_training_callbacks
 from experiments.post_training.long_loop.round_runner import adopted_round_rl, load_round
 from experiments.post_training.task_curation.curriculum_manifest import curriculum_from_manifest
+from experiments.post_training.task_curation.lowered_envelope import LOWERED_TASK_SPEC_COLUMN
 
 
 def test_equal_mix_keeps_full_population_and_literal_task_bytes():
@@ -161,6 +163,65 @@ def test_retained_checksum_uses_published_json_bytes_without_reserializing():
     # Even semantically equivalent JSON must retain the publication's literal bytes.
     with pytest.raises(ValueError, match="Task checksum changed"):
         retained_task({**row, "task_spec": encoded + "\n"}, "fixture")
+
+
+def test_envelope_cohort_normalizes_to_retained_schema_and_lowers(tmp_path):
+    task = arithmetic_task()
+    env_task = arithmetic_task().model_copy(
+        update={
+            "id": "env-1",
+            "environment_requirements": EnvironmentRequirements(
+                command_semantics=CommandSemantics.LINUX_PROCESS,
+                docker_image="ghcr.io/marin-community/rollout-images@sha256:"
+                + "dfb2079a3e8dcf43188ea65dcf87a91c32930468ac129868e40eb0c99523f9d6",
+            ),
+            "output_paths": ("/app",),
+        }
+    )
+    envelope = {
+        "task": json.loads(env_task.model_dump_json()),
+        "runtime": {
+            "task_machine": {"cpus": None, "memory_mb": None, "storage_mb": None, "gpus": 0, "network": "allow"},
+            "verifier_machine": {"cpus": None, "memory_mb": None, "storage_mb": None, "gpus": 0, "network": "allow"},
+        },
+    }
+    published = tmp_path / "published.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"path": "rows/one", LOWERED_TASK_SPEC_COLUMN: json.dumps(envelope)},
+                {
+                    "path": "rows/two",
+                    LOWERED_TASK_SPEC_COLUMN: json.dumps({"task": json.loads(task.model_dump_json()), "runtime": {}}),
+                },
+            ]
+        ),
+        published,
+    )
+    normalized = tmp_path / "retained.parquet"
+    retained_cohort(published, normalized, "fixture")
+    rows = pq.read_table(normalized).to_pylist()
+    assert [row["path"] for row in rows] == ["rows/one", "rows/two"]
+    for row in rows:
+        assert set(row) == {"id", "path", "task_spec", "task_sha256", "runtime"}
+        # The normalized checksum covers the literal reserialized task bytes.
+        assert hashlib.sha256(row["task_spec"].encode()).hexdigest() == row["task_sha256"]
+        retained_task(row, "fixture")
+    assert json.loads(rows[0]["runtime"]) == envelope["runtime"]
+    assert json.loads(rows[1]["runtime"]) == {}
+
+    defaults = REFERENCE.parents[4] / "vendor/skyrl/skyrl-train/skyrl_train/config/task_session_config/default.yaml"
+    environment = yaml.safe_load(defaults.read_text())["task_spec"]
+    lowered = bind_runtime(rows[0], environment)
+    spec = TaskRolloutSpec.model_validate_json(lowered["task_rollout_spec"])
+    assert spec.task.id == "env-1"
+    assert spec.task.environment_requirements.docker_image.startswith("ghcr.io/marin-community/rollout-images")
+    # The envelope's task machine selects the image_verifier template's Daytona backend;
+    # the package grader's null environment keeps its verifier local-shaped and unset.
+    assert spec.task_machine.backend == "daytona"
+    assert spec.verifier_machine is None
+    # A cohort already in the retained schema passes through unchanged.
+    assert retained_cohort(normalized, tmp_path / "again.parquet", "fixture") == normalized
 
 
 def test_campaign_preserves_131_controls_and_disables_learning_clock():
