@@ -20,6 +20,7 @@ import dataclasses
 import logging
 import os
 from datetime import timedelta
+from pathlib import Path
 
 import jax
 import jmp
@@ -100,7 +101,7 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             ),
             JsonLoggerConfig(),
         ),
-        log_dir=args.log_dir,
+        log_dir=Path(args.log_dir),
         profiler=ProfilerConfig(
             enabled=args.profile_steps > 0,
             start_step=args.profile_start,
