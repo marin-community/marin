@@ -19,7 +19,7 @@ from rl_execution_observability import rl_execution_dataset
 from rl_observability import recent_rl_runs_dataset, rl_gpu_dataset, rl_overview_dataset
 from runs_observability import runs_overview_dataset
 from server import create_app
-from serving_observability import serving_overview_dataset
+from serving_observability import SERVING_MAX_JOBS, serving_overview_dataset
 from starlette.testclient import TestClient
 from training_observability import training_overview_dataset
 from zephyr_observability import zephyr_overview_dataset
@@ -628,10 +628,14 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     )
     database.execute(
         """CREATE TABLE "iris.controller_db__job_config"(
-               job_id VARCHAR, accelerator_kind VARCHAR, accelerator_type VARCHAR,
-               accelerators_per_task BIGINT, ts TIMESTAMP)"""
+               job_id VARCHAR, submitted_at_ms BIGINT, accelerator_type VARCHAR, accelerators_per_task BIGINT)"""
     )
-    database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, num_tasks BIGINT)')
+    database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, submitted_at_ms BIGINT, num_tasks BIGINT)')
+    database.execute(
+        """CREATE TABLE "iris.controller_db__task_attempts"(
+               job_id VARCHAR, submitted_at_ms BIGINT, task_id VARCHAR, attempt_id BIGINT,
+               created_at TIMESTAMP, finished_at TIMESTAMP, ts TIMESTAMP)"""
+    )
     database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
     minute = 60_000
     rows = []
@@ -650,13 +654,26 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
         sample("/u/busy", "request_success_total", index, float(stopped), finished_reason="stop")
         sample("/u/busy", "request_success_total", index, float(aborted), finished_reason="abort")
     database.executemany('INSERT INTO "telemetry_v1.vllm" VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
+    # /u/busy reuses its job id: an earlier v4-64 incarnation (8 tasks x 4 chips) ran until
+    # minute 2, then the current v4-32 one (4 tasks x 4 chips) was assigned at minute 3.
     database.execute(
         """INSERT INTO "iris.controller_db__job_config" VALUES
-           ('/u/busy', 'tpu', 'v4-8', 2, TIMESTAMP '2026-01-01'),
-           ('/u/busy', 'tpu', 'v4-32', 4, TIMESTAMP '2026-01-02'),
-           ('/u/idle', 'tpu', 'v4-32', 4, TIMESTAMP '2026-01-02')"""
+           ('/u/busy', 0, 'v4-64', 4), ('/u/busy', 150000, 'v4-32', 4), ('/u/idle', 0, 'v4-32', 4)"""
     )
-    database.execute("""INSERT INTO "iris.controller_db__jobs" VALUES ('/u/busy', 4), ('/u/busy', 4), ('/u/idle', 4)""")
+    database.execute(
+        """INSERT INTO "iris.controller_db__jobs" VALUES
+           ('/u/busy', 0, 8), ('/u/busy', 150000, 4), ('/u/busy', 150000, 4), ('/u/idle', 0, 4)"""
+    )
+
+    def at(minute_index):
+        return f"TIMESTAMP '1970-01-01 00:00:00' + INTERVAL {minute_index * 60} SECOND"
+
+    attempts = [f"('/u/busy', 0, '/u/busy/{task}', 0, {at(0)}, {at(2)}, {at(2)})" for task in range(8)]
+    attempts += [f"('/u/busy', 150000, '/u/busy/{task}', 0, {at(3)}, NULL, {at(3)})" for task in range(4)]
+    # A superseded state row for the same attempt must not count twice.
+    attempts += [f"('/u/busy', 150000, '/u/busy/0', 0, {at(3)}, {at(4)}, {at(1)})"]
+    attempts += [f"('/u/idle', 0, '/u/idle/{task}', 0, {at(0)}, NULL, {at(0)})" for task in range(4)]
+    database.execute(f'INSERT INTO "iris.controller_db__task_attempts" VALUES {", ".join(attempts)}')
     source, queries, _ = _source_and_queries(database)
     # The first minute is lookback: it diffs the second sample but is not counted itself.
     params = {"jobs": "/u/busy,/u/idle", "from": minute, "to": 6 * minute, "bucket_ms": minute}
@@ -672,14 +689,27 @@ def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
     busy, idle = results["summary"]
     assert busy["job"] == "/u/busy" and idle["job"] == "/u/idle"
     assert busy["accelerator_type"] == "v4-32" and busy["accelerators"] == 16
+    # Held: 8 tasks x 4 chips for minutes 1-2, then 4 tasks x 4 chips for minutes 3-6.
+    held_chip_hours = (32 * 1 + 16 * 3) / 60
+    assert busy["held_hours"] == pytest.approx(held_chip_hours / 16)
+    assert busy["observed_hours"] == pytest.approx(5 / 60)
     # 100 + 100 + 100 + 50 after the restart + 100.
     assert busy["generation_tokens"] == 450
+    assert busy["generation_tokens_per_chip_hour"] == pytest.approx(450 / held_chip_hours)
     assert busy["finished_requests"] == 3 + 1 + 0 + 2
     assert busy["failed_requests"] == 1
-    assert busy["observed_hours"] == pytest.approx(5 / 60)
-    assert busy["generation_tokens_per_accelerator_hour"] == pytest.approx(450 / (16 * 5 / 60))
     assert busy["busy_percent"] == pytest.approx(60.0)
     assert busy["kv_cache_peak_percent"] == pytest.approx(50.0)
     assert idle["generation_tokens"] == 0 and idle["busy_percent"] == 0
+    assert idle["held_hours"] == pytest.approx(5 / 60)
     generated = [row for row in results["generation_tokens_per_second"] if row["series"] == "/u/busy"]
     assert [row["value"] for row in generated] == pytest.approx([100 / 60, 100 / 60, 100 / 60, 50 / 60, 100 / 60])
+
+
+def test_serving_job_picker_offers_no_more_jobs_than_the_endpoint_accepts() -> None:
+    dashboard = stitch_all(ROOT / "dashboards", ROOT / "dashboards" / "panels")["serving.json"]
+    (picker,) = [variable for variable in dashboard["templating"]["list"] if variable["name"] == "job"]
+    (sql,) = [
+        param["value"] for param in picker["query"]["infinityQuery"]["url_options"]["params"] if param["key"] == "sql"
+    ]
+    assert sql.endswith(f"LIMIT {SERVING_MAX_JOBS}")

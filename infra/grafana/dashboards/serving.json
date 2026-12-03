@@ -142,7 +142,7 @@
       "id": 2,
       "type": "table",
       "title": "Serve load and volume in the selected range",
-      "description": "One row per selected serve job. Observed hours count buckets with at least one vLLM scrape, so a dead or silent serve accrues none. Busy % is the share of engine scrapes with at least one running request. Chips are the job's Iris accelerator request (accelerators per task x tasks). Token and request totals are reset-aware sums of vLLM counter increments between consecutive one-minute scrapes. Scrapes are one minute apart, so a request that starts and finishes between two scrapes adds tokens but no busy time.",
+      "description": "One row per selected serve job. Held hours are the time the job's Iris task attempts held their accelerators in the range, from assignment to finish; chips are the newest incarnation's request (accelerators per task x tasks). Observed hours are vLLM scrape coverage, so held minus observed is time the chips were allocated while vLLM was loading, down, or not reporting. Tokens per chip-hour divide by held chip-hours. Busy % is the share of engine scrapes with at least one running request. Token and request totals are reset-aware sums of vLLM counter increments between consecutive one-minute scrapes. Scrapes are one minute apart, so a request that starts and finishes between two scrapes adds tokens but no busy time. Iris attempt history is retained for about twelve days.",
       "datasource": {
         "type": "yesoreyeram-infinity-datasource",
         "uid": "finelog-marin"
@@ -361,36 +361,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "table",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "summary"
-              }
-            ]
-          },
+          "view": "summary",
+          "format": "table",
           "columns": [
             {
               "selector": "job",
@@ -405,6 +379,11 @@
             {
               "selector": "accelerators",
               "text": "chips",
+              "type": "number"
+            },
+            {
+              "selector": "held_hours",
+              "text": "held h",
               "type": "number"
             },
             {
@@ -438,7 +417,7 @@
               "type": "number"
             },
             {
-              "selector": "generation_tokens_per_accelerator_hour",
+              "selector": "generation_tokens_per_chip_hour",
               "text": "generated tok per chip-hour",
               "type": "number"
             },
@@ -521,53 +500,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "generation_tokens_per_second"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "generation_tokens_per_second",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360
@@ -616,53 +552,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "prompt_tokens_per_second"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "prompt_tokens_per_second",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360
@@ -711,53 +604,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "requests_per_minute"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "requests_per_minute",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360
@@ -807,53 +657,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "busy_percent"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "busy_percent",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360
@@ -902,53 +709,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "mean_running"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "mean_running",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360
@@ -997,53 +761,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "mean_waiting"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "mean_waiting",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360
@@ -1093,53 +814,10 @@
       "targets": [
         {
           "refId": "A",
-          "type": "json",
-          "source": "url",
-          "format": "timeseries",
-          "parser": "backend",
+          "targetRef": "serving",
           "url": "/v1/serving/overview",
-          "url_options": {
-            "method": "GET",
-            "params": [
-              {
-                "key": "jobs",
-                "value": "${job:csv}"
-              },
-              {
-                "key": "from",
-                "value": "${__from}"
-              },
-              {
-                "key": "to",
-                "value": "${__to}"
-              },
-              {
-                "key": "bucket_ms",
-                "value": "${__interval_ms}"
-              },
-              {
-                "key": "view",
-                "value": "kv_cache_percent"
-              }
-            ]
-          },
-          "columns": [
-            {
-              "selector": "t",
-              "text": "time",
-              "type": "timestamp_epoch"
-            },
-            {
-              "selector": "series",
-              "text": "series",
-              "type": "string"
-            },
-            {
-              "selector": "value",
-              "text": "value",
-              "type": "number"
-            }
-          ]
+          "view": "kv_cache_percent",
+          "format": "timeseries"
         }
       ],
       "maxDataPoints": 360

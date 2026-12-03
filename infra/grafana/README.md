@@ -89,10 +89,12 @@ serves side by side over up to seven days. Its job picker lists root Iris jobs
 that match a `LIKE` filter (default `/karan/snowball-%`) and reported vLLM
 telemetry in the range. One `telemetry_v1.vllm` scan returns per-job buckets of
 reset-aware counter increments and gauge statistics. One small read of the Iris
-controller mirror gives each job's accelerator count. The summary reports
-observed hours, requests, prompt and generated tokens, generated tokens per
-chip-hour, and busy % (engine scrapes with a running request). The charts show
-the same counters per bucket.
+controller mirror gives each job's chips and the chip-hours its task attempts
+held in the range, keyed by incarnation because Iris reuses job IDs. Generated
+tokens per chip-hour divide by held chip-hours. Observed hours (vLLM scrape
+coverage) sit beside held hours, so their gap shows time the chips were held
+while vLLM was loading, down, or silent. Busy % is the share of engine scrapes
+with a running request. The charts show the same counters per bucket.
 
 `v1/vllm/overview` backs the inference dashboard with a bounded, entity-scoped
 Finelog query. Operators select a job, root effort, or execution and a raw time
