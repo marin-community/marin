@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from finestore.rl.difficulty import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID, PROTOCOL_ID, SampleTask, Solver
+from finestore.rl.difficulty import PROTOCOL_ID, SampleTask, Solver
 from fray.iris_backend import convert_constraints
 from iris.cli.job import run as iris_run_command
 from iris.client.client import NamespacedEndpointRegistry
@@ -59,6 +59,7 @@ from experiments.post_training.task_curation.difficulty.state import (
     cell_state,
 )
 from experiments.post_training.task_curation.difficulty.tpu_router import pool_router
+from experiments.post_training.task_curation.difficulty_output_budget import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID
 from experiments.post_training.task_curation.difficulty_protocol import PINS
 from experiments.post_training.task_curation.tests.review_server import JudgeReply
 
@@ -478,7 +479,7 @@ def test_runtime_rejects_non_unit_reward_without_changing_raw_attempt(tmp_path, 
     ledger_worker.record_attempt(
         path,
         source=source,
-        config=SimpleNamespace(solver=Solver.SMALL),
+        config=SimpleNamespace(solver=Solver.SMALL, solver_protocol_id=PROTOCOL_ID),
         output=StoragePath(str(tmp_path / "run/trials")),
         ledger=str(tmp_path / "ledger"),
         meter=meter,

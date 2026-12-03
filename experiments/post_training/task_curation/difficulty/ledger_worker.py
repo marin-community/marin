@@ -57,6 +57,23 @@ from experiments.post_training.task_curation.difficulty_trials import (
 
 LOGGER = logging.getLogger(__name__)
 
+# Per-process write journal: attempt identity -> its recorded row. Attempt ids are
+# receipt-path digests, deterministic per task and attempt number, so a re-executed
+# job rewrites the same identity; identical evidence replays idempotently while a
+# changed reward for one identity is conflicting evidence. Catching that at the write
+# keeps a poisoned partition (which the next cross-shard read would reject) out of
+# the ledger. Stochastic rollouts across DISTINCT attempt ids are unaffected.
+_ATTEMPT_JOURNAL: dict[tuple[str, str], LedgerRow] = {}
+
+
+def journal_attempt(ledger: str, row: LedgerRow) -> None:
+    """Fail closed when one attempt identity would carry two different rows."""
+    key = (ledger, row.attempt_id)
+    previous = _ATTEMPT_JOURNAL.get(key)
+    if previous is not None and previous != row:
+        raise ValueError(f"Attempt {row.attempt_id} was already recorded with different evidence: {row.evidence_uri}")
+    _ATTEMPT_JOURNAL[key] = row
+
 
 def source_has_judge_traffic(tasks: Iterable[PreparedTask]) -> bool:
     """Whether this source's tasks route judge traffic: a prepared or a declared judge."""
@@ -85,6 +102,7 @@ def record_attempt(
     row = replace(
         row,
         gpu_hours=hours,
+        solver_protocol_id=config.solver_protocol_id,
         outcome=Outcome.OBSERVATION if row.reason == GapReason.PROVIDER_CAPACITY_WAIT else row.outcome,
     )
     if row.outcome == Outcome.SCORED and (
@@ -97,6 +115,7 @@ def record_attempt(
             reason=GapReason.GRADER_INFRASTRUCTURE_FAILURE,
             error_identity="reward_outside_unit_interval",
         )
+    journal_attempt(ledger, row)
     append_rows(ledger, [row])
     LOGGER.info(
         "Recorded %s/%s: %s, %s, %.6f GPU-h",
@@ -159,6 +178,7 @@ def execute_task(
                     task_id=task.task_id,
                     evidence_uri=str(deviation_path),
                     resource_deviation=task.resource_deviation,
+                    solver_protocol_id=config.solver_protocol_id,
                 )
             ],
         )
@@ -192,6 +212,7 @@ def execute_task(
             str(output.parent),
             hours,
             datetime.now(UTC).isoformat(),
+            solver_protocol_id=config.solver_protocol_id,
         )
     else:
         gaps = legacy_gaps(outcome.pending_reason or task.reason)
@@ -215,6 +236,7 @@ def execute_task(
             secondary_gaps=gaps[1:],
             evidence_uri=str(destination / task_key),
             resource_deviation=task.resource_deviation,
+            solver_protocol_id=config.solver_protocol_id,
         )
     append_rows(ledger, [row])
 
@@ -233,7 +255,11 @@ def main() -> None:
     config = CandidateRun.model_validate_json(Path(args.config).read_text())
     sources = [PreparedSource.model_validate(row) for row in json.loads(Path(args.sources).read_text())]
     action = load_action(args.action_manifest)
-    if not isinstance(action, AttemptBatch) or action.solver != config.solver:
+    if (
+        not isinstance(action, AttemptBatch)
+        or action.solver != config.solver
+        or action.solver_protocol_id != config.solver_protocol_id
+    ):
         raise ValueError("Worker does not match its action")
     if args.local_root.exists() or StoragePath(args.output_root).exists():
         raise FileExistsError("Batch outputs are immutable; select a new action")
@@ -277,6 +303,7 @@ def main() -> None:
             ),
             provider_limits=config.provider_limits,
             receipts=args.local_root / "model-requests",
+            dynamic_output=config.settings.dynamic_output,
         ) as relay,
         (
             budget_relay(
@@ -334,6 +361,7 @@ def main() -> None:
                         str(output.parent),
                         meter.idle_gpu_hours(),
                         datetime.now(UTC).isoformat(),
+                        solver_protocol_id=config.solver_protocol_id,
                     )
                 ],
             )

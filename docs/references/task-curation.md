@@ -2716,8 +2716,41 @@ ceilings do not allocate CPU capacity; ramp owned workers against observed
 throughput and retain the slice cleanup guard.
 
 Solver readiness probes retain pinned tokenization, tools and sampling while
-limiting diagnostic output to 512 tokens. Graded trials retain their original
-16,384-token completion budget. Probe receipts record the diagnostic request.
+limiting diagnostic output to 512 tokens. Probe receipts record the diagnostic
+request separately from graded trials. The default `atlas-difficulty-v3`
+contract retains its 16,384-token completion budget.
+
+The Large-only protocol `large-context-minus-prompt-20261127-v2` is registered
+for runtime testing. It preserves the `atlas-difficulty-v3` Large model,
+thinking ON and sampling settings. For each graded
+request, its `SamplingSettings.dynamic_output` policy grants 65,536 minus the
+exact prompt token count minus 64 output tokens. Prompts leaving fewer than
+16,384 output tokens fail closed as `input_budget_unserved`; prompts are never
+truncated to meet this floor. The settings' input and output limits (49,088
+and 65,472) are independent upper bounds, not a reserved context split.
+
+Dynamic Large actions and `CandidateRun` configurations must carry the same
+`solver_protocol_id`. The worker rejects a mismatch before creating the batch
+output directory. Trial receipts, serving receipts and ledger rows retain the
+selected protocol; receipt imports reject a score lacking
+`solver_protocol_id` inside a v2 run. Historical settings omit the optional
+dynamic policy, preserving the frozen campaign identity and old JSON.
+
+Under v2, Terminus disables summarization and rejects exact prompts leaving
+fewer than 16,448 free tokens (the output floor plus margin). Its incomplete
+output policy stops on empty or length-limited replies, retaining the original
+request/response instead of issuing recovery requests. Completed, usage-valid
+empty stop/length responses can supply a model-failure reward of zero when no
+source grade exists and no grader, environment or artifact failure intervened.
+An existing qualified source grade remains authoritative. Attempt receipts
+retain the model-failure evidence. The host and native candidate clients for Large v2 use a
+7,200-second read ceiling, preserving their connect/write/pool limits.
+Original source phase deadlines still apply.
+Other solver protocols retain their existing recovery and transport settings.
+
+Registering and testing this contract does not activate it. Canary
+qualification, advisory review and a controlled controller cutover remain
+required before production dispatch.
 
 The versioned `swe-rebench-daytona-cap-20261125-v1` exception runs the pinned
 SWE-rebench native tasks on Daytona at 4 vCPU, 8 GiB RAM and 10 GiB disk,
@@ -2898,6 +2931,65 @@ Historical costs before the binding do
 not consume the new budget. Estimates exclude hosted API and Daytona charges.
 
 
+### Consolidated difficulty ledger and the daily regional sync
+
+The authoritative ledger namespace is
+`s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger/v2/`
+([Filer](https://filer.marina.oa.dev/#s3%3A%2F%2Fmarin-us-east-02a%2Fmarin%2Frl-data%2Fatlas%2Fdifficulty-ledger%2Fv2%2F)).
+It consolidates the sealed v1 ledger (r41) with the regional TPU v4 campaign
+ledgers and remains unsealed: reading a sealed ledger is legal — the seal forbids
+appends, not reads — and new evidence appends into `v2`. The sealed
+`difficulty-ledger/v1` root keeps its closure marker and its r41 snapshot
+unchanged; nothing ever lands there again. Atlas releases read sealed snapshots
+produced from a ledger by `snapshot_active_ledger` and registered in
+`release_stages/difficulty_snapshots.json`, so publication flows are
+unaffected by the consolidation.
+
+One idempotent command copies the ledger records from one or more source
+ledger roots into the consolidated ledger: rows, actions, panels, providers,
+repair-verifications and their parked variant, source-repairs, tpu-accounting
+and protocol-activations are content-addressed — copies are byte-identical and
+hash-verified, an object that already exists with the same bytes is skipped,
+and different bytes at the same name fail closed as corruption. Results,
+escalations and panel-builds are identity-keyed run output: they deduplicate
+exactly as the campaign's own first-writer-wins writers and the importer's
+receipts do, so a colliding name keeps the earlier record and the pass reports
+it as retained. Bulk rollout archives never cross clouds; evidence URIs inside
+the rows keep pointing at their original cloud. Campaign-scoped import receipts
+are not copied — their fixed names collide across campaigns — and each pass
+writes one digest-named `ledger-sync` receipt into the target's `v1/imports`,
+which also satisfies the reconcile imports-present gate. The command refuses
+a sealed target.
+
+The seed (once) copied the sealed v1 r41 ledger plus both TPU v4 campaign
+ledgers. The daily sync appends new partitions from the active TPU campaign.
+Run it from an in-region worker so GCS reads stay same-region:
+
+```bash
+uv run python -m experiments.post_training.task_curation.difficulty sync-ledger \
+  --from gs://marin-us-central2/rl-data/atlas/difficulty-tpu-v4/<campaign-hash>/ledger \
+  --to s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger/v2
+```
+
+The first full backfill seeds all three sources in one command by repeating
+`--from` per source ledger root (sealed v1 r41 and both TPU v4 campaigns).
+Repeat runs are safe: identical evidence lands in the same content-addressed
+objects and the replay reports everything skipped. `status`, `plan` and
+`reconcile` accept `--ledger
+s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger/v2` to read the
+consolidated ledger.
+
+Follow-up (not built): the regional TPU controller could write directly into
+the consolidated S3 ledger instead of requiring the daily sync. It needs (1) a
+regional write path — CoreWeave S3 credentials on the campaign controller job
+and writes routed through `StoragePath` with `configure_coreweave_s3()` — and
+(2) the campaign's `campaign.json` queue pins plus its regional staging receipts
+to either move into the consolidated ledger or remain readable cross-cloud,
+since `served_catalog` consults `v1/campaign.json` in the target ledger for its
+queue pins. The protocol-activation record and panel receipts would be written
+by the campaign's existing writers into the same content-addressed paths, where
+the sync's fail-closed byte comparison already guards against divergence.
+
 ### Persistent GB200 solver pools
 
 The Phase 2 allocation is 64 GB200 GPUs on `cw-us-east-08a`, at `INTERACTIVE`
@@ -2979,19 +3071,23 @@ the controller began dispatching. Workers automatically invoke `python -m shellb
 through `DATA_ADMISSION_COMMAND` in `difficulty/launch.py`; operators do not run
 it separately. It reserves two-thirds of DATA organization capacity as headroom.
 
-Configure launchd to invoke the read-only failure-pattern monitor every ten
-minutes (`StartInterval=600`, `RunAtLoad=true`), from this checkout:
+Run the failure-pattern monitor in the ledger's region, or register it with
+the coordinator's shared job watchdog. The former Mac launchd schedule was
+removed after the 2026-11-27 reboot. Do not install launchd, cron or boot-time
+agents, run a long-running local poller, or scan GCS ledgers from the Mac in a
+loop without the coordinator's express permission.
+
+The monitor's existing one-shot entry point is:
 
 ```bash
 uv run --no-sync python -m scripts.ops.difficulty_failure_watch \
-  --ledger s3://marin-us-east-02a/marin/rl-data/atlas/difficulty-ledger \
+  --ledger "$DIFFICULTY_LEDGER" \
   --credentials-env /path/to/private-controller.env
 ```
 
-The watchdog root is `~/Documents/experiments/active/job-watchdog/`; alerts
-append to `alerts.jsonl`, and persistent monitor state lives under `state/`.
-The deployed schedule is `~/Library/LaunchAgents/dev.oa.difficulty-failure-patterns.plist`;
-load it with `launchctl bootstrap gui/$(id -u) <plist-path>`.
+Place its alert and persistent-state paths on the regional worker or shared
+watchdog. Register the replacement failure-pattern monitor with the
+coordinator before reporting it as active.
 
 It merges Finelog `DIFFICULTY_OUTCOME` events with newly published ledger
 partitions, including older workers whose `Recorded` lines omit attempt IDs.
@@ -3038,6 +3134,21 @@ Shellbox usage CLI with `--api-key-env DAYTONA_DATA_API_KEY --limits data`;
 Harbor consumes its usage-report JSON.
 New DATA attempts have distinct action identities; existing EVAL receipts remain
 valid, and in-flight children drain before a controller replacement.
+
+The controller retains decoded immutable ledger partitions for its process
+lifetime. A fixed-size LRU can repeatedly download the full sorted ledger once
+its partition count exceeds the cache capacity. Memory use grows with retained
+history; provision the controller for all partitions it reads during its lifetime.
+`DIFFICULTY_LEDGER_READ` reports partition and row counts, cache hits and misses,
+and read duration. New partitions are discovered on every read, and conflicting
+attempt evidence still fails closed.
+
+For a TPU campaign, repeated `--provider-available` arguments restrict new
+attempts to the listed solvers whose pools qualify. Omitting the arguments admits
+all qualified solvers. To drain Large before replacing its serving owner, list
+`small`, `snowball` and `hosted`; existing Large children continue, and the Large pool
+receipt and frozen solver identity stay intact. Restore `large` in the next
+controller launch after the replacement pool qualifies.
 
 An unavailable original artifact recipe, unknown judge
 route, unsupported compose document, network policy violation or protocol

@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
-from finestore.rl.difficulty import LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID, PROTOCOL_ID, SOLVER_MODELS, Solver
+from finestore.rl.difficulty import PROTOCOL_ID, SOLVER_MODELS, Solver
 from iris.client.client import iris_ctx
 from iris.cluster.client.job_info import get_job_info, set_job_info
 from iris.cluster.constraints import Constraint, ConstraintOp
@@ -44,6 +44,7 @@ from experiments.post_training.task_curation.difficulty.ledger import digest
 from experiments.post_training.task_curation.difficulty.pool_receipts import publish_pool_receipt, warm_throughput
 from experiments.post_training.task_curation.difficulty.regional import immutable_json, regional_worker
 from experiments.post_training.task_curation.difficulty.tpu_router import pool_router
+from experiments.post_training.task_curation.difficulty_output_budget import require_solver_protocol
 from experiments.post_training.task_curation.difficulty_protocol import PINS
 from experiments.post_training.task_curation.difficulty_sampling import request_parameters, sampling_settings
 from experiments.post_training.task_curation.difficulty_serving_probe import (
@@ -360,10 +361,7 @@ def run_tpu_pool(
     and a replica that exhausts its budget is withdrawn from routing while the
     remaining qualified slices keep serving.
     """
-    if solver_protocol_id != PROTOCOL_ID and (
-        solver != Solver.LARGE or solver_protocol_id != LARGE_DYNAMIC_OUTPUT_PROTOCOL_ID
-    ):
-        raise ValueError("Unknown solver protocol for this TPU pool")
+    require_solver_protocol(solver, solver_protocol_id)
     regional_worker()
     configure_coreweave_s3()
     os.environ["HF_TOKEN"] = require_secret("HF_TOKEN")

@@ -5,11 +5,14 @@
 
 import hashlib
 import json
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
+from threading import Lock
 
 import pytest
 from finestore.rl.difficulty import Solver
+from rigging.filesystem.storage_path import StoragePath
 
 from experiments.post_training.glm import GLM_MODEL
 from experiments.post_training.task_curation.difficulty.accounting import GpuAccounting
@@ -18,7 +21,9 @@ from experiments.post_training.task_curation.difficulty.ledger import (
     LEDGER_VERSION,
     REPAIR_VERIFICATIONS_DIRECTORY,
     append_rows,
+    partition_rows,
     read_rows,
+    row_payload,
 )
 from experiments.post_training.task_curation.difficulty.legacy import LegacyReasonError, admission_cause, legacy_gaps
 from experiments.post_training.task_curation.difficulty.planner import (
@@ -148,6 +153,24 @@ def test_planner_schedules_only_missing_tasks_and_replay_submits_nothing(tmp_pat
     assert plan([cell], restored) == []
 
 
+def test_tampered_partition_fails_closed_at_the_read_boundary(tmp_path):
+    rows = [row("done-a")]
+    append_rows(str(tmp_path), rows)
+    (path,) = (tmp_path / LEDGER_VERSION / "rows").glob("*.jsonl")
+    # Overwrite the partition content so its bytes no longer match its hash name.
+    path.write_text(json.dumps(row_payload(replace(row("done-a"), reward=0.5)), sort_keys=True) + "\n")
+    partition_rows.cache_clear()
+    with pytest.raises(ValueError, match="content hash differs"):
+        read_rows(str(tmp_path))
+
+
+def test_replayed_identical_rows_reuse_their_partition(tmp_path):
+    rows = [row("done-a")]
+    first = append_rows(str(tmp_path), rows)
+    assert append_rows(str(tmp_path), rows) == first
+    assert len(list((tmp_path / LEDGER_VERSION / "rows").glob("*.jsonl"))) == 1
+
+
 @pytest.mark.parametrize("solver", [Solver.SMALL, Solver.SNOWBALL])
 def test_snowball_release_binding_allows_fixed_batch_after_recorded_legacy_failure(solver):
     cell = cell_state([], SOURCE, solver, CoveragePolicy())
@@ -231,6 +254,84 @@ def test_environment_start_failure_retries_the_batch_instead_of_blocking():
     assert batch.sources[0].tasks == (("a", "a" * 64, 1), ("b", "b" * 64, 1))
     mapped = legacy_gaps(f"environment_start_failure:{pin}")
     assert mapped == (Gap(GapReason.ENVIRONMENT_START_FAILURE, artifact_uri=pin),)
+
+
+def test_invalid_task_hold_escalates_instead_of_replanning_the_task_forever():
+    """One confirmed invalid_task verdict holds its task: the cell escalates, not re-plans."""
+    failed = replace(
+        row("invalid", outcome=Outcome.UNSCORED),
+        reason=GapReason.INVALID_TASK,
+        error_identity="sha256:0123456789abcdef",
+    )
+    cell = cell_state([failed], SOURCE, Solver.SMALL, CoveragePolicy())
+    assert cell.state == CellStatus.BLOCKED
+    assert cell.held == frozenset({"a"}) and cell.missing == (("b", "b" * 64, 1),)
+    actions = plan([cell], [])
+    escalations = [action for action in actions if isinstance(action, Escalate)]
+    assert len(escalations) == 1 and escalations[0].reason == GapReason.INVALID_TASK
+    batches = [action for action in actions if isinstance(action, AttemptBatch)]
+    assert all(batch.sources[0].tasks == (("b", "b" * 64, 1),) for batch in batches)
+    # No planned batch ever re-selects the held task, and re-planning the same ledger
+    # never returns an AttemptBatch for it.
+    for batch in batches:
+        assert "a" not in {task_id for task_id, _, _ in batch.sources[0].tasks}
+    replay = plan([cell_state([failed], SOURCE, Solver.SMALL, CoveragePolicy())], [failed])
+    assert not any(
+        isinstance(action, AttemptBatch) and "a" in {task_id for task_id, _, _ in action.sources[0].tasks}
+        for action in replay
+    )
+
+
+def test_invalid_task_hold_is_strictly_per_task():
+    """The hold never blocks the source's other tasks: their cells still plan attempts."""
+    held = replace(
+        row("invalid", "a", Outcome.UNSCORED),
+        reason=GapReason.INVALID_TASK,
+        error_identity="sha256:0123456789abcdef",
+    )
+    scored_other = row("attempt-b", "b", Outcome.SCORED)
+    cell = cell_state([held, scored_other], SOURCE, Solver.SMALL, CoveragePolicy())
+    assert cell.state == CellStatus.BLOCKED
+    assert cell.held == frozenset({"a"}) and cell.missing == ()
+    (escalation,) = plan([cell], [])
+    assert isinstance(escalation, Escalate) and escalation.reason == GapReason.INVALID_TASK
+    # The same source, another task still missing: the hold gates no other task.
+    open_cell = replace(cell, missing=(("b", "b" * 64, 1),))
+    actions = plan([open_cell], [])
+    kinds = {type(action).__name__ for action in actions}
+    assert "Escalate" in kinds and "AttemptBatch" in kinds
+    batch = next(action for action in actions if isinstance(action, AttemptBatch))
+    assert batch.sources[0].tasks == (("b", "b" * 64, 1),)
+
+
+def test_invalid_task_receipt_imports_with_the_typed_reason(tmp_path):
+    """A blocked invalid_task attempt imports as an unscored row carrying the typed reason."""
+    attempt = {
+        "task_id": "a",
+        "status": "blocked",
+        "reward": None,
+        "reason": "invalid_task:sha256:0123456789abcdef",
+    }
+    path = tmp_path / "attempt.json"
+    path.write_text(json.dumps(attempt))
+    sample = {
+        "source_id": "source",
+        "release": {"repo": "fixture", "revision": "pin", "url": "https://fixture.invalid/pin"},
+        "converter_version": "fixture",
+        "converter_revision": "a" * 40,
+        "task_specs_sha256": "b" * 64,
+        "tasks": [{"task_id": "a", "task_sha256": "a" * 64}],
+    }
+    imported = receipt_row(
+        {"uri": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
+        sample,
+        Solver.SMALL,
+        "run",
+        "2026-12-02T00:00:00+00:00",
+    )
+    assert imported.outcome == Outcome.UNSCORED
+    assert imported.reason == GapReason.INVALID_TASK
+    assert imported.reward is None
 
 
 def test_data_declarative_attempts_bypass_snapshots_without_bypassing_network_policy():
@@ -507,3 +608,48 @@ def test_repair_verification_plans_ahead_of_the_same_priority_band(tmp_path):
     )
     actions = plan([other, lean_cell], [], ledger_root=str(root))
     assert [a.sources[0].source_id for a in actions if isinstance(a, AttemptBatch)][:1] == [SOURCE.source_id]
+
+
+def test_ledger_growing_past_old_cache_ceiling_reuses_history_and_reads_new_partitions(monkeypatch):
+    root = "memory://difficulty-cache-capacity-regression"
+    base = row("fixture")
+    objects = {}
+    # This is the measured campaign size that exceeded the old 131,072-entry LRU.
+    for index in range(135073):
+        payload = (json.dumps(row_payload(replace(base, attempt_id=f"attempt-{index}")), sort_keys=True) + "\n").encode()
+        objects[root + "/v1/rows/" + hashlib.sha256(payload).hexdigest() + ".jsonl"] = payload
+    reads = Counter()
+    lock = Lock()
+    original_glob, original_read = StoragePath.glob, StoragePath.read_bytes
+    history = frozenset(objects)
+
+    def list_objects(path):
+        if str(path) == root + "/v1/rows/*.jsonl":
+            return [StoragePath(uri) for uri in objects]
+        return original_glob(path)
+
+    def read_object(path):
+        uri = str(path)
+        if uri not in objects:
+            return original_read(path)
+        with lock:
+            reads[uri] += 1
+            if uri in history and reads[uri] > 1:
+                raise ConnectionError("Historical objects must not be downloaded again")
+        return objects[uri]
+
+    monkeypatch.setattr(StoragePath, "glob", list_objects)
+    monkeypatch.setattr(StoragePath, "read_bytes", read_object)
+    partition_rows.cache_clear()
+    try:
+        first = read_rows(root)
+        assert len(first) == len(objects)
+        appended = replace(base, attempt_id="new-arrival", recorded_at="2026-11-28T12:00:00+00:00")
+        payload = (json.dumps(row_payload(appended), sort_keys=True) + "\n").encode()
+        uri = root + "/v1/rows/" + hashlib.sha256(payload).hexdigest() + ".jsonl"
+        objects[uri] = payload
+        second = read_rows(root)
+        assert second == sorted([*first, appended], key=lambda value: (value.recorded_at, value.attempt_id))
+        assert len(reads) == len(objects) and set(reads.values()) == {1}
+    finally:
+        partition_rows.cache_clear()

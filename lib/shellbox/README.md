@@ -591,6 +591,10 @@ uv run --project vendor/harbor --extra runtime --extra qemu --frozen \
 
 The comparison runs the same empty and available oracle checks through Shellbox Docker machines and fresh QEMU guests. Inputs are copied through the machine transfer API; the benchmark does not bind host directories into Docker. It writes `shellbox-results.jsonl`, keeping results from the former raw Docker path separate. It records one JSON result per check and fails on a verdict mismatch.
 
+## Testing
+
+The local (bubblewrap) and Docker machine backends, and process-session behavior, are covered by Linux-only tests (`test_local_machine.py` and others skip off Linux). A change under `lib/shellbox` can pass every runnable test on macOS while breaking those backends in production: the guest-stderr retention change (commit `edd4c3a560`) passed an unsupported `stderr=` kwarg to `SubprocessSession`, which every backend `open_process` raised on; the owning test (`test_open_process_retains_guest_stderr`) is Linux-only and was not run before that code reached a production controller handover, failing every relay-dependent grading attempt for hours ([incident 1137](https://marina.oa.dev/echo/wiki/1137)). Before shipping a change under `lib/shellbox`, run the full suite on Linux — CI or a Linux one-shot job — not only the tests a macOS checkout happens to run.
+
 ## Current support boundary
 
 The guest has persistent files for a trial. A minimal bundle uses BusyBox `ash` for one-shot commands; an OCI bundle uses its image shell. Harbor setup and verifier commands still run as root in separate shell processes. The agent's `Bash` calls use one interactive `/bin/bash` per trial, so cwd, exports, functions, and jobs persist across calls. The verifier does not inherit that shell state. The guest has no network interface.

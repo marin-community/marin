@@ -162,7 +162,11 @@ def run_pool(solver: Solver, registry: str) -> None:
     # root's regional placement before reserving any accelerator workers.
     with remote_inference(config) as session:
         ready = session.ready_direct_session()
-        if ready.effective_serving is None or ready.effective_serving.max_model_len < 65536:
+        if (
+            ready.effective_serving is None
+            or ready.effective_serving.max_model_len is None
+            or ready.effective_serving.max_model_len < 65536
+        ):
             raise ValueError("Solver pool did not confirm the protocol context window")
         measurement = asyncio.run(warm_throughput(ready.model.endpoint.base_url, SOLVER_MODELS[solver], shape.gpu_count))
         engine = asdict(config.engine)

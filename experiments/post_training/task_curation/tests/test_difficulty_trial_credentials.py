@@ -10,7 +10,12 @@ import pytest
 
 pytest.importorskip("harbor")
 
-from finestore.rl.difficulty import DifficultyGap, Solver, difficulty_gap_reason
+from finestore.rl.difficulty import (
+    DifficultyGap,
+    Solver,
+    difficulty_gap_reason,
+    require_difficulty_gaps,
+)
 from harbor.utils.env import validate_task_environment
 
 from experiments.post_training.task_curation import difficulty_trials
@@ -32,6 +37,7 @@ from experiments.post_training.task_curation.difficulty_trials import (
     task_required_provider_secrets,
     trial_environment_options,
     trial_persistent_environment,
+    verdict_identity,
     worker_host_capabilities,
 )
 from experiments.post_training.task_curation.images.build import (
@@ -474,6 +480,43 @@ def test_verifier_phase_failures_classify_as_typed_grader_infrastructure():
     assert grader_infrastructure_reason(verifier_reached=True, verdict=None) == (
         DifficultyGap.GRADER_INFRASTRUCTURE_FAILURE.value
     )
+
+
+def test_invalid_task_verdicts_type_the_hold_reason_with_a_stable_identity():
+    verdict = {
+        "status": "invalid_task",
+        "reward": 0.0,
+        "detail": {"error": "pytest tests require modules missing from the grader environment: note_app"},
+    }
+    reason = difficulty_gap_reason(DifficultyGap.INVALID_TASK, verdict_identity(verdict))
+    assert reason.startswith("invalid_task:")
+    assert require_difficulty_gaps(reason) is None
+    same = difficulty_gap_reason(DifficultyGap.INVALID_TASK, verdict_identity(dict(verdict)))
+    assert same == reason
+    other = difficulty_gap_reason(
+        DifficultyGap.INVALID_TASK, verdict_identity({"status": "invalid_task", "reward": 0.0, "detail": {}})
+    )
+    assert other != reason
+
+
+def test_invalid_task_hold_never_types_grader_infrastructure_failure():
+    """Guard: infra_error verdicts keep their retryable infra class; only the task's own
+    invalid_task verdict may hold. An infrastructure failure must never become a hold."""
+    infra = {
+        "status": "infra_error",
+        "reward": 0.0,
+        "detail": {
+            "transport_attempts": (
+                {"attempt": 1, "outcome": "failed", "status": 401, "reason": "http_401"},
+                {"attempt": 2, "outcome": "succeeded"},
+            ),
+        },
+    }
+    assert grader_infrastructure_reason(verifier_reached=True, verdict=infra) == (
+        difficulty_gap_reason(DifficultyGap.GRADER_INFRASTRUCTURE_FAILURE, "http_401")
+    )
+    assert "invalid_task" not in difficulty_gap_reason(DifficultyGap.GRADER_INFRASTRUCTURE_FAILURE, "http_401")
+    assert GapReason.INVALID_TASK != GapReason.GRADER_INFRASTRUCTURE_FAILURE
 
 
 def test_infra_error_verdicts_carry_their_typed_transport_identity():

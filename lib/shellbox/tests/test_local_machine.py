@@ -1808,3 +1808,22 @@ def test_prepared_image_allow_network_uses_runtime_resolver_without_changing_ima
     assert {
         path.relative_to(image.layout): path.read_bytes() for path in image.layout.rglob("*") if path.is_file()
     } == original
+
+
+def test_open_process_retains_guest_stderr(factory):
+    """The local backend must drain the guest's stderr into the session: without it, a
+    helper's crash reason is unobservable (the model-relay startup failures were
+    previously unattributable)."""
+
+    def scenario(machine: LocalMachine) -> None:
+        async def check():
+            session = await machine.open_process(
+                Command(("python3", "-u", "-c", "import sys; sys.stderr.write('guest diagnostic\\n'); sys.exit(7)"))
+            )
+            code = await session.wait()
+            assert code == 7
+            assert b"guest diagnostic" in session.stderr
+
+        asyncio.run(check())
+
+    on_machine(factory, SPEC, scenario)

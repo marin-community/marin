@@ -5,7 +5,7 @@
 
 import json
 from collections.abc import Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from finestore.rl.curation import SourceUse
 from marina.client import DEFAULT_MARINA_URL, AppletQuery, applet_query
@@ -32,12 +32,32 @@ DEFAULT_QUEUES = (
 )
 
 
+@dataclass(frozen=True)
+class QuarantineResult:
+    """Served catalog after exclusions, plus exclusions the rotation already retired."""
+
+    sources: list[CatalogSource]
+    retired: tuple[str, ...]
+
+
 def exclude_catalog_sources(catalog: Sequence[CatalogSource], excluded_sources: frozenset[str]) -> list[CatalogSource]:
     """Apply explicit source quarantines and reject unknown source IDs."""
     missing = excluded_sources - {source.source_id for source in catalog}
     if missing:
         raise ValueError(f"Excluded sources are absent from the served catalog: {sorted(missing)}")
     return [source for source in catalog if source.source_id not in excluded_sources]
+
+
+def quarantine_catalog_sources(catalog: Sequence[CatalogSource], excluded_sources: frozenset[str]) -> QuarantineResult:
+    """Serve the catalog with quarantines; rotation-retired exclusions only warn.
+
+    An always-on controller must survive a catalog rotation that retires a source it
+    was quarantining: the quarantine goal (never serve the source) is already met,
+    so the retired ID is reported for observability instead of raising.
+    """
+    served = {source.source_id for source in catalog}
+    retired = tuple(sorted(excluded_sources - served))
+    return QuarantineResult([source for source in catalog if source.source_id not in excluded_sources], retired)
 
 
 def available_artifact_uris(cells: Sequence[CellState]) -> frozenset[str]:
@@ -85,6 +105,7 @@ def served_catalog(
     queues: tuple[tuple[str, str], ...] = DEFAULT_QUEUES,
     token_provider: TokenProvider | None = None,
     ledger: str = DEFAULT_LEDGER,
+    load_id: str | None = None,
 ) -> list[CatalogSource]:
     """Keep every served source; unmatched pins need a fresh frozen task panel."""
     query = applet_query(DEFAULT_MARINA_URL, applet_id, token_provider=token_provider)
@@ -96,8 +117,9 @@ def served_catalog(
         "jsonb_build_object('current_release', declaration->'current_release', "
         "'pipeline', declaration->'pipeline', 'actor_census_input', declaration->'actor_census_input') "
         "AS declaration FROM atlas_sources WHERE load_id = "
-        "(SELECT load_id FROM atlas_current WHERE name = 'latest') ORDER BY id",
-        {},
+        + (":load_id" if load_id is not None else "(SELECT load_id FROM atlas_current WHERE name = 'latest')")
+        + " ORDER BY id",
+        {"load_id": load_id} if load_id is not None else {},
     )["rows"]
     panels: dict[tuple[str, str], CatalogSource] = {}
     for uri, expected in queues:

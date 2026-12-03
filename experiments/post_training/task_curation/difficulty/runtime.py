@@ -54,6 +54,10 @@ from experiments.post_training.task_curation.difficulty_config import (
     JudgeRun,
 )
 from experiments.post_training.task_curation.difficulty_evidence import write_json_evidence
+from experiments.post_training.task_curation.difficulty_output_budget import (
+    LARGE_DYNAMIC_REQUEST_TIMEOUT,
+    require_solver_protocol,
+)
 from experiments.post_training.task_curation.difficulty_preparation import PreparedSource, prepare_source
 from experiments.post_training.task_curation.difficulty_prepared import attempt_judge_model
 from experiments.post_training.task_curation.difficulty_protocol import (
@@ -131,6 +135,19 @@ def solver_pool_record(solver: Solver, registry: str) -> dict:
     if record["model"] != SOLVER_MODELS[solver] or record["revision"] != PINS[solver].revision:
         raise ValueError("Solver pool differs from the protocol's pinned checkpoint")
     return record
+
+
+def require_pool_protocol(record: dict, solver: Solver, protocol_id: str) -> None:
+    """Keep fixed-budget children and dynamic-budget pools on their own protocol."""
+    require_solver_protocol(solver, protocol_id)
+    if record.get("solver_protocol_id", PROTOCOL_ID) != protocol_id:
+        raise ActionFailure(GapReason.SERVING_RELEASE_MISMATCH, "Solver pool has a different solver protocol")
+
+
+def solver_pool_endpoint_names(record: dict) -> tuple[str, ...]:
+    """List the router link followed by every direct slice endpoint, deduplicated."""
+    names = [record.get("endpoint_name"), *record.get("endpoint_names", ())]
+    return tuple(dict.fromkeys(name for name in names if name))
 
 
 def solver_pool_connection(record: dict, routing_key: str = "") -> OpenAIEndpoint:
@@ -268,7 +285,11 @@ def solver_endpoint(solver: Solver, settings: SamplingSettings, priority: int):
     )
     with remote_inference(config) as session:
         ready = session.ready_direct_session()
-        if ready.effective_serving is None or ready.effective_serving.max_model_len < settings.context_tokens:
+        if (
+            ready.effective_serving is None
+            or ready.effective_serving.max_model_len is None
+            or ready.effective_serving.max_model_len < settings.context_tokens
+        ):
             raise ValueError("Running inference does not confirm the required context window")
         endpoint = ready.model.endpoint
         yield endpoint.base_url, endpoint.model, endpoint.api_key or "EMPTY", [str(job.job_id) for job in session.jobs]
@@ -501,6 +522,8 @@ def run_batch(args: argparse.Namespace) -> None:
     sources = load_queue_sources(args.sources, args.sources_sha256, tuple(args.source_id or ()))
     pin = PINS[args.solver]
     action = json.loads(StoragePath(args.action_manifest).read_text())
+    solver_protocol_id = action.get("solver_protocol_id", PROTOCOL_ID)
+    require_solver_protocol(args.solver, solver_protocol_id)
     campaign = campaign_record(args.ledger)
     if campaign is not None and args.solver_pool is None:
         raise ValueError("The TPU campaign requires its qualified regional pool registry")
@@ -564,11 +587,11 @@ def run_batch(args: argparse.Namespace) -> None:
         if args.solver == Solver.HOSTED
         else []
     )
-    settings = sampling_settings(args.solver, deviations)
+    settings = sampling_settings(args.solver, deviations, solver_protocol_id)
     provider_limits = ProviderLimits(
         max_in_flight=4 if args.solver == Solver.HOSTED and args.solver_pool is None else args.workers,
         attempts=6 if args.solver == Solver.HOSTED else 1,
-        request_timeout=MODEL_REQUEST_TIMEOUT,
+        request_timeout=LARGE_DYNAMIC_REQUEST_TIMEOUT if settings.dynamic_output else MODEL_REQUEST_TIMEOUT,
     )
     judge_limits = (
         ProviderLimits(max_in_flight=min(8, args.workers), attempts=6, request_timeout=MODEL_REQUEST_TIMEOUT)
@@ -599,6 +622,7 @@ def run_batch(args: argparse.Namespace) -> None:
         else None
     )
     if pool is not None:
+        require_pool_protocol(pool, args.solver, solver_protocol_id)
         model_definition = pool["effective_serving"]
         gpu_release = (
             {"platform": "tpu", "campaign_id": campaign["campaign_id"]} if campaign else asdict(VLLM_GPU_RELEASE)
@@ -767,7 +791,8 @@ def run_batch(args: argparse.Namespace) -> None:
             receipt = write_json_evidence(
                 output / "serving.json",
                 {
-                    "protocol": PROTOCOL_ID,
+                    "protocol": solver_protocol_id,
+                    **({"dynamic_output": asdict(settings.dynamic_output)} if settings.dynamic_output else {}),
                     "solver": args.solver.value,
                     "model": SOLVER_MODELS[args.solver],
                     "requested_revision": pin.revision,
@@ -806,6 +831,7 @@ def run_batch(args: argparse.Namespace) -> None:
             )
             config = {
                 "solver": args.solver,
+                **({"solver_protocol_id": solver_protocol_id} if solver_protocol_id != PROTOCOL_ID else {}),
                 "identity": {
                     "model": SOLVER_MODELS[args.solver],
                     "revision": revision,

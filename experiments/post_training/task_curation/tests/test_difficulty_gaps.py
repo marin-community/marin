@@ -76,6 +76,7 @@ def test_every_gap_member_declares_its_owner_meaning_and_clear_condition():
         DifficultyGap.JUDGE_ROUTE_UNQUALIFIED,
         DifficultyGap.JUDGE_API_UNQUALIFIED,
         DifficultyGap.INVALID_REFERENCE,
+        DifficultyGap.INVALID_TASK,
     }
     for member, spec in DIFFICULTY_GAPS.items():
         assert spec.meaning.strip()
