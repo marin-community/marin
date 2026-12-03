@@ -70,6 +70,7 @@ from levanter.checkpoint import (
     CheckpointerConfig,
     CheckpointMetadataProvider,
     CheckpointRetention,
+    discover_checkpoint_candidates,
     is_checkpoint_path,
     load_checkpoint_or_initialize,
 )
@@ -474,6 +475,15 @@ class Trainer:
 
         # first try to load a full trainer state checkpoint
         checkpoint_search_paths, load_checkpoint = self.checkpoint_load_plan()
+        checkpoint_override = None
+        if (
+            load_checkpoint
+            and self._checkpointer is not None
+            and self.config.load_checkpoint_path is not None
+            and self.config.load_checkpoint is not False
+            and checkpoint_search_paths == self.checkpoint_search_paths
+        ):
+            checkpoint_override = self._resolve_checkpoint_override(checkpoint_search_paths)
 
         def init_state_and_model(model_init, training_key):
             model = model_init()
@@ -500,7 +510,8 @@ class Trainer:
 
         state = load_checkpoint_or_initialize(
             init_state_and_model,
-            checkpoint_search_paths,
+            [checkpoint_override] if checkpoint_override is not None else checkpoint_search_paths,
+            discover_latest=checkpoint_override is None,
             axis_mapping=self.parameter_axis_mapping,
             mesh=self.device_mesh,
             is_checkpointed=saveable_train_state,
@@ -509,6 +520,31 @@ class Trainer:
         )(model_init, training_key)
 
         return state
+
+    def _resolve_checkpoint_override(self, search_paths: list[str]) -> str | None:
+        # Without the override, a retry searches any omitted output roots too.
+        searched_roots = {StoragePath(path) for path in search_paths}
+        omitted_roots = [
+            root
+            for root in self.config.checkpoint_output_paths(self.run_id)
+            if StoragePath(root) not in searched_roots
+        ]
+        if not omitted_roots:
+            return None
+
+        candidates = discover_checkpoint_candidates(search_paths[0], *search_paths[1:])
+        if not candidates:
+            raise FileNotFoundError(f"Could not discover checkpoint under any of: {search_paths}")
+        source = candidates[-1]
+        output_candidates = discover_checkpoint_candidates(omitted_roots[0], *omitted_roots[1:])
+        if output_candidates and output_candidates[-1].step > source.step:
+            latest = output_candidates[-1].path
+            raise ValueError(
+                f"Cannot restore {source.path} while this run's checkpoint output contains the newer checkpoint "
+                f"{latest}. To roll back, configure fresh checkpoint destinations for the recovery run."
+            )
+        logger.info("Discovered latest checkpoint at %s", source.path)
+        return source.path
 
     def checkpoint_load_plan(self) -> tuple[list[str], bool]:
         """Resolve whether to restore a trainer checkpoint and where to find it."""
@@ -966,6 +1002,10 @@ class TrainerConfig:
         if self.load_checkpoint_path is not None:
             return list(self.load_checkpoint_path)
 
+        return self.checkpoint_output_paths(run_id)
+
+    def checkpoint_output_paths(self, run_id: str) -> list[str]:
+        """Return the configured permanent and temporary checkpoint destinations."""
         paths = [self.checkpointer.expanded_path(run_id)]
         temp_path = self.checkpointer.expanded_temporary_path(run_id)
         if temp_path is not None:
