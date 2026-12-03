@@ -27,19 +27,22 @@ function graderError(row: SampleRow): string | null {
   }
 }
 
-/** The verifier's own note from `grading.detail`, shown when a row carries nothing to compare. */
+/** The verifier's parenthesized note from `grading.detail` (for example ` (verified, score 1)`), or ''. */
 function gradingNote(row: SampleRow): string {
-  let parsed: { reason?: unknown; status?: unknown; score?: unknown } = {}
+  let parsed: unknown = {}
   try {
     parsed = JSON.parse(row.grading?.detail ?? '{}')
   } catch {
     return '' // detail is the grader's free-form JSON escape hatch
   }
-  if (typeof parsed.reason === 'string' && parsed.reason) return ` (${parsed.reason})`
-  const status = typeof parsed.status === 'string' ? parsed.status : null
-  const score = typeof parsed.score === 'number' ? `score ${parsed.score}` : null
-  if (status && score) return ` (${status}, ${score})`
-  if (status || score) return ` (${status ?? score})`
+  // The archives dump whole verifier objects here; SkyRL rows carry the literal "null".
+  if (typeof parsed !== 'object' || parsed === null) return ''
+  const { reason, status, score } = parsed as { reason?: unknown; status?: unknown; score?: unknown }
+  if (typeof reason === 'string' && reason) return ` (${truncate(reason)})`
+  const statusText = typeof status === 'string' ? status : null
+  const scoreText = typeof score === 'number' ? `score ${score}` : null
+  if (statusText && scoreText) return ` (${statusText}, ${scoreText})`
+  if (statusText || scoreText) return ` (${statusText ?? scoreText})`
   return ''
 }
 
@@ -111,7 +114,7 @@ export function sampleHint(row: SampleRow): string {
   const reference = truncate(target)
   if (sampleOutcome(row) === 'ungraded') return answer ? `“${answer}” (ungraded)` : `ungraded${gradingNote(row)}`
   if (row.correct) return answer ? `“${answer}” ✓` : `✓${gradingNote(row)}`
-  // No reference recorded: the answer alone, or the verifier's note when the row said nothing.
-  if (!reference) return answer ? `“${answer}”` : `no answer${gradingNote(row)}`
+  // No reference recorded: the answer alone, or the verifier's note when nothing was extracted.
+  if (!reference) return answer ? `“${answer}”` : `no extracted answer${gradingNote(row)}`
   return `“${answer}” vs “${reference}”`
 }
