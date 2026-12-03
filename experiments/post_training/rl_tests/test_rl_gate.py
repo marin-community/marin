@@ -95,6 +95,27 @@ def test_compare_validates_staged_model_and_tokenizer_bindings(recorded_runs):
     assert invalid["verdict"] == "invalid" and "skyrl.trainer.policy.model.tokenizer_path" in invalid["reason"]
 
 
+def test_control_measurements_accept_runtime_archive_provenance(recorded_runs):
+    preset = snowball_model.SNOWBALL.by_name["speed-short"]
+    root = recorded_runs(preset.name, "controls/archived-rollouts", control=True)
+    _, records = read_stored_skyrl_attempts(str(root))
+    [original] = records.values()
+    baseline = gate.read_control_measurements(str(root), preset, original)
+
+    with edit_receipt(root) as receipt:
+        config = receipt["config"]
+        model = config["inputs"]["model"]
+        data = config["inputs"]["train_data"][0]
+        config["skyrl"].setdefault("runtime", {}).update(
+            input_artifacts={f"/tmp/data/{data['relative_path']}": [data["uri"], data["identity"]]},
+            tokenizer_source={"uri": model["tokenizer_uri"], "revision": model["tokenizer_revision"]},
+        )
+
+    _, records = read_stored_skyrl_attempts(str(root))
+    [with_provenance] = records.values()
+    assert gate.read_control_measurements(str(root), preset, with_provenance) == baseline
+
+
 def test_compare_checks_hf_draft_mirror_against_the_requested_revision(recorded_runs):
     preset = "speed-short"
     control_roots = controls(recorded_runs, preset)

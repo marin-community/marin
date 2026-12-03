@@ -1,6 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import asyncio
 import json
 from dataclasses import replace
 from types import SimpleNamespace
@@ -346,7 +347,8 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
 
 
-def test_archive_round_trips_generations_and_captured_file(tmp_path):
+@pytest.mark.asyncio
+async def test_archive_round_trips_generations_and_captured_file(tmp_path):
     prompt = {"role": "system", "content": "Follow the instructions"}
     reply = {
         "role": "assistant",
@@ -423,11 +425,22 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     peer = replace(
         completed, rollout=replace(rollout, rollout_id="peer", outputs={}), trajectory_id=TrajectoryID("group", 1)
     )
-    try:
-        archive.write_group((peer, completed), BatchMetadata(4, "train"), {})
-    finally:
-        archive.close()
+    next_group = replace(peer, rollout=replace(peer.rollout, rollout_id="next"), group_id="next-group")
     records_uri = run_records_root(str(tmp_path))
+    try:
+        initial = ReadView(records_uri).token
+        await asyncio.gather(
+            archive.write_group((peer, completed), BatchMetadata(4, "train"), {}),
+            archive.write_group((next_group,), BatchMetadata(5, "train"), {"temperature": 0.5}),
+        )
+        committed = ReadView(records_uri).token
+        assert committed is not None
+        assert committed.sequence == (0 if initial is None else initial.sequence) + 1
+        stored_next = read_rollout(records_uri, attempt_id="attempt", rollout_id="next")
+        assert stored_next is not None and stored_next.attempt.policy_step == 5
+        assert json.loads(stored_next.attempt.sampling_json) == {"temperature": 0.5}
+    finally:
+        await archive.close()
     stored = read_rollout(records_uri, attempt_id="attempt", rollout_id="rollout")
     assert stored is not None
     assert [row.attempt.rollout_id for row in read_rollout_group(records_uri, attempt_id="attempt", group_id="group")] == [
