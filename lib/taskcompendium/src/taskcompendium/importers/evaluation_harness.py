@@ -265,17 +265,6 @@ def continuation_item(task: TaskSpec) -> EvaluationItem:
     )
 
 
-# Exact aliases missing from the pinned TriviaQA validation references.
-_TRIVIAQA_ADDITIONAL_ALIASES = {
-    "What is the Japanese share index called?": ("Nikkei 225",),
-    "Which highway was Revisited in a classic 60s album by Bob Dylan?": ("Highway 61", "Highway 61 Revisited"),
-    "What was Walter Matthau's first movie?": ("The Kentuckian (1955)",),
-    "In Greek mythology, who were Arges, Brontes and Steropes?": ("Cyclops", "Cyclopes (or Cyclops)"),
-    "On what date in 1969 did Neil Armstrong first set foot on the Moon?": ("July 20, 1969", "20 July 1969"),
-}
-_TRIVIAQA_CONRAN_QUESTION = "What is the name of Terence and Shirley Conran's dress designer son?"
-
-
 def generation_document(doc: dict[str, Any], name: str) -> GenerationDocument:
     if name == "gsm8k":
         return GenerationDocument(
@@ -284,12 +273,7 @@ def generation_document(doc: dict[str, Any], name: str) -> GenerationDocument:
             references=((doc["answer"].rsplit("#### ", 1)[-1],),),
         )
     if name == "triviaqa":
-        question = doc["question"]
-        aliases = tuple(doc["answer"]["aliases"])
-        if question == _TRIVIAQA_CONRAN_QUESTION:
-            # The source attached the mineral's aliases to the designer.
-            aliases = ("Jasper", "Jasper Conran")
-        references = tuple((alias,) for alias in (*aliases, *_TRIVIAQA_ADDITIONAL_ALIASES.get(question, ())))
+        references = tuple((alias,) for alias in doc["answer"]["aliases"])
         return GenerationDocument(
             prompt=f"Question: {doc['question']}?\nRespond with exactly \"Answer: <short answer>\".",
             demonstration_target="Answer: " + references[0][0],

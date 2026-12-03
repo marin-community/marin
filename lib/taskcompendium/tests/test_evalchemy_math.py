@@ -20,7 +20,6 @@ from taskcompendium.importers.evalchemy.scorers.main import score
 from taskcompendium.importers.evalchemy.scorers.math import grade_boxed_math
 from taskcompendium.importers.evalchemy.scorers.minerva import is_equiv
 from taskcompendium.importers.evalchemy.scorers.olympiad import grade_olympiad
-from taskcompendium.importers.evaluation_harness import generation_document
 from taskcompendium.runtime.resources import resource_bytes
 
 
@@ -81,60 +80,17 @@ def test_gsm8k_strict_match_uses_the_flexible_equivalence_rules(response, refere
 
 
 @pytest.mark.parametrize(
-    ("response", "question", "answer", "reward"),
+    ("reference", "reply", "expected"),
     [
-        ("**Answer:** John is 45 miles from home at the end of 4 hours.", "How far?", "45", 1),
-        ("Original price: $26.00.\nCheck: after the discount it costs $19.50.", "What was the price?", "26", 1),
-        ("So it takes **160 minutes** (2 hours and 40 minutes).", "How many minutes?", "160", 1),
-        ("Earlier estimate: 13.\n**Answer: 12 years** (the next year is year 13).", "How many years?", "13", 0),
-        (
-            "9 eggs remain.\n\nVerification: 9 + 3 + 4 = 16.\n\nShe sells 9 * $2 = $18. The answer is 18.",
-            "How much?",
-            "18",
-            1,
-        ),
-        ("She has 9 eggs left (check: 3 + 4 + 9 = 16) and earns $18 per day.", "How much?", "18", 1),
-        ("**Double-check:** 3 + 4 + 9 = 16 eggs total.\n\nSo the final answer is 18.", "How much?", "18", 1),
-        ("She earns $18 per day.\n\nCheck: 9 + 3 + 4 = 16.", "How much?", "18", 1),
-        ("She earns $18 per day (check: 9 + 3 + 4 = 16).", "How much?", "18", 1),
-        ("There are **9 eggs** left, at $2 each. The answer is 18.", "How much?", "18", 1),
-        ("Answer: 12\nLet me correct that calculation.\nAnswer: 18", "How much?", "18", 1),
-        ("Answer: 12\nLet me correct that calculation.\nAnswer: 18", "How much?", "12", 0),
-        ("**Answer:** Allen's age 10 years from now will be **109**.", "How old?", "109", 1),
+        ("Tyrus Raymond Cobb", "Tyrus Raymond  Cobb", 1),
+        ("Ferdinand %22Jelly Roll%22 Morton", 'Ferdinand "Jelly Roll" Morton', 1),
+        ("Dark Blood", 'Dark Blood"Answer: Dark Blood"', 1),
+        ("Dark Blood", 'Dark Blood"Answer: Other Movie"', 0),
+        ("Dark Blood", "Not Dark Blood", 0),
     ],
 )
-def test_gsm8k_flexible_extract_prefers_the_conclusion(response, question, answer, reward):
-    verdict = grade_harness_generation_candidate("gsm8k", ((answer,),), response, question)
-    assert verdict.reward == reward
-
-
-@pytest.mark.parametrize(
-    ("question", "aliases", "reply", "expected"),
-    [
-        ("Who was the Georgia Peach?", ["Tyrus Raymond Cobb"], "Tyrus Raymond  Cobb", 1),
-        (
-            "Which musician founded the Red Hot Peppers?",
-            ["Ferdinand %22Jelly Roll%22 Morton"],
-            'Ferdinand "Jelly Roll" Morton',
-            1,
-        ),
-        ("Which movie?", ["Dark Blood"], 'Dark Blood"Answer: Dark Blood"', 1),
-        ("Which movie?", ["Dark Blood"], 'Dark Blood"Answer: Other Movie"', 0),
-        (
-            "What is the name of Terence and Shirley Conran's dress designer son?",
-            ["Jasper", "Youngite"],
-            "Jasper Conran",
-            1,
-        ),
-        ("What is the name of Terence and Shirley Conran's dress designer son?", ["Jasper", "Youngite"], "Youngite", 0),
-        ("What was Walter Matthau's first movie?", ["The Kentuckian"], "The Kentuckian (1955)", 1),
-        ("What was Walter Matthau's first movie?", ["The Kentuckian"], "The Kentuckian (1975)", 0),
-        ("Which movie?", ["Dark Blood"], "Not Dark Blood", 0),
-    ],
-)
-def test_triviaqa_compares_complete_answers_with_corrected_aliases(question, aliases, reply, expected):
-    document = generation_document({"question": question, "answer": {"aliases": aliases}}, "triviaqa")
-    verdict = grade_harness_generation_candidate("triviaqa", document.references, f"Answer: {reply}", question)
+def test_triviaqa_normalizes_formatting_while_comparing_complete_answers(reference, reply, expected):
+    verdict = grade_harness_generation_candidate("triviaqa", ((reference,),), f"Answer: {reply}", "What is the answer?")
     assert verdict.detail["metrics"]["exact_match,extract_answer"] == expected
 
 

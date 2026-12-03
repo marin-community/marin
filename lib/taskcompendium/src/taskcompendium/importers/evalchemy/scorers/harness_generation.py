@@ -38,12 +38,6 @@ _TEXT_BLOCK = re.compile(r"\\(?:text|textbf|mathrm|operatorname)\s*\{[^{}]*\}")
 _ANSWER_MARKER = re.compile(r"(?im)^[ \t]*(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*(?P<answer>\S[^\r\n]*)")
 _EXPLICIT_ANSWER = re.compile(r"(?im)\b(?:the[ \t]+)?(?:final[ \t]+)?answer[ \t]+is[ \t]+(?P<answer>\S[^\r\n]*)")
 _LEADING_ANSWER_MARKER = re.compile(r"(?i)^(?:(?:final)[ \t]+)?(?:answer|a)[ \t]*:[ \t]*")
-_GSM_CHECK_LABEL = r"(?:sanity check|double-check|check|verification)\s*\*{0,2}:"
-_GSM_CHECK = re.compile(rf"(?im)^\s*\*{{0,2}}{_GSM_CHECK_LABEL}")
-_GSM_TRAILING_CHECK = re.compile(rf"(?i)\(\s*{_GSM_CHECK_LABEL}[^()]*\)\W*$")
-_GSM_CONCLUSION = re.compile(r"(?im)^\s*(?:(?:final|correct|corrected)\s+)?answer\s*:\s*(?P<answer>\S[^\r\n]*)")
-_GSM_RESULT = re.compile(rf"(?m)^####[ \t]+({_NUMBER})")
-_GSM_BOLD = re.compile(r"\*\*([^*\r\n]+)\*\*")
 _TRIVIA_REPEAT = re.compile(r"""(?i)["'“”][ \t]*(?:final[ \t]+)?answer[ \t]*:[ \t]*""")
 _DROP_NUMBER = re.compile(r"[-+]?\$?\d[\d,]*(?:\.\d+)?%?")
 _MONTHS = (
@@ -199,48 +193,14 @@ def validate_harness_generation(profile: str, references: tuple[tuple[str, ...],
         raise InvalidTask("Only DROP accepts multi-span references")
 
 
-def _emphasized_scalar(text: str) -> str | None:
-    for bold in reversed(_GSM_BOLD.findall(text)):
-        if _ANNOTATED_SCALAR.fullmatch(bold.strip()):
-            return bold.strip()
-    return None
-
-
 def _gsm8k_flexible_answer(response: str) -> str:
     response = final_text(truncate_response(response, GSM8K_STOPS))
     boxed = last_boxed_answer(response.replace(r"\fbox", r"\boxed"))
     if boxed:
         return boxed.strip()
-    if results := _GSM_RESULT.findall(response):
-        return results[-1]
-    # A verification block can contain arbitrary operands. Keep a later explicit answer.
-    if trailing := _GSM_TRAILING_CHECK.search(response):
-        response = response[: trailing.start()]
-    checks = list(_GSM_CHECK.finditer(response))
-    if checks:
-        tail = response[checks[-1].end() :].replace("**", "")
-        if not (_GSM_CONCLUSION.search(tail) or _GSM_FINAL_ANSWER.search(tail)):
-            response = response[: checks[-1].start()]
-    paragraphs = re.split(r"\n\s*\n", response.strip())
-    if len(paragraphs) > 1 and paragraphs[-1].startswith("(") and paragraphs[-1].endswith(")"):
-        paragraphs.pop()
-    last_paragraph = paragraphs[-1]
-    # An explicit answer in the final paragraph outranks emphasis elsewhere, and a later answer
-    # line corrects an earlier one. Within an answer line, an emphasized scalar is the result.
-    for line in reversed(last_paragraph.splitlines()):
-        if conclusion := _GSM_CONCLUSION.match(line.replace("**", "")):
-            if scalar := _emphasized_scalar(line):
-                return scalar
-            if number := _GSM_NUMERIC_CANDIDATE.search(conclusion["answer"]):
-                return number.group()
-    if matches := _GSM_FINAL_ANSWER.findall(last_paragraph.replace("**", "")):
-        return matches[-1]
-    if scalar := _emphasized_scalar(last_paragraph):
-        return scalar
-    if matches := _GSM_FINAL_ANSWER.findall(response.replace("**", "")):
-        return matches[-1]
-    if matches := _GSM_NUMERIC_CANDIDATE.findall(response):
-        return matches[-1]
+    for pattern in (_GSM_FINAL_ANSWER, _GSM_NUMERIC_CANDIDATE):
+        if matches := pattern.findall(response):
+            return matches[-1].strip()
     return INVALID_ANSWER
 
 
