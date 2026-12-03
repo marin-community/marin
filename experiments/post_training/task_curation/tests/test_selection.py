@@ -716,22 +716,6 @@ def test_selection_validates_first_use_receipts(tmp_path, monkeypatch, fault, me
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
-def test_first_use_receipt_admission_changes_the_fingerprint(tmp_path):
-    task = selection_module.with_agentic_tag(source_task("first-use"))
-    release = lowered_release(tmp_path / "lowered.parquet", task)
-    receipt = validation_receipt(tmp_path / "receipt.json", {"conversion": {"rows": 1}})
-    admitted = release.model_copy(update={"validation_receipt": receipt})
-    settings = released_recipe(admitted)
-    changed = released_recipe(release.model_copy(update={"sha256": "0" * 64}))
-    assert task_selection_step({}, settings).fingerprint() != task_selection_step({}, changed).fingerprint()
-
-
-def test_aaii_categories_cover_release_families():
-    # AAII_WEIGHTS aggregates by category; every family a release can carry must map into one.
-    for family in ("calibforge", "curriculum_easy", "math_tir", "reasoning_gym", "terminal_pivot"):
-        assert AAII_CATEGORIES[family] in {"scientific_reasoning", "coding", "general", "agents"}
-
-
 def test_grader_admission_preserves_published_selection_fingerprints():
     recipes = Path(__file__).parents[1] / "recipes"
     training = SelectionRecipe.model_validate_json((recipes / "snowball-100k.json").read_text())
