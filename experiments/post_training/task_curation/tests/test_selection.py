@@ -736,17 +736,19 @@ def test_loop_judge_recipe_pins_the_five_released_sources():
     recipe = SelectionRecipe.model_validate_json(
         (Path(__file__).parents[1] / "recipes" / "mochi-loop-judge-105.json").read_text()
     )
-    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.03.1"
+    assert recipe.name == "mochi-loop-judge-105" and recipe.version == "2026.12.03.3"
     # Every release enters through first-use admission evidence, not prior-run attempts.
     assert not recipe.sources and not recipe.heldout
     assert len(recipe.released) == 5 and len({source.family for source in recipe.released}) == 5
-    # The smallest pools that fill the loop-judge batch mix at staleness 3 with one spare.
+    # The pools keep every task main's stock selection admits: math_tir's semantic
+    # deduplication_key collapses 4,090 exact repeats of released rows to 1,501; the
+    # other four releases admit in full. BatchMix weights each step, not the pool.
     assert recipe.family_limits == {
-        "calibforge": 53,
-        "curriculum_easy": 53,
-        "math_tir": 53,
-        "reasoning_gym": 53,
-        "terminal_pivot": 49,
+        "calibforge": 1357,
+        "curriculum_easy": 480,
+        "math_tir": 1501,
+        "reasoning_gym": 2088,
+        "terminal_pivot": 28828,
     }
     for source in recipe.released:
         assert source.validation_receipt is not None and source.admission is None

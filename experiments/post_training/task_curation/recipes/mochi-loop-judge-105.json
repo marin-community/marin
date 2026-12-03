@@ -7,11 +7,11 @@
   ],
   "exclusions": [],
   "family_limits": {
-    "calibforge": 53,
-    "curriculum_easy": 53,
-    "math_tir": 53,
-    "reasoning_gym": 53,
-    "terminal_pivot": 49
+    "calibforge": 1357,
+    "curriculum_easy": 480,
+    "math_tir": 1501,
+    "reasoning_gym": 2088,
+    "terminal_pivot": 28828
   },
   "heldout": [],
   "name": "mochi-loop-judge-105",
@@ -107,5 +107,5 @@
   "seed": 20261203,
   "sources": {},
   "validation_per_family": 1,
-  "version": "2026.12.03.1"
+  "version": "2026.12.03.3"
 }
