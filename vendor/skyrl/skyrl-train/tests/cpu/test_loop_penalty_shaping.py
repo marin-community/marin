@@ -71,18 +71,18 @@ def test_loop_penalty_charges_failed_near_duplicate_row():
 
 
 def test_wait_only_polls_never_fire_the_family():
-    # A failed trajectory that started a long job and polled it three times:
-    # every empty-keystroke Terminus batch canonicalizes to the same wait-only
-    # identity, so the projection must drop those turns before the chain rule
-    # sees them.
+    # A failed trajectory that started a long job and waited on it: every wait-only
+    # turn — empty keystrokes, Enter-only, a typed sleep — canonicalizes to the
+    # same wait-only form, so the projection must drop those turns before the
+    # chain rule sees them.
     messages = [
         {"role": "assistant", "content": '{"commands": [{"keystrokes": "make -j8\\n"}]}'},
         {"role": "user", "content": "still building"},
         {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
         {"role": "user", "content": "still building"},
-        {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
+        {"role": "assistant", "content": '{"commands": [{"keystrokes": "sleep 30\\n"}]}'},
         {"role": "user", "content": "still building"},
-        {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
+        {"role": "assistant", "content": '{"commands": [{"keystrokes": "\\n"}]}'},
     ]
     identities = action_identities(messages)
     assert identities == ["terminus\x1emake -j8"], "wait-only turns must be omitted"

@@ -113,6 +113,18 @@ def _tool_call_identities(message: Mapping[str, Any]) -> list[str]:
     return identities
 
 
+def _is_wait_shell_command(command: str) -> bool:
+    """Whether one shell command line only observes or waits: a sleep or process-state query.
+
+    A line with shell operators can act (pipes, redirects, chaining), so only
+    plain words qualify; the first word must be a wait command.
+    """
+    words = command.split()
+    if not words or words[0] not in _WAIT_COMMANDS:
+        return False
+    return not any(word in _SHELL_OPERATORS for word in words[1:])
+
+
 def _is_wait_shell_call(identity: str) -> bool:
     prefix = f"tool{PART_SEPARATOR}"
     if not identity.startswith(prefix):
@@ -123,23 +135,30 @@ def _is_wait_shell_call(identity: str) -> bool:
     except ValueError:
         return False
     command = parsed.get("command") if isinstance(parsed, Mapping) else None
-    if not isinstance(command, str):
-        return False
-    words = command.split()
-    if not words or words[0] not in _WAIT_COMMANDS:
-        return False
-    return not any(word in _SHELL_OPERATORS for word in words[1:])
+    return isinstance(command, str) and _is_wait_shell_command(command)
+
+
+def _is_wait_keystroke(keystrokes: str) -> bool:
+    """Whether one normalized Terminus keystroke batch only waits.
+
+    The empty batch is the parser's own wait form, and typing ``sleep N`` at the
+    terminal is what its empty-commands warning recommends for waiting. A bare
+    newline presses Enter on the running command's output and acts on nothing.
+    """
+    stripped = keystrokes.strip()
+    return stripped == "" or _is_wait_shell_command(stripped)
 
 
 def wait_only(message: Mapping[str, Any]) -> bool:
-    """Whether an action batch only waits: empty Terminus keystrokes, a sleep, or a pure poll.
+    """Whether an action batch only waits: empty or Enter-only Terminus keystrokes, a sleep, or a pure poll.
 
-    The shell actions here are the tool-call arguments of the standard shell tool:
-    a ``command`` argument that is a sleep or a process-state query acts on nothing.
+    The shell actions here are both forms the agent emits: Terminus keystrokes
+    typed at the terminal and the tool-call arguments of the standard shell tool.
+    In both, a ``sleep`` or process-state query acts on nothing.
     """
     commands = parse_commands(message.get("content"))
     if commands is not None:
-        return all(keystrokes == "" for keystrokes in commands.keystrokes)
+        return all(_is_wait_keystroke(keystrokes) for keystrokes in commands.keystrokes)
     calls = _tool_call_identities(message)
     if not calls:
         return False

@@ -1,6 +1,8 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
+import json
+
 from rolloutengine.repetition import (
     TailLoop,
     action_identity,
@@ -80,6 +82,24 @@ class TestWaitOnly:
     def test_empty_terminus_keystrokes_wait(self):
         message = {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'}
         assert wait_only(message)
+
+    def test_enter_only_keystroke_waits(self):
+        # Pressing Enter on the running command's output acts on nothing.
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": "\\n"}]}'}
+        assert wait_only(message)
+
+    def test_typed_sleep_waits(self):
+        # The parser's empty-commands warning recommends `sleep` for waiting, so a
+        # sleep typed at the terminal is a wait, not a new action.
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": "sleep 30\\n"}]}'}
+        assert wait_only(message)
+        message = {"role": "assistant", "content": '{"commands": [{"keystrokes": "ps aux\\n"}]}'}
+        assert wait_only(message)
+
+    def test_acting_keystrokes_do_not_wait(self):
+        for keystrokes in ("make -j8\\n", "rm -rf build\\n", "cat log | grep error\\n"):
+            message = {"role": "assistant", "content": json.dumps({"commands": [{"keystrokes": keystrokes}]})}
+            assert not wait_only(message), keystrokes
 
     def test_invalid_duration_falls_back_to_one(self):
         # The agent parser replaces unusable durations with 1.0; the shared
