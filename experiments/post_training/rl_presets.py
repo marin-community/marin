@@ -505,9 +505,7 @@ def curriculum_preset(preset: Preset, *, name: str, holdout: int, every: int, wi
 
     The arm samples ``holdout`` prompts from its own admitted training selection, removes them
     from training, and evaluates them every ``every`` updates. The best checkpoint maximizes the
-    arithmetic mean of the last ``window`` evaluations. Layouts, deadlines and seed stay
-    inherited: a stalled arm stops at its job deadline, and ``--wait`` polls with a finite
-    coordinator timeout.
+    arithmetic mean of the last ``window`` evaluations. Layout, deadlines and seed stay inherited.
 
     The base's family-balanced batch mix is dropped: the arm trains on the post-holdout
     remainder, whose per-family counts cannot guarantee the full mix's rollout pools.

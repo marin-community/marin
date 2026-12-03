@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from cloud.iris.config_cli import verify_checkout
+from marinskyrl.checkpoint_paths import BEST_CHECKPOINT_FILENAME
 from skyrl_train.callbacks import builtin
 from skyrl_train.callbacks.base import TrainerControl, TrainerState
 from skyrl_train.callbacks.builtin import SELECTION_SCORE_METRIC, BestCheckpointCallback
@@ -45,14 +46,14 @@ async def main():
         state = TrainerState(global_step=step, epoch=0, total_steps=18, num_steps_per_epoch=18)
         await callback.on_evaluate_async(state, TrainerControl(), trainer=trainer, metrics=metrics)
         windows.append(metrics.get(SELECTION_SCORE_METRIC))
-    selected = json.loads((root / "best_checkpoint.json").read_text())
+    selected = json.loads((root / BEST_CHECKPOINT_FILENAME).read_text())
     print(
         json.dumps(
             {
                 "selected": selected,
                 "saved": saved,
                 "windows": windows,
-                "export": json.loads((root / "exports/best_checkpoint.json").read_text()),
+                "export": json.loads((root / "exports" / BEST_CHECKPOINT_FILENAME).read_text()),
             }
         )
     )

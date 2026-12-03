@@ -275,7 +275,7 @@ MOCHI = ModelPresets(
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
         _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS),
-        # 72 updates match the Exp4 RL reference: 72 * 32 * 8 prompt groups.
+        # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
         curriculum_preset(
             _TRAIN_LONG_AGENTIC.with_updates(72),
             name="train-long-agentic-curriculum",

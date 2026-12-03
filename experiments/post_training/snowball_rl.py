@@ -541,7 +541,7 @@ _PRESETS = (
     ),
     _TRAIN_MEDIUM_AGENTIC,
     _TRAIN_LONG_AGENTIC,
-    # 36 updates match the Exp4 RL reference: 36 * 64 * 8 prompt groups.
+    # 36 * 64 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
     curriculum_preset(
         _TRAIN_LONG_AGENTIC.with_updates(36),
         name="train-long-agentic-curriculum",

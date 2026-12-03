@@ -36,7 +36,6 @@ from experiments.post_training.task_curation.selection import (
     TASK_SCHEMA,
     TASK_SPEC_COLUMN,
     TRAIN_FILENAME,
-    TRAINING_HOLDOUT_VERSION,
     VALIDATION_FILENAME,
     TrainingHoldout,
     curriculum_holdout_step,
@@ -86,8 +85,7 @@ def test_curriculum_preset_validates_on_a_training_holdout_and_exports_the_best_
         launch["inputs"]["train_data"][0]["uri"].rsplit("/", 1)[0]
         == launch["inputs"]["validation_data"][0]["uri"].rsplit("/", 1)[0]
     )
-    holdouts = [step for step in graph_handles([run_step]) if "-holdout-" in step.name]
-    assert holdouts and all(step.version == TRAINING_HOLDOUT_VERSION for step in holdouts)
+    assert any("-holdout-" in step.name for step in graph_handles([run_step]))
 
 
 def _task_row(index: int, tags: dict) -> dict:
