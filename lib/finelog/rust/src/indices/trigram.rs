@@ -735,6 +735,7 @@ impl TrigramSet {
         }
     }
 
+    #[cfg(test)]
     fn into_vec(self) -> Vec<[u8; 3]> {
         let mut out = Vec::with_capacity(self.len());
         self.for_each(|t| out.push(t));
