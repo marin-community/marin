@@ -19,6 +19,7 @@ from rl_execution_observability import rl_execution_dataset
 from rl_observability import recent_rl_runs_dataset, rl_gpu_dataset, rl_overview_dataset
 from runs_observability import runs_overview_dataset
 from server import create_app
+from serving_observability import serving_overview_dataset
 from starlette.testclient import TestClient
 from training_observability import training_overview_dataset
 from zephyr_observability import zephyr_overview_dataset
@@ -214,6 +215,7 @@ def test_priority_dashboards_use_only_bounded_panel_endpoints() -> None:
     sections = {
         "node": frozenset(node_overview_dataset(("cw-a",), ("node-a",), start_ms, end_ms, 15_000).views),
         "zephyr": frozenset(zephyr_overview_dataset("execution", "stage", start_ms, end_ms).views),
+        "serving": frozenset(serving_overview_dataset(("job",), start_ms, end_ms, 60_000).views),
         "training": frozenset(training_overview_dataset("run", start_ms, end_ms, 15_000).views),
         "runs": frozenset(runs_overview_dataset(("cw-a",), ("run",), start_ms, end_ms, 15_000).views),
         "rl": frozenset(rl_overview_dataset(("cw-a",), "run", start_ms, end_ms, 15_000).views),
@@ -228,6 +230,7 @@ def test_priority_dashboards_use_only_bounded_panel_endpoints() -> None:
     expected = {
         "nodes.json": {"/v1/node/overview": (9, sections["node"])},
         "zephyr.json": {"/v1/zephyr/overview": (4, sections["zephyr"])},
+        "serving.json": {"/v1/serving/overview": (8, sections["serving"])},
         "training.json": {"/v1/training/overview": (16, sections["training"])},
         "runs.json": {"/v1/runs/overview": (8, sections["runs"])},
         "rl_runs.json": {
@@ -284,6 +287,7 @@ def test_domain_source_counts_stay_within_the_declared_budget() -> None:
     datasets = {
         "node": node_overview_dataset(("cw-a",), ("node-a",), start_ms, end_ms, 15_000),
         "zephyr": zephyr_overview_dataset("execution", "stage", start_ms, end_ms),
+        "serving": serving_overview_dataset(("job",), start_ms, end_ms, 60_000),
         "training": training_overview_dataset("run", start_ms, end_ms, 15_000),
         "runs": runs_overview_dataset(("cw-a",), ("run",), start_ms, end_ms, 15_000),
         "rl": rl_overview_dataset(("cw-a",), "run", start_ms, end_ms, 15_000),
@@ -296,6 +300,7 @@ def test_domain_source_counts_stay_within_the_declared_budget() -> None:
     assert {name: len(dataset.sources) for name, dataset in datasets.items()} == {
         "node": 1,
         "zephyr": 1,
+        "serving": 2,
         "training": 4,
         "runs": 2,
         "rl": 2,
@@ -612,3 +617,69 @@ def test_jobs_home_views_query_only_state_and_events() -> None:
     assert results["stuck_jobs"] == [{"section": "stuck_jobs", "stuck": 1}]
     assert results["queue_depth"][0]["value"] == 2
     assert results["warning_reasons"][0]["value"] == 2
+
+
+def test_serving_overview_compares_serves_from_two_finelog_queries() -> None:
+    database = duckdb.connect()
+    database.execute(
+        """CREATE TABLE "telemetry_v1.vllm"(
+               service VARCHAR, job_id VARCHAR, execution_uid VARCHAR, name VARCHAR,
+               attributes_json VARCHAR, timestamp_ms BIGINT, value DOUBLE)"""
+    )
+    database.execute(
+        """CREATE TABLE "iris.controller_db__job_config"(
+               job_id VARCHAR, accelerator_kind VARCHAR, accelerator_type VARCHAR,
+               accelerators_per_task BIGINT, ts TIMESTAMP)"""
+    )
+    database.execute('CREATE TABLE "iris.controller_db__jobs"(job_id VARCHAR, num_tasks BIGINT)')
+    database.execute("CREATE MACRO json_get(document, key) AS json_extract_string(document, '$.' || key)")
+    minute = 60_000
+    rows = []
+
+    def sample(job, name, minute_index, value, **labels):
+        rows.append(("vllm", job, "exec", name, json.dumps({"engine": "0", **labels}), minute_index * minute, value))
+
+    # The busy serve restarts at minute 4: its counter falls from 300 to 50.
+    for index, generated in enumerate((0, 100, 200, 300, 50, 150)):
+        sample("/u/busy", "generation_tokens_total", index, float(generated))
+        sample("/u/busy", "num_requests_running", index, 2.0 if index % 2 else 0.0)
+        sample("/u/busy", "kv_cache_usage_perc", index, 0.5)
+        sample("/u/idle", "generation_tokens_total", index, 7.0)
+        sample("/u/idle", "num_requests_running", index, 0.0)
+    for index, (stopped, aborted) in enumerate(((0, 0), (1, 0), (3, 1), (3, 1), (0, 0), (2, 0))):
+        sample("/u/busy", "request_success_total", index, float(stopped), finished_reason="stop")
+        sample("/u/busy", "request_success_total", index, float(aborted), finished_reason="abort")
+    database.executemany('INSERT INTO "telemetry_v1.vllm" VALUES (?, ?, ?, ?, ?, ?, ?)', rows)
+    database.execute(
+        """INSERT INTO "iris.controller_db__job_config" VALUES
+           ('/u/busy', 'tpu', 'v4-8', 2, TIMESTAMP '2026-01-01'),
+           ('/u/busy', 'tpu', 'v4-32', 4, TIMESTAMP '2026-01-02'),
+           ('/u/idle', 'tpu', 'v4-32', 4, TIMESTAMP '2026-01-02')"""
+    )
+    database.execute("""INSERT INTO "iris.controller_db__jobs" VALUES ('/u/busy', 4), ('/u/busy', 4), ('/u/idle', 4)""")
+    source, queries, _ = _source_and_queries(database)
+    # The first minute is lookback: it diffs the second sample but is not counted itself.
+    params = {"jobs": "/u/busy,/u/idle", "from": minute, "to": 6 * minute, "bucket_ms": minute}
+    views = serving_overview_dataset(("/u/busy", "/u/idle"), minute, 6 * minute, minute).views
+
+    with TestClient(_app(source)) as client:
+        results = {
+            view: client.get("/finelog/marin/v1/serving/overview", params={**params, "view": view}).json()
+            for view in views
+        }
+
+    assert len(queries) == 2
+    busy, idle = results["summary"]
+    assert busy["job"] == "/u/busy" and idle["job"] == "/u/idle"
+    assert busy["accelerator_type"] == "v4-32" and busy["accelerators"] == 16
+    # 100 + 100 + 100 + 50 after the restart + 100.
+    assert busy["generation_tokens"] == 450
+    assert busy["finished_requests"] == 3 + 1 + 0 + 2
+    assert busy["failed_requests"] == 1
+    assert busy["observed_hours"] == pytest.approx(5 / 60)
+    assert busy["generation_tokens_per_accelerator_hour"] == pytest.approx(450 / (16 * 5 / 60))
+    assert busy["busy_percent"] == pytest.approx(60.0)
+    assert busy["kv_cache_peak_percent"] == pytest.approx(50.0)
+    assert idle["generation_tokens"] == 0 and idle["busy_percent"] == 0
+    generated = [row for row in results["generation_tokens_per_second"] if row["series"] == "/u/busy"]
+    assert [row["value"] for row in generated] == pytest.approx([100 / 60, 100 / 60, 100 / 60, 50 / 60, 100 / 60])
