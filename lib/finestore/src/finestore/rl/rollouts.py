@@ -99,6 +99,8 @@ class ModelGeneration(BaseModel):
     response_token_ids: list[int]
     request_options_json: str
     logprobs: list[float] | None = None
+    response_policy_steps: list[int | None] | None = None
+    """Policy step for each response token when stamped by the engine."""
     stop_reason: str
     response_text: str | None = None
     """Transport text when it differs from the message's string content."""
@@ -197,7 +199,10 @@ class RolloutAttempt(BaseModel):
     run_id: str | None = None
     phase: RolloutPhase
     evaluation: str | None = None
-    step: int | None = None
+    evaluation_step: int | None = None
+    """Trainer step of the evaluation checkpoint, or -1 for standalone evaluations."""
+    policy_step: int | None = None
+    """Policy step at the time a training rollout was leased."""
     group_id: str
     repetition_index: int
     retry_index: int
@@ -293,7 +298,8 @@ def iter_rollouts(
     group_id: str | None = None,
     phase: RolloutPhase | None = None,
     evaluation: str | None = None,
-    step: int | None = None,
+    evaluation_step: int | None = None,
+    policy_step: int | None = None,
 ) -> Iterator[RolloutRecord]:
     """Scan rollout records from one pinned FineStore view."""
     where: list[tuple[str, str, object]] = [("attempt_id", "==", attempt_id)]
@@ -301,7 +307,8 @@ def iter_rollouts(
         ("group_id", group_id),
         ("phase", phase),
         ("evaluation", evaluation),
-        ("step", step),
+        ("evaluation_step", evaluation_step),
+        ("policy_step", policy_step),
     ):
         if value is not None:
             where.append((column, "==", value))

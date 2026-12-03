@@ -271,7 +271,7 @@ def assert_cpu_learning(positive, root: Path, telemetry):
     }
     eval_rows = [
         row
-        for row in iter_rollouts(run_records_root(str(root / "exports")), attempt_id=attempt_id, phase="eval", step=0)
+        for row in iter_rollouts(run_records_root(str(root / "exports")), attempt_id=attempt_id, evaluation_step=0)
         if row.attempt.rollout_id in train_rollout_ids and row.conversations
     ]
     greedy_rows = [row for row in eval_rows if row.attempt.evaluation == "eval/"]
@@ -431,7 +431,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             iter_rollouts(
                 run_records_root(str(root / "exports")),
                 attempt_id=current_attempt,
-                step=steps,
+                evaluation_step=steps,
                 evaluation="eval/full_task_set/",
             )
         )
@@ -442,7 +442,12 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
             assert sum(message.generation is not None for chat in final.conversations for message in chat.messages) > 1
         assert answer.native_uid == final.attempt.native_uid
         boundary_rollouts = list(
-            iter_rollouts(run_records_root(str(root / "exports")), attempt_id=generated_attempt_id, step=2, evaluation="eval/")
+            iter_rollouts(
+                run_records_root(str(root / "exports")),
+                attempt_id=generated_attempt_id,
+                evaluation_step=2,
+                evaluation="eval/",
+            )
         )
         if not resume:
             original_rollouts = boundary_rollouts
@@ -464,7 +469,7 @@ def test_cat_count_rloo_n_preserves_metrics_across_resume(
                 iter_rollouts(
                     run_records_root(str(root / "exports")),
                     attempt_id=current_attempt,
-                    step=unscheduled_step,
+                    evaluation_step=unscheduled_step,
                     evaluation="eval/full_task_set/",
                 )
             )
@@ -621,7 +626,7 @@ def test_cat_count_generate_preserves_task_ids_and_token_metrics(
     archived = {
         row.attempt.rollout_id: row
         for row in iter_rollouts(
-            run_records_root(str(root / "exports")), attempt_id=attempt_id, step=EVAL_ONLY_STEP, evaluation="eval/"
+            run_records_root(str(root / "exports")), attempt_id=attempt_id, evaluation_step=EVAL_ONLY_STEP, evaluation="eval/"
         )
     }
     task_rows = read_evaluations(str(root / "exports"), attempt_id=attempt_id, step=EVAL_ONLY_STEP, evaluation="eval/")

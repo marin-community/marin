@@ -37,10 +37,11 @@ from skyrl_gym.task_records import StepReward, step_reward
 from taskcompendium.grading_result import GRADING_DURATION_SECONDS, GRADING_FAILURE, GradeResult
 from taskcompendium.runtime.grading import ProcessDiagnostics
 
+from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_inputs import TaskInput
-from skyrl_train.trajectory_runners.types import BatchMetadata, TrajectoryID
+from skyrl_train.trajectory_runners.types import BatchMetadata, RESPONSE_POLICY_STEPS_KEY, TrajectoryID
 
 _PROCESS_FIELDS = frozenset(ProcessDiagnostics.model_fields)
 _GRADE_FIELDS = _PROCESS_FIELDS | {GRADING_DURATION_SECONDS, GRADING_FAILURE}
@@ -100,9 +101,9 @@ class RolloutArchive:
         assert rollout.rollout_id is not None
         task = finished.task
         group_grader = task.group_grader
-        step = metadata.global_step
-        if step is None and metadata.training_phase == "eval":
-            step = EVAL_ONLY_STEP
+        evaluation_step = None
+        if metadata.training_phase == "eval":
+            evaluation_step = EVAL_ONLY_STEP if metadata.global_step is None else metadata.global_step
         grades = []
         if rollout.task_grade is not None:
             grade_source, result = rollout.task_grade
@@ -129,7 +130,8 @@ class RolloutArchive:
             run_id=self.run_id,
             phase=metadata.training_phase,
             evaluation=metadata.evaluation,
-            step=step,
+            evaluation_step=evaluation_step,
+            policy_step=metadata.global_step if metadata.training_phase == "train" else None,
             group_id=finished.group_id,
             repetition_index=finished.trajectory_id.repetition_id,
             retry_index=finished.retry_index,
@@ -319,11 +321,17 @@ def _conversation(item: ConversationRecord, attempt_id: str, rollout_id: str, in
     messages = [_message(message) for message in initial_messages]
     for step in item.steps:
         turn = step.turn
+        policy_steps = turn.metadata.get(RESPONSE_POLICY_STEPS_KEY)
         generation = ModelGeneration(
             prompt_token_ids=list(turn.prompt_token_ids),
             response_token_ids=list(turn.response_token_ids),
             request_options_json=_json(step.request_options),
             logprobs=None if turn.logprobs is None else list(turn.logprobs),
+            response_policy_steps=(
+                None
+                if policy_steps is None
+                else [None if step == UNSTAMPED_POLICY_STEP else step for step in policy_steps]
+            ),
             stop_reason=turn.stop_reason,
             response_text=None if turn.text == turn.message.get("content") else turn.text,
             grades=_turn_grades(step_reward(step.transition)),

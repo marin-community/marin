@@ -830,7 +830,7 @@ class Generator(Section):
     eval_n_samples_per_prompt: int = field(1)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
     trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
-    "Sampled export for static preference pairs. Native task workers publish to FineStore."
+    "Sampled export for static preference pairs."
     apply_overlong_filtering: bool = field(False)
     rope_scaling: OpenMap = unset_field()
     rope_theta: int | float = unset_field()

@@ -141,11 +141,14 @@ records the same group and repetition with a higher retry index.
 URI and the attempt ID, rollout ID and conversation index. Each transcript
 holds ordered messages with plain text in `content` and structured content in
 `content_json`. Generations keep the exact request options and token IDs, with
-sampled log probabilities when the engine supplies them. Grades for a specific
-response sit with that response. Attempt rows
+sampled log probabilities and per-token policy steps when the engine supplies
+them. Grades for a specific response sit with that response. Attempt rows
 hold the input artifact and pre-filter row index, the worker's outcome, and the
 attempt-level grader results with captured process streams and truncation flags.
 FineStore commits both tables with the captured file blobs.
+The attempt's `policy_step` identifies the training lease. For an evaluation,
+`evaluation_step` identifies its checkpoint in the evaluation table.
+The archive keeps the grader's captured streams as emitted by the capture layer.
 
 `finestore.rl.run_records.read_attempt(export_path, attempt_id)` returns shared
 metadata in `rollout_metadata`. The tokenizer source, revision, and vocabulary

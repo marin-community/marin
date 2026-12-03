@@ -38,13 +38,20 @@ from skyrl_gym.task_records import StepReward, TaskTransition
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
 from skyrl_train.evaluation_pool import EvaluationPool
+from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.rollouts.archive import CompletedRollout, RolloutArchive
 from skyrl_train.rollouts.buffer import RolloutLease, RolloutTask
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
-from skyrl_train.trajectory_runners.types import BatchMetadata, TaskRequestBatch, TokenProvenance, TrajectoryID
+from skyrl_train.trajectory_runners.types import (
+    BatchMetadata,
+    RESPONSE_POLICY_STEPS_KEY,
+    TaskRequestBatch,
+    TokenProvenance,
+    TrajectoryID,
+)
 from taskcompendium.grader import verifyit_package
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import GraderMachine, ReasoningMarkupPolicy, ScriptGrader
@@ -136,7 +143,10 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
             group = read_rollout_group(records_uri, attempt_id="attempt", group_id=record.attempt.group_id)
             assert [member.attempt.repetition_index for member in group] == [0, 1]
             assert {member.attempt.rollout_id for member in group} == {answer.rollout_id for answer in task_result.answers}
-            assert {row.attempt.rollout_id for row in iter_rollouts(records_uri, attempt_id="attempt", step=task_result.step)} == {
+            assert {
+                row.attempt.rollout_id
+                for row in iter_rollouts(records_uri, attempt_id="attempt", evaluation_step=task_result.step)
+            } == {
                 answer.rollout_id for answer in task_result.answers
             }
             assert not list(iter_evaluation_traces(str(tmp_path), attempt_id="attempt"))
@@ -146,7 +156,11 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
     if phase == "train":
         assert record.attempt.group_id == "lease"
         assert read_rollout_group(records_uri, attempt_id="attempt", group_id=record.attempt.group_id) == [record]
-    assert (record.attempt.step, record.attempt.phase) == (11 if phase == "train" else EVAL_ONLY_STEP, phase)
+        assert list(iter_rollouts(records_uri, attempt_id="attempt", policy_step=11)) == [record]
+        assert (record.attempt.policy_step, record.attempt.evaluation_step) == (11, None)
+    else:
+        assert (record.attempt.policy_step, record.attempt.evaluation_step) == (None, EVAL_ONLY_STEP)
+    assert record.attempt.phase == phase
     [conversation] = record.conversations
     [grade] = record.attempt.grades
     assert grade.source is GraderSource.TASK_GRADING
@@ -349,21 +363,24 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         options,
     )
     second = RolloutStep(
-        ModelTurn(answer, (1, 2, 3), (4,), (-0.2,), "stop", text="42"),
+        ModelTurn(
+            answer, (1, 2, 3), (4, 5, 6), (-0.2, -0.3, -0.4), "stop", text="42",
+            metadata={RESPONSE_POLICY_STEPS_KEY: [4, 5, UNSTAMPED_POLICY_STEP]},
+        ),
         Transition(done=False, observations=(followup,)),
-        2,
+        4,
         (prompt, reply, observation, answer),
         {**options, "temperature": 0},
     )
     conversation = ConversationRecord(
         (prompt, reply, observation, answer),
         (1,),
-        (2, 3, 4),
-        (1, 0, 1),
+        (2, 3, 4, 5, 6),
+        (1, 0, 1, 1, 1),
         None,
         (first, second),
         unanswered_request=ModelRequest(
-            (prompt, reply, observation, answer, followup), options, prompt_token_ids=(1, 2, 3, 4, 5)
+            (prompt, reply, observation, answer, followup), options, prompt_token_ids=(1, 2, 3, 4, 5, 6, 7)
         ),
     )
     task = text_task().model_copy(
@@ -381,8 +398,8 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         task_id=task.id,
         messages=conversation.messages,
         prompt_token_ids=(1,),
-        response_token_ids=(2, 3, 4),
-        loss_mask=(1, 0, 1),
+        response_token_ids=conversation.response_token_ids,
+        loss_mask=conversation.loss_mask,
         logprobs=None,
         grade=verdict,
         task_grade=(TaskGradeSource.TASK_GRADING, verdict),
@@ -426,7 +443,9 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert json.loads(pending.invalid_message_json) == followup
     assert call.generation.prompt_token_ids == [1]
     assert reply.generation.prompt_token_ids == [1, 2, 3]
-    assert reply.generation.response_token_ids == [4]
+    assert reply.generation.response_token_ids == [4, 5, 6]
+    assert call.generation.response_policy_steps is None
+    assert reply.generation.response_policy_steps == [4, 5, None]
     assert system.message.content == "Follow the instructions"
     assert call.generation.response_text == "<tool>calculator</tool>"
     assert reply.generation.response_text is None
@@ -438,7 +457,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert json.loads(tool.message.content_json) == {"result": 42}
     assert json.loads(call.generation.request_options_json) == options
     assert json.loads(reply.generation.request_options_json) == options | {"temperature": 0}
-    assert chat.unanswered_request.prompt_token_ids == [1, 2, 3, 4, 5]
+    assert chat.unanswered_request.prompt_token_ids == [1, 2, 3, 4, 5, 6, 7]
     assert rejected.unanswered_request.context_rejected
     assert rejected.unanswered_request.prompt_token_ids == [20, 21]
     assert json.loads(rejected.unanswered_request.request_options_json) == {"temperature": 0.25}
