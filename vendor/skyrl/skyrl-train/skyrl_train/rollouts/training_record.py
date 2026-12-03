@@ -61,7 +61,8 @@ class TrainingRollout:
     conversations: tuple[ConversationRecord, ...] = ()
     rollout_id: str | None = None
     task_grade: tuple[TaskGradeSource, GradeResult] | None = None
-    group_grade: GradeResult | None = None
+    grade_from_group: bool = False
+    """Whether the cohort grader supplied the effective grade."""
     rejected_request: ModelRequest | None = None
 
 

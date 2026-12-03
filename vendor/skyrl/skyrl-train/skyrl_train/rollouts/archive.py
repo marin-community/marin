@@ -108,8 +108,8 @@ class RolloutArchive:
         if rollout.task_grade is not None:
             grade_source, result = rollout.task_grade
             grades.append(_grade(result, GraderSource(grade_source.value)))
-        if rollout.group_grade is not None:
-            grades.append(_grade(rollout.group_grade, GraderSource.GROUP_GRADER))
+        if rollout.grade_from_group:
+            grades.append(_grade(rollout.grade, GraderSource.GROUP_GRADER))
         conversations = [
             _conversation(item, self.attempt_id, rollout.rollout_id, index)
             for index, item in enumerate(rollout.conversations)

@@ -401,9 +401,9 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
         response_token_ids=conversation.response_token_ids,
         loss_mask=conversation.loss_mask,
         logprobs=None,
-        grade=verdict,
+        grade=GradeResult(Outcome.GRADED, 0.5),
         task_grade=(TaskGradeSource.TASK_GRADING, verdict),
-        group_grade=GradeResult(Outcome.GRADED, 0.5),
+        grade_from_group=True,
         stop_reason="stop",
         outputs={"/workspace/result.txt": b"42\n"},
         conversations=(conversation,),
@@ -433,6 +433,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert (verdict.source, verdict.score, verdict.verdict) == (GraderSource.TASK_GRADING, 3.0, GradeVerdict.PASS)
     assert (verdict.score_min, verdict.score_max) == (1.0, 5.0)
     assert (group_grade.source, group_grade.score) == (GraderSource.GROUP_GRADER, 0.5)
+    assert stored.attempt.outcome.reward == group_grade.score
     chat, rejected = stored.conversations
     assert read_rollout_conversation(records_uri, attempt_id="attempt", rollout_id="rollout", conversation_index=1) == rejected
     assert list(iter_rollout_conversations(records_uri, attempt_id="attempt", rollout_id="rollout")) == [chat, rejected]
