@@ -44,7 +44,7 @@ from quack.cute_dsl_utils import get_max_active_clusters
 
 from levanter.cutlass_kernel_cache import cute_launcher_factory, cutlass_call, gpu_compute_capability
 from levanter.grug._moe.mxfp8.layout import GROUP_PAD
-from levanter.grug._moe.mxfp8.quantize import MXFP8_BLOCK_SIZE, SF_TILE_ROWS, WeightMajor
+from levanter.grug._moe.mxfp8.quantize import MXFP8_BLOCK_SIZE, SF_TILE_COLS, SF_TILE_ROWS, WeightMajor
 
 # (mma_tiler_mn, cluster_shape_mn) per kernel. A sweep of tile and cluster shapes on one B200 at
 # H = I = 3072, 3 experts and 302,336 rows found no other configuration more than 3% faster for
@@ -194,6 +194,14 @@ def mxfp8_fused_gemm(a_q, a_sf, b_q, b_sf, offs, *, b_major: WeightMajor):
     _check_padded_rows(m, offs, experts)
     _check_quantized(a_q, b_q)
     _check_scales(a_sf, b_sf)
+    scale_columns = _round_up(_ceil_div(k, MXFP8_BLOCK_SIZE), SF_TILE_COLS)
+    a_scale_size = m * scale_columns
+    b_scale_size = experts * _round_up(n, SF_TILE_ROWS) * scale_columns
+    if a_sf.size < a_scale_size or b_sf.size < b_scale_size:
+        raise ValueError(
+            f"GEMM requires at least {a_scale_size} activation and {b_scale_size} weight scales, "
+            f"got {a_sf.size} and {b_sf.size}"
+        )
     mma_tiler_mn, cluster_shape_mn = _GEMM_TILING
     launcher = _gemm_launcher(
         expert_count=experts,
@@ -273,12 +281,13 @@ def mxfp8_fused_wgrad(x_q, x_sf, g_q, g_sf, offs):
     (experts,) = offs.shape
     _check_quantized(x_q, g_q)
     _check_scales(x_sf, g_sf)
-    if x_sf.shape[0] != _round_up(k, SF_TILE_ROWS) or g_sf.shape[0] != _round_up(n, SF_TILE_ROWS):
+    scale_columns = _round_up(_ceil_div(t, MXFP8_BLOCK_SIZE), SF_TILE_COLS)
+    x_scale_shape = (_round_up(k, SF_TILE_ROWS), scale_columns)
+    g_scale_shape = (_round_up(n, SF_TILE_ROWS), scale_columns)
+    if x_sf.shape != x_scale_shape or g_sf.shape != g_scale_shape:
         raise ValueError(
-            f"scale rows must be the {SF_TILE_ROWS}-padded feature counts, got {x_sf.shape} and {g_sf.shape}"
+            f"wgrad requires scale shapes {x_scale_shape}, {g_scale_shape}; got {x_sf.shape}, {g_sf.shape}"
         )
-    if x_sf.shape[1] != g_sf.shape[1]:
-        raise ValueError(f"x_sf and g_sf must cover the same token columns, got {x_sf.shape} and {g_sf.shape}")
     mma_tiler_mn, cluster_shape_mn = _WGRAD_TILING
     launcher = _wgrad_launcher(
         expert_count=experts,

@@ -19,7 +19,7 @@ import pytest
 
 from levanter.grug._moe.mxfp8.layout import GROUP_PAD
 from levanter.grug._moe.mxfp8.quantize import WeightMajor
-from levanter.testing.devices import nvidia_compute_capability
+from levanter.utils.jax_utils import nvidia_compute_capability
 
 _SF_VEC = 32
 _E4M3_MAX = 448.0
@@ -327,6 +327,29 @@ def test_mxfp8_grouped_gemm_and_wgrad_are_bitwise_identical_across_reruns(proble
         identical = jax.tree.map(lambda a, b: bool(jnp.array_equal(_bits(a), _bits(b))), first, again)
         differing = [name for name, same in identical._asdict().items() if not same]
         assert not differing, f"rerun {rerun + 1} changed {differing}"
+
+
+@pytest.mark.timeout(900)
+def test_two_weight_gradients_match_across_cuda_graph_replays():
+    # The two calls need different TMA descriptors but can reuse one workspace.
+    # A stale descriptor on replay then reads the other gradient's operands.
+    adapter = _require_sm100()
+    problem = _SMALL_PROBLEMS[0]
+    padded = _padded_sizes(problem)
+    ops = jax.jit(functools.partial(_quantize_operands, padded_sizes=padded))(_make_inputs(problem, seed=4))
+    offs = jnp.asarray(np.cumsum(padded), jnp.int32)
+
+    def gradients(x, sfx, g, sfg, ends):
+        dw = adapter.mxfp8_fused_wgrad(x, sfx, g, sfg, ends)
+        dw_transposed = adapter.mxfp8_fused_wgrad(g, sfg, x, sfx, ends)
+        return dw, dw_transposed
+
+    args = (ops.x_col, ops.x_col_sf, ops.g_col, ops.g_col_sf, offs)
+    expected = jax.jit(gradients, compiler_options={"xla_gpu_enable_command_buffer": ""})(*args)
+    replay = jax.jit(gradients, compiler_options={"xla_gpu_enable_command_buffer": "FUSION,CUSTOM_CALL"})
+    for _ in range(5):
+        for actual, reference in zip(replay(*args), expected, strict=True):
+            np.testing.assert_array_equal(np.asarray(_bits(actual)), np.asarray(_bits(reference)))
 
 
 @pytest.mark.timeout(900)
