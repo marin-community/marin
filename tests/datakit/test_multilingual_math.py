@@ -19,6 +19,11 @@ GOOD_PT = (
         ("```python\nd = {1: 2\n```\n결과는 \\(\\boxed{3}\\)입니다.", "ko"),
         ("\\(\\neq\\) और \\(\\nabla f\\) का उपयोग करके \\[\\boxed{0}\\]", "hi"),
         ("모든 경우를 확인하면\n\n\\[\n\\boxed{n+2}\n\\]\n\nThis holds for every integer.", "ko"),
+        (
+            "\\[\n\\begin{aligned} abc+def+ghi &= jkl+mno+pqr\\\\ "
+            "stu+vwx &= yza+bcd+efg+hij+klm+nop+qrs \\end{aligned}\n\\]",
+            "ko",
+        ),
     ],
 )
 def test_clean_replies_pass(reply, language):
@@ -45,3 +50,9 @@ def test_clean_replies_pass(reply, language):
 )
 def test_damaged_replies_are_flagged(reply, language, defect):
     assert multilingual_math_defect(reply, language) == defect
+
+
+@pytest.mark.parametrize("language", ["ko-KR", "korean", "en"])
+def test_unknown_language_is_rejected(language):
+    with pytest.raises(ValueError, match="Unsupported"):
+        multilingual_math_defect("\\[\\boxed{1}\\]", language)
