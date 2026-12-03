@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Bind frozen Cluster 22 Stack v3 ledgers and normalized identities for recovery."""
+"""Bind frozen Stack v3 ledgers and normalized identities for recovery."""
 
 import argparse
 import hashlib
@@ -17,12 +17,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from iris.cluster.client.job_info import get_job_info
 from rigging.filesystem.buckets import filesystem_for
 
 from experiments.datakit.scripts.hero_row_locations.stack_v3 import frozen_selection as frozen
 from experiments.datakit.scripts.hero_row_locations.stack_v3.reduce import (
+    CLUSTER,
     EXPECTED_OCCURRENCES,
     EXPECTED_QUALITY_COUNTS,
     read_bounded,
@@ -57,9 +59,9 @@ def publish_json(destination, value):
     pending.replace(destination)
 
 
-def bind_shard(name, ledger, normalized_root, budget):
+def bind_shard(name, ledger, normalized_root, budget, cluster):
     normalized = f"{normalized_root}/{name}"
-    rows, evidence = frozen.read_ledger(ledger, normalized)
+    rows, evidence = frozen.read_ledger(ledger, normalized, cluster)
     identities, projected = frozen.read_normalized_identity(normalized, {row["normalized_row"] for row in rows}, budget)
     bound = []
     for row in rows:
@@ -95,7 +97,10 @@ def bind_shard(name, ledger, normalized_root, budget):
 
 def build_block(names, ledgers, normalized_root, budget, pool, binding):
     rows, shards = [], []
-    for bound, evidence in pool.map(lambda name: bind_shard(name, ledgers[name], normalized_root, budget), names):
+    cluster = binding.get("cluster", CLUSTER)
+    for bound, evidence in pool.map(
+        lambda name: bind_shard(name, ledgers[name], normalized_root, budget, cluster), names
+    ):
         rows.extend(bound)
         shards.append(evidence)
     table = pa.Table.from_pylist(rows, schema=REQUEST_SCHEMA)
@@ -122,13 +127,26 @@ def validate_selection(table, index_config, database):
 def plan_bytes(path, expected_sha):
     plan = json.loads(read_pinned(path, MAX_PLAN_BYTES, expected_sha))
     binding = plan["binding"]
+    if binding["frozen_binding_script_sha256"] != binder_hash() or binding["prepare_sha256"] != file_hash(
+        Path(__file__)
+    ):
+        raise ValueError("Plan differs from the verified preparation scripts")
+    if "selection_seal" in binding:
+        expected = plan["scope"]
+        quality = Counter()
+        for ledger in plan["ledgers"].values():
+            quality.update(ledger["quality_counts"])
+        if (
+            sum(item["selected_occurrences"] for item in plan["ledgers"].values()) != expected["selected_occurrences"]
+            or quality != expected["quality_counts"]
+        ):
+            raise ValueError("Plan differs from the frozen source totals")
+        return plan
     if (
         binding["frozen_plan_sha256"] != frozen.PLAN_SHA256
         or binding["frozen_inventory_sha256"] != frozen.INVENTORY_SHA256
         or binding["frozen_index_sha256"] != frozen.SELECTED_INDEX_SHA256
         or binding["frozen_source_sha256"] != frozen.FROZEN_SOURCE_SHA256
-        or binding["frozen_binding_script_sha256"] != binder_hash()
-        or binding["prepare_sha256"] != file_hash(Path(__file__))
         or plan["index"]["index_sha256"] != frozen.SELECTED_INDEX_SHA256
         or plan["index"]["selected_occurrences"] != EXPECTED_OCCURRENCES
         or sum(item["selected_occurrences"] for item in plan["ledgers"].values()) != EXPECTED_OCCURRENCES
@@ -136,6 +154,36 @@ def plan_bytes(path, expected_sha):
     ):
         raise ValueError("Plan differs from the verified frozen ledger, index, or scripts")
     return plan
+
+
+def make_sealed_plan(destination, selection_seal, inventory_uri):
+    """Bind the current cluster's auditable source ledgers without another selected-index scan."""
+    cluster, selected, normalized_root, ledgers = frozen.sealed_inputs(selection_seal, inventory_uri)
+    plan = {
+        "binding": {
+            "selection_seal": selection_seal,
+            "cluster": cluster,
+            "prepare_sha256": file_hash(Path(__file__)),
+            "frozen_binding_script_sha256": binder_hash(),
+        },
+        "scope": {key: selected[key] for key in ("selected_occurrences", "quality_counts")},
+        "normalized_root": normalized_root,
+        "ledgers": ledgers,
+    }
+    with destination.open("x") as stream:
+        stream.write(json.dumps(plan, sort_keys=True, indent=2) + "\n")
+    digest = file_hash(destination)
+    plan_bytes(str(destination), digest)
+    print(
+        json.dumps(
+            {
+                "plan": str(destination),
+                "sha256": digest,
+                "ledgers": len(ledgers),
+                "blocks": len(range(0, len(ledgers), CHECKPOINT_SHARDS)),
+            }
+        )
+    )
 
 
 def binder_hash():
@@ -311,12 +359,20 @@ def merge(plan, plan_sha, prefix, output):
     projected = sum(item["projected_identity_bytes"] for item in shards)
     if projected > MAX_PROJECTED_IDENTITY_BYTES:
         raise ValueError("Combined normalized identity projection exceeds 12 GiB.")
-    index = plan["index"]
-    with TemporaryDirectory(prefix="stack-v3-request-selection-") as staging:
-        raw = read_pinned(index["index_path"], 32 * frozen.MIB, binding["frozen_index_sha256"])
-        database = Path(staging) / "selected.sqlite"
-        database.write_bytes(raw)
-        qualities = validate_selection(table, index, database)
+    if "selection_seal" in binding:
+        qualities = dict(Counter(map(str, table["quality_bucket"].to_pylist())))
+        scope = plan["scope"]
+        if table.num_rows != scope["selected_occurrences"] or qualities != scope["quality_counts"]:
+            raise ValueError("Packed requests differ from the sealed occurrence or quality totals")
+        distinct = int(pc.count_distinct(table["id"]).as_py())
+    else:
+        index = plan["index"]
+        with TemporaryDirectory(prefix="stack-v3-request-selection-") as staging:
+            raw = read_pinned(index["index_path"], 32 * frozen.MIB, binding["frozen_index_sha256"])
+            database = Path(staging) / "selected.sqlite"
+            database.write_bytes(raw)
+            qualities = validate_selection(table, index, database)
+        distinct = index["distinct_ids"]
     pending = output.with_suffix(".tmp")
     pq.write_table(table, pending, compression="zstd")
     if not pq.read_table(pending).equals(table):
@@ -329,7 +385,7 @@ def merge(plan, plan_sha, prefix, output):
             "verified_at_utc": datetime.now(UTC).isoformat(),
             **remote_binding,
             "request_count": table.num_rows,
-            "distinct_canonical_ids": index["distinct_ids"],
+            "distinct_canonical_ids": distinct,
             "frozen_ledger_count": len(names),
             "quality_counts": qualities,
             "repo_only_requests": table["commit_id"].null_count,
@@ -353,6 +409,11 @@ def main():
     planner.add_argument("--frozen-inventory", required=True)
     planner.add_argument("--selected-index", required=True)
     planner.add_argument("--output", type=Path, required=True)
+    sealed = modes.add_parser("sealed-plan")
+    sealed.add_argument("--selection-seal", required=True)
+    sealed.add_argument("--selection-seal-sha256", required=True)
+    sealed.add_argument("--frozen-inventory", required=True)
+    sealed.add_argument("--output", type=Path, required=True)
     scanner = modes.add_parser("worker")
     scanner.add_argument("--block-start", type=int, action="append")
     scanner.add_argument("--threads", type=int, choices=[1, 2], default=2)
@@ -365,6 +426,13 @@ def main():
     args = parser.parse_args()
     if args.mode == "plan":
         make_plan(args.output, args.frozen_plan, args.frozen_inventory, args.selected_index)
+        return
+    if args.mode == "sealed-plan":
+        make_sealed_plan(
+            args.output,
+            {"uri": args.selection_seal, "sha256": args.selection_seal_sha256},
+            args.frozen_inventory,
+        )
         return
     plan = plan_bytes(args.plan, args.plan_sha256)
     if args.mode == "worker":

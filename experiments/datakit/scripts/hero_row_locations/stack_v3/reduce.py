@@ -22,12 +22,19 @@ import pyarrow.parquet as pq
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import prefix_join
 
+from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
+    publish_marker,
+    sha256,
+    stable_json,
+    upload_content,
+)
 from experiments.datakit.store.stack_v3_recovery import HF_DATASET_ID, ParquetPin, Snapshot
 from experiments.datakit.store.upstream_locators import SourceFile, SourceManifest, SourceRef
 
 MIB = 1024**2
 CONFIG_LIMIT = 4 * MIB
 REQUEST_LIMIT = 128 * MIB
+MAX_SEALED_REQUEST_BYTES = 512 * MIB
 RECEIPT_LIMIT = 32 * MIB
 CLUSTER = 22
 SOURCE = "stack-v3"
@@ -36,6 +43,12 @@ EXPECTED_OCCURRENCES = 580134
 EXPECTED_QUALITY_COUNTS = {0: 3470, 1: 187723, 2: 244675, 3: 136165, 4: 8101}
 REQUEST_COLUMNS = ["id", "repo_id", "commit_id", "normalized_shard", "normalized_row", "quality_bucket"]
 CANONICAL_HASH = re.compile(r"[0-9a-f]{32}")
+RECOVERY_FILE_LIMITS = {
+    "recovery.jsonl": 4 * 1024 * MIB,
+    "receipt-inventory.json": 16 * MIB,
+    "_complete.json": CONFIG_LIMIT,
+}
+RECOVERY_PUBLICATION_SCHEMA = "hero-stack-v3-recovery-publication-v1"
 logger = logging.getLogger(__name__)
 
 
@@ -77,10 +90,21 @@ def nonnegative_integer(value) -> bool:
     return type(value) is int and value >= 0
 
 
+def read_requests(request_pin: dict) -> bytes:
+    """Read the request Parquet by digest with a bounded, measured size."""
+    limit = request_pin.get("bytes", REQUEST_LIMIT)
+    if type(limit) is not int or not 0 < limit <= MAX_SEALED_REQUEST_BYTES:
+        raise ValueError("Invalid frozen request byte count")
+    raw = read_pinned(request_pin["uri"], limit, request_pin["sha256"])
+    if "bytes" in request_pin and len(raw) != limit:
+        raise ValueError("Frozen request size differs from its binding")
+    return raw
+
+
 def load_requests(
     db: sqlite3.Connection, request_pin: dict, expected_occurrences: int, expected_qualities: dict[int, int] | None
 ) -> int:
-    data = read_pinned(request_pin["uri"], REQUEST_LIMIT, request_pin["sha256"])
+    data = read_requests(request_pin)
     table = pq.ParquetFile(io.BytesIO(data))
     if table.metadata.num_rows != expected_occurrences or request_pin["count"] != expected_occurrences:
         raise ValueError("Request count disagrees with frozen selection")
@@ -223,7 +247,7 @@ def load_receipts(
 
 
 def write_recovery(
-    db: sqlite3.Connection, manifest: SourceManifest, inventory: list[dict], output: Path
+    db: sqlite3.Connection, manifest: SourceManifest, inventory: list[dict], output: Path, cluster: int
 ) -> tuple[dict, dict]:
     outcomes = Counter()
     quality_outcomes = defaultdict(Counter)
@@ -262,7 +286,7 @@ def write_recovery(
                 "source_id": repo,
                 "commit_id": commit,
                 "marin_source": SOURCE,
-                "cluster_id": CLUSTER,
+                "cluster_id": cluster,
                 "normalized_shard": shard,
                 "normalized_row": offset,
                 "quality_bucket": quality,
@@ -287,19 +311,31 @@ def reduce(
     *,
     workers: int = 8,
     expected_files: int = EXPECTED_FILES,
-    expected_occurrences: int = EXPECTED_OCCURRENCES,
+    expected_occurrences: int | None = None,
 ) -> dict:
     """Verify every pinned receipt before emitting any complete recovery artifact."""
     if output.exists():
         raise FileExistsError(f"Use a fresh output directory: {output}")
-    if min(workers, expected_files, expected_occurrences) < 1:
+    if min(workers, expected_files) < 1:
         raise ValueError("Require positive file, request and worker counts")
     config = json.loads(read_pinned(config_uri, CONFIG_LIMIT, config_sha256))
     snapshot = Snapshot(config["revision"], tuple(ParquetPin(**file) for file in config["files"]))
     if len(snapshot.files) != expected_files:
         raise ValueError("Pinned provider inventory does not cover the expected complete revision")
     request_pin = config["requests"]
-    expected_qualities = EXPECTED_QUALITY_COUNTS if expected_occurrences == EXPECTED_OCCURRENCES else None
+    scope = config.get("sealed_selection")
+    cluster = CLUSTER
+    if scope is not None:
+        cluster = scope["cluster"]
+        if expected_occurrences is not None and expected_occurrences != scope["selected_occurrences"]:
+            raise ValueError("Requested occurrence count differs from the sealed selection")
+        expected_occurrences = scope["selected_occurrences"]
+        expected_qualities = {int(bucket): count for bucket, count in scope["quality_counts"].items()}
+    else:
+        expected_occurrences = EXPECTED_OCCURRENCES if expected_occurrences is None else expected_occurrences
+        expected_qualities = EXPECTED_QUALITY_COUNTS if expected_occurrences == EXPECTED_OCCURRENCES else None
+    if expected_occurrences < 1:
+        raise ValueError("Require a positive request count")
     with TemporaryDirectory(prefix=".stack-v3-reduce-", dir=output.parent) as directory:
         temp = Path(directory)
         with closing(sqlite3.connect(temp / "reducer.sqlite")) as db, db:
@@ -315,12 +351,13 @@ def reduce(
             result = temp / "result"
             result.mkdir()
             report_path = result / "recovery.jsonl"
-            outcomes, quality_outcomes = write_recovery(db, manifest, inventory, report_path)
+            outcomes, quality_outcomes = write_recovery(db, manifest, inventory, report_path, cluster)
             if sum(outcomes.values()) != count:
                 raise ValueError("Recovery report does not account for every frozen occurrence")
         inventory_path = result / "receipt-inventory.json"
         inventory_path.write_text(json.dumps(inventory, indent=2, sort_keys=True) + "\n")
         marker = {
+            "cluster": cluster,
             "complete_revision": True,
             "replacement_revision": snapshot.revision,
             "config_sha256": config_sha256,
@@ -346,6 +383,19 @@ def reduce(
     return marker
 
 
+def publish_recovery(output: Path, root: str, config: dict, receipts: str) -> dict:
+    """Publish digest-addressed artifacts and verify every remote object before sealing."""
+    publication = {
+        "schema": RECOVERY_PUBLICATION_SCHEMA,
+        "config": config,
+        "receipt_prefix": receipts,
+        "objects": {name: upload_content(output / name, root, name, cap) for name, cap in RECOVERY_FILE_LIMITS.items()},
+    }
+    uri = prefix_join(root, "recovery-publication.json")
+    publish_marker(uri, publication)
+    return {"uri": uri, "sha256": sha256(stable_json(publication))}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
@@ -354,7 +404,8 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--expected-files", type=int, default=EXPECTED_FILES)
-    parser.add_argument("--expected-occurrences", type=int, default=EXPECTED_OCCURRENCES)
+    parser.add_argument("--expected-occurrences", type=int)
+    parser.add_argument("--publish-prefix")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     report = reduce(
@@ -366,6 +417,14 @@ def main() -> None:
         expected_files=args.expected_files,
         expected_occurrences=args.expected_occurrences,
     )
+    if args.publish_prefix:
+        publication = publish_recovery(
+            args.output,
+            args.publish_prefix,
+            {"uri": args.config, "sha256": args.config_sha256},
+            args.receipt_prefix,
+        )
+        print(json.dumps({"recovery_publication": publication}, sort_keys=True))
     print(
         json.dumps(
             {

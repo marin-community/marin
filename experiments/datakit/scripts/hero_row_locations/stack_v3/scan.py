@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, sleep
 
 import httpx
 import pyarrow.parquet as pq
@@ -25,6 +25,7 @@ from marin.datakit.download.stack_v3 import HF_DATASET_ID
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import prefix_join
 
+from experiments.datakit.scripts.hero_row_locations.stack_v3.reduce import read_requests
 from experiments.datakit.store.provider_reconstruction import (
     ProviderTransform,
     ReconstructionRecipe,
@@ -41,11 +42,11 @@ from experiments.datakit.store.stack_v3_recovery import (
 logger = logging.getLogger(__name__)
 MIB = 1024**2
 CONFIG_LIMIT = 8 * MIB
-REQUESTS_LIMIT = 128 * MIB
 RECEIPT_LIMIT = 32 * MIB
 DOWNLOAD_CHUNK_SIZE = 4 * MIB
 DOWNLOAD_TIMEOUT = httpx.Timeout(90.0, connect=15.0)
 DOWNLOAD_RETRIES = 4
+BODY_ATTEMPTS = 3
 HUB_ENDPOINT = "https://huggingface.co"
 PAYLOAD_COLUMNS = PROVIDER_COLUMNS[ProviderTransform.STACK_V3]
 HERO_ID = re.compile("[0-9a-f]{32}")
@@ -61,9 +62,11 @@ class RedactSignedUrls(logging.Filter):
         return True
 
 
-def download_pinned_file(snapshot: Snapshot, pin: ParquetPin, output: Path) -> None:
-    """Stream one immutable Hub object and verify its full LFS digest and size."""
-    uri = hf_hub_url(HF_DATASET_ID, pin.path, repo_type="dataset", revision=snapshot.revision, endpoint=HUB_ENDPOINT)
+class IncompleteDownload(ValueError):
+    """A network error interrupted the body of a pinned file transfer."""
+
+
+def _download_attempt(uri: str, pin: ParquetPin, output: Path) -> None:
     digest = hashlib.sha256()
     size = 0
     headers = build_hf_headers(token=True) | {"Accept-Encoding": "identity"}
@@ -85,12 +88,29 @@ def download_pinned_file(snapshot: Snapshot, pin: ParquetPin, output: Path) -> N
                         digest.update(chunk)
                         stream.write(chunk)
             except httpx.HTTPError as exc:
-                # A retry after yielding the response could append bytes to an incomplete file.
-                raise ValueError(f"Pinned Stack v3 body transfer failed ({type(exc).__name__}): {pin.path}") from None
+                raise IncompleteDownload(
+                    f"Pinned Stack v3 body transfer failed ({type(exc).__name__}): {pin.path}"
+                ) from None
     except httpx.HTTPError as exc:
         raise ValueError(f"Pinned Stack v3 download failed ({type(exc).__name__}): {pin.path}") from None
     if size != pin.size or digest.hexdigest() != pin.sha256:
         raise ValueError(f"Pinned Stack v3 download failed size or LFS SHA-256 verification: {pin.path}")
+
+
+def download_pinned_file(snapshot: Snapshot, pin: ParquetPin, output: Path) -> None:
+    """Verify the full LFS digest after bounded restarts of interrupted bodies."""
+    uri = hf_hub_url(HF_DATASET_ID, pin.path, repo_type="dataset", revision=snapshot.revision, endpoint=HUB_ENDPOINT)
+    for attempt in range(BODY_ATTEMPTS):
+        try:
+            _download_attempt(uri, pin, output)
+            return
+        except IncompleteDownload:
+            # A resumed body must begin at byte zero with a fresh hash and file.
+            output.unlink(missing_ok=True)
+            if attempt == BODY_ATTEMPTS - 1:
+                raise
+            logger.warning("Retrying interrupted transfer of %s (attempt %d/%d)", pin.path, attempt + 2, BODY_ATTEMPTS)
+            sleep(2**attempt)
 
 
 @contextmanager
@@ -126,9 +146,7 @@ def read_bounded(uri: str, limit: int) -> bytes:
 
 
 def load_identities(binding: dict) -> RequestIdentities:
-    raw = read_bounded(binding["uri"], REQUESTS_LIMIT)
-    if hashlib.sha256(raw).hexdigest() != binding["sha256"]:
-        raise ValueError("Frozen requests failed their SHA-256 check")
+    raw = read_requests(binding)
     requests = pq.read_table(io.BytesIO(raw), columns=["id", *IDENTITY_COLUMNS])
     if requests.num_rows != binding["count"] or not requests.num_rows:
         raise ValueError("Frozen request count differs from its binding")

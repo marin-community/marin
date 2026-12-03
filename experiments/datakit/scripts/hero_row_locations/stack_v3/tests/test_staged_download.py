@@ -67,6 +67,22 @@ def test_verified_staged_transfer_preserves_provider_content(tmp_path, pinned_fi
     assert list(tmp_path.iterdir()) == [local]
 
 
+def test_interrupted_body_restarts_from_a_clean_file(tmp_path, pinned_file, monkeypatch):
+    _, data, pin, snapshot = pinned_file
+    monkeypatch.setattr(worker_staged, "build_hf_headers", lambda **_: {})
+    monkeypatch.setattr(worker_staged, "sleep", lambda _: None)
+
+    def interrupted():
+        yield data[:500]
+        raise httpx.RemoteProtocolError("remote closed an incomplete file")
+
+    transfers = iter((FakeDownload(interrupted()), FakeDownload([data])))
+    monkeypatch.setattr(worker_staged, "http_stream_backoff", lambda *args, **kwargs: next(transfers))
+    destination = tmp_path / "downloaded.parquet"
+    worker_staged.download_pinned_file(snapshot, pin, destination)
+    assert destination.read_bytes() == data
+
+
 @pytest.mark.parametrize(
     ("altered", "error"),
     [

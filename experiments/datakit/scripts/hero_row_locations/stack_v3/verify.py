@@ -5,25 +5,54 @@
 
 import argparse
 import hashlib
+import io
 import json
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
+import pyarrow.parquet as pq
+from rigging.filesystem.storage_path import prefix_join
+
+from experiments.datakit.scripts.hero_row_locations.nemotron_v21.uuid_index import (
+    download,
+    publish_marker,
+    sha256,
+    stable_json,
+)
+from experiments.datakit.scripts.hero_row_locations.stack_v3 import frozen_selection as frozen
 from experiments.datakit.scripts.hero_row_locations.stack_v3.reduce import (
+    CLUSTER,
     CONFIG_LIMIT,
     EXPECTED_FILES,
     EXPECTED_OCCURRENCES,
     EXPECTED_QUALITY_COUNTS,
     MIB,
+    RECOVERY_FILE_LIMITS,
+    RECOVERY_PUBLICATION_SCHEMA,
+    REQUEST_COLUMNS,
+    SOURCE,
     file_sha256,
     read_pinned,
+    read_requests,
+    reduce,
 )
 
 AUDIT_LIMIT = 32 * MIB
+SOURCE_SCHEMA = "hero-stack-v3-audited-row-locations-v1"
+AUDIT_SCHEMA = "hero-stack-v3-row-location-audit-v1"
 
 
 def coordinate(row):
     return row["normalized_shard"], row["normalized_row"]
+
+
+def ordered_requests(pin: dict):
+    """Stream request witnesses in the reducer's frozen occurrence order."""
+    raw = read_requests(pin)
+    with pq.ParquetFile(io.BytesIO(raw)) as parquet:
+        for batch in parquet.iter_batches(columns=REQUEST_COLUMNS, batch_size=16384):
+            yield from batch.to_pylist()
 
 
 def verify(
@@ -38,12 +67,21 @@ def verify(
     marker_path = output / "_complete.json"
     marker = json.loads(marker_path.read_bytes())
     config = json.loads(read_pinned(config_uri, CONFIG_LIMIT, config_sha256))
+    scope = config.get("sealed_selection")
+    cluster = CLUSTER if scope is None else scope["cluster"]
+    expected_occurrences = EXPECTED_OCCURRENCES if scope is None else scope["selected_occurrences"]
+    expected_qualities = (
+        EXPECTED_QUALITY_COUNTS
+        if scope is None
+        else {int(bucket): count for bucket, count in scope["quality_counts"].items()}
+    )
     manifest = marker["source_manifest"]
     manifest_sha = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     inventory_path = output / "receipt-inventory.json"
     report_path = output / "recovery.jsonl"
     if (
         marker["complete_revision"] is not True
+        or marker.get("cluster", CLUSTER) != cluster
         or marker["replacement_revision"] != config["revision"]
         or marker["config_sha256"] != config_sha256
         or marker["requests"] != config["requests"]
@@ -52,7 +90,7 @@ def verify(
         or manifest["source_ref"]["revision"] != config["revision"]
         or marker["source_manifest_sha256"] != manifest_sha
         or marker["file_count"] != EXPECTED_FILES
-        or marker["occurrences"] != EXPECTED_OCCURRENCES
+        or marker["occurrences"] != expected_occurrences
         or marker["receipt_inventory_sha256"] != file_sha256(inventory_path)
         or marker["recovery_sha256"] != file_sha256(report_path)
     ):
@@ -98,18 +136,32 @@ def verify(
             raise ValueError("Repeated coordinates in historical trial audit")
     trial_count = len(expected)
     verified_trial_matches = 0
-    seen = set()
+    shard = None
+    previous_offset = -1
+    seen_shards = set()
     qualities = Counter()
     outcomes = Counter()
     quality_outcomes = {}
     total = 0
     with report_path.open() as report:
-        for ordinal, line in enumerate(report):
+        for ordinal, (line, request) in enumerate(zip(report, ordered_requests(config["requests"]), strict=True)):
             row = json.loads(line)
             location = coordinate(row)
-            if row["occurrence"] != ordinal or location in seen:
+            if location[0] != shard:
+                if location[0] in seen_shards:
+                    raise ValueError("Repeated frozen normalized shard in recovery report")
+                shard, previous_offset = location[0], -1
+                seen_shards.add(shard)
+            if (
+                row["occurrence"] != ordinal
+                or location[1] <= previous_offset
+                or row["cluster_id"] != cluster
+                or row["marin_source"] != SOURCE
+                or any(row[field] != request[field] for field in REQUEST_COLUMNS if field != "repo_id")
+                or row["source_id"] != request["repo_id"]
+            ):
                 raise ValueError("Reported frozen occurrence order or coordinates are invalid")
-            seen.add(location)
+            previous_offset = location[1]
             status = row["status"]
             hits = row["matching_rows"]
             checked = row["candidates_checked"]
@@ -154,8 +206,8 @@ def verify(
     if (
         expected
         or verified_trial_matches != trial_count
-        or total != EXPECTED_OCCURRENCES
-        or qualities != EXPECTED_QUALITY_COUNTS
+        or total != expected_occurrences
+        or qualities != expected_qualities
         or outcomes != marker["outcomes"]
         or {str(bucket): count for bucket, count in qualities.items()} != marker["quality_counts"]
         or quality_outcomes != marker["quality_outcomes"]
@@ -168,17 +220,114 @@ def verify(
         "occurrences": total,
         "outcomes": dict(outcomes),
         "quality_counts": dict(qualities),
+        "quality_outcomes": quality_outcomes,
     }
+
+
+def verify_published(publication_pin: dict, output_prefix: str, workers: int) -> dict:
+    """Reconcile published witnesses to file receipts and seal exact recovered coverage."""
+    publication = json.loads(read_pinned(publication_pin["uri"], MIB, publication_pin["sha256"]))
+    if (
+        publication["schema"] != RECOVERY_PUBLICATION_SCHEMA
+        or publication["objects"].keys() != RECOVERY_FILE_LIMITS.keys()
+    ):
+        raise ValueError("Recovery publication does not contain the expected sealed artifacts")
+    config_pin = publication["config"]
+    config = json.loads(read_pinned(config_pin["uri"], CONFIG_LIMIT, config_pin["sha256"]))
+    scope = config["sealed_selection"]
+    selection = scope["selection_seal"]
+    seal, source, _ = frozen.read_sealed_selection(selection)
+    if (
+        scope["cluster"] != seal["cluster_id"]
+        or scope["selected_occurrences"] != source["selected_occurrences"]
+        or scope["quality_counts"] != source["quality_counts"]
+    ):
+        raise ValueError("Recovery config differs from the sealed source")
+    with TemporaryDirectory(prefix="stack-v3-audit-") as directory:
+        work = Path(directory)
+        recorded = work / "published"
+        recorded.mkdir()
+        for name, cap in RECOVERY_FILE_LIMITS.items():
+            pin = publication["objects"][name]
+            download(pin["path"], recorded / name, pin["size"], pin["sha256"], cap)
+        observed = verify(recorded, config_pin["uri"], config_pin["sha256"])
+        replayed = work / "reconciled"
+        marker = reduce(
+            config_pin["uri"],
+            config_pin["sha256"],
+            publication["receipt_prefix"],
+            replayed,
+            workers=workers,
+            expected_files=EXPECTED_FILES,
+        )
+        if any(file_sha256(replayed / name) != publication["objects"][name]["sha256"] for name in RECOVERY_FILE_LIMITS):
+            raise ValueError("Published coordinates do not reproduce from the pinned file receipts")
+
+    # A unique match supplies a row locator at the replacement revision. More
+    # than one matching row is retained as evidence but does not choose an origin.
+    verified_quality_counts = {
+        bucket: observed["quality_outcomes"][bucket].get("recovered", 0) for bucket in scope["quality_counts"]
+    }
+    verified = sum(verified_quality_counts.values())
+    common = {
+        "source": SOURCE,
+        "cluster": scope["cluster"],
+        "selection_seal": selection,
+        "provider_files": marker["file_count"],
+        "selected_occurrences": scope["selected_occurrences"],
+        "quality_counts": scope["quality_counts"],
+        "verified_occurrences": verified,
+        "verified_quality_counts": verified_quality_counts,
+    }
+    audit = {
+        **common,
+        "schema": AUDIT_SCHEMA,
+        "audited": True,
+        "outcomes": observed["outcomes"],
+        "quality_outcomes": observed["quality_outcomes"],
+        "replacement_revision": marker["replacement_revision"],
+        "coordinate_scope": "verified_replacement_revision",
+        "historical_origin": "unresolved",
+        "source_manifest_sha256": marker["source_manifest_sha256"],
+        "recovery_publication": publication_pin,
+        "config": config_pin,
+        "request_manifest": config["request_manifest"],
+    }
+    audit_sha = sha256(stable_json(audit))
+    audit_uri = prefix_join(output_prefix, f"sha256={audit_sha}/verification-audit.json")
+    publish_marker(audit_uri, audit)
+    receipt = {
+        **common,
+        "schema": SOURCE_SCHEMA,
+        "complete_source_locators": verified == scope["selected_occurrences"],
+        "complete_cluster": False,
+        "counts": {"selected_main_occurrences": scope["selected_occurrences"]},
+        "verification_audit": {"uri": audit_uri, "sha256": audit_sha},
+    }
+    receipt_uri = prefix_join(output_prefix, "_complete.json")
+    publish_marker(receipt_uri, receipt)
+    return {"receipt": {"uri": receipt_uri, "sha256": sha256(stable_json(receipt))}, **common}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--config-sha256", required=True)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--config")
+    parser.add_argument("--config-sha256")
     parser.add_argument("--trial-audit", nargs=2, metavar=("URI", "SHA256"))
     parser.add_argument("--transition-inventory", nargs=2, metavar=("URI", "SHA256"))
+    parser.add_argument("--published-recovery", nargs=2, metavar=("URI", "SHA256"))
+    parser.add_argument("--publish-prefix")
+    parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
+    if args.published_recovery:
+        if not args.publish_prefix:
+            parser.error("Provide a publish prefix for audited recovery")
+        uri, digest = args.published_recovery
+        print(json.dumps(verify_published({"uri": uri, "sha256": digest}, args.publish_prefix, args.workers), indent=2))
+        return
+    if not (args.output and args.config and args.config_sha256):
+        parser.error("Provide the local output directory and pinned configuration")
     print(
         json.dumps(
             verify(
