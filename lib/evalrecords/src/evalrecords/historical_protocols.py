@@ -146,15 +146,16 @@ def comparison_column(selection: ResolvedEvaluationSelection) -> str:
 
 
 def compatible_selection(historical: ResolvedEvaluationSelection, current: ResolvedEvaluationSelection) -> bool:
+    """Whether a historical score belongs under ``current``'s column; an unknown trial count is the default."""
     return (
         historical.benchmark == current.benchmark
         and historical.partitions == current.partitions
+        and historical.trials == current.trials
         and all(
             before is None or after is None or before == after
             for before, after in (
                 (historical.protocol, current.protocol),
                 (historical.num_fewshot, current.num_fewshot),
-                (historical.trials, current.trials),
                 (historical.prompt_format, current.prompt_format),
             )
         )
