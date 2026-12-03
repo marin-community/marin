@@ -5,9 +5,9 @@
 
 Each source ships one pytest file and, usually, a ``solution/solution.py`` oracle. The agent writes
 files under ``/app``; unitsyn's agent writes the fixed solution file instead. The hidden tests run
-with the grader packages (``GRADER_PACKAGES``). The sources differ only by
+with the source's grader packages. The sources differ only by
 configuration and rubric. Each agent environment replays its archived Dockerfile on its pinned base;
-the grader runs separately with ``GRADER_PACKAGES``.
+the grader runs separately with the source's ``grader`` environment.
 """
 
 from dataclasses import dataclass, field
@@ -198,8 +198,8 @@ class PythonTestsSource:
     rubric: str
     info: SourceInfo = field(kw_only=True)
     version: str = "5"
-    grader: Environment | None = None
-    """The source's grader environment; ``None`` shares the catalog's ``GRADER_PACKAGES``."""
+    grader: Environment = GRADER_PACKAGES
+    """The grader environment the source's grade scripts import."""
 
 
 SOURCES = {
@@ -422,7 +422,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 intended_use=IntendedUse.TRAIN,
                 rubric=source.rubric,
                 controls=PYTHON_TESTS_CONTROLS,
-                grader=source.grader or GRADER_PACKAGES,
+                grader=source.grader,
             ),
         )
         for name, source in SOURCES.items()
