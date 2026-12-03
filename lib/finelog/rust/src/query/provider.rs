@@ -728,7 +728,11 @@ impl TableProvider for NamespaceProvider {
         match &self.inner {
             Inner::Listing(t) => {
                 let mut segment_paths = self.segment_paths_for_scan(state, filters, limit)?;
-                let needles = crate::query::trigram_prune::substring_needles_by_column(filters);
+                let needles = if self.segment_indexes_enabled && !segment_paths.is_empty() {
+                    crate::query::trigram_prune::substring_needles_by_column(filters)
+                } else {
+                    HashMap::new()
+                };
                 let key_ranges = crate::query::trigram_prune::string_column_ranges(filters);
                 let integer_ranges = crate::query::predicate::int_column_ranges(filters);
                 let admission = state.config().get_extension::<QueryCacheAdmission>();
