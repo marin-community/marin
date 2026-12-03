@@ -78,6 +78,7 @@ from skyrl_train.rollouts.finalization import finalize_trajectory_batch, propaga
 from skyrl_train.rollouts.task_health import attempt_receipt, write_attempt_receipts
 from skyrl_train.rollout_observability import rollout_phase, rollout_wait
 from skyrl_train.trajectory_runners.model_clients import (
+    CLOSURE_VIOLATIONS_KEY,
     ContextLengthExceededError,
     REASONING_VIOLATION_TOKENS_KEY,
     REASONING_VIOLATIONS_KEY,
@@ -86,6 +87,7 @@ from skyrl_train.trajectory_runners.model_clients import (
     ModelClient,
     ModelServerError,
 )
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 from skyrl_train.rollouts.task_projections import (
     StepTaskProjection,
     WholeTaskProjection,
@@ -169,6 +171,7 @@ async def _model_turn(
             else:
                 model_input = InferenceEngineInput(
                     prompts=[list(request.messages)],
+                    submission_schemas=[request.submission_schema],
                     chat_completion_params=[options],
                     chat_continuations=[continuation],
                     session_ids=[session_id],
@@ -191,14 +194,21 @@ async def _model_turn(
     )
     return ModelTurn(
         message=message,
-        prompt_token_ids=request.prompt_token_ids
-        if request.prompt_token_ids is not None
-        else tuple(output["prompt_ids"][0]),
+        prompt_token_ids=(
+            request.prompt_token_ids
+            if request.prompt_token_ids is not None
+            else tuple(output["prompt_ids"][0])
+        ),
         response_token_ids=tuple(output["response_ids"][0]),
         logprobs=None if logprobs is None else tuple(logprobs[0]),
         stop_reason=output["stop_reasons"][0],
         text=output.get("responses", [message.get("content") or ""])[0],
         metadata={
+            **(
+                {"submission_schema": request.submission_schema}
+                if request.submission_schema is not None
+                else {}
+            ),
             **{
                 name: output[name][0]
                 for name in (
@@ -206,11 +216,16 @@ async def _model_turn(
                     "behavior_topk_logprobs",
                     ROUTED_EXPERTS_KEY,
                     RESPONSE_POLICY_STEPS_KEY,
+                    CLOSURE_VIOLATIONS_KEY,
                 )
                 if output.get(name) is not None
             },
-            "generation_token_budget": (output.get("generation_token_budgets") or [None])[0],
-            REASONING_VIOLATION_TOKEN_METADATA_KEY: (output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
+            "generation_token_budget": (
+                output.get("generation_token_budgets") or [None]
+            )[0],
+            REASONING_VIOLATION_TOKEN_METADATA_KEY: (
+                output.get(REASONING_VIOLATION_TOKENS_KEY) or [None]
+            )[0],
         },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
     )
@@ -797,7 +812,17 @@ class TaskRolloutWorkerSpec:
         runner_config = self.config.generator
         client_config = OmegaConf.merge(self.config, {"generator": {"enable_http_endpoint": False}})
         inference = InferenceEngineClient(self.engines, tokenizer, client_config)
-        client = DirectModelClient(inference)
+        shaping = runner_config.get("trajectory_reward_shaping") or {}
+        client = DirectModelClient(
+            inference,
+            (
+                ClosureCompilerConfig.from_section(
+                    shaping.get("closure_compiler") or {}
+                )
+                if shaping.get("enabled")
+                else ClosureCompilerConfig()
+            ),
+        )
         agents = None
         if configured_agents := task_sessions.get("agent_harnesses"):
             agents = TaskAgentHarnesses(

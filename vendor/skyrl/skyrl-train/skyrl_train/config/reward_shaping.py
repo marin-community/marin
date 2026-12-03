@@ -6,6 +6,7 @@ import math
 from typing import Any
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 
 SHAPING_SCHEMA_VERSION = 2
@@ -63,6 +64,7 @@ class TrajectoryRewardShapingConfig:
     overlong: OverlongPenaltyConfig = OverlongPenaltyConfig()
     successful_length: SuccessfulLengthPenaltyConfig = SuccessfulLengthPenaltyConfig()
     reasoning_span: ReasoningSpanPenaltyConfig = ReasoningSpanPenaltyConfig()
+    closure_compiler: ClosureCompilerConfig = ClosureCompilerConfig()
 
 
 def _section(config: Mapping[str, Any], name: str) -> Mapping[str, Any]:
@@ -127,6 +129,7 @@ def parse_trajectory_reward_shaping_config(config: Mapping[str, Any] | None) -> 
             max_penalty=float(successful_length.get("max_penalty", defaults.successful_length.max_penalty)),
         ),
         reasoning_span=ReasoningSpanPenaltyConfig.from_section(_section(config, "reasoning_span")),
+        closure_compiler=ClosureCompilerConfig.from_section(_section(config, "closure_compiler")),
     )
     _validate_config(parsed)
     return parsed

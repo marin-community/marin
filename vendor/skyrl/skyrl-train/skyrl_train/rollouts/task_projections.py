@@ -18,6 +18,7 @@ from skyrl_gym.verification import (
 from taskcompendium.grading_result import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError
+from verifyit.closure_compiler import StructuralViolation
 from skyrl_train.rollouts.training_record import (
     REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
@@ -539,12 +540,33 @@ def _reasoning_violation_count(rollout: TrainingRollout, ends_attempt: bool) -> 
 
 
 def _attach_reasoning_violations(
-    batch: TrajectoryBatch, rows: Sequence[TrainingRollout], ends_attempt: Sequence[bool]
+    batch: TrajectoryBatch,
+    rows: Sequence[TrainingRollout],
+    ends_attempt: Sequence[bool],
 ) -> None:
     batch["reasoning_span_violations"] = [
         _reasoning_violation_count(row, last) for row, last in zip(rows, ends_attempt, strict=True)
     ]
     batch["reasoning_span_violation_tokens"] = [_violation_tokens(row) for row in rows]
+    if any(
+        step.turn.metadata.get("closure_violations")
+        for row in rows
+        for step in row.steps
+    ):
+        batch["closure_violations"] = [
+            [
+                replace(
+                    StructuralViolation(**error),
+                    token_index=step.response_end
+                    + 1
+                    - len(step.turn.response_token_ids)
+                    + error["token_index"],
+                )
+                for step in row.steps
+                for error in step.turn.metadata.get("closure_violations", ())
+            ]
+            for row in rows
+        ]
 
 
 def _merge_task_metrics(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], request: TaskRequestBatch) -> None:

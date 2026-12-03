@@ -6,6 +6,8 @@ from typing import Any
 import numpy as np
 
 from skyrl_train.config.reasoning_span_penalty import ReasoningSpanPenaltyConfig, ReasoningSpanPenaltyTarget
+from skyrl_train.config.closure_compiler import ClosureCompilerConfig
+from verifyit.closure_compiler import FailureClass, StructuralViolation
 from skyrl_train.config.reward_shaping import (
     LoopCreditConfig,
     OverlongPenaltyConfig,
@@ -266,6 +268,10 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         for position in violation_tokens[index] if penalty else ():
             loop_advantages[index][position] -= penalty / len(violation_tokens[index])
 
+    for index, row in enumerate(output.get("closure_advantages") or ()):
+        for position, value in enumerate(row):
+            loop_advantages[index][position] -= value
+
     stop_reasons = output.get("stop_reasons")
     if stop_reasons is None:
         stop_reasons = [None] * batch_size
@@ -297,6 +303,22 @@ def refresh_trajectory_reward_shaping_metrics(output: TrajectoryBatch) -> None:
         reasoning_span_token_penalties=[sum(token_penalties[index] for index in group) for group in groups],
         reasoning_span_incidence=[any(violations[index] for index in group) for group in groups],
     )
+    closure_errors = output.get("closure_violations")
+    closure_advantages = output.get("closure_advantages")
+    if closure_errors is not None:
+        for failure_class in FailureClass:
+            refreshed_metrics[
+                f"{SHAPING_METRIC_PREFIX}/closure_compiler/class_{failure_class.value}"
+            ] = sum(
+                error.failure_class == failure_class
+                or (failure_class == FailureClass.RAW_JSON and error.raw_json)
+                for row in closure_errors
+                for error in row
+            )
+    if closure_advantages is not None:
+        refreshed_metrics[f"{SHAPING_METRIC_PREFIX}/closure_compiler/penalty_mean"] = (
+            -sum(map(sum, closure_advantages)) / max(1, len(groups))
+        )
     metrics = output.get("rollout_metrics") or {}
     stop_reason_prefix = f"{SHAPING_METRIC_PREFIX}/stop_reason/"
     for key in [key for key in metrics if key in refreshed_metrics or key.startswith(stop_reason_prefix)]:
@@ -400,7 +422,9 @@ def _charge_reasoning_spans(
     return -config.penalty
 
 
-def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, Any] | None) -> None:
+def shape_trajectory_rewards(
+    output: TrajectoryBatch, raw_config: Mapping[str, Any] | None
+) -> None:
     """Build runner-independent reward penalties and token-local loop credit.
 
     Raw task outcomes are copied to ``unshaped_rewards`` before any shared
@@ -452,6 +476,10 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
         raise ValueError("exclude_from_baseline must have one entry per trajectory")
 
     reasoning_violations, violation_tokens, _ = _reasoning_span_evidence(output, batch_size)
+    closure_violations = output.get("closure_violations") or [[] for _ in response_ids]
+    if len(closure_violations) != batch_size:
+        raise ValueError("closure violations must have one entry per row")
+    closure_advantages = [[0.0] * len(ids) for ids in response_ids]
 
     token_penalties = [0.0] * batch_size
     components = [_empty_components() for _ in range(batch_size)]
@@ -493,6 +521,17 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
             final_components["reasoning_span"] = _charge_reasoning_spans(
                 group, reasoning_violations, violation_tokens, loop_advantages, token_penalties, config.reasoning_span
             )
+            if config.closure_compiler.enabled and _failed_outcome(
+                output, final_index, outcomes[final_index]
+            ):
+                _charge_closure_violations(
+                    group,
+                    closure_violations,
+                    loss_masks,
+                    loop_advantages,
+                    closure_advantages,
+                    config.closure_compiler,
+                )
 
         penalty = sum(sum(components[index].values()) for index in group)
         shaped_rewards[final_index] = normalized_rewards[final_index].with_penalty(loss_masks[final_index], penalty)
@@ -504,5 +543,47 @@ def shape_trajectory_rewards(output: TrajectoryBatch, raw_config: Mapping[str, A
     output["reasoning_span_violations"] = list(reasoning_violations)
     output["reasoning_span_violation_tokens"] = [list(tokens) for tokens in violation_tokens]
     output["reasoning_span_token_penalties"] = token_penalties
+    if config.closure_compiler.enabled:
+        output["closure_advantages"] = closure_advantages
     output["reward_shaping_versions"] = [config.schema_version] * batch_size
     refresh_trajectory_reward_shaping_metrics(output)
+
+
+def _failed_outcome(output: TrajectoryBatch, index: int, outcome: float) -> bool:
+    available = output.get("unshaped_reward_available")
+    if available is not None and not available[index]:
+        return False
+    results = output.get("verification_results")
+    if results is not None and results[index] is not None:
+        result = results[index]
+        if result.score is None:
+            return False
+        if result.passed is not None:
+            return not result.passed
+    return outcome <= 0
+
+
+def _charge_closure_violations(
+    group: Sequence[int],
+    violations: Sequence[Sequence[StructuralViolation]],
+    loss_masks: Sequence[Sequence[int]],
+    loop_advantages: list[list[float]],
+    compiler_advantages: list[list[float]],
+    config: ClosureCompilerConfig,
+) -> None:
+    located = [(index, error) for index in group for error in violations[index]]
+    total = sum(config.weight(error) for _, error in located)
+    scale = min(1.0, config.max_penalty / total) if total else 0.0
+    for index, error in located:
+        position = error.token_index
+        if (
+            position is None
+            or not 0 <= position < len(loss_masks[index])
+            or not loss_masks[index][position]
+        ):
+            raise ValueError(
+                "closure compiler violation must point to a sampled, unmasked token"
+            )
+        penalty = config.weight(error) * scale
+        loop_advantages[index][position] -= penalty
+        compiler_advantages[index][position] -= penalty
