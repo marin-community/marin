@@ -10,6 +10,8 @@ pinned v2-mix-026 pool. The arms differ in exactly one lever — the loop judge
 marin-logbooks issue #105 for the design record.
 """
 
+from fractions import Fraction
+
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
 from skyrlrecipe import ContextBudget, RecipePatch, sections
@@ -18,6 +20,7 @@ from experiments.post_training import rl
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
 from experiments.post_training.rl_presets import (
     STOP_TOKEN_IDS,
+    BatchMix,
     Layout,
     ModelPresets,
     Preset,
@@ -61,14 +64,70 @@ _ROLE_PLAN = SkyRLRolePlan(
     entrypoint="standard",
 )
 
-_POOL_NAME = "v2-mix-026@2026.11.27.709"
-_POOL_URI = (
-    "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-026/pools/2026.11.27.709"
+# The five-release selection (#105): one family per pinned release, built by the
+# task-selection step from the recipe in experiments/post_training/task_curation/
+# recipes. Both arms consume the identical selection, supplied at run time via
+# --tasks; the selection name is pinned once it is published.
+_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.3"
+
+# The five-release selection (#105): one family per release, exact shares per
+# training update. 13/13/13/13/12 groups at train_batch_size 64 sum to 64; the
+# three-family fractions are exact, the last family takes the remainder.
+FIVE_RELEASE_BATCH_MIX = BatchMix(
+    {
+        "calibforge": Fraction(13, 64),
+        "curriculum_easy": Fraction(13, 64),
+        "math_tir": Fraction(13, 64),
+        "reasoning_gym": Fraction(13, 64),
+        "terminal_pivot": Fraction(12, 64),
+    }
 )
-# The pinned v2-mix-026 pool: the .731/.709-line artifact .715 trained on
-# (published artifact `rl-data-campaign/v2-mix-026/pools@2026.11.27.709`,
-# fingerprint 25563c6a). Both arms consume the identical pool; the pool is
-# supplied at run time via --tasks so the binding never rebuilds it.
+
+# The five releases' task machines bind at trainer load, not in the pool:
+# math_tir declares required_backend=local (the task_spec default's LOCAL
+# template serves it); curriculum_easy and calibforge need task machines for
+# their image/package environments and get the default image_verifier shape
+# (Daytona 2cpu/4096MB/10240MB, network allow) the published envelopes sized.
+# terminal_pivot grades through the deployed remote judge (.131's endpoint).
+_TASK_SESSIONS = RecipePatch(
+    environment=sections.Environment(
+        task_sessions={
+            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
+            "local": {},
+            "retry": {"max_retries": 1, "wait_multiplier": 2},
+            "remote_judge": {
+                "base_url": "https://api.together.xyz/v1",
+                "api_key_env": "TOGETHER_API_KEY",
+            },
+            "task_spec": {
+                "task_machine_by_dataset": {
+                    "open-thoughts/TaskTrove": {
+                        "backend": "daytona",
+                        "cpus": 2,
+                        "memory_mb": 4096,
+                        "storage_mb": 10240,
+                        "gpus": 0,
+                        "network": "allow",
+                        "user": None,
+                        "startup_timeout": 600,
+                        "cleanup_timeout": 60,
+                    },
+                    "smartie-calibforge-rebuilt": {
+                        "backend": "daytona",
+                        "cpus": 2,
+                        "memory_mb": 4096,
+                        "storage_mb": 10240,
+                        "gpus": 0,
+                        "network": "allow",
+                        "user": None,
+                        "startup_timeout": 600,
+                        "cleanup_timeout": 60,
+                    },
+                }
+            },
+        }
+    )
+)
 
 _JUDGE_LAYOUT = Layout(
     name="mochi-loop-judge",
@@ -142,7 +201,11 @@ _SHARED_PROTOCOL = RecipePatch(
         ),
         rollout_buffer=sections.RolloutBuffer(
             max_staleness_steps=3,
-            batch_policy="rolling",
+            # full_batch is required by groups_per_family (BatchMix): each update trains
+            # on exactly the groups leased for it, 13/13/13/13/12 per family. The .715
+            # baseline used rolling at the same staleness; this is the stated deviation
+            # that exact family shares require.
+            batch_policy="full_batch",
             max_in_flight=1024,
         ),
     ),
@@ -202,9 +265,15 @@ _TIMEOUT_MASK = RecipePatch(
     ),
 )
 
-_CONTROL_RECIPE = Recipe(layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK))
+_CONTROL_RECIPE = Recipe(
+    layout=_JUDGE_LAYOUT,
+    fixed_reply_tokens=None,
+    config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK).merge(_TASK_SESSIONS),
+)
 _JUDGE_RECIPE = Recipe(
-    layout=_JUDGE_LAYOUT, fixed_reply_tokens=None, config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK).merge(_JUDGE_PATCH)
+    layout=_JUDGE_LAYOUT,
+    fixed_reply_tokens=None,
+    config=_SHARED_PROTOCOL.merge(_TIMEOUT_MASK).merge(_JUDGE_PATCH).merge(_TASK_SESSIONS),
 )
 
 
@@ -218,15 +287,21 @@ def _arm(name: str, recipe: Recipe) -> Preset:
         accepts_settings=True,
         accepts_init=True,
         checkpoints="none",
-        tasks=_POOL_NAME,
+        tasks=_SELECTION_NAME,
         model=_INITIALIZER,
         speculative_decoding_model=_DSPARK,
         evaluations=(),
+        # terminal_pivot's remote-judge training tasks are admitted explicitly (#105).
+        admits_judged_training=True,
+        batch_mix=FIVE_RELEASE_BATCH_MIX,
         seed=20261020,
         sample_namespace="datasets/mochi-rl",
         wandb_entity="marin-community",
         retention=SkyRLRetentionPolicy(resume_checkpoint_count=2, temporary_storage_ttl_days=3),
         temporary_output=True,
+        # Micro210 scores the export, so the launch runs with --export latest
+        # (and --checkpoints latest --checkpoint-every N); "best" selection needs an
+        # in-run evaluation panel these arms do not carry.
         export="none",
     )
 
