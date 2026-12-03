@@ -65,6 +65,7 @@ deadline bounds Pi's requests instead."""
 AUTHENTICATION_FAILURE_MARKER = "HARBOR_PI_MODEL_AUTHENTICATION_ERROR"
 CONTEXT_LENGTH_FAILURE_MARKER = "HARBOR_PI_CONTEXT_LENGTH_EXCEEDED"
 OUTPUT_PREVIEW_CHARACTERS = 1000
+OPENAI_CONNECTION_ERRORS = ("Connection error.", "Request timed out.")
 VALIDATE_OUTPUT_SCRIPT = (
     """
 const readline = require("readline");
@@ -456,15 +457,9 @@ async def run_pi(
 ) -> None:
     """Check the image's Pi, then run it on the task's instruction with the model relay.
 
-    When setup has its own deadline, the turn budget starts as soon as setup completes.
-    Signal kills, authentication errors, and relay upstream errors fail the attempt. The engine grades Pi's work
-    for context-length failures. It also grades non-zero exits after a relay callback ran.
-    For a non-zero exit before either callback runs, ``turn_start`` in Pi's output triggers a ``ConnectionError``.
-    Otherwise the original exit error propagates.
-
-    Raises:
-        ValueError: The task is not one user instruction, or it has no machine.
-        TimeoutError: The setup outlived ``options.setup_timeout``.
+    The engine grades context-length exits and ordinary non-zero exits after a completed turn.
+    Before a completed turn, a ``NonZeroAgentExitCodeError`` propagates. Pi transport errors in that case raise
+    ``ConnectionError`` for retry.
     """
     instruction = task_instruction(context.task)
     if context.machine is None:
@@ -474,25 +469,17 @@ async def run_pi(
         MachineEnvironment(context.machine, context.rollout_id),
         mcp_servers(context.task.environment_requirements.tool_providers),
     )
-    reached_relay = False
+    completed_turn = False
 
     async def relayed_complete(prompt: Prompt) -> ModelTurn:
-        nonlocal reached_relay
-        reached_relay = True
-        return await complete(prompt)
+        nonlocal completed_turn
+        turn = await complete(prompt)
+        completed_turn = True
+        return turn
 
-    async def relayed_tokenize(payload: dict[str, Any]) -> Any:
-        nonlocal reached_relay
-        reached_relay = True
-        return await tokenize(payload)
-
-    relay = ModelRelay(relayed_complete, relayed_tokenize)
+    relay = ModelRelay(relayed_complete, tokenize)
     async with serve_model_relay(context.machine, relay, port=options.relay_port):
-        try:
-            async with asyncio.timeout(options.setup_timeout):
-                await agent.setup()
-        except TimeoutError as error:
-            raise TimeoutError(f"Pi setup timed out after {options.setup_timeout} seconds") from error
+        await agent.setup()
         if options.setup_timeout is not None:
             context.begin_turn_budget()
         try:
@@ -503,24 +490,25 @@ async def run_pi(
             if relay.upstream_failure is not None:
                 # Pi stopped because the relay could not reach the policy model, so the attempt fails with that error.
                 raise relay.upstream_failure from error
-            if not reached_relay and isinstance(error, NonZeroAgentExitCodeError):
-                if began_model_turn(error.result.stdout):
-                    raise ConnectionError(
-                        f"No request of Pi's first model turn reached the model relay: {error}"
-                    ) from error
+            if not completed_turn and isinstance(error, NonZeroAgentExitCodeError):
+                if reported_connection_error(error.result.stdout):
+                    raise ConnectionError(f"Pi's first model turn failed in transport: {error}") from error
                 raise
             logger.warning("Pi failed in attempt %s; grading its work: %s", context.rollout_id, error)
 
 
-def began_model_turn(output: str | None) -> bool:
-    """Whether Pi's JSON event stream ``output`` started a turn, which Pi does before its first model request."""
-    for line in (output or "").splitlines():
+def reported_connection_error(output: str) -> bool:
+    """Check the last assistant message for the OpenAI SDK's transport errors."""
+    for line in reversed(output.splitlines()):
         try:
             event = json.loads(line)
         except ValueError:
             continue
-        if isinstance(event, dict) and event.get("type") == "turn_start":
-            return True
+        if not isinstance(event, dict) or event.get("type") != "message_end":
+            continue
+        message = event.get("message")
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            return message.get("stopReason") == "error" and message.get("errorMessage") in OPENAI_CONNECTION_ERRORS
     return False
 
 
@@ -541,9 +529,13 @@ class PiAgent:
 
     async def setup(self) -> None:
         """Create the agent directories, and check that the image's Pi has the pinned version."""
-        await self.environment.exec(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}", user="root")
-        await self.environment.exec(command=f"mkdir -p {INSTALLED_AGENT_DIR}", user="root")
-        await self.check_version()
+        try:
+            async with asyncio.timeout(self.options.setup_timeout):
+                await self.environment.exec(f"mkdir -p {AGENT_LOGS_DIR} && chmod 777 {AGENT_LOGS_DIR}", user="root")
+                await self.environment.exec(command=f"mkdir -p {INSTALLED_AGENT_DIR}", user="root")
+                await self.check_version()
+        except TimeoutError as error:
+            raise TimeoutError(f"Pi setup timed out after {self.options.setup_timeout} seconds") from error
 
     async def check_version(self) -> None:
         """Check that the environment image's Pi has the pinned version, and record that version."""

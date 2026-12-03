@@ -18,20 +18,18 @@ import pytest
 from shellbox.http_service import HttpRequest, HttpResponse
 from shellbox.machine import Command, ExitReason, Result
 from shellbox.process_session import SubprocessSession
-from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
 from taskcompendium.models import ConversationInput, ProviderRequirement, TextMessage
 
 from rolloutengine.agents.environment import MachineEnvironment
 from rolloutengine.agents.model_relay import ModelRelay, VllmTokenizer, chat_prompt
+from rolloutengine.agents.pi import agent as pi_agent
 from rolloutengine.agents.pi.agent import (
     MCP_INTERFACE,
     AgentKilledBySignalError,
     NonZeroAgentExitCodeError,
     PiAgent,
     PiOptions,
-    PiThinking,
     PiThinkingFormat,
-    mcp_servers,
     pi_harness,
 )
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy, ReplyMatch
@@ -50,9 +48,7 @@ from rolloutengine.recorder import harness_rollout
 from rolloutengine.test_support import (
     REPLAY_MODEL,
     ReplayEndpoint,
-    ReplayMachine,
     arithmetic_task,
-    recorded_commands,
     recorded_requests,
     replay_rollout,
     replay_scenarios,
@@ -60,81 +56,84 @@ from rolloutengine.test_support import (
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "pi"
-AGENT_REPLAY = replay_scenarios(FIXTURES / "harbor_replay.json")
 RELAY_REPLAY = replay_scenarios(FIXTURES / "harbor_relay_replay.json")
 MODEL = REPLAY_MODEL
 CONTEXT_REJECTION = (
     "This model's maximum context length is 32768 tokens. However, your request has 40000 input tokens. "
     "Please reduce the length of the input messages."
 )
-# The lifted harness also creates Harbor's agent log directory, which Harbor's trial creates before the agent runs.
-LOG_DIRECTORY_EXCHANGE = {
-    "command": "mkdir -p /logs/agent && chmod 777 /logs/agent",
-    "user": "root",
-    "env": {},
-    "cwd": None,
-    "timeout": None,
-    "exit_code": 0,
-    "stdout": "",
-    "stderr": "",
-}
 
 
 def task(instruction: str = "Say done.", **update):
     return arithmetic_task(context=ConversationInput(events=(TextMessage(role="user", content=instruction),)), **update)
 
 
-def pi_options(recorded: dict[str, Any], **overrides) -> PiOptions:
-    return PiOptions(
-        model=MODEL,
-        thinking_format=PiThinkingFormat(recorded["thinking_format"]),
-        max_input_tokens=recorded["max_input_tokens"],
-        max_output_tokens=recorded["max_output_tokens"],
-        compaction_reserve_tokens=recorded.get("compaction_reserve_tokens"),
-        version=recorded.get("version"),
-        thinking=None if recorded.get("thinking") is None else PiThinking(recorded["thinking"]),
-        mcp_excluded_tools=tuple(recorded.get("mcp_excluded_tools", ())),
-        **overrides,
-    )
-
-
 def mcp_provider(transport: str, url: str) -> ProviderRequirement:
     return ProviderRequirement(action_interface=MCP_INTERFACE, initial_state={"transport": transport, "url": url})
 
 
-@pytest.mark.parametrize("scenario", sorted(AGENT_REPLAY))
-async def test_pi_runs_harbors_commands_and_classifies_its_failures(scenario):
-    recorded = AGENT_REPLAY[scenario]
-    exchanges = [LOG_DIRECTORY_EXCHANGE, *recorded["machine"]]
-    machine = ReplayMachine(exchanges, HARBOR_SHELL_PREFIX)
-    providers = {server["name"]: mcp_provider(server["transport"], server["url"]) for server in recorded["mcp_servers"]}
-    agent = PiAgent(pi_options(recorded["options"]), MachineEnvironment(machine, "fixture"), mcp_servers(providers))
+@pytest.mark.skipif(
+    shutil.which("node") is None or shutil.which("stdbuf") is None, reason="Pi's launch command needs Node and coreutils"
+)
+async def test_pi_passes_dash_led_instructions_and_disables_the_http_idle_timeout(tmp_path, monkeypatch):
+    class LocalPi:
+        async def run(self, command: Command) -> Result:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                command.argv,
+                cwd=tmp_path,
+                env={**command.env, "HOME": str(tmp_path), "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+                capture_output=True,
+                timeout=10,
+            )
+            return Result(result.returncode, result.stdout, result.stderr, False, False, ExitReason.EXITED)
 
-    outcome = None
-    try:
-        await agent.setup()
-        await agent.run(recorded["instruction"])
-    except Exception as error:
-        outcome = type(error).__name__
+        async def upload(self, source: Path, target: str) -> None:
+            shutil.copyfile(source, target)
 
-    assert outcome == recorded["outcome"]
-    assert machine.commands == recorded_commands(exchanges)
-
-
-@pytest.mark.skipif(shutil.which("node") is None, reason="Pi's settings command runs under Node")
-def test_pi_settings_disable_its_http_idle_timeout_and_keep_other_settings(tmp_path):
-    # Pi's default 5-minute idle timeout abandoned model turns that the relay was still generating.
+    pi = tmp_path / "pi"
+    pi.write_text(
+        """#!/bin/bash
+if [[ "$1" == --version ]]; then
+  echo 0.87.0
+  exit
+fi
+while (( $# )); do
+  case "$1" in
+    --print|--no-session) shift ;;
+    --mode|--provider|--model|--extension) shift 2 ;;
+    --) shift; break ;;
+    *) exit 2 ;;
+  esac
+done
+[[ $# == 1 ]] || exit 2
+printf '%s' "$1"
+"""
+    )
+    pi.chmod(0o755)
+    logs = tmp_path / "logs"
+    monkeypatch.setattr(pi_agent, "AGENT_LOGS_DIR", str(logs))
+    monkeypatch.setattr(pi_agent, "INSTALLED_AGENT_DIR", str(tmp_path / "installed-agent"))
+    monkeypatch.setattr(pi_agent, "STAGING_DIR_TEMPLATE", str(tmp_path / "pi.XXXXXXXX"))
     settings_path = tmp_path / ".pi" / "agent" / "settings.json"
     settings_path.parent.mkdir(parents=True)
-    settings_path.write_text(json.dumps({"theme": "dark", "compaction": {"enabled": False, "custom": 1}}))
-    options = PiOptions(
-        model=MODEL, thinking_format=PiThinkingFormat.CHAT_TEMPLATE, max_input_tokens=32768, max_output_tokens=4096
+    settings_path.write_text(
+        json.dumps({"theme": "dark", "compaction": {"enabled": False, "custom": 1}, "httpIdleTimeoutMs": 5})
     )
-    agent = PiAgent(options, MachineEnvironment(ReplayMachine([], HARBOR_SHELL_PREFIX), "fixture"), {})
+    options = PiOptions(
+        model=MODEL,
+        thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
+        max_input_tokens=32768,
+        max_output_tokens=4096,
+        version="0.87.0",
+    )
+    agent = PiAgent(options, MachineEnvironment(LocalPi(), "fixture"), {})
+    instruction = "- Preserve the 'state dictionary'.\n- Say done."
 
-    command = agent.register_settings_command()
-    subprocess.run(["bash", "-c", command], env={**os.environ, "HOME": str(tmp_path)}, check=True)
+    await agent.setup()
+    await agent.run(instruction)
 
+    assert (logs / "pi.txt").read_text() == instruction + "\n"
     assert json.loads(settings_path.read_text()) == {
         "theme": "dark",
         "compaction": {
@@ -483,37 +482,49 @@ async def test_pi_harness_fails_the_attempt_when_a_signal_kills_pi():
     assert isinstance(interrupted.value.__cause__, AgentKilledBySignalError)
 
 
-PI_EVENTS_WITHOUT_A_RESPONSE = "\n".join(
-    json.dumps(event)
-    for event in (
-        {"type": "session", "version": 3, "cwd": "/app"},
-        {"type": "agent_start"},
-        {"type": "turn_start"},
-        {"type": "message_start", "message": {"role": "system", "content": "x" * 4000}},
-        {"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "504 timeout"}},
-    )
-)
-
-
 @pytest.mark.parametrize(
-    ("output", "failure", "evidence"),
+    ("route", "error", "failure"),
     [
-        (PI_EVENTS_WITHOUT_A_RESPONSE, ConnectionError, "504 timeout"),
-        ("Error: Unknown option: - You are given a task", NonZeroAgentExitCodeError, "Unknown option: -"),
+        (None, "Connection error.", ConnectionError),
+        ("/tokenize", "Connection error.", ConnectionError),
+        ("/v1/chat/completions", '400 "one completion per request is required"', NonZeroAgentExitCodeError),
+        (None, "Extension failed to prepare the request", NonZeroAgentExitCodeError),
     ],
-    ids=["lost-requests", "rejected-arguments"],
+    ids=["lost-connection", "lost-completion-after-tokenize", "relay-rejection", "local-failure"],
 )
-async def test_pi_harness_fails_an_exit_before_any_relayed_request_with_pis_output(output, failure, evidence):
-    class UnrelayedPi(SimulatedPiMachine):
+async def test_pi_harness_reports_errors_before_first_completion(route, error, failure):
+    class FailingPi(SimulatedPiMachine):
         async def run(self, command: Command) -> Result:
-            if "pi --print" in command.argv[4]:
-                return Result(1, output.encode(), b"", False, False, ExitReason.EXITED)
-            return await super().run(command)
+            if "pi --print" not in command.argv[4]:
+                return await super().run(command)
+            if route is not None:
+                async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{self.port}", timeout=10) as client:
+                    if route == "/tokenize":
+                        response = await client.post(route, json={"model": MODEL, "messages": []})
+                        assert response.json() == {"count": 2, "tokens": [1, 2]}
+                    else:
+                        response = await client.post(route, json={"model": MODEL, "messages": [], "n": 2})
+                        assert response.status_code == 400
+            output = "\n".join(
+                json.dumps(event)
+                for event in (
+                    {"type": "turn_start"},
+                    {"type": "message_start", "message": {"role": "user", "content": "x" * 4000}},
+                    {
+                        "type": "message_end",
+                        "message": {"role": "assistant", "stopReason": "error", "errorMessage": error},
+                    },
+                )
+            )
+            return Result(1, output.encode(), b"", False, False, ExitReason.EXITED)
 
     async def unexpected_model(_request):
         raise AssertionError("Pi never reached the model")
 
-    machine = UnrelayedPi(available_port(), 1)
+    async def tokenize(_payload):
+        return {"count": 2, "tokens": [1, 2]}
+
+    machine = FailingPi(available_port(), 1)
     options = PiOptions(
         model=MODEL,
         thinking_format=PiThinkingFormat.CHAT_TEMPLATE,
@@ -523,7 +534,7 @@ async def test_pi_harness_fails_an_exit_before_any_relayed_request_with_pis_outp
     )
     with pytest.raises(RolloutInterrupted) as interrupted:
         await harness_rollout(
-            pi_harness(options, unavailable_tokenizer),
+            pi_harness(options, tokenize),
             task("- You are given a task" + " with a long instruction" * 200),
             unexpected_model,
             limits=rollout_limits(max_turns=None),
@@ -532,7 +543,7 @@ async def test_pi_harness_fails_an_exit_before_any_relayed_request_with_pis_outp
 
     assert type(interrupted.value.__cause__) is failure
     assert interrupted.value.rollout.failure is not None
-    assert evidence in interrupted.value.rollout.failure.diagnostics["error"]
+    assert json.dumps(error) in interrupted.value.rollout.failure.diagnostics["error"]
 
 
 async def test_pi_harness_fails_the_attempt_with_the_error_of_a_failed_tokenizer():
