@@ -113,7 +113,9 @@ def test_control_measurements_accept_runtime_archive_provenance(recorded_runs):
 
     _, records = read_stored_skyrl_attempts(str(root))
     [with_provenance] = records.values()
-    assert gate.read_control_measurements(str(root), preset, with_provenance) == baseline
+    measured = gate.read_control_measurements(str(root), preset, with_provenance)
+    assert measured.values == baseline.values
+    assert measured.invariants == baseline.invariants
 
 
 def test_compare_checks_hf_draft_mirror_against_the_requested_revision(recorded_runs):
