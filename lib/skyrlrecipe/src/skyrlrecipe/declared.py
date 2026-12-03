@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, PlainSerializer, PositiveInt
+from pydantic import AfterValidator, Field, PlainSerializer, PositiveInt, model_validator
 
 from .model import FrozenMap, NumberMap, OpenMap, Section, SectionMap, thaw, unset_field
 from .sampling import EvalSamplingParams
@@ -75,7 +75,7 @@ class SequenceRule(Section):
     high: int | float | None = unset_field()
 
 
-EvaluationSchedule = Literal["every_evaluation", "final"]
+EvaluationSchedule = Literal["every_evaluation", "final", "steps"]
 
 
 class EvaluationProfile(Section):
@@ -83,6 +83,13 @@ class EvaluationProfile(Section):
     n_samples_per_prompt: PositiveInt | None = None
     data_files: Annotated[tuple[Annotated[str, Field(min_length=1)], ...], Field(min_length=1)] | None = None
     schedule: EvaluationSchedule = "every_evaluation"
+    steps: tuple[PositiveInt, ...] = ()
+
+    @model_validator(mode="after")
+    def explicit_steps_match_schedule(self) -> EvaluationProfile:
+        if (self.schedule == "steps") != bool(self.steps):
+            raise ValueError("steps schedules require explicit steps; other schedules cannot declare steps")
+        return self
 
 
 class EvaluationMinimum(Section):
@@ -128,6 +135,7 @@ class EvaluationCallback(Section):
     eval_steps: int = unset_field()
     eval_on_train_end: bool = unset_field()
     eval_before_train: bool = unset_field()
+    primary_evaluation_steps: tuple[PositiveInt, ...] | None = unset_field()
     additional_evaluations: SectionMap[EvaluationProfile] | None = unset_field()
     metric_groups: Annotated[Mapping[str, tuple[str, ...]], AfterValidator(FrozenMap), PlainSerializer(thaw)] | None = (
         unset_field()

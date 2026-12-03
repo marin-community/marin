@@ -90,6 +90,8 @@ def record_evaluation_profiles(config: DictConfig, profiles: Mapping[str, Evalua
 
 def evaluation_profile_due(profile: EvaluationProfile, *, step: int, last_step: bool) -> bool:
     """Whether an additional evaluation runs at this evaluation event."""
+    if profile.schedule == "steps":
+        return step in profile.steps
     return profile.schedule == "every_evaluation" or last_step and step > 0
 
 

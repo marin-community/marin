@@ -1653,14 +1653,18 @@ class RayPPOTrainer:
         with timer:
             async with self._evaluation_session() as pool:
                 async with asyncio.TaskGroup() as tasks:
-                    native = tasks.create_task(self.eval(evaluation_pool=pool))
+                    native = (
+                        tasks.create_task(self.eval(evaluation_pool=pool))
+                        if self.callback_handler.primary_evaluation_due(state)
+                        else None
+                    )
                     additional = [
                         tasks.create_task(
                             self.callback_handler.collect_evaluation(callback, state, trainer=self, pool=pool)
                         )
                         for callback in self.callback_handler.callbacks
                     ]
-                eval_metrics = native.result()
+                eval_metrics = {} if native is None else native.result()
                 for task in additional:
                     eval_metrics.update(task.result())
             self._control = await self.callback_handler.call_event_async(

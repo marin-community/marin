@@ -478,6 +478,8 @@ class EvaluationCallback(TrainerCallback):
         eval_steps: Evaluate every N completed steps; non-positive values disable evaluation.
         eval_on_train_end: Evaluate the final policy. A final profile also requests this evaluation.
         eval_before_train: Evaluate the initial policy.
+        primary_evaluation_steps: Restrict the primary dataset to these steps and request
+            evaluation events there; None keeps the primary dataset at every event.
         additional_evaluations: Named sampling, sample count, dataset and schedule overrides.
             The schedule is every_evaluation or final (the configured last update only).
             A final profile at an off-periodic last update evaluates the primary dataset too.
@@ -494,6 +496,7 @@ class EvaluationCallback(TrainerCallback):
         eval_steps: int = DEFAULT_EVALUATION_STEPS,
         eval_on_train_end: bool = True,
         eval_before_train: bool = True,
+        primary_evaluation_steps: List[int] | None = None,
         additional_evaluations: Dict[str, EvaluationProfile] | None = None,
         metric_groups: Dict[str, List[str]] | None = None,
         stop_when: Dict[str, Dict[str, float]] | None = None,
@@ -501,6 +504,9 @@ class EvaluationCallback(TrainerCallback):
         self.eval_steps = eval_steps
         self.eval_on_train_end = eval_on_train_end
         self.eval_before_train = eval_before_train
+        self.primary_evaluation_steps = (
+            None if primary_evaluation_steps is None else frozenset(primary_evaluation_steps)
+        )
         self.additional_evaluations = additional_evaluations or {}
         self.metric_groups = metric_groups or {}
         self.stop_when = {name: EvaluationStopConfig(**value) for name, value in (stop_when or {}).items()}
@@ -508,6 +514,9 @@ class EvaluationCallback(TrainerCallback):
         self._initial_step: int | None = None
         if any(not keys for keys in self.metric_groups.values()):
             raise ValueError("evaluation metric groups must be nonempty")
+
+    def primary_evaluation_due(self, state: TrainerState) -> bool:
+        return self.primary_evaluation_steps is None or state.global_step in self.primary_evaluation_steps
 
     async def collect_evaluation(self, state, *, trainer, pool):
         metrics = {}
@@ -569,7 +578,14 @@ class EvaluationCallback(TrainerCallback):
         control: TrainerControl,
         **kwargs,
     ) -> Optional[TrainerControl]:
-        if self.eval_steps > 0 and state.global_step % self.eval_steps == 0:
+        periodic = self.eval_steps > 0 and state.global_step % self.eval_steps == 0
+        primary = self.primary_evaluation_steps is not None and state.global_step in self.primary_evaluation_steps
+        named = any(
+            profile.schedule == "steps"
+            and evaluation_profile_due(profile, step=state.global_step, last_step=state.is_last_step)
+            for profile in self.additional_evaluations.values()
+        )
+        if periodic or primary or named:
             control.should_evaluate = True
         return control
 
@@ -580,11 +596,12 @@ class EvaluationCallback(TrainerCallback):
         **kwargs,
     ) -> Optional[TrainerControl]:
         final_due = any(
-            profile.schedule == "final"
+            profile.schedule in {"final", "steps"}
             and evaluation_profile_due(profile, step=state.global_step, last_step=state.is_last_step)
             for profile in self.additional_evaluations.values()
         )
-        if (self.eval_on_train_end and self.eval_steps > 0) or final_due:
+        primary_due = self.primary_evaluation_steps is not None and state.global_step in self.primary_evaluation_steps
+        if (self.eval_on_train_end and self.eval_steps > 0) or final_due or primary_due:
             control.should_evaluate = True
         return control
 

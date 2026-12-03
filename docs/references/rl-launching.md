@@ -4,6 +4,16 @@ Marin RL experiments use one artifact entry point for planning and execution. Th
 constructs the complete graph locally, which makes deterministic configuration errors fail before
 Iris accepts a coordinator job or allocates GPUs.
 
+Evaluation profiles support `schedule: steps` with an explicit positive `steps` list.
+These profiles request evaluation events even between periodic evaluations. The
+evaluation callback's `primary_evaluation_steps` limits the primary dataset to the
+listed updates; leaving it unset preserves primary evaluation at every event.
+Use this to run a small primary monitor at updates20/40/60/80 and named full panels
+at50/100 without generating the primary monitor again at the full-panel checkpoints.
+Replace prior evaluation callbacks when changing an experiment's schedule, and bind
+the primary monitor dataset and sampling seed explicitly. Final-step profiles also
+request evaluation when resuming an already-completed horizon.
+
 ## Experiment entry point
 
 An RL launch module defines a `main` that returns the terminal artifact handles and uses

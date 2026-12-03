@@ -425,6 +425,10 @@ class TrainerCallback(ABC):
         """Collect additional sources within the trainer's frozen evaluation session."""
         return {}
 
+    def primary_evaluation_due(self, state: TrainerState) -> bool:
+        """Whether an evaluation event includes the primary dataset."""
+        return True
+
     async def on_evaluate_async(
         self,
         state: TrainerState,
@@ -588,6 +592,9 @@ class CallbackHandler:
                 self._handle_error(callback, event, e)
 
         return control
+
+    def primary_evaluation_due(self, state: TrainerState) -> bool:
+        return all(callback.primary_evaluation_due(state) for callback in self.callbacks)
 
     async def collect_evaluation(
         self, callback: TrainerCallback, state: TrainerState, *, trainer, pool
