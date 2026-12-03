@@ -1268,7 +1268,7 @@ def main() -> None:
         metavar="SHA256=PATH",
         help="Queue path override for a run binding digest; repeatable.",
     )
-    parser.add_argument("--json", type=Path, help="Write the JSON report here (text is always printed).")
+    parser.add_argument("--json", help="Write the JSON report here (text is always printed); local or storage:// URL.")
     args = parser.parse_args()
     logging.basicConfig(level=logging.WARNING)
     queue_overrides = {}
@@ -1300,7 +1300,7 @@ def main() -> None:
         )
     print(render_text(report))
     if args.json is not None:
-        args.json.write_text(json.dumps(report, indent=2, default=str) + "\n")
+        StoragePath(args.json).write_text(json.dumps(report, indent=2, default=str) + "\n")
 
 
 def _parse_since(value: str) -> dt.datetime:
