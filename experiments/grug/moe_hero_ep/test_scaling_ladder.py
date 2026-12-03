@@ -189,12 +189,12 @@ def test_d6144_rejects_a_schedule_that_would_rebuild_its_history_differently():
 def test_scaling_ladder_keeps_hero_checkpoints_separate_from_shared_scratch(monkeypatch, size, bucket):
     monkeypatch.setenv("MARIN_PREFIX", "s3://marin-us-east-02a/marin")
     monkeypatch.setenv("MARIN_TEMP_PREFIX", "s3://marin-us-east-08a")
+    monkeypatch.setattr("marin.execution.artifact.read_record", lambda _path: None)
     run_id = f"test-{size}"
     step = build_ladder_run(run_id=run_id, size=size, version="2026.08.18")
     output_path = f"s3://marin-us-east-02a/marin/grug/{run_id}/v"
-    ctx = dataclasses.replace(
-        StepContext.for_fingerprint(runtime_arg_keys=step.runtime_args, deps=step.deps),
-        output_path=output_path,
+    ctx = StepContext.for_run(
+        output_path, "s3://marin-us-east-02a/marin", runtime_args=step.runtime_args, deps=step.deps
     )
 
     run = step.build_config(ctx)
