@@ -23,6 +23,7 @@ from dashboard_stitch import stitch_all
 from errors import FinelogUnavailableError
 from finelog_health import FinelogHealth, FinelogRole
 from github_source import GithubSource
+from iris_source import PeerPreemptibleCapacity
 from k8s_source import K8sFleet
 from relay_health import RelaySenderStatus
 from server import create_app
@@ -141,6 +142,7 @@ def test_alert_rules_define_nodata_and_error_behavior():
     # Most alert endpoints return explicit zeros when healthy.
     for rule in _rules():
         no_data_ok = rule["uid"].startswith("coreweave-storage-") or rule["uid"] in {
+            "iris-preemptible-capacity-high",
             "node-runtime-filesystem-full",
             CHECKPOINT_ALERT_UID,
         }
@@ -167,6 +169,19 @@ class _FakeIris:
                 "last_contact_age_seconds": 3,
                 "value": 0,
             }
+        ]
+
+    def peer_preemptible_capacity(self) -> list[PeerPreemptibleCapacity]:
+        return [
+            PeerPreemptibleCapacity(
+                cluster="cw-a",
+                chip_type="gb200",
+                idle=1,
+                batch=2,
+                scavenger=1,
+                total=8,
+                idle_or_preemptible_percent=50.0,
+            )
         ]
 
 

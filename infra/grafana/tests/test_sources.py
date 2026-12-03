@@ -262,6 +262,71 @@ def test_controller_non_200_raises_upstream_error():
     assert excinfo.value.status_code == 502
 
 
+def test_preemptible_capacity_counts_idle_and_low_priority_chips_from_fresh_peers():
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    availability = {
+        "version": 3,
+        "observationEpochMs": str(now_ms),
+        "amounts": {"gb200": "10"},
+        "totalAmounts": {"gb200": "100"},
+        "heldByBand": [
+            {"band": "PRIORITY_BAND_BATCH", "amounts": {"gb200": "25"}},
+            {"band": "PRIORITY_BAND_SCAVENGER", "amounts": {"gb200": "10"}},
+            {"band": "PRIORITY_BAND_INTERACTIVE", "amounts": {"gb200": "55"}},
+        ],
+    }
+    peers = [
+        {
+            "peerId": cluster,
+            "reachable": True,
+            "backends": [{"kind": "kubernetes", "availability": snapshot}],
+        }
+        for cluster, snapshot in [
+            ("cw-fresh", availability),
+            ("cw-stale", {**availability, "observationEpochMs": str(now_ms - 600_000)}),
+        ]
+    ]
+
+    source = _iris(lambda request: httpx.Response(200, json={"peers": peers}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "cluster": "cw-fresh",
+            "chip_type": "gb200",
+            "idle": 10,
+            "batch": 25,
+            "scavenger": 10,
+            "total": 100,
+            "idle_or_preemptible_percent": 45.0,
+        }
+    ]
+
+
+def test_preemptible_capacity_surfaces_unsupported_snapshot_schema():
+    peer = {
+        "peerId": "cw-new",
+        "reachable": True,
+        "backends": [
+            {
+                "kind": "kubernetes",
+                "availability": {
+                    "version": 4,
+                    "observationEpochMs": str(int(datetime.now(UTC).timestamp() * 1000)),
+                },
+            }
+        ],
+    }
+    source = _iris(lambda request: httpx.Response(200, json={"peers": [peer]}))
+    with _app(source) as client:
+        response = client.get("/iris/marin/alerts/preemptible_capacity")
+
+    assert response.status_code == 502
+    assert response.json()["source"] == "iris"
+
+
 # --- GithubSource ----------------------------------------------------------
 
 
