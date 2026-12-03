@@ -21,6 +21,7 @@ from finestore.rl.curation import (
     OversightEvidence,
     OversightLevel,
     Verdict,
+    huggingface_dataset_url,
 )
 from finestore.rl.status_taxonomy import DataRestriction
 
@@ -38,6 +39,8 @@ from experiments.post_training.task_curation.source import (
 TASK_TROVE_PUBLIC = "open-athena/task-trove"
 PUBLIC_STAGED_REVISION = "5d6a5c9cbbf1541ae7325cbdba290a102ab05ca0"
 CAMPAIGN_ISSUE = "https://github.com/marin-community/marin/issues/10305"
+MATHTIR_DEDUP_REPO = "open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-dedup-20261203-v1"
+MATHTIR_DEDUP_REVISION = "dddb6e9278488647988ff03e27b174c2b86bda47"
 
 STAGE3_IMAGE_CAVEAT = (
     "Container image material is host-local and excluded from the screened release, so this "
@@ -141,6 +144,11 @@ def sources() -> list[RlDataSource]:
     swesmith = _public_release("smartie-continuation-20261016/swesmith", "0e8137a6a1eca1e2c8c12eeb90a16c5d7f1f750c")
     staged_v1 = _public_release("smartie-swesmith-staged-v1", PUBLIC_STAGED_REVISION)
     staged_v2 = _public_release("smartie-swesmith-staged-v2", PUBLIC_STAGED_REVISION)
+    mathtir_dedup = SourceReference(
+        MATHTIR_DEDUP_REPO,
+        MATHTIR_DEDUP_REVISION,
+        huggingface_dataset_url(MATHTIR_DEDUP_REPO, MATHTIR_DEDUP_REVISION),
+    )
     return [
         RlDataSource(
             info=SourceInfo(
@@ -872,6 +880,41 @@ def sources() -> list[RlDataSource]:
                     "and none were used in run 2026.10.19.57",
                     reviewed=778,
                     evidence_url=_pinned_blob(staged_v2, "manifest.json"),
+                ),
+            )
+        ),
+        RlDataSource(
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="nemotron-ultra-math-tir-boxed-v11-dedup",
+                upstream_name="Nemotron Ultra math_tir v11 de-duplicated campaign release",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.NEMOTRON,
+                family="math-answer",
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release"),
+                notes=(
+                    "1,501 first-of-group survivors of the math_tir Boxed v11 release "
+                    "(open-athena/nemotron-ultra-rlvr1-math-tir-boxed-v11-20261202-v1 @ "
+                    "932028430a8a3c8319858a4d0ca313b0da33c7fd, 5,591 rows), dropping 4,090 exact "
+                    "upstream repeats Nemotron-RL-Ultra-Training-Blends publishes under different "
+                    "provenance. Rows are grouped by the taskcompendium deduplication_key and the "
+                    "first row of each group in source order is kept, with every survivor's bytes "
+                    "unchanged. Selection-time dedup previously collapsed the release to the same "
+                    "1,501 tasks, so the training population is unchanged. 40 rows fail closed on "
+                    "their own reference (reward 0 against their positive control, so they can "
+                    "never pay a false reward); they are retained. The release manifest and "
+                    "per-group lineage receipts record the kept and dropped rows."
+                ),
+                dataset=mathtir_dedup,
+                independent_qc=IndependentQC(
+                    verdict=Verdict.SOME_ISSUES,
+                    method="read-back verification of the pinned release (sha256, row count, TaskSpec parse, "
+                    "row checksums) plus the parent v11 conversion checks and positive-control sweep; "
+                    "no independent model review of the task text",
+                    reviewed=1501,
+                    admitted=1501,
+                    evidence_url=_pinned_blob(mathtir_dedup, "manifest.json"),
                 ),
             )
         ),
