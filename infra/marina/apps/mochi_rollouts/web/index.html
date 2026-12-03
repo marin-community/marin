@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mochi rollouts</title>
+  <link rel="stylesheet" href="./style.css">
+  <script src="./app.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <h1>Mochi rollouts</h1>
+    <label for="run">Mochi run</label>
+    <select id="run"><option value="">Choose a run</option></select>
+    <form id="source">
+      <label for="path">Rollout path</label>
+      <div class="path">
+        <input id="path" placeholder="s3://bucket/path or gs://bucket/path" required spellcheck="false">
+        <button>Open</button>
+      </div>
+    </form>
+    <p class="links">
+      <a href="../3/">.129 sampled charts</a>
+      <a href="../3/?run=mix026">v2-mix-026 sampled charts</a>
+      <a href="https://github.com/marin-community/marin-logbooks/issues/91">Campaign logbook</a>
+    </p>
+    <p id="status" role="status"></p>
+    <section id="results" aria-label="Rollout data"></section>
+  </main>
+</body>
+</html>

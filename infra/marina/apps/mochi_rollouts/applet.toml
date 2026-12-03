@@ -1,0 +1,5 @@
+applet_id = "4e4b5c39-f669-4d7c-bc16-89eefd8c1df4"
+title = "Mochi rollouts"
+description = "Browse retained Mochi training rollouts or open rollout data from object storage."
+python_entrypoint = "server.app:create_api"
+build_command = "mkdir -p dist && cp web/index.html web/app.js web/style.css dist/"

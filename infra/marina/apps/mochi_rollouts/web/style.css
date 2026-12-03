@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+body { margin: 0; }
+main { max-width: 68rem; margin: 0 auto; padding: 2rem 1.25rem; }
+h1 { line-height: 1.1; }
+label { display: block; font-weight: 600; margin: 1rem 0 .3rem; }
+input, select, button { font: inherit; padding: .4rem .55rem; }
+.path, .links { display: flex; flex-wrap: wrap; gap: .6rem 1rem; }
+.path input { flex: 1 1 25rem; min-width: 0; }
+a, li { overflow-wrap: anywhere; }
+ul { padding-left: 1.4rem; }
+li { margin: .25rem 0; }
+details { margin: .75rem 0; padding: .5rem .8rem; border: 1px solid GrayText; border-radius: .3rem; }
+summary { cursor: pointer; font-weight: 600; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
