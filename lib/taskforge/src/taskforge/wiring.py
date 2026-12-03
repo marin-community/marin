@@ -66,7 +66,7 @@ from taskforge.resources.sandbox.factories import (
 )
 from taskforge.resources.sandbox.metered import MachineMeter, metered
 from taskforge.resources.verifier import RoundVerifier
-from taskforge.resources.web import ParallelWeb, WebClient, WebFetch, WebSearch, fetch, search
+from taskforge.resources.web import ParallelWeb, UnavailableWeb, WebClient, WebFetch, WebSearch, fetch, search
 from taskforge.stages.rules import default_review
 
 
@@ -338,7 +338,6 @@ async def runtime(
         },
         meter,
     )
-    headers = {"x-api-key": parallel_api_key}
     async with AsyncExitStack() as owned:
         clients: dict[str, CompletionBackend] = {}
         roles = (
@@ -361,8 +360,15 @@ async def runtime(
                 provider.backoff_maximum,
                 provider.backoff_factor,
             )
-        http = await owned.enter_async_context(
-            httpx.AsyncClient(base_url="https://api.parallel.ai/v1/", headers=headers, timeout=60)
-        )
-        resources = replace(build_resources(policy, clients, factories, ParallelWeb(http)), meter=meter)
+        web: WebClient
+        if parallel_api_key:
+            http = await owned.enter_async_context(
+                httpx.AsyncClient(
+                    base_url="https://api.parallel.ai/v1/", headers={"x-api-key": parallel_api_key}, timeout=60
+                )
+            )
+            web = ParallelWeb(http)
+        else:
+            web = UnavailableWeb()
+        resources = replace(build_resources(policy, clients, factories, web), meter=meter)
         yield build_config(policy, arm, factories), resources
