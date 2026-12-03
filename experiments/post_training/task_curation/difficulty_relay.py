@@ -30,6 +30,7 @@ from experiments.post_training.task_curation.difficulty_provider import (
     ProviderGate,
     ProviderLimits,
     ProviderUnavailable,
+    bearer_headers,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -45,7 +46,7 @@ def budget_relay(
     *,
     endpoint: str,
     model: str,
-    api_key: str,
+    api_key: str | None,
     tokenizer_model: str,
     tokenizer_revision: str,
     parameters: dict,
@@ -58,6 +59,9 @@ def budget_relay(
 
     The upstream credential remains in the trusted host. Every actual request and
     response is retained before returning it to Harbor. Server usage is authoritative.
+    ``api_key=None`` sends no Authorization header: routes that ride a controller
+    proxy as anonymous admin (trusted CIDRs) reject any bearer the proxy cannot
+    verify, and the forwarder injects the upstream credential server-side.
     """
     if re.fullmatch(r"[0-9a-f]{40}", tokenizer_revision) is None:
         raise ValueError("Difficulty tokenization requires an immutable Hugging Face revision")
@@ -67,8 +71,9 @@ def budget_relay(
     numbers = Counter()
     provider = ProviderGate(provider_limits)
     lock = Lock()
+    headers = bearer_headers(api_key)
     with httpx.Client(
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers=headers,
         timeout=httpx.Timeout(
             provider_limits.request_timeout,
             connect=min(REQUEST_TIMEOUT, provider_limits.request_timeout),

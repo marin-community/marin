@@ -37,6 +37,17 @@ class ProviderLimits:
             raise ValueError("Provider capacity, attempts and request timeout must be positive")
 
 
+def bearer_headers(api_key: str | None) -> dict[str, str]:
+    """Headers for one provider route; None sends no Authorization header.
+
+    Routes that ride a controller proxy as anonymous admin (trusted CIDRs) must
+    send no bearer: the proxy verifies any present Authorization header before
+    its anonymous path and rejects one it cannot verify. Such routes inject the
+    upstream credential server-side (the GLM forwarder).
+    """
+    return {} if api_key is None else {"Authorization": f"Bearer {api_key}"}
+
+
 class ProviderUnavailable(Exception):
     """The request remained outside provider capacity without reaching the model."""
 

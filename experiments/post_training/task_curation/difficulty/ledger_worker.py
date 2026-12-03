@@ -283,7 +283,9 @@ def main() -> None:
     run_seal = RunSealState(
         config.solver.value, tuple(source.sample.source_id for source in sources), datetime.now(UTC).isoformat()
     )
-    key = "EMPTY" if config.api_key_secret is None else require_secret(config.api_key_secret)
+    # api_key_secret=None means the route sends no Authorization header (the hosted
+    # route rides the hub proxy anonymously; the forwarder injects the credential).
+    key = None if config.api_key_secret is None else require_secret(config.api_key_secret)
     judge = config.judge
     judge_root = args.local_root / "judge"
     if judge is not None:
@@ -309,7 +311,7 @@ def main() -> None:
             budget_relay(
                 endpoint=judge.endpoint,
                 model=judge.api_model,
-                api_key=require_secret(judge.api_key_secret) if judge.api_key_secret else "EMPTY",
+                api_key=require_secret(judge.api_key_secret) if judge.api_key_secret else None,
                 tokenizer_model=judge.identity.tokenizer,
                 tokenizer_revision=judge.identity.tokenizer_revision,
                 parameters={"temperature": JUDGE_TEMPERATURE},

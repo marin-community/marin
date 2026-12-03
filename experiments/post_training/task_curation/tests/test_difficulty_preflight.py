@@ -12,6 +12,7 @@ from taskcompendium.models import TaskSpec
 
 from experiments.post_training.glm import GLM_MODEL
 from experiments.post_training.task_curation import difficulty_preflight, difficulty_prepared
+from experiments.post_training.task_curation.difficulty import runtime as difficulty_runtime
 from experiments.post_training.task_curation.difficulty_contracts import (
     CONTRACT_VINTAGE_ABSENT_OMITTED,
 )
@@ -46,8 +47,8 @@ def test_preflight_names_a_drifted_frozen_receipt(tmp_path, monkeypatch, difficu
 
 
 def test_preflight_probes_the_hosted_endpoint_and_refuses_a_dead_one(monkeypatch):
-    """The hosted campaign now serves Together; the preflight probes the same endpoint
-    before bindings, and a dead endpoint refuses the submission (the v13c class)."""
+    """The hosted campaign serves through the Ortet forwarder; the preflight probes the
+    same endpoint before bindings, and a dead endpoint refuses the submission (the v13c class)."""
     calls = []
 
     def fake_probe(base_url, api_key, model):
@@ -55,11 +56,15 @@ def test_preflight_probes_the_hosted_endpoint_and_refuses_a_dead_one(monkeypatch
         raise RuntimeError("did not answer a liveness completion within 60s")
 
     monkeypatch.setattr(difficulty_preflight, "hosted_endpoint_liveness", fake_probe)
-    monkeypatch.setattr(difficulty_preflight, "require_secret", lambda name: "fixture-key")
+    monkeypatch.setattr(
+        difficulty_runtime.os,
+        "environ",
+        {"IRIS_CONTROLLER_ADDRESS": "http://controller.fixture:10000"},
+    )
     monkeypatch.setattr(difficulty_preflight, "load_queue_sources", lambda *a, **k: [])
     with pytest.raises(ValueError, match=r"Hosted endpoint liveness failed.*liveness"):
         preflight_batch(QUEUE, QUEUE_SHA, None, probe_hosted=True)
-    assert calls == [(difficulty_preflight.TOGETHER_BASE_URL, difficulty_preflight.TOGETHER_MODEL)]
+    assert calls == [(difficulty_preflight.hosted_solver_endpoint(), difficulty_preflight.HOSTED_MODEL)]
 
 
 def test_preflight_skips_the_hosted_probe_for_local_solvers(monkeypatch):

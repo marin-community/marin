@@ -21,13 +21,15 @@ from marin.inference.config import BrokerConfig, ObjectStoreLoadMode, RemoteInfe
 from marin.inference.iris import remote_inference
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from rigging.filesystem.storage_path import StoragePath
-from rigging.secrets import require_secret
 
 from experiments.post_training.task_curation.difficulty.launch import JOB_TIMEOUT
 from experiments.post_training.task_curation.difficulty.pool_receipts import publish_pool_receipt, warm_throughput
-from experiments.post_training.task_curation.difficulty.runtime import TOGETHER_BASE_URL, hosted_liveness_response
+from experiments.post_training.task_curation.difficulty.runtime import (
+    HOSTED_MODEL,
+    hosted_liveness_response,
+    hosted_solver_endpoint,
+)
 from experiments.post_training.task_curation.difficulty.tpu import run_tpu_pool
-from experiments.post_training.task_curation.difficulty_config import TOGETHER_API_KEY_ENV
 from experiments.post_training.task_curation.difficulty_protocol import PINS
 
 LOGGER = logging.getLogger(__name__)
@@ -199,11 +201,11 @@ def run_pool(solver: Solver, registry: str) -> None:
 
 def run_provider_warm(registry: str) -> None:
     configure_coreweave_s3()
-    model = SOLVER_MODELS[Solver.HOSTED]
-    key = require_secret(TOGETHER_API_KEY_ENV)
-    response = hosted_liveness_response(TOGETHER_BASE_URL, key, model)
+    model = HOSTED_MODEL
+    base_url = hosted_solver_endpoint()
+    response = hosted_liveness_response(base_url, None, model)
     response.raise_for_status()
-    measurement = asyncio.run(warm_throughput(TOGETHER_BASE_URL, model, 0, key, concurrency=32))
+    measurement = asyncio.run(warm_throughput(base_url, model, 0, None, concurrency=32))
     receipt = {
         "solver": Solver.HOSTED,
         "model": model,
