@@ -6,8 +6,9 @@
 # read the bridge's /k8s/alerts/* endpoints, which return string label columns plus exactly one
 # numeric column. Most also always emit at least one row per cluster (explicit
 # zeros when healthy), making their NoData state unreachable by construction;
-# gpu_rack_trays is the exception. Every rule sets execErrState to Alerting so
-# invalid results still surface. Finelog alert endpoints turn only transient
+# gpu_rack_trays is the exception. Most rules set execErrState to Alerting so
+# invalid results surface. The daily storage forecast keeps its last state on
+# errors. Finelog alert endpoints turn only transient
 # query failures into valid non-firing results; FinelogFleetUnhealthy reports
 # that shared query-path failure.
 #
@@ -498,6 +499,92 @@ groups:
               conditions:
                 - evaluator: { type: gt, params: [0] }
 
+  - orgId: 1
+    name: iris-accelerator-capacity
+    folder: Alerts
+    interval: 5m
+    rules:
+      - uid: iris-preemptible-capacity-high
+        title: IrisPreemptibleCapacityHigh
+        condition: F
+        for: 30m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: warning
+          notification: slack
+        annotations:
+          summary: >-
+            {{ $labels.cluster }} has {{ printf "%.1f" $values.A.Value }}% of its
+            {{ $values.E.Value }} {{ $labels.chip_type }} chips counted as idle or preemptible for this alert.
+            Cluster breakdown is {{ $values.B.Value }} idle, {{ $values.C.Value }} Batch,
+            and {{ $values.D.Value }} Scavenger.
+          related_label: Cluster capacity
+          related_url: "https://grafana.oa.dev/d/marin-cluster-capacity?var-cluster={{ $labels.cluster }}"
+        data:
+          - &iris_capacity_query
+            refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: iris-marin
+            model: &iris_capacity_model
+              refId: A
+              datasource: { type: yesoreyeram-infinity-datasource, uid: iris-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/preemptible_capacity
+              url_options: { method: GET }
+              columns:
+                - &iris_capacity_cluster { selector: cluster, text: cluster, type: string }
+                - &iris_capacity_chip_type { selector: chip_type, text: chip_type, type: string }
+                - { selector: alert_capacity_percent, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: B
+            model:
+              <<: *iris_capacity_model
+              refId: B
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: idle, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: C
+            model:
+              <<: *iris_capacity_model
+              refId: C
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: batch, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: D
+            model:
+              <<: *iris_capacity_model
+              refId: D
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: scavenger, text: value, type: number }
+          - <<: *iris_capacity_query
+            refId: E
+            model:
+              <<: *iris_capacity_model
+              refId: E
+              columns:
+                - *iris_capacity_cluster
+                - *iris_capacity_chip_type
+                - { selector: total, text: value, type: number }
+          - refId: F
+            datasourceUid: __expr__
+            model:
+              refId: F
+              datasource: { type: __expr__, uid: __expr__ }
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [40] }
+
   # The marin datasource combines a query-path probe of the GCE hub with the
   # HTTP-readiness state of each CoreWeave finelog Deployment. K8s marks a pod
   # NotReady when /health misses its fifteen-second deadline; the hub reports its
@@ -609,10 +696,11 @@ groups:
           summary: "{{ $labels.region }} / {{ $labels.storage_class }}: CoreWeave storage quota exceeded"
           runbook_url: https://github.com/marin-community/marin/blob/main/scripts/ops/storage/README.md
         data:
-          - refId: A
+          - &coreweave-storage-pressure-source
+            refId: A
             relativeTimeRange: { from: 302400, to: 0 }
             datasourceUid: finelog-marin
-            model:
+            model: &coreweave-storage-pressure-model
               refId: A
               datasource: { type: yesoreyeram-infinity-datasource, uid: finelog-marin }
               type: json
@@ -624,7 +712,7 @@ groups:
                 method: GET
                 params:
                   - key: sql
-                    value: &coreweave-storage-pressure-sql >-
+                    value: >-
                       WITH ranked AS (
                         SELECT *, ROW_NUMBER() OVER (
                           PARTITION BY collected_at, metric, zone, bucket, storage_class
@@ -680,16 +768,22 @@ groups:
                           AND latest.observed_at >= CURRENT_TIMESTAMP - INTERVAL '12 hours'
                         GROUP BY latest.zone, latest.storage_class, latest.usage_bytes,
                                  latest.quota_bytes, latest.observed_at
+                      ), forecast_inputs AS (
+                        SELECT *, GREATEST(0, short_rate, daily_rate) AS growth_rate,
+                               GREATEST(0, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) -
+                                 EXTRACT(EPOCH FROM observed_at)) AS sample_age
+                        FROM trends
                       )
                       SELECT zone AS region, storage_class,
                              usage_bytes / quota_bytes AS current_value,
-                             (usage_bytes + GREATEST(0, short_rate, daily_rate) * (86400 +
-                               GREATEST(0, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) - EXTRACT(EPOCH FROM observed_at))
-                             )) / quota_bytes AS value
-                      FROM trends
+                             (usage_bytes + growth_rate * (86400 + sample_age)) / quota_bytes AS value,
+                             CASE WHEN usage_bytes < quota_bytes
+                               THEN (usage_bytes + growth_rate * (259200 + sample_age)) / quota_bytes
+                             END AS forecast_72h
+                      FROM forecast_inputs
               columns:
-                - { selector: region, text: region, type: string }
-                - { selector: storage_class, text: storage_class, type: string }
+                - &coreweave-storage-region { selector: region, text: region, type: string }
+                - &coreweave-storage-class { selector: storage_class, text: storage_class, type: string }
                 - { selector: current_value, text: value, type: number }
           - refId: C
             datasourceUid: __expr__
@@ -706,43 +800,32 @@ groups:
         condition: C
         for: 5m
         noDataState: OK
-        execErrState: Alerting
+        execErrState: KeepLast
         labels:
           severity: warning
           notification: storage-daily
+          operator_behavior: storage
         annotations:
-          summary: "{{ $labels.region }} / {{ $labels.storage_class }}: CoreWeave storage projected above 80% of quota"
+          summary: "{{ $labels.region }} / {{ $labels.storage_class }}: CoreWeave storage may exhaust quota within 72 hours"
           description: >-
-            Projected quota use in 24 hours is {{ humanizePercentage $values.A.Value }}
-            if recent growth continues, with current usage as a floor.
+            Projected quota use in 72 hours is {{ humanizePercentage $values.A.Value }}
+            if recent growth continues.
             Review the Storage dashboard and arrange cleanup or move new writes
             before the end of the working day. This warning is delivered daily
             between 15:00 and 16:00 America/Los_Angeles.
           runbook_url: https://github.com/marin-community/marin/blob/main/scripts/ops/storage/README.md#coreweave-storage-telemetry
+          related_url: https://cw-s3.oa.dev/?v=time
+          related_label: Size & growth
           __dashboardUid__: marin-storage
           __panelId__: "2"
         data:
-          - &coreweave-storage-pressure-query
-            refId: A
-            relativeTimeRange: { from: 302400, to: 0 }
-            datasourceUid: finelog-marin
+          - <<: *coreweave-storage-pressure-source
             model:
-              refId: A
-              datasource: { type: yesoreyeram-infinity-datasource, uid: finelog-marin }
-              type: json
-              source: url
-              parser: backend
-              format: table
-              url: /alerts/query
-              url_options:
-                method: GET
-                params:
-                  - key: sql
-                    value: *coreweave-storage-pressure-sql
+              <<: *coreweave-storage-pressure-model
               columns:
-                - { selector: region, text: region, type: string }
-                - { selector: storage_class, text: storage_class, type: string }
-                - { selector: value, text: value, type: number }
+                - *coreweave-storage-region
+                - *coreweave-storage-class
+                - { selector: forecast_72h, text: value, type: number }
           - refId: C
             datasourceUid: __expr__
             model:
@@ -751,7 +834,7 @@ groups:
               type: threshold
               expression: A
               conditions:
-                - evaluator: { type: gt, params: [0.8] }
+                - evaluator: { type: gte, params: [1.0] }
 
       - uid: coreweave-storage-growth
         title: CoreWeaveStorageQuotaPredicted
@@ -774,7 +857,13 @@ groups:
           __dashboardUid__: marin-storage
           __panelId__: "2"
         data:
-          - *coreweave-storage-pressure-query
+          - <<: *coreweave-storage-pressure-source
+            model:
+              <<: *coreweave-storage-pressure-model
+              columns:
+                - *coreweave-storage-region
+                - *coreweave-storage-class
+                - { selector: value, text: value, type: number }
           - refId: C
             datasourceUid: __expr__
             model:
@@ -943,9 +1032,9 @@ groups:
     folder: Alerts
     interval: 1m
     rules:
-      # Silent for ten minutes while Iris still reports the tasks running.
-      # Levanter publishes phase every minute, so this is the telemetry path or
-      # the process. TrainingProgressStalled defers rather than page again.
+      # The latest phase heartbeat reported training more than ten minutes ago.
+      # A fresh Iris row with running tasks yields telemetry_gone. Otherwise the
+      # reason is run_down. TrainingProgressStalled defers in both cases.
       - uid: training-telemetry-gone
         title: TrainingTelemetryGone
         condition: C
@@ -957,7 +1046,7 @@ groups:
           notification: hero-run
           operator_behavior: hero
         annotations:
-          summary: "{{ $labels.cluster }}: {{ $labels.run }} publishes no telemetry while Iris runs its tasks"
+          summary: "{{ $labels.cluster }}: {{ $labels.run }} has stale training telemetry ({{ $labels.reason }})"
           runbook_url: https://github.com/marin-community/marin/blob/main/docs/ops/hero-run-health-alerts.md
         data:
           - refId: A
@@ -1136,6 +1225,62 @@ groups:
     folder: Alerts
     interval: 1m
     rules:
+      - uid: iris-controller-checkpoint-failed
+        title: IrisControllerCheckpointFailed
+        condition: C
+        for: 0m
+        noDataState: OK
+        execErrState: Alerting
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.cluster }}: Iris controller cannot write its periodic checkpoint"
+          description: >-
+            The latest periodic checkpoint attempt failed. Check controller logs and
+            S3 credentials for the storage.remote_state_dir bucket. A successful
+            periodic checkpoint clears this alert; controller liveness is covered separately.
+          runbook_url: https://github.com/marin-community/marin/blob/main/lib/iris/OPS.md#controller-checkpoint-storage
+        data:
+          - refId: A
+            relativeTimeRange: { from: 10800, to: 0 }
+            datasourceUid: finelog-marin
+            model:
+              refId: A
+              datasource: { type: yesoreyeram-infinity-datasource, uid: finelog-marin }
+              type: json
+              source: url
+              parser: backend
+              format: table
+              url: /alerts/query
+              url_options:
+                method: GET
+                params:
+                  - key: sql
+                    value: >-
+                      WITH latest AS (
+                        SELECT "cluster", value,
+                               ROW_NUMBER() OVER (PARTITION BY "cluster" ORDER BY timestamp_ms DESC, seq DESC) AS row_rank
+                        FROM "telemetry_v1.iris"
+                        WHERE service = 'iris-controller'
+                          AND name = 'iris_controller_checkpoint_upload_success'
+                          AND "cluster" LIKE 'cw-%'
+                          AND timestamp_ms >= CAST(EXTRACT(EPOCH FROM now() - INTERVAL '3 hours') * 1000 AS BIGINT)
+                      )
+                      SELECT "cluster", 1 - value AS value
+                      FROM latest WHERE row_rank = 1
+              columns:
+                - { selector: cluster, text: cluster, type: string }
+                - { selector: value, text: value, type: number }
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: { type: __expr__, uid: __expr__ }
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
       - uid: iris-federation-peer-unreachable
         title: IrisFederationPeerUnreachable
         condition: C

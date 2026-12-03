@@ -36,6 +36,7 @@ GITHUB_USER_AGENT = "marin-grafana-bridge"
 OPERATOR_BEHAVIOR_LABEL = "operator_behavior"
 DEFAULT_OPERATOR_BEHAVIOR = "default"
 HERO_OPERATOR_BEHAVIOR = "hero"
+STORAGE_OPERATOR_BEHAVIOR = "storage"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -267,6 +268,10 @@ class BridgeConfig:
             cw_read_token=(os.environ.get("CW_READ_TOKEN") or "").strip() or None,
             loom_alerts=loom_alerts,
         )
+
+
+# The finelog federation hub's cluster: it sees the whole fleet and serves the fleet-wide routes.
+FINELOG_HUB_CLUSTER = "marin"
 
 
 def _github_app_credentials() -> GithubAppCredentials | None:

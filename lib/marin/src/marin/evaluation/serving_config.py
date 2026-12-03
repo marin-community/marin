@@ -19,7 +19,6 @@ from iris.cluster.tpu_topology import get_tpu_topology
 from rigging.filesystem.buckets import filesystem_for
 from rigging.filesystem.storage_path import StoragePath
 
-from marin.evaluation.eval_env import EVALUATION_REQUEST_TIMEOUT_SECONDS
 from marin.evaluation.hardware import AcceleratorChoice, Platform, serving_geometry
 from marin.evaluation.model_config import ModelConfig, ServeBackend, ServeConfig, has_vllm_option, serve_config_vllm_args
 from marin.inference.config import (
@@ -51,6 +50,7 @@ _QUIET_VLLM_ARGS = ("--uvicorn-log-level", "warning")
 _VLLM_BATCH_INVARIANT_ENV = "VLLM_BATCH_INVARIANT"
 _VLLM_FLASHINFER_SAMPLER_ENV = "VLLM_USE_FLASHINFER_SAMPLER"
 _VLLM_NCCL_SYMM_MEM_ENV = "VLLM_USE_NCCL_SYMM_MEM"
+_VLLM_PP_LAYER_PARTITION_ENV = "VLLM_PP_LAYER_PARTITION"
 _RUNAI_STREAMER_CONCURRENCY_ENV = "RUNAI_STREAMER_CONCURRENCY"
 _RUNAI_STREAMER_S3_REQUEST_TIMEOUT_ENV = "RUNAI_STREAMER_S3_REQUEST_TIMEOUT_MS"
 _SPECULATIVE_METRIC_FAMILIES = frozenset(
@@ -137,7 +137,8 @@ def resolved_serve_config(model: ModelConfig) -> ServeConfig:
     serve = model.serve
     if serve.backend is not ServeBackend.VLLM or not serve.auto_overrides:
         return serve
-    rendered_args = serve_config_vllm_args(serve)
+    # Only the flags auto overrides add are kept, so the rendering's geometry does not matter.
+    rendered_args = serve_config_vllm_args(serve, geometry=None)
     resolved_args, max_model_len = auto_serve_overrides(
         model.location, serve.max_model_len, rendered_args, revision=model.revision
     )
@@ -238,6 +239,7 @@ def _vllm_environment_variables(serve: ServeConfig, platform: Platform) -> dict[
             serve.vllm_batch_invariant,
             serve.vllm_use_flashinfer_sampler,
             serve.vllm_use_nccl_symm_mem,
+            serve.pipeline_layer_partition or None,
             serve.runai_streamer_concurrency,
             serve.runai_streamer_s3_request_timeout_ms,
         )
@@ -252,6 +254,8 @@ def _vllm_environment_variables(serve: ServeConfig, platform: Platform) -> dict[
         environment[_VLLM_FLASHINFER_SAMPLER_ENV] = str(int(serve.vllm_use_flashinfer_sampler))
     if serve.vllm_use_nccl_symm_mem is not None:
         environment[_VLLM_NCCL_SYMM_MEM_ENV] = str(int(serve.vllm_use_nccl_symm_mem))
+    if serve.pipeline_layer_partition:
+        environment[_VLLM_PP_LAYER_PARTITION_ENV] = ",".join(str(layers) for layers in serve.pipeline_layer_partition)
     if serve.runai_streamer_concurrency is not None:
         environment[_RUNAI_STREAMER_CONCURRENCY_ENV] = str(serve.runai_streamer_concurrency)
     if serve.runai_streamer_s3_request_timeout_ms is not None:
@@ -269,12 +273,14 @@ def inference_config_for_model(
     api_model: str | None = None,
     instances: int | None = None,
     broker: BrokerConfig | None = None,
-    request_timeout_seconds: float = EVALUATION_REQUEST_TIMEOUT_SECONDS,
+    request_timeout_seconds: float | None = None,
 ) -> RemoteInferenceConfig:
     """Lower one model and selected accelerator into remote inference configuration."""
+    if request_timeout_seconds is None:
+        request_timeout_seconds = model.evaluation_request_timeout
     serve = resolved_serve_config(model)
     resolved_instances = serve.instances if instances is None else instances
-    geometry = serving_geometry(serve, accelerator)
+    geometry = serving_geometry(serve, accelerator, model.resource_hint)
     # Multi-host TPU and multi-node GPU servers are one Iris job with one task per host,
     # while a broker worker runs one single-task server. Serve those directly; a failed
     # host stops the whole server, and the evaluator's retries are the recovery.
@@ -301,7 +307,7 @@ def inference_config_for_model(
     worker_env = dict(env_vars)
     if serve.hf_hub_disable_xet:
         worker_env["HF_HUB_DISABLE_XET"] = "1"
-    extra_args = serve_config_vllm_args(serve)
+    extra_args = serve_config_vllm_args(serve, geometry=geometry)
     max_model_len = serve.max_model_len
 
     hint = model.resource_hint
