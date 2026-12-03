@@ -54,7 +54,7 @@ FLEET_ALLOCATED_MAX_POINTS = 360
 FLEET_ALLOCATED_MAX_SOURCE_ROWS = 200_000
 FLEET_ALLOCATED_MAX_RESULT_ROWS = 100_000
 # The users named in the per-user chart; the panel plugin has a fixed colour for each of them.
-FLEET_ALLOCATED_TOP_USERS = 8
+FLEET_ALLOCATED_TOP_USERS = 20
 _MAX_WINDOW_ERROR = (
     f"the allocated-accelerator range must not exceed {FLEET_ALLOCATED_MAX_WINDOW_MS // (24 * _MS_PER_HOUR)} days"
 )

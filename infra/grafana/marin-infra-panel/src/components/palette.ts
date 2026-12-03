@@ -19,5 +19,8 @@ export const BAND_COLORS: Array<[string, string]> = [
   ['unknown', '#b8b0ac'],
 ];
 // One colour per named user; the bridge names as many users as there are colours.
-export const USER_COLORS = ['#5778a4', '#e15759', '#f28e2b', '#6a9f58', '#a87c9f', '#85b6b2', '#e7ca60', '#967662'];
+export const USER_COLORS = [
+  '#4e79a7', '#a0cbe8', '#f28e2b', '#ffbe7d', '#59a14f', '#8cd17d', '#b6992d', '#f1ce63', '#499894', '#86bcb6',
+  '#e15759', '#ff9d9a', '#3d6b8f', '#e6a0c4', '#d37295', '#fabfd2', '#b07aa1', '#d4a6c8', '#9d7660', '#d7b5a6',
+];
 export const OTHER_COLOR = '#b8b0ac';

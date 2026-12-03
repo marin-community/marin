@@ -194,7 +194,8 @@ def test_fleet_allocated_others_are_every_chip_not_allocated_to_a_named_user(mon
     named = sum(row["chips_allocated"] for row in users if row["user_id"] != "others")
     others = sum(row["chips_allocated"] for row in users if row["user_id"] == "others")
     assert {row["user_id"] for row in users} == {"user-a", "user-b", "others"}
-    assert others == pytest.approx(total - named) == pytest.approx(1 + 2 + 3)
+    assert others == pytest.approx(total - named)
+    assert others == pytest.approx(1 + 2 + 3)
 
 
 def test_fleet_allocated_gives_each_cluster_its_own_row_for_a_shared_chip_type():

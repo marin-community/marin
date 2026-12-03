@@ -1,4 +1,4 @@
-import React, { MouseEvent, useEffect, useMemo, useRef, useState } from 'react';
+import React, { MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { css } from '@emotion/css';
 import { DataFrame } from '@grafana/data';
 import { useTheme2 } from '@grafana/ui';
@@ -40,11 +40,13 @@ interface Hovered {
 
 // The bridge's name for every user outside the named ones.
 const OTHER_USERS = 'others';
-const LABEL_WIDTH = 170;
-const MIN_ROW_HEIGHT = 40;
+const LABEL_WIDTH = 140;
+const MIN_ROW_HEIGHT = 64;
 const ROW_GAP = 6;
 const AXIS_HEIGHT = 20;
 const FALLBACK_INTERVAL = 60_000;
+const TOOLTIP_HEIGHT = 72;
+const TOOLTIP_WIDTH = 240;
 
 function fnv1a(text: string): number {
   let hash = 0x811c9dc5;
@@ -137,6 +139,12 @@ function formatUtc(timestamp: number): string {
   }).format(new Date(timestamp));
 }
 
+function formatClock(timestamp: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'UTC',
+  }).format(new Date(timestamp));
+}
+
 function formatChips(chips: number): string {
   return chips >= 100 ? Math.round(chips).toLocaleString() : chips.toFixed(1);
 }
@@ -146,7 +154,7 @@ function draw(
   strips: Strips,
   box: Layout,
   width: number,
-  colors: { background: string; border: string; text: string }
+  colors: { background: string; text: string }
 ): void {
   const height = box.plotHeight + AXIS_HEIGHT;
   const pixelRatio = Math.min(2, window.devicePixelRatio || 1);
@@ -160,32 +168,47 @@ function draw(
   context.clearRect(0, 0, width, height);
   const start = strips.buckets[0];
   const span = strips.buckets[strips.buckets.length - 1] + strips.interval - start;
-  const columnWidth = box.plotWidth * strips.interval / span;
-  const gap = Math.min(1, columnWidth * 0.1);
+  const xAt = (time: number) => box.labelWidth + (time - start) / span * box.plotWidth;
   strips.rows.forEach((row, rowIndex) => {
     const top = rowIndex * box.rowHeight + ROW_GAP / 2;
     const plotHeight = box.rowHeight - ROW_GAP;
+    const bottom = top + plotHeight;
     context.fillStyle = colors.background;
     context.fillRect(box.labelWidth, top, box.plotWidth, plotHeight);
     if (row.peak <= 0) {return;}
-    row.chips.forEach((values, bucketIndex) => {
-      const x = box.labelWidth + (strips.buckets[bucketIndex] - start) / span * box.plotWidth;
-      let stacked = 0;
-      values.forEach((chips, seriesIndex) => {
-        if (chips <= 0) {return;}
-        const segment = chips / row.peak * plotHeight;
-        context.fillStyle = strips.series[seriesIndex].color;
-        context.fillRect(x + gap / 2, top + plotHeight - stacked - segment, Math.max(0.5, columnWidth - gap), segment);
-        stacked += segment;
+    // Each series is one stepped area: its upper edge across the buckets, then its lower edge back.
+    const below = row.chips.map(() => 0);
+    strips.series.forEach((series, seriesIndex) => {
+      const lower = [...below];
+      row.chips.forEach((values, bucketIndex) => { below[bucketIndex] += values[seriesIndex]; });
+      if (row.chips.every((values) => values[seriesIndex] <= 0)) {return;}
+      const y = (chips: number) => bottom - chips / row.peak * plotHeight;
+      context.beginPath();
+      strips.buckets.forEach((bucket, bucketIndex) => {
+        const edge = y(below[bucketIndex]);
+        if (bucketIndex === 0) {context.moveTo(xAt(bucket), edge);} else {context.lineTo(xAt(bucket), edge);}
+        context.lineTo(xAt(bucket + strips.interval), edge);
       });
+      for (let bucketIndex = strips.buckets.length - 1; bucketIndex >= 0; bucketIndex -= 1) {
+        const bucket = strips.buckets[bucketIndex];
+        const edge = y(lower[bucketIndex]);
+        context.lineTo(xAt(bucket + strips.interval), edge);
+        context.lineTo(xAt(bucket), edge);
+      }
+      context.closePath();
+      context.fillStyle = series.color;
+      context.fill();
     });
   });
   context.fillStyle = colors.text;
   context.font = '11px Inter, sans-serif';
   context.textBaseline = 'bottom';
-  for (const fraction of [0, 0.25, 0.5, 0.75, 1]) {
+  // The first tick carries the date, the last the zone; the ones between give the clock time only.
+  for (const fraction of [0, 1 / 3, 2 / 3, 1]) {
     context.textAlign = fraction === 0 ? 'left' : fraction === 1 ? 'right' : 'center';
-    context.fillText(formatUtc(start + fraction * span), box.labelWidth + fraction * box.plotWidth, height - 2);
+    const time = start + fraction * span;
+    const label = fraction === 0 ? formatUtc(time) : fraction === 1 ? `${formatClock(time)} UTC` : formatClock(time);
+    context.fillText(label, box.labelWidth + fraction * box.plotWidth, height - 2);
   }
 }
 
@@ -198,17 +221,21 @@ export function AllocationStrips({ frames, width, height }: Props) {
   const seriesField = frame?.fields.some((field) => field.name === 'band') ? 'band' : 'user';
   const points = useMemo(() => (frame ? allocationPoints(frame, seriesField) : []), [frame, seriesField]);
   const strips = useMemo(() => allocationStrips(points, seriesField), [points, seriesField]);
-  const legendHeight = 26;
+  // The legend wraps to as many lines as it needs; the rows share what is left.
+  const legendRef = useRef<HTMLUListElement>(null);
+  const [legendHeight, setLegendHeight] = useState(0);
+  useLayoutEffect(() => {
+    setLegendHeight(legendRef.current?.offsetHeight ?? 0);
+  }, [strips.series, width]);
   const box = layout(width, height - legendHeight, strips.rows.length);
 
   useEffect(() => {
     if (!canvasRef.current || strips.rows.length === 0) {return;}
     draw(canvasRef.current, strips, box, width, {
       background: theme.colors.background.secondary,
-      border: theme.colors.border.weak,
       text: theme.colors.text.secondary,
     });
-  }, [box, strips, theme.colors.background.secondary, theme.colors.border.weak, theme.colors.text.secondary, width]);
+  }, [box, strips, theme.colors.background.secondary, theme.colors.text.secondary, width]);
 
   if (points.length === 0) {
     return <PanelMessage width={width} height={height}>No allocation data</PanelMessage>;
@@ -246,8 +273,8 @@ export function AllocationStrips({ frames, width, height }: Props) {
       series: strips.series[seriesIndex],
       chips: values[seriesIndex],
       total: values.reduce((sum, chips) => sum + chips, 0),
-      x: Math.max(4, Math.min(width - 244, x + 12)),
-      y: Math.max(4, y + 10),
+      x: Math.max(4, Math.min(width - TOOLTIP_WIDTH - 4, x + 12)),
+      y: Math.max(4, Math.min(box.plotHeight + AXIS_HEIGHT - TOOLTIP_HEIGHT, y + 10)),
     });
   };
 
@@ -257,8 +284,9 @@ export function AllocationStrips({ frames, width, height }: Props) {
       className={css`width:${width}px;height:${height}px;position:relative;overflow:hidden auto;color:${theme.colors.text.primary};`}
     >
       <ul
+        ref={legendRef}
         aria-label="Legend"
-        className={css`list-style:none;display:flex;flex-wrap:wrap;gap:2px 14px;margin:0;padding:2px 4px 6px ${box.labelWidth}px;font-size:12px;height:${legendHeight}px;overflow:hidden;box-sizing:border-box;`}
+        className={css`list-style:none;display:flex;flex-wrap:wrap;gap:2px 14px;margin:0;padding:2px 4px 6px ${box.labelWidth}px;font-size:12px;box-sizing:border-box;`}
       >
         {strips.series.map((entry) => (
           <li key={entry.key} className={css`display:flex;align-items:center;gap:5px;white-space:nowrap;`}>
@@ -274,7 +302,8 @@ export function AllocationStrips({ frames, width, height }: Props) {
             aria-label={`${row.cluster} ${row.generation}`}
             className={css`position:absolute;left:0;top:${rowIndex * box.rowHeight}px;width:${box.labelWidth - 10}px;height:${box.rowHeight}px;display:flex;flex-direction:column;justify-content:center;align-items:flex-end;font-size:11px;line-height:1.3;pointer-events:none;`}
           >
-            <strong>{row.cluster} · {row.generation}</strong>
+            <strong>{row.cluster}</strong>
+            <span>{row.generation}</span>
             <span className={css`color:${theme.colors.text.secondary};`}>peak {formatChips(row.peak)} chips</span>
           </div>
         ))}
@@ -290,7 +319,7 @@ export function AllocationStrips({ frames, width, height }: Props) {
           <div
             role="tooltip"
             className={css`
-              position:absolute;left:${hovered.x}px;top:${hovered.y}px;min-width:230px;padding:7px 9px;border-radius:4px;
+              position:absolute;left:${hovered.x}px;top:${hovered.y}px;width:${TOOLTIP_WIDTH}px;box-sizing:border-box;padding:7px 9px;border-radius:4px;
               background:${theme.colors.background.elevated};border:1px solid ${theme.colors.border.medium};
               box-shadow:${theme.shadows.z2};font-size:12px;line-height:1.35;pointer-events:none;
             `}

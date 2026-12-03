@@ -264,9 +264,9 @@ test('allocation strips give each cluster and chip type a row with its peak, and
   render(<AllocationStrips frames={frames} width={900} height={300} />);
 
   // Two clusters with the same chip type are two rows; no chips are added across rows.
-  expect(screen.getByLabelText('cw-a H100')).toHaveTextContent('peak 16.0 chips');
-  expect(screen.getByLabelText('cw-b H100')).toHaveTextContent('peak 12.0 chips');
-  expect(screen.getByLabelText('marin v5p')).toHaveTextContent('peak 32.0 chips');
+  expect(screen.getByLabelText('cw-a H100')).toHaveTextContent('cw-aH100peak 16.0 chips');
+  expect(screen.getByLabelText('cw-b H100')).toHaveTextContent('cw-bH100peak 12.0 chips');
+  expect(screen.getByLabelText('marin v5p')).toHaveTextContent('marinv5ppeak 32.0 chips');
   const legend = within(screen.getByRole('list', { name: 'Legend' })).getAllByRole('listitem');
   expect(legend.map((item) => item.textContent)).toEqual(['production', 'interactive', 'batch']);
 });
@@ -301,6 +301,7 @@ test('a named user keeps one colour whatever their rank, and the rest are other 
 test('allocation hover names the row, the series, its chips and the bucket', () => {
   const context = {
     setTransform: jest.fn(), clearRect: jest.fn(), fillRect: jest.fn(), fillText: jest.fn(),
+    beginPath: jest.fn(), moveTo: jest.fn(), lineTo: jest.fn(), closePath: jest.fn(), fill: jest.fn(),
   } as unknown as CanvasRenderingContext2D;
   const contextSpy = jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
   const frames = [allocationFrame('band', [
@@ -309,8 +310,8 @@ test('allocation hover names the row, the series, its chips and the bucket', () 
     [MINUTE, 'cw-a', 'H100', 'production', 8],
   ])];
 
-  // One row 200 px tall (the legend takes 26 of the 246); the plot starts after the 170 px labels and
-  // the first bucket covers x = 170..535.
+  // One row, 226 px tall (jsdom gives the legend no height); the plot starts after the 140 px labels and
+  // the first bucket covers x = 140..518.
   render(<AllocationStrips frames={frames} width={900} height={246} />);
   const canvas = screen.getByRole('img');
   jest.spyOn(canvas, 'getBoundingClientRect').mockReturnValue({
@@ -326,4 +327,20 @@ test('allocation hover names the row, the series, its chips and the bucket', () 
   fireEvent.mouseMove(canvas, { clientX: 300, clientY: 20 });
   expect(screen.getByRole('tooltip')).toHaveTextContent('batch: 2.0 chips');
   contextSpy.mockRestore();
+});
+
+test('the allocation legend names every series even when it wraps on a narrow panel', () => {
+  const users = Array.from({ length: 20 }, (_, index) => `user-${index}`);
+  render(<AllocationStrips frames={[allocationFrame('user', [
+    ...users.map((user, index): [number, string, string, string, number] => [0, 'cw-a', 'H100', user, index + 1]),
+    [0, 'cw-a', 'H100', 'others', 1],
+  ])]} width={400} height={300} />);
+
+  const legend = screen.getByRole('list', { name: 'Legend' });
+  expect(within(legend).getAllByRole('listitem')).toHaveLength(21);
+  // Every named user has a colour of their own.
+  expect(new Set(users.map((user) => screen.getByTestId(`swatch-${user}`).style.background)).size).toBe(20);
+  // A clipped legend would hide the wrapped line's names; it takes the height it needs instead.
+  expect(getComputedStyle(legend).overflow).not.toBe('hidden');
+  expect(getComputedStyle(legend).height).toBe('');
 });
