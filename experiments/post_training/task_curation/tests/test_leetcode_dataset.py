@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import json
-from pathlib import Path
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
 
+import pytest
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements, ScriptGrader, Source
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, RawRow
@@ -12,6 +15,9 @@ from taskcompendium.runtime.resources import resource_bytes
 from experiments.post_training.task_curation.datasets import leetcode_dataset
 
 NATIVE = json.loads((Path(__file__).parent / "fixtures/leetcode_problem.json").read_text())
+CONFIG_FILENAME = "config.json"
+ANSWER_FILENAME = "answer.txt"
+GRADER_TEST_TIMEOUT = 5
 
 
 def converted(native):
@@ -61,7 +67,7 @@ def rejected(native):
 
 
 def grader_config(task):
-    config = next(resource for resource in task.resources.verifier if resource.path == "config.json")
+    config = next(resource for resource in task.resources.verifier if resource.path == CONFIG_FILENAME)
     return json.loads(resource_bytes(config))
 
 
@@ -85,9 +91,65 @@ def test_the_source_harness_is_the_grader_and_the_reference_stays_out():
     assert config["entry_point"] == "Solution().twoSum"
     assert config["test_source"] == NATIVE["test"]
     assert "reference solution" not in json.dumps(config)
-    grade = next(resource for resource in task.resources.verifier if resource.path == "grade.py")
-    script = resource_bytes(grade).decode()
-    assert "harness_reward" in script and "/tests/config.json" in script
+
+
+@pytest.fixture
+def shipped_grader(tmp_path: Path) -> Path:
+    task = converted(NATIVE).task
+    grader = task.grader
+    assert isinstance(grader, ScriptGrader)
+    for resource in task.resources.verifier:
+        (tmp_path / resource.path).write_bytes(resource_bytes(resource))
+    return tmp_path / PurePosixPath(grader.argv[1]).name
+
+
+def run_shipped_grader(script: Path, answer: str) -> subprocess.CompletedProcess[str]:
+    config_path = script.parent / CONFIG_FILENAME
+    answer_path = script.parent / ANSWER_FILENAME
+    answer_path.write_text(answer)
+    return subprocess.run(
+        [sys.executable, "-E", str(script), str(config_path), str(answer_path)],
+        capture_output=True,
+        text=True,
+        timeout=GRADER_TEST_TIMEOUT,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "reward"),
+    [
+        pytest.param(f"```python\n{NATIVE['completion']}```", 1, id="reference"),
+        pytest.param(
+            "class Solution:\n    def twoSum(self, nums, target):\n        print('checking', nums)\n        return []",
+            0,
+            id="wrong_with_output",
+        ),
+        pytest.param("print('leaving early')\nraise SystemExit(0)", 0, id="early_exit"),
+    ],
+)
+def test_shipped_grader_emits_only_binary_reward(shipped_grader: Path, answer: str, reward: int):
+    result = run_shipped_grader(shipped_grader, answer)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{reward}\n"
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        pytest.param("test_source", "def check(candidate):\n    assert (", id="invalid_harness"),
+        pytest.param("entry_point", None, id="invalid_entry_point"),
+    ],
+)
+def test_shipped_grader_reports_harness_defect(shipped_grader: Path, field: str, value: str | None):
+    config_path = shipped_grader.parent / CONFIG_FILENAME
+    config = json.loads(config_path.read_text())
+    config[field] = value
+    config_path.write_text(json.dumps(config))
+
+    result = run_shipped_grader(shipped_grader, NATIVE["completion"])
+    assert result.returncode != 0
+    assert result.stdout == ""
 
 
 def test_context_carries_the_problem_statement():
@@ -106,6 +168,13 @@ def test_the_reference_qualification_rejects_a_broken_harness():
     result = rejected(broken)
     assert result.reason.startswith("harness_defect")
     assert "two-sum" in leetcode_dataset.REFERENCE_QUALIFICATION_EVIDENCE
+
+
+def test_the_reference_qualification_rejects_a_missing_packaged_harness(monkeypatch):
+    incomplete_package = tuple(resource for resource in leetcode_dataset.LCB_GRADE if resource.path == "grade.py")
+    monkeypatch.setattr(leetcode_dataset, "LCB_GRADE", incomplete_package)
+
+    assert rejected(NATIVE).reason.startswith("harness_defect")
 
 
 def test_the_reference_qualification_rejects_when_the_reference_fails():
