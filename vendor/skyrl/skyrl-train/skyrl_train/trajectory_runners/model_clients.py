@@ -14,6 +14,7 @@ from rolloutengine.harness.core import OUTPUT_LIMIT_OPTION_KEYS
 from rolloutengine.models import ModelRequestError, RenderedRequestFailure, RolloutContractError
 
 from skyrl_gym.envs.nemotron_ultra.answer_extraction import final_answer_text
+from rigging.inference_clock import PARTIAL_DEADLINE_STOP_REASON
 from verifyit.reasoning_markup import (
     REASONING_DELIMITERS,
     ReasoningViolation,
@@ -24,6 +25,7 @@ from verifyit.reasoning_markup import (
 from skyrl_train.inference_engines.base import (
     CHOICE_POLICY_STEPS_KEY,
     SESSION_ID_HEADER,
+    REQUEST_ID_HEADER,
     ChatContinuation,
     InferenceEngineInput,
     InferenceEngineOutput,
@@ -302,6 +304,8 @@ def _reasoning_violation(
     An unclosed span is located at the last token. The token is ``None`` when the one-token markers are
     well formed, i.e. the violation is in literal marker text.
     """
+    if stop_reason == PARTIAL_DEADLINE_STOP_REASON:
+        stop_reason = "length"
     # Training keeps the rule that a leading closing marker ends a span the chat template opened.
     violation = reasoning_span_violation(decoded, stop_reason, prompt_opens_span=True)
     if violation is None:
@@ -447,7 +451,7 @@ class DirectModelClient:
                 body["top_logprobs"] = requested_top_k + 1
                 body["return_tokens_as_token_ids"] = True
             request_id = uuid4().hex if session_id is None else request_id_for_session(session_id)
-            headers = {"x-request-id": request_id}
+            headers = {REQUEST_ID_HEADER: request_id}
             if session_id is not None:
                 headers[SESSION_ID_HEADER] = str(session_id)
             try:

@@ -108,6 +108,7 @@ async def test_worker_archives_grader_evidence_for_training_and_evaluation(tmp_p
         RetrySettings(),
         archive=archive,
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
 
     class InspectingBuffer:
@@ -218,6 +219,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
         sessions={"cat_count": Episode},
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     row = task_input(lowered_task(text_task(), "cat_count"))
     try:
@@ -268,6 +270,7 @@ async def test_archive_retains_rendered_prompt_when_serving_fails(tmp_path, tran
         RetrySettings(max_retries=0),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     try:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(text_task())),)))
@@ -298,6 +301,7 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     verifier = verifyit_package(ExactSpec(expected=("sample response",)))
     task = text_task().model_copy(update={"grader": verifier.grader})
@@ -335,6 +339,7 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
         RetrySettings(),
         archive=RolloutArchive(str(tmp_path), "attempt", "run"),
         shutdown_timeout=5,
+        inference_queue_timeout=60,
     )
     try:
         await worker.generate(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
