@@ -4,8 +4,8 @@ from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 from rigging.task_errors import ErrorIdentity
-from rolloutengine.models import ConversationRecord, GradedRollout, ModelTurn, TaskRolloutSpec
-from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, StepReward, fold_grades
+from rolloutengine.models import ConversationRecord, GradedRollout, ModelRequest, ModelTurn, TaskGradeSource, TaskRolloutSpec
+from skyrl_gym.task_records import FOLDED_GRADE_HARNESSES, fold_grades, step_reward
 from taskcompendium.grading_result import GradeResult, Outcome, grading_failure_identity
 from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
@@ -59,6 +59,11 @@ class TrainingRollout:
     outputs: dict[str, bytes] = field(default_factory=dict)
     failure: ErrorIdentity | None = None
     conversations: tuple[ConversationRecord, ...] = ()
+    rollout_id: str | None = None
+    task_grade: tuple[TaskGradeSource, GradeResult] | None = None
+    grade_from_group: bool = False
+    """Whether the cohort grader supplied the effective grade."""
+    rejected_request: ModelRequest | None = None
 
 
 def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRollout:
@@ -85,7 +90,7 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
                 step.messages,
             )
             for step in conversation.steps
-            for data in [step.transition.data if isinstance(step.transition.data, StepReward) else StepReward()]
+            for data in [step_reward(step.transition)]
         )
     grade = result.grade
     if isinstance(spec.task.grader, NoGrader) and steps:
@@ -108,6 +113,9 @@ def training_rollout(result: GradedRollout, spec: TaskRolloutSpec) -> TrainingRo
         outputs=rollout.outputs,
         failure=rollout.failure,
         conversations=rollout.conversations,
+        rollout_id=rollout.rollout_id,
+        task_grade=None if result.grade_source is None else (result.grade_source, result.grade),
+        rejected_request=rollout.rejected_request,
     )
 
 
