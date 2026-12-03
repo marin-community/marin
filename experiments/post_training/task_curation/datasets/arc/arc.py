@@ -261,7 +261,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     build_path="Task Trove",
                     origin=SourceOrigin.TASKTROVE,
                     family="arc-agi",
-                    tags=("language:python"),
+                    tags=("language:python",),
                     count=10000,
                     notes="Agent writes a transform, graded on held-out grids. One of the best sources here.",
                     task_format=TaskFormat.TASKSPEC,

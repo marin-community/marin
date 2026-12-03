@@ -251,7 +251,7 @@ SOURCES = (
             build_path="Task Trove",
             origin=SourceOrigin.TASKTROVE,
             family="math-answer",
-            tags=("deprecated"),
+            tags=("deprecated",),
             count=4096,
             notes=(
                 "Strict trailing boxed compare. No oracle to validate against, so run a no-op gate at "
