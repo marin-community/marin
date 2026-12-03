@@ -16,8 +16,7 @@ training, in the checkpoint itself, so the training loop needs no special-token 
        per-column mean/std (a truncated normal), mirroring
        :func:`levanter.utils.token_init.reinitialize_some_tokens`.
      - :class:`AnchorRowInit` copies each listed LM-head row from an ordinary anchor token (for
-       example ``<|end_think|>`` from ``" answer"``) and keeps the input embeddings. The copy is
-       byte-exact in any dtype.
+       example ``<|end_think|>`` from ``" answer"``) and keeps the input embeddings.
 
 The base can be a Hub repo or an HF directory in object storage or on local disk. The step holds
 one target shard in memory at a time and streams files it leaves untouched to the output prefix.
@@ -180,8 +179,7 @@ def _reinit_shard_bytes(data: bytes, ids: Sequence[int], seed: int) -> bytes:
 def _copy_lm_head_rows(data: bytes, anchors: Mapping[int, int]) -> bytes:
     """Copy LM-head rows from anchors to tokens in one safetensors shard's bytes.
 
-    Edits the tensor's bytes in place, so it is exact for any dtype (including bfloat16, which
-    ``safetensors.numpy`` cannot load) and leaves every other byte of the shard unchanged.
+    Edits the raw bytes because ``safetensors.numpy`` cannot load bfloat16.
     """
     header_len = int.from_bytes(data[:8], "little")
     header = json.loads(data[8 : 8 + header_len])
