@@ -5,8 +5,8 @@
 
 Both arms share one protocol: the .715/.131 optimizer settings, the .744
 static degeneration family, the #10625/#10626 marker-token penalty, and the
-pinned v2-mix-026 pool. The arms differ in exactly one lever — the loop judge
-— so the comparison attributes the incremental judge effect. See
+pinned five-release #105 selection. The arms differ in exactly one lever — the
+loop judge — so the comparison attributes the incremental judge effect. See
 marin-logbooks issue #105 for the design record.
 """
 
@@ -159,7 +159,9 @@ _JUDGE_LAYOUT = Layout(
     gpu_variant="GB200",
     host_cpu=120,
     host_disk="2TB",
-    priority="production",
+    # The BRIEF pins the submit priority: interactive, not .131's production,
+    # so the 44-node GB200 allocation is returned promptly after each run.
+    priority="interactive",
     coordinator_timeout_hours=96,
     job_timeout_seconds=48 * 3600,
     # .131 bound roles to one NVL72 domain because its PP12/48-GPU model fits a
