@@ -12,7 +12,11 @@ from levanter.optim.config import AdamConfig, OptimizerConfig
 
 @runtime_checkable
 class SupportsTokenUpdateScale(Protocol):
-    """An update tree that can scale updates for selected vocabulary IDs."""
+    """An update tree that can scale updates for selected vocabulary IDs.
+
+    Scale each parameter once: a model with tied input and output embeddings must scale its shared
+    matrix a single time, or those rows receive ``multiplier`` squared.
+    """
 
     def scale_token_updates(self, token_ids: Sequence[int], multiplier: float) -> Self: ...
 
@@ -20,7 +24,12 @@ class SupportsTokenUpdateScale(Protocol):
 @OptimizerConfig.register_subclass("adam_special_token_scaled")
 @dataclass(frozen=True, kw_only=True)
 class SpecialTokenScaledAdamConfig(AdamConfig):
-    """Multiply selected embedding and LM-head updates after the Adam step."""
+    """Multiply selected embedding and LM-head updates after the Adam step.
+
+    The multiplier applies to Adam's final update, so it acts as a per-token learning-rate
+    multiplier: weight decay on those rows scales with it, and ``update_rms_clipping`` or
+    ``clip_update_norm`` does not bound the scaled rows.
+    """
 
     token_ids: tuple[int, ...]
     multiplier: float
