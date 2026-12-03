@@ -41,6 +41,7 @@ import jax
 from jax import lax
 from jax import numpy as jnp
 from jax import shard_map
+from jax.ad_checkpoint import checkpoint_name
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import triton as plgpu
 from jax.sharding import PartitionSpec as P
@@ -54,6 +55,9 @@ from levanter.sharding import partition_spec_of, partitioned_dims
 # rescale factor exp2(m_old - m_new) then zeroes whatever the masked tile accumulated.
 _MASK_VALUE = -0.7 * float(jnp.finfo(jnp.float32).max)
 _LOG2_E = math.log2(math.e)
+# The backward's residuals (q, k, v, output, LSE) carry this name, as jax-aiter's and Transformer Engine's do, so a
+# remat policy that saves it keeps the backward from re-running the attention forward.
+ATTENTION_RESIDUAL_NAME = "context"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -412,6 +416,7 @@ def _flash(q, k, v, lower, block_sizes: TritonFlashBlockSizes, interpret: bool):
 
 def _flash_fwd(q, k, v, lower, block_sizes, interpret):
     out, lse = _forward(q, k, v, lower, block_sizes=block_sizes, interpret=interpret)
+    q, k, v, out, lse = (checkpoint_name(x, ATTENTION_RESIDUAL_NAME) for x in (q, k, v, out, lse))
     return out, (q, k, v, lower, out, lse)
 
 
