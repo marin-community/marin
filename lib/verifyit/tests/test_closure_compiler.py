@@ -146,6 +146,12 @@ def test_schema_alternatives_and_extra_keys_localize_one_failing_value(schema, t
     assert errors[0].char_offset == text.index(offender)
 
 
+def test_unclosed_reasoning_does_not_masquerade_as_a_raw_json_submission():
+    errors = compile_structure("<think>reason {", "stop", submission_schema=SUBMISSION)
+    assert [(error.layer, error.kind, error.raw_json) for error in errors] == [(Layer.MARKUP, "unclosed", False)]
+    assert compile_structure("<think>reason {", "length", submission_schema=SUBMISSION) == ()
+
+
 class _SampleTokenizer:
     """A byte-fallback prefix changes its replacement character once completed."""
 

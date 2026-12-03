@@ -20,8 +20,9 @@ from verifyit.reasoning_markup import (
     ReasoningViolation,
     first_reasoning_violation,
     reasoning_span_violation,
+    reasoning_closer_from_prompt,
 )
-from verifyit.closure_compiler import compile_structure, localize_sampled_tokens
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY, StructuralViolation, compile_structure, localize_sampled_tokens
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
 
 from skyrl_train.inference_engines.base import (
@@ -58,7 +59,6 @@ _CHAT_SAMPLING_EXCLUSIONS = frozenset({*_SAMPLING_OUTPUT_LIMIT_KEYS, "logprobs",
 
 REASONING_VIOLATIONS_KEY = "reasoning_violations"
 REASONING_VIOLATION_TOKENS_KEY = "reasoning_violation_tokens"
-CLOSURE_VIOLATIONS_KEY = "closure_violations"
 
 # vLLM's Hermes parser serializes tool-call arguments with ensure_ascii=False, so a JSON \u escape for half of
 # a surrogate pair becomes a lone surrogate, which the tokenizer cannot encode when it renders the next turn.
@@ -152,7 +152,7 @@ class _ChatResult:
     policy_steps: list[int] | None = None
     reasoning_violation: ReasoningViolation | None = None
     reasoning_violation_token: int | None = None
-    closure_violations: tuple[dict[str, Any], ...] = ()
+    closure_violations: tuple[StructuralViolation, ...] = ()
 
 
 # Chat-template turn terminators that can differ from the tokenizer's EOS, e.g. Llama-style templates end
@@ -214,7 +214,7 @@ def _assemble_chat_results(results: list[_ChatResult]) -> ModelClientOutput:
         output[REASONING_VIOLATION_TOKENS_KEY] = [result.reasoning_violation_token for result in results]
     if any(result.closure_violations for result in results):
         output[CLOSURE_VIOLATIONS_KEY] = [
-            list(result.closure_violations) for result in results
+            [asdict(error) for error in result.closure_violations] for result in results
         ]
     if all(rows is not None for rows in selected_indices):
         output["student_topk_indices"] = selected_indices
@@ -327,6 +327,23 @@ def _reasoning_violation(
     return violation, positions[error.marker_index]
 
 
+def _chat_closure_violations(
+    tokenizer: PreTrainedTokenizerBase,
+    response_ids: Sequence[int],
+    decoded: str,
+    stop_reason: str,
+    prompt_ids: Sequence[int],
+    tools: Sequence[dict[str, Any]],
+    submission_schema: dict[str, Any] | None,
+) -> tuple[StructuralViolation, ...]:
+    prompt_text = tokenizer.decode(prompt_ids, skip_special_tokens=False)
+    errors = compile_structure(
+        decoded, stop_reason, tools=tools, submission_schema=submission_schema,
+        prompt_reasoning_closer=reasoning_closer_from_prompt(prompt_text),
+    )
+    return localize_sampled_tokens(errors, response_ids, tokenizer)
+
+
 class DirectModelClient:
     """Delegate model requests to the colocated inference-engine client."""
 
@@ -341,6 +358,8 @@ class DirectModelClient:
     async def generate(self, request: InferenceEngineInput) -> ModelClientOutput:
         if request.get("chat_completion_params") is not None:
             return await self._generate_chat(request)
+        if self._compiler.enabled:
+            raise ValueError("Closure compilation requires the normal chat transport")
         output = await self._client.generate(request)
         responses = [
             _visible_text(self._client.tokenizer, response_ids, stop_reason, text)
@@ -422,6 +441,8 @@ class DirectModelClient:
             messages, row_options, session_id, continuation, submission_schema
         ):
             if row_options.get("extra_body", {}).get("continue_final_message") is True:
+                if self._compiler.enabled:
+                    raise ValueError("Closure compilation requires the normal chat transport")
                 if continuation is not None:
                     raise ValueError("An initial assistant prefix cannot reuse a sampled chat continuation")
                 return await self._generate_assistant_prefix(request, messages, row_options, session_id)
@@ -546,27 +567,9 @@ class DirectModelClient:
             )
             closure_violations = ()
             if self._compiler.enabled:
-                prompt_text = tokenizer.decode(prompt_ids, skip_special_tokens=False)
-                prompt_closer = next(
-                    (
-                        close
-                        for opening, close in REASONING_DELIMITERS
-                        if prompt_text.rstrip().endswith(opening)
-                    ),
-                    None,
-                )
-                errors = compile_structure(
-                    decoded,
-                    stop_reason,
-                    tools=chat_options.get("tools") or (),
-                    submission_schema=submission_schema,
-                    prompt_reasoning_closer=prompt_closer,
-                )
-                closure_violations = tuple(
-                    asdict(error)
-                    for error in localize_sampled_tokens(
-                        errors, response_ids, tokenizer
-                    )
+                closure_violations = _chat_closure_violations(
+                    tokenizer, response_ids, decoded, stop_reason, prompt_ids,
+                    chat_options.get("tools") or (), submission_schema,
                 )
             return _ChatResult(
                 prompt_ids,

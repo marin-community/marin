@@ -4,13 +4,14 @@
 import asyncio
 
 import pytest
+from verifyit.closure_compiler import CLOSURE_VIOLATIONS_KEY
 from rolloutengine.models import ConversationRecord, ModelTurn, RolloutStep, Transition
 from taskcompendium.grading_result import GradeResult, Outcome
 from verifyit.reasoning_markup import ReasoningViolation
 
 from skyrl_train.inference_engines.base import InferenceEngineInput
 from skyrl_train.config.closure_compiler import ClosureCompilerConfig
-from skyrl_train.rollouts.task_projections import _attach_reasoning_violations, _step_rollouts
+from skyrl_train.rollouts.task_projections import _attach_structural_violations, _step_rollouts
 from skyrl_train.rollouts.training_record import (
     TrainingRollout,
     TrainingStep,
@@ -19,7 +20,6 @@ from skyrl_train.rollouts.training_record import (
     reject_malformed_reasoning,
 )
 from skyrl_train.trajectory_runners.model_clients import (
-    CLOSURE_VIOLATIONS_KEY,
     REASONING_VIOLATION_TOKENS_KEY,
     REASONING_VIOLATIONS_KEY,
     DirectModelClient,
@@ -105,6 +105,16 @@ def test_normal_chat_compiler_localizes_raw_failures_despite_server_parsed_conte
 def test_the_chat_transport_records_each_reply_violation(response_ids, finish_reason, violation):
     output = _generate(response_ids, finish_reason)
     assert output.get(REASONING_VIOLATIONS_KEY, [None]) == [violation]
+
+
+@pytest.mark.parametrize("model_request", [
+    InferenceEngineInput(prompt_token_ids=[[3]], sampling_params={}),
+    InferenceEngineInput(prompts=[[{"role":"assistant","content":"<think>"}]], chat_completion_params=[{"extra_body":{"continue_final_message":True}}], sampling_params={}),
+])
+def test_enabled_compiler_rejects_transports_that_previously_lost_marker_signal(model_request):
+    client = DirectModelClient(_InferenceClient([], "stop"), ClosureCompilerConfig(enabled=True))
+    with pytest.raises(ValueError, match="normal chat transport"):
+        asyncio.run(client.generate(model_request))
 
 
 def _step(violation):
@@ -270,7 +280,7 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
         "is_last_step": [False, True],
     }
 
-    _attach_reasoning_violations(output, _step_rollouts(rollout), ends_attempt=[False, True])
+    _attach_structural_violations(output, _step_rollouts(rollout), ends_attempt=[False, True])
     _shape(output, target="marker")
 
     assert output["reasoning_span_violations"] == violations

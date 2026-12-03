@@ -11,7 +11,7 @@ from taskcompendium.importers.harbor.package import HARBOR_SHELL_PREFIX
 from verifyit.closure_compiler import compile_structure
 
 from rolloutengine.agents.terminus.agent import TerminusOptions, TerminusParser, terminus_harness
-from rolloutengine.agents.terminus.terminus_json_plain_parser import TERMINUS_SUBMISSION_SCHEMA, TerminusJSONPlainParser
+from rolloutengine.agents.terminus.terminus_json_plain_parser import TerminusJSONPlainParser, terminus_submission_schema
 from rolloutengine.agents.terminus.terminus_xml_plain_parser import TerminusXMLPlainParser
 from rolloutengine.models import Rollout
 from rolloutengine.test_support import (
@@ -41,14 +41,14 @@ MARKER_PLACEHOLDER = "__HARBOR_TMUX_{marker}_"
 )
 def test_terminus_contract_compiler_agrees_with_production_parser(text):
     parsed = TerminusJSONPlainParser().parse_response(text)
-    errors = compile_structure(text, "stop", submission_schema=TERMINUS_SUBMISSION_SCHEMA)
+    errors = compile_structure(text, "stop", submission_schema=terminus_submission_schema())
     assert (not errors) == (not parsed.error)
 
 
 def test_terminus_parser_repairs_remain_distinct_from_structural_diagnostics():
     text = '{"analysis":"inspect","plan":"run","commands":[]'
     assert not TerminusJSONPlainParser().parse_response(text).error
-    errors = compile_structure(text, "stop", submission_schema=TERMINUS_SUBMISSION_SCHEMA)
+    errors = compile_structure(text, "stop", submission_schema=terminus_submission_schema())
     assert errors and all(error.at_eof for error in errors)
 
 

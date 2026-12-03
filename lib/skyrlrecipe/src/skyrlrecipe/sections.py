@@ -752,6 +752,7 @@ class ReasoningSpan(Section):
 
 class ClosureCompiler(Section):
     enabled: bool = field(False)
+    "Failed-only token penalties; max_penalty=0 collects diagnostics without charging them."
     markup_weight: int | float = field(0.25)
     json_weight: int | float = field(0.25)
     schema_weight: int | float = field(0.15)

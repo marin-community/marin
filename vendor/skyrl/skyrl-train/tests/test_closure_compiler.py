@@ -10,7 +10,7 @@ from rolloutengine.models import ModelTurn
 from skyrl_gym.verification import VerificationResult
 from verifyit.closure_compiler import FailureClass, Layer, StructuralViolation
 
-from skyrl_train.rollouts.task_projections import _attach_reasoning_violations
+from skyrl_train.rollouts.task_projections import _attach_structural_violations
 from skyrl_train.rollouts.training_record import (
     TrainingRollout,
     TrainingStep,
@@ -101,7 +101,7 @@ def test_projection_offsets_each_turn_and_batch_concatenation_preserves_evidence
         "loss_masks": [[1, 0, 1]],
         "rewards": [0.0],
     }
-    _attach_reasoning_violations(batch, [row], [True])
+    _attach_structural_violations(batch, [row], [True])
     assert [item.token_index for item in batch["closure_violations"][0]] == [0, 2]
     merged = concatenate_trajectory_batches(
         [
