@@ -36,7 +36,7 @@ from rolloutengine.models import (
     RolloutObserver,
     RolloutOperation,
     TaskRolloutSpec,
-    gradeable_failure,
+    attempt_has_gradeable_work,
 )
 from rolloutengine.recorder import _CleanupScope, _failure_record, _Recorder, _run_harness
 from rolloutengine.validation import validate_spec
@@ -222,7 +222,7 @@ class RolloutEngine:
         await stopped.aclose()
         if failure is None and not recorder.has_response and task.answer_type in CONVERSATION_ANSWERS:
             attempt.grade = GradeResult(Outcome.UNAVAILABLE, None, recorder.no_response_reason)
-        elif gradeable_failure(task, failure, has_response=recorder.has_response):
+        elif attempt_has_gradeable_work(task, failure, has_response=recorder.has_response):
             try:
                 await self._grade(attempt, machine, resources)
             except _Interrupted as interrupted:

@@ -86,7 +86,12 @@ def frozen_plan_uses_judge(task: TaskSpec) -> bool:
 
 
 def lower_frozen_package(task: TaskSpec, agent_timeout: float, image_digests: Mapping[str, str]) -> NativePackage:
-    """Stage the archived package and replace its host credential references with a runtime judge binding."""
+    """Stage the archived package and report whether its verifier reads the judge connection.
+
+    The staged ``task.toml`` keeps only task-owned settings: any judge connection variables the
+    frozen verifier environment declared are stripped here and re-supplied through the judge
+    binding ``lower_rollout`` attaches to the grader.
+    """
     with TemporaryDirectory(prefix="micro210-lowered-") as directory:
         package = Path(directory)
         for resource in task.resources.verifier:

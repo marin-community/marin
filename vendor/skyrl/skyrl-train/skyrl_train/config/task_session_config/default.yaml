@@ -7,7 +7,7 @@ remote_judge: null # Set base_url and api_key_env to grade judge tasks on the ro
 daytona: null
 
 retry: {} # Shared RetrySettings: no retries unless a launch sets max_retries.
-agent_max_retries: 1 # Retry budget for external-agent tasks, on top of the shared settings.
+agent_max_retries: 1 # Cap on external-agent task retries within the shared settings.
 max_concurrent_agents: null # Agent tasks one worker runs at once; null leaves it unbounded.
 
 session:

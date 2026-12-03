@@ -548,7 +548,7 @@ class TaskRolloutWorker:
                     and classify_failure(result.failure, self.error_handling) is ErrorTreatment.PASSTHROUGH
                 ):
                     delay = None
-                # The policy's agent retry budget bounds agent-task retries on top of the shared settings.
+                # Agent tasks stop at their own cap even when the shared settings would still retry.
                 if delay is not None and external_agent and retries >= self.agent_max_retries:
                     delay = None
                 if delay is None:

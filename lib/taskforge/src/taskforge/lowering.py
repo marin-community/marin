@@ -23,11 +23,11 @@ from taskcompendium.models import (
     TaskSpec,
     VerifyitGrader,
     judge_spec,
+    validate_grader_judge,
 )
 from taskcompendium.runtime.shell import resolve_shell_tool
 from taskcompendium.submission import require_submission_compatibility
 from verifyit.grade import InvalidTask
-from verifyit.judge_contract import validate_judge_spec, validate_script_judge
 from verifyit.modes.grade_judge import JudgeConnection
 
 from taskforge.model.controls import Candidate
@@ -53,13 +53,7 @@ def check_authored(task: TaskSpec) -> None:
     Runs before machine admission, so the defect returns to the author instead of holding the stage.
     """
     try:
-        grader = task.grader
-        judge = judge_spec(grader)
-        if judge is not None:
-            if isinstance(grader, ScriptGrader):
-                validate_script_judge(judge)
-            else:
-                validate_judge_spec(judge)
+        validate_grader_judge(task.grader)
         resolve_shell_tool(task, DEFAULT_SHELL_TOOL)
         if task.answer_type in CONVERSATION_ANSWERS:
             require_submission_compatibility(task)

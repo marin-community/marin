@@ -56,7 +56,7 @@ PREPARED_INPUTS = f"hf://datasets/{PREPARED_REPO}@{PREPARED_COMMIT}"
 
 # Lowered task bindings have their own artifact identity alongside the frozen source.
 LOWERED_INPUTS_VERSION = "2026.12.03"
-LOWERED_INPUTS_FINGERPRINT = "2c4d6661"
+LOWERED_INPUTS_FINGERPRINT = "93cce0ab"
 
 LOWERED_ROLLOUTS = "rollouts.parquet"
 """The published lowered table name; the launch reads the derived artifact at this fixed
@@ -197,6 +197,8 @@ def run_micro210(config: Micro210Run) -> SkyRLRun:
     )
     evaluation_policy = config.evaluation.policy()["evaluation"]
     judge = draccus.decode(JudgeConfig, evaluation_policy["judge"])
+    # A key forwarded to the coordinator (its env) wins over the policy's GCP secret reference,
+    # so submitting hosts without GCP credentials still launch; the list is first-present-wins.
     api_key = resolve_secret_spec(("env:TOGETHER_API_KEY", judge.credential)).value
     return run_skyrl(config.skyrl, env_vars={"JUDGE_API_KEY": api_key, "OPENAI_API_KEY": api_key})
 
@@ -207,6 +209,34 @@ def finalized_launch_document(run: SkyRLRunConfig, *, run_id: str, ray_timeouts:
     document["ray"].update(ray_timeouts)
     document["skyrl"]["generator"]["trajectory_retention"]["run_id"] = run_id
     return yaml.safe_dump(document)
+
+
+def smoke_overrides(smoke: Micro210Smoke, role_policy: dict, runtime: dict) -> tuple[dict, dict]:
+    """Scale the frozen role plan and runtime config down to a diagnostic smoke run."""
+    role_policy = {**role_policy, "num_inference_engines": smoke.num_inference_engines}
+    runtime = deepcopy(runtime)
+    runtime["generator"]["num_inference_engines"] = smoke.num_inference_engines
+    runtime["trainer"]["eval_batch_size"] = len(smoke.rows)
+    runtime["trajectory_runner"]["max_concurrent_tasks"] = len(smoke.rows)
+    return role_policy, runtime
+
+
+def generation_plan(role_policy: dict) -> SkyRLGenerationPlan:
+    """The serving topology the frozen role plan selects."""
+    return SkyRLGenerationPlan(
+        gpus_per_node=role_policy["policy_num_gpus_per_node"],
+        **{
+            key: role_policy[key]
+            for key in (
+                "num_inference_engines",
+                "inference_engine_tensor_parallel_size",
+                "inference_engine_pipeline_parallel_size",
+                "inference_engine_data_parallel_size",
+                "inference_engine_expert_parallel_size",
+                "n_samples_per_prompt",
+            )
+        },
+    )
 
 
 def micro210_step(
@@ -243,24 +273,8 @@ def micro210_step(
     role_policy = evaluation_policy["role_plan"]
     runtime = runtime_policy_config(frozen)
     if smoke is not None:
-        role_policy = {**role_policy, "num_inference_engines": smoke.num_inference_engines}
-        runtime["generator"]["num_inference_engines"] = smoke.num_inference_engines
-        runtime["trainer"]["eval_batch_size"] = len(smoke.rows)
-        runtime["trajectory_runner"]["max_concurrent_tasks"] = len(smoke.rows)
-    roles = SkyRLGenerationPlan(
-        gpus_per_node=role_policy["policy_num_gpus_per_node"],
-        **{
-            key: role_policy[key]
-            for key in (
-                "num_inference_engines",
-                "inference_engine_tensor_parallel_size",
-                "inference_engine_pipeline_parallel_size",
-                "inference_engine_data_parallel_size",
-                "inference_engine_expert_parallel_size",
-                "n_samples_per_prompt",
-            )
-        },
-    )
+        role_policy, runtime = smoke_overrides(smoke, role_policy, runtime)
+    roles = generation_plan(role_policy)
     execution = IrisSkyRLExecution(
         **{
             **evaluation_policy["execution"],

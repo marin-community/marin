@@ -239,10 +239,10 @@ WORKSPACE_LIMIT_FAILURES = (TimeoutError, ContextWindowExceeded)
 """Failures that end the attempt at a limit, with the workspace the agent stopped in left intact."""
 
 
-def gradeable_failure(
+def attempt_has_gradeable_work(
     task: TaskSpec, failure: tuple[RolloutOperation, BaseException] | None, *, has_response: bool
 ) -> bool:
-    """Whether the attempt's failure still leaves work for the grader.
+    """Whether the attempt, failed or not, still leaves work for the grader.
 
     A model failure after a completed turn leaves that work intact. A task that declares
     ``verifies_stopped_workspace`` also keeps its workspace gradeable when the attempt ended

@@ -814,6 +814,21 @@ def judge_spec(grader: Grader) -> JudgeSpec | None:
     return None
 
 
+def validate_grader_judge(grader: Grader) -> None:
+    """Validate a grader's declared judge contract by its grader kind.
+
+    A script grader stages its own rubric and connection, so its judge follows the script
+    contract; any other grader follows the full judge spec. Raises ``InvalidTask``.
+    """
+    judge = judge_spec(grader)
+    if judge is None:
+        return
+    if isinstance(grader, ScriptGrader):
+        validate_script_judge(judge)
+    else:
+        validate_judge_spec(judge)
+
+
 def grader_workspace(grader: Grader) -> str | None:
     """The directory the grader treats as the agent's workspace; ``None`` is the machine's working directory."""
     if isinstance(grader, ScriptGrader):
