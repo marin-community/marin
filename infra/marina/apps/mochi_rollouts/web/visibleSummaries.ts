@@ -14,6 +14,7 @@ export function useVisibleSummaries(list: Ref<HTMLElement | null>, rows: Readonl
     if (!element) return;
     const controller = new AbortController();
     const waiting = new Map<string, Element>();
+    const unavailable = new Set<string>();
     let active = 0;
 
     function readNext() {
@@ -25,7 +26,13 @@ export function useVisibleSummaries(list: Ref<HTMLElement | null>, rows: Readonl
         observer.unobserve(target);
         active++;
         summarizeRollout(url, controller.signal)
-          .catch(() => null)
+          .catch((error: unknown) => {
+            if (!controller.signal.aborted) {
+              console.debug("Could not load rollout status.", error);
+              unavailable.add(url);
+            }
+            return null;
+          })
           .then((summary) => {
             if (controller.signal.aborted) return;
             if (summaries.value.size === MAX_SUMMARIES) {
@@ -60,6 +67,7 @@ export function useVisibleSummaries(list: Ref<HTMLElement | null>, rows: Readonl
     onCleanup(() => {
       observer.disconnect();
       controller.abort();
+      for (const url of unavailable) summaries.value.delete(url);
     });
   }, { flush: "post" });
 

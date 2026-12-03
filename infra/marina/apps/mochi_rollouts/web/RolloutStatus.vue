@@ -4,7 +4,7 @@
 
 import type { RolloutSummary } from "./archives";
 
-defineProps<{ summary: RolloutSummary | null | undefined }>();
+defineProps<{ summary: RolloutSummary | null | undefined; selected: boolean }>();
 
 const outcomes = {
   pass: { symbol: "✓", label: "Pass" },
@@ -26,7 +26,7 @@ const rewardFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3
 </script>
 
 <template>
-  <span v-if="summary" class="rollout-status" :title="summary.conversations > 1 ? 'Status of the first conversation' : undefined">
+  <span v-if="summary" class="rollout-status" :title="summary.member_count > 1 && !selected ? 'Status of the first conversation' : undefined">
     <span class="outcome" :data-outcome="summary.outcome">
       <span aria-hidden="true">{{ outcomes[summary.outcome].symbol }}</span>
       {{ outcomes[summary.outcome].label }}
@@ -37,8 +37,8 @@ const rewardFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3
     <span v-if="summary.reward !== null" class="rollout-reward" :title="`Reward: ${summary.reward}`">
       Reward {{ rewardFormat.format(summary.reward) }}
     </span>
-    <span v-if="summary.conversations > 1" class="conversation-count" :title="`${summary.conversations} conversations in this rollout`">
-      +{{ summary.conversations - 1 }}
+    <span v-if="summary.member_count > 1" class="conversation-count" :title="`${summary.member_count} stored records in this rollout`">
+      +{{ summary.member_count - 1 }}
     </span>
   </span>
   <span v-else-if="summary === null" class="rollout-status muted-status">Status unavailable</span>

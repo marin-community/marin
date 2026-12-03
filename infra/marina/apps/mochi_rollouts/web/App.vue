@@ -5,10 +5,11 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import RolloutTranscript from "./RolloutTranscript.vue";
 import RolloutStatus from "./RolloutStatus.vue";
-import { archiveCache, locationLink, openRecord, presets, readLocation, type Archive, type Location } from "./archives";
+import { archiveCache, locationLink, openRecord, presets, readLocation, type Archive, type Location, type RolloutSummary } from "./archives";
 import { useVisibleSummaries } from "./visibleSummaries";
 
 const PAGE_SIZE = 50;
+const SAMPLED_CHARTS = "../3/";
 const cachedArchives = archiveCache();
 const state = ref(readLocation());
 const inputPath = ref(state.value.path);
@@ -21,6 +22,7 @@ const filter = ref("");
 const page = ref(0);
 const members = ref<string[]>([]);
 const selectedMember = ref("");
+const selectedSummary = ref<RolloutSummary | null>(null);
 const text = ref("");
 const recordStatus = ref("");
 const showCharts = ref(false);
@@ -135,6 +137,7 @@ watch([
   text.value = "";
   members.value = [];
   selectedMember.value = "";
+  selectedSummary.value = null;
   recordStatus.value = "";
   if (!archive && !directRecord.value) return;
   recordStatus.value = "Opening rollout…";
@@ -147,6 +150,7 @@ watch([
     } else if (data.kind === "archive") {
       members.value = data.members;
       selectedMember.value = member ?? data.members[0] ?? "";
+      selectedSummary.value = data.summary;
       text.value = data.preview ?? "";
       if (!text.value) recordStatus.value = "This rollout has no conversations.";
     }
@@ -164,7 +168,7 @@ watch([
 onMounted(async () => {
   window.addEventListener("hashchange", syncLocation);
   try {
-    showCharts.value = (await fetch("../3/", { method: "HEAD" })).ok;
+    showCharts.value = (await fetch(SAMPLED_CHARTS, { method: "HEAD" })).ok;
   } catch (error) {
     console.warn("Could not check whether the sampled charts are available.", error);
   }
@@ -192,8 +196,8 @@ function revealTranscript(event: MouseEvent, url: string) {
           <summary>Campaign sources</summary>
           <div class="reference-links">
             <a href="https://github.com/marin-community/marin-logbooks/issues/91">Campaign logbook</a>
-            <a v-if="showCharts" href="../3/">.129 sampled charts</a>
-            <a v-if="showCharts" href="../3/?run=mix026">v2-mix-026 sampled charts</a>
+            <a v-if="showCharts" :href="SAMPLED_CHARTS">.129 sampled charts</a>
+            <a v-if="showCharts" :href="`${SAMPLED_CHARTS}?run=mix026`">v2-mix-026 sampled charts</a>
             <a href="https://huggingface.co/datasets/open-athena/mochi-rl-129-rollout-sample">.129 sample dataset</a>
             <a href="https://huggingface.co/datasets/open-athena/mochi-rl-v2-mix-026-sample-traces">v2-mix-026 sample dataset</a>
           </div>
@@ -254,7 +258,10 @@ function revealTranscript(event: MouseEvent, url: string) {
               <span class="rollout-label">Rollout {{ archive.number }}</span>
               <span class="archive-id">{{ shortId(archive.name) }}</span>
             </span>
-            <RolloutStatus :summary="summaries.get(archive.url)" />
+            <RolloutStatus
+              :summary="(archive.url === state.archive ? selectedSummary : null) ?? summaries.get(archive.url)"
+              :selected="archive.url === state.archive && selectedSummary !== null"
+            />
           </a>
         </nav>
         <div v-if="filtered.length > PAGE_SIZE" class="paging">

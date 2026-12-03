@@ -8,7 +8,7 @@ import json
 import math
 import os
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import BinaryIO, Literal
 from urllib.parse import urlsplit
 
@@ -18,8 +18,9 @@ from marina.applets import AppletServices
 from rigging.filesystem.buckets import MissingCredentials, filesystem_for
 from rigging.filesystem.paged_listing import is_child
 
-MAX_OBJECT_BYTES = 16 * 1024 * 1024
-MAX_RECORD_BYTES = 4 * 1024 * 1024
+MIB = 1024 * 1024
+MAX_OBJECT_BYTES = 16 * MIB
+MAX_RECORD_BYTES = 4 * MIB
 RECORD_SUFFIXES = (".json", ".json.gz", ".jsonl", ".jsonl.gz")
 ZIP_SUFFIX = ".zip"
 ROLLOUT_SUFFIXES = (*RECORD_SUFFIXES, ZIP_SUFFIX)
@@ -39,9 +40,18 @@ class ArchivePage:
 
 
 @dataclass(frozen=True)
+class RolloutSummary:
+    outcome: str
+    stop_reason: str | None
+    reward: float | None
+    member_count: int
+
+
+@dataclass(frozen=True)
 class ArchiveIndex:
     members: list[str]
     preview: str | None = None
+    summary: RolloutSummary | None = None
     kind: Literal["archive"] = "archive"
 
 
@@ -49,14 +59,6 @@ class ArchiveIndex:
 class RecordPreview:
     text: str
     kind: Literal["record"] = "record"
-
-
-@dataclass(frozen=True)
-class RolloutSummary:
-    outcome: str
-    stop_reason: str | None
-    reward: float | None
-    conversations: int
 
 
 def checked_url(url: str) -> str:
@@ -77,10 +79,14 @@ def checked_url(url: str) -> str:
     return parsed.geturl()
 
 
+def enforce_preview_limit(size: int, limit: int) -> None:
+    if size > limit:
+        raise HTTPException(413, f"Preview exceeds the {limit // MIB} MiB limit.")
+
+
 def bounded_read(source: BinaryIO, limit: int) -> bytes:
     data = source.read(limit + 1)
-    if len(data) > limit:
-        raise HTTPException(413, f"Preview exceeds the {limit // (1024 * 1024)} MiB limit.")
+    enforce_preview_limit(len(data), limit)
     return data
 
 
@@ -97,8 +103,7 @@ def document(name: str, source: BinaryIO) -> str:
 
 
 def zip_preview(source: BinaryIO, member: str | None) -> ArchiveIndex:
-    if source.seek(0, os.SEEK_END) > MAX_OBJECT_BYTES:
-        raise HTTPException(413, f"Preview exceeds the {MAX_OBJECT_BYTES // (1024 * 1024)} MiB limit.")
+    enforce_preview_limit(source.seek(0, os.SEEK_END), MAX_OBJECT_BYTES)
     with zipfile.ZipFile(source) as archive:
         members = [
             item.filename
@@ -123,7 +128,11 @@ def as_object(value: object) -> dict[str, object]:
 def rollout_summary(archive: ArchiveIndex) -> RolloutSummary:
     if archive.preview is None:
         return RolloutSummary("unscored", None, None, len(archive.members))
-    record = as_object(json.loads(archive.preview))
+    try:
+        record = as_object(json.loads(archive.preview))
+    except json.JSONDecodeError:
+        # Multi-row JSONL has no single rollout outcome.
+        return RolloutSummary("unscored", None, None, len(archive.members))
     response = as_object(record.get("response"))
     verification = as_object(record.get("verification_result") or record.get("verification"))
     raw_reward = record.get("reward")
@@ -137,7 +146,8 @@ def rollout_summary(archive: ArchiveIndex) -> RolloutSummary:
     messages = response.get("messages") or record.get("messages")
     if not has_response and isinstance(messages, list):
         has_response = any(
-            message.get("role") == "assistant" and (message.get("content") or message.get("tool_calls"))
+            message.get("role") == "assistant"
+            and (message.get("content") or message.get("reasoning") or message.get("tool_calls"))
             for message in map(as_object, messages)
         )
     if record and ("response" in record or "output_response" in record) and not has_response:
@@ -201,7 +211,10 @@ def create_api(_services: AppletServices) -> FastAPI:
 
     @api.get("/open")
     def open_rollout(url: str, member: str | None = None) -> ArchiveIndex | RecordPreview:
-        return read_rollout(url, member)
+        record = read_rollout(url, member)
+        if isinstance(record, ArchiveIndex):
+            return replace(record, summary=rollout_summary(record))
+        return record
 
     @api.get("/summary")
     def summarize_rollout(url: str) -> RolloutSummary:
@@ -209,9 +222,6 @@ def create_api(_services: AppletServices) -> FastAPI:
             raise HTTPException(415, "Choose a rollout from the training list.")
         archive = read_rollout(url)
         assert isinstance(archive, ArchiveIndex)
-        try:
-            return rollout_summary(archive)
-        except json.JSONDecodeError as error:
-            raise HTTPException(422, "A summary is unavailable for this record format.") from error
+        return rollout_summary(archive)
 
     return api

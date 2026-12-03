@@ -36,7 +36,7 @@ interface ArchivePage {
 }
 
 type OpenResult =
-  | { kind: "archive"; members: string[]; preview: string | null }
+  | { kind: "archive"; members: string[]; preview: string | null; summary: RolloutSummary | null }
   | { kind: "record"; text: string };
 
 export interface Archive {
@@ -50,7 +50,7 @@ export interface RolloutSummary {
   outcome: "pass" | "partial" | "fail" | "no_response" | "verifier_error" | "unscored";
   stop_reason: string | null;
   reward: number | null;
-  conversations: number;
+  member_count: number;
 }
 
 const MAX_CACHED_LISTINGS = 4;

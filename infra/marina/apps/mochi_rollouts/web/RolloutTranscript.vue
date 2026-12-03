@@ -16,7 +16,7 @@ const record = computed(() => {
   try {
     return JSON.parse(props.text);
   } catch {
-    // Show line-delimited or unrecognized data in the raw record panel.
+    // JSONL with several rows is displayed in the raw record panel.
     return null;
   }
 });

@@ -28,6 +28,8 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
     }
     with zipfile.ZipFile(archive, "w") as output:
         output.writestr("records/task-17.json.gz", gzip.compress(json.dumps(record).encode()))
+        second = record | {"reward": {"outcome": 0}, "response": record["response"] | {"stop_reason": "stop"}}
+        output.writestr("records/second.json.gz", gzip.compress(json.dumps(second).encode()))
         output.writestr("manifest.json", "{}")
 
     filesystem = fsspec.filesystem("memory")
@@ -61,11 +63,13 @@ def test_retained_rollout_opens_from_a_storage_prefix(tmp_path: Path, monkeypatc
         assert next_page["next_token"] is None
 
         selected = client.get("/open", params={"url": archive_url}).json()
-        assert selected["members"] == ["records/task-17.json.gz"]
+        assert selected["members"] == ["records/task-17.json.gz", "records/second.json.gz"]
         assert json.loads(selected["preview"]) == record
 
         summary = client.get("/summary", params={"url": archive_url})
-        assert summary.json() == {"outcome": "partial", "stop_reason": "length", "reward": 0.5, "conversations": 1}
+        assert summary.json() == {"outcome": "partial", "stop_reason": "length", "reward": 0.5, "member_count": 2}
+        other = client.get("/open", params={"url": archive_url, "member": "records/second.json.gz"}).json()
+        assert other["summary"] == {"outcome": "fail", "stop_reason": "stop", "reward": 0, "member_count": 2}
 
 
 @pytest.mark.parametrize(
@@ -89,4 +93,4 @@ def test_rollout_summary_distinguishes_verification_and_generation(reward, text,
     summary = app.rollout_summary(archive)
 
     assert summary.outcome == outcome
-    assert summary.conversations == 2
+    assert summary.member_count == 2
