@@ -13,7 +13,7 @@ from pydantic import AfterValidator, Field, NonNegativeInt, PlainSerializer, Pos
 from .model import FrozenMap, NumberMap, Section, SectionMap, field, thaw, unset_field
 from .sampling import EvalSamplingParams
 
-_DEFAULT_FACTORY_ORDER = ("shellsim", "daytona", "docker", "local")
+_DEFAULT_FACTORY_ORDER = ("shellsim", "docker", "daytona", "local")
 
 
 class _DeploymentOptions(TypedDict):
@@ -26,10 +26,10 @@ def shellbox_options(settings: Mapping[str, Any]) -> tuple[_DeploymentOptions, _
     configured = settings.get("factory_order")
     order = _DEFAULT_FACTORY_ORDER if configured is None else tuple(configured)
     training = {name: settings[name] for name in order if name in settings}
-    evaluation = training | {
-        name: None if options is None else {**(training.get(name) or {}), **options}
-        for name, options in (settings.get("evaluation_backend_options") or {}).items()
-    }
+    evaluation = dict(training)
+    for name, options in (settings.get("evaluation_backend_options") or {}).items():
+        if name in order:
+            evaluation[name] = None if options is None else {**(training.get(name) or {}), **options}
     return {"order": order, "options": training}, {"order": order, "options": evaluation}
 
 

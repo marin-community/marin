@@ -546,6 +546,16 @@ _PRESETS = (
     replace(
         _TRAIN_LONG,
         name="train-long-checkpoint-eval",
+        recipe=replace(
+            _TRAIN_LONG.recipe,
+            config=_TRAIN_LONG.recipe.config.merge(
+                RecipePatch(
+                    environment=sections.Environment(
+                        task_sessions={"factory_order": ["shellsim", "daytona", "docker", "local"]}
+                    )
+                )
+            ),
+        ),
         checkpoint_evaluation=CHECKPOINT_EVALUATION,
         gaps=(*_TRAIN_LONG.gaps, "agentic-eval-on-daytona"),
     ),

@@ -512,10 +512,10 @@ async def episode_turn(request: ModelRequest, *, model: Model, options: Mapping[
     return await model(dataclasses.replace(request, options=merged))
 
 
-def episode_machine(
+def episode_runtime(
     runtime: MachineRuntimeSpec, inputs: EpisodeInputs, requirements: EnvironmentRequirements
 ) -> MachineRuntimeSpec:
-    """The run's task machine with the task's network policy and the resources it sets."""
+    """Apply episode network and resource defaults to the task runtime."""
     return runtime.model_copy(
         update={
             "network": requirements.network or inputs.network or runtime.network,
@@ -527,16 +527,16 @@ def episode_machine(
     )
 
 
-def grader_machine(
+def grader_runtime(
     runtime: MachineRuntimeSpec | None, environment: EnvironmentRequirements, task_machine: MachineRuntimeSpec | None
 ) -> MachineRuntimeSpec | None:
-    """The run's verifier machine with the network ``environment`` requires and the task machine's resources.
-
-    A grader in its own machine runs the work it would otherwise run in the task machine, so it gets that size.
-    """
+    """Set verifier runtime defaults, which the verifier's declared resource requirements can override."""
     if runtime is None:
         return None
-    update: dict[str, object] = {"network": NetworkPolicy.ALLOW} if "network" in environment.capabilities else {}
+    network = environment.network
+    if network is None and "network" in environment.capabilities:
+        network = NetworkPolicy.ALLOW
+    update: dict[str, object] = {} if network is None else {"network": network}
     if task_machine is not None:
         update |= task_machine.model_dump(include={"cpus", "memory_mb", "storage_mb"}, exclude_none=True)
     return runtime.model_copy(update=update)
@@ -790,7 +790,7 @@ async def _score_rollout(
         budget = EpisodeBudget(min(operation.max_input_tokens or window, window), max_tokens, window)
         harness = operation.harness.kind
         engine = RolloutEngine(machines, {harness: harnesses[harness](operation.harness, budget)})
-        task_machine = episode_machine(config.task_machine, case.item.episode, task.environment_requirements)
+        task_machine = episode_runtime(config.task_machine, case.item.episode, task.environment_requirements)
         limits = episode_limits(config.limits, operation, case.item.episode)
         # Pi and mini-swe-agent send their own sampling and output limit, and Pi its thinking switch, as they do
         # under Harbor. Other agents also send the model's agent request body, as Harbor's agents do.
@@ -821,7 +821,7 @@ async def _score_rollout(
         if isinstance(task.grader, VerifyitGrader) and grades_with_judge(task.grader)
         else grader_environment(task.grader)
     )
-    verifier = None if grader_build is None else grader_machine(config.verifier_machine, grader_build, task_machine)
+    verifier = None if grader_build is None else grader_runtime(config.verifier_machine, grader_build, task_machine)
     spec = TaskRolloutSpec(
         task=task,
         harness=harness,

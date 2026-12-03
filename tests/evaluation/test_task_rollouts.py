@@ -44,7 +44,7 @@ from marin.rollouts.evaluation import (
     ModelIdentity,
     episode_turn,
     generation_turn,
-    grader_machine,
+    grader_runtime,
     grading_limits,
     run_identity,
 )
@@ -961,15 +961,23 @@ def test_grading_deadline_covers_the_judge_budget(run_config, judge_budget, dead
     assert (extended.verifier_timeout, extended.attempt_timeout) == deadlines
 
 
-@pytest.mark.parametrize("capabilities,network", [(("network",), NetworkPolicy.ALLOW), ((), NetworkPolicy.DENY)])
-def test_grader_machines_have_the_network_their_environment_requires(capabilities, network):
+@pytest.mark.parametrize(
+    "capabilities,authored_network,network",
+    [
+        (("network",), None, NetworkPolicy.ALLOW),
+        ((), NetworkPolicy.ALLOW, NetworkPolicy.ALLOW),
+        ((), None, NetworkPolicy.DENY),
+    ],
+)
+def test_grader_machines_have_the_network_their_environment_requires(capabilities, authored_network, network):
     environment = EnvironmentRequirements(
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=f"grader@sha256:{'a' * 64}",
         capabilities=capabilities,
+        network=authored_network,
     )
     run_default = machine_runtime(network=NetworkPolicy.DENY)
-    assert grader_machine(run_default, environment, None) == run_default.model_copy(update={"network": network})
+    assert grader_runtime(run_default, environment, None) == run_default.model_copy(update={"network": network})
 
 
 def test_grader_machines_have_their_task_machines_resources():
@@ -978,7 +986,7 @@ def test_grader_machines_have_their_task_machines_resources():
     )
     run_default = machine_runtime(network=NetworkPolicy.DENY)
     task_machine = machine_runtime(network=NetworkPolicy.DENY, cpus=4, memory_mb=8192, storage_mb=10240)
-    grader = grader_machine(run_default, environment, task_machine)
+    grader = grader_runtime(run_default, environment, task_machine)
     assert grader == run_default.model_copy(update={"cpus": 4, "memory_mb": 8192, "storage_mb": 10240})
 
 

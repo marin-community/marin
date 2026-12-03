@@ -187,7 +187,7 @@ class ShellboxConfig(BaseModel):
     options: dict[Backend, dict[str, Any] | None] = Field(default_factory=dict)
 
     @model_validator(mode="after")
-    def validate_order(self) -> "ShellboxConfig":
+    def validate_backends(self) -> "ShellboxConfig":
         if len(set(self.order)) != len(self.order):
             raise ValueError("Shellbox backends must appear only once in the deployment order")
         if unused := self.options.keys() - set(self.order):

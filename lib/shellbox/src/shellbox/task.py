@@ -156,10 +156,10 @@ class MachineFactory(Protocol):
 
     async def create(self, spec: MachineSpec) -> Machine: ...
 
-    def matches_task(self, spec: TaskSpec) -> bool:
+    def matches_task(self, _spec: TaskSpec, /) -> bool:
         return False
 
-    async def create_task(self, spec: TaskSpec) -> Task:
+    async def create_task(self, _spec: TaskSpec, /) -> Task:
         raise UnsupportedMachineSpec("This factory does not start grouped tasks")
 
 

@@ -19,6 +19,28 @@ def base_recipe():
     )
 
 
+def test_evaluation_options_preserve_the_recipe_order_and_ignore_unconfigured_backends():
+    training, evaluation = declared.shellbox_options(
+        {
+            "factory_order": ["docker", "daytona"],
+            "daytona": {"api_key_env": "TRAIN_KEY", "ttl_minutes": 90},
+            "evaluation_backend_options": {
+                "daytona": {"api_key_env": "EVAL_KEY", "image_build": "declarative"},
+                "qemu": {"image_cache": "/unused"},
+            },
+        }
+    )
+
+    assert training == {
+        "order": ("docker", "daytona"),
+        "options": {"daytona": {"api_key_env": "TRAIN_KEY", "ttl_minutes": 90}},
+    }
+    assert evaluation == {
+        "order": training["order"],
+        "options": {"daytona": {"api_key_env": "EVAL_KEY", "image_build": "declarative", "ttl_minutes": 90}},
+    }
+
+
 def test_recipe_round_trip_preserves_immutable_containers_and_mapping_order():
     context = ContextBudget(request_window_tokens=256, max_new_tokens_per_turn=64, max_turns=2)
     supplied = {

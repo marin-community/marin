@@ -886,7 +886,7 @@ placed file at its declared path, runs graders with the declared `env`, and
 concurrent graders on one host build it once.
 Shellbox tries ShellSim, the configured image factory, and Local in that order.
 Set `--image-backend iris` or `--image-backend daytona` to add a remote image factory.
-The gvisor backend (Iris SANDBOX jobs) uses the enclosing Iris job's controller, or
+The Iris backend uses the enclosing Iris job's controller, or
 `--controller-url` outside a job, to create sandbox jobs. Daytona creates remote
 sandboxes through its API.
 Neither remote backend requires a Docker daemon in the Zephyr worker.

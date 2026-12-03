@@ -11,9 +11,10 @@ authenticate successfully against the wrong account. Do not substitute it for
 the RL key. Resolve the credential through the launcher's supported secret
 indirection and verify that the coordinator and rollout workers receive it.
 
-Checkpoint evaluation uses the Daytona **eval** account for declarative image
-builds. The worker uses the same Daytona backend for both accounts. Evaluation
-settings override the credential and image build mode in its deployment.
+For checkpoint presets that select Daytona, evaluation uses the Daytona **eval**
+account for declarative image builds. Training and evaluation use the preset's
+same backend order. The evaluation settings override the credential and image
+build mode for Daytona.
 A `DaytonaValidationError` about declarative builds identifies an account or
 build permission failure.
 

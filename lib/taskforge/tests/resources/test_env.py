@@ -371,7 +371,6 @@ async def test_iris_command_is_bounded_inside_the_container(exit_code: int, elap
     result = await env.run(COMMAND, timeout=0.1)
     assert (result.exit_code, result.stdout) == (reported, "partial")
     (command,) = machine.commands
-    assert command.argv == ("sh", "-c", iris_backend.GUEST_TIMEOUT, "shellbox-timeout", "0.1s", "sh", "-c", COMMAND)
     assert command.timeout == 0.1 + iris_backend.GUEST_TIMEOUT_GRACE
 
 

@@ -627,6 +627,10 @@ class HelperlessMachine(Machine):
         raise GuestHelperFailed("Iris command failed (127): wc: not found")
 
     @override
+    async def download_file(self, source: str, target: Path) -> None:
+        await self.download(source, target)
+
+    @override
     async def close(self) -> None:
         pass
 
