@@ -61,9 +61,6 @@ _ROLE_PLAN = SkyRLRolePlan(
 )
 
 _POOL_NAME = "v2-mix-026@2026.11.27.709"
-_POOL_URI = (
-    "s3://marin-us-east-08a/marin/users/benfeuer/mochi-long-loop/rl-data-campaign/v2-mix-026/pools/2026.11.27.709"
-)
 # The pinned v2-mix-026 pool (published artifact
 # `rl-data-campaign/v2-mix-026/pools@2026.11.27.709`, fingerprint 25563c6a).
 # Both arms consume the identical pool; the pool is supplied at run time via
@@ -86,11 +83,9 @@ _JUDGE_LAYOUT = Layout(
 # The shared protocol: MuonH 1e-5 / Adam 2.307692307692308e-6 (the canonical
 # 13:3 ratio; grad-norm clip 0.5; constant schedule) and algorithm (rloo_n,
 # minimum-baseline-eligible groups of 8 with floor 2, no KL loss, TIS off-policy
-# correction) with the static degeneration family (loop period
-# 512/tail 4096/occurrences 4, penalty 1; ngram 8/0.5/64; near-dup 0.8/8/3;
-# non-termination 1; outcome-gated joint cap max(1,1)=1) plus the marker-token
-# penalty (0.1, marker) and the all-fail RLOO positive-advantage clamp, all
-# identically in both arms.
+# correction) with the static degeneration family, the marker-token penalty, and
+# the all-fail RLOO positive-advantage clamp, all identically in both arms —
+# the settings below are the single source of truth for each value.
 _SHARED_PROTOCOL = RecipePatch(
     context_budget=ContextBudget(
         request_window_tokens=131_072,
