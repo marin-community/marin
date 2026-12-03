@@ -215,7 +215,9 @@ For mixtures, set `shuffle` to `true` for a full shuffle, `false` for source ord
 
 The cache skips conversations that exceed `max_length` after image tokens are expanded and logs how many rows it drops. Text-only conversations can omit the `images` list.
 
-The cache stores processor outputs as produced. For float32 RGB pixels, budget about 1.8 MB per 384×384 image before compression. Image read and decode errors fail the cache build. For web-sourced datasets, stage the images as local or object-store files before building the cache.
+Set `pixel_cache_dtype` on a single dataset or a mixture. The default, `uint8`, stores RGB pixels as bytes and restores normalized pixel tensors when the dataset is read. A 384×384 RGB image takes about 0.44 MB for byte pixels or 1.77 MB for float32 pixels before compression, excluding padding metadata. Set `pixel_cache_dtype: float32` to keep the processor's native outputs, including layouts that cannot round-trip through uint8. The two formats use separate cache paths.
+
+Image read and decode errors fail the cache build. For web-sourced datasets, stage the images as local or object-store files before building the cache.
 
 # API
 

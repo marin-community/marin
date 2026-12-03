@@ -9,7 +9,7 @@ import logging
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from io import BytesIO
-from typing import Any, Dict, Mapping, Optional, Sequence
+from typing import Any, Dict, Literal, Mapping, Optional, Sequence
 
 import jax
 import numpy as np
@@ -122,6 +122,86 @@ def _processor_fields(processor: ProcessorMixin, encoded: Mapping[str, Any]) -> 
         "mm_token_type_ids",
     }
     return {key: np.asarray(value[0] if key in sequence_keys else value) for key, value in encoded.items()}
+
+
+class _Uint8Pixels:
+    """Recover RGB bytes from rescaled and normalized processor pixels."""
+
+    def __init__(self, processor: ProcessorMixin):
+        image_processor = processor.image_processor
+        self.processor_name = type(image_processor).__name__
+        self.rescale = image_processor.rescale_factor if getattr(image_processor, "do_rescale", False) else 1.0
+        normalize = getattr(image_processor, "do_normalize", False)
+        self.mean = np.broadcast_to(np.asarray(image_processor.image_mean if normalize else 0, dtype=np.float32), (3,))
+        self.std = np.broadcast_to(np.asarray(image_processor.image_std if normalize else 1, dtype=np.float32), (3,))
+        levels = (np.arange(256, dtype=np.float64)[:, None] * self.rescale).astype(np.float32)
+        self.levels = (levels - self.mean) / self.std
+
+    def _rgb_view(self, row: ImageTextDict) -> tuple[np.ndarray, int]:
+        pixels = row["pixel_values"]
+        if pixels.ndim >= 4 and pixels.shape[-3] == 3:
+            return np.moveaxis(pixels, -3, -1), -3
+        if pixels.ndim >= 2 and pixels.shape[-1] % 3 == 0:
+            patch_area = pixels.shape[-1] // 3
+            if "pixel_attention_mask" in row:
+                # SigLIP2 flattens channels-last patches.
+                return pixels.reshape(*pixels.shape[:-1], patch_area, 3), -1
+            if "image_grid_thw" in row:
+                # Qwen2-VL flattens channels-first patches.
+                patches = pixels.reshape(*pixels.shape[:-1], 3, patch_area)
+                return np.moveaxis(patches, -2, -1), -2
+        raise ValueError(f"{self.processor_name} pixel layout requires pixel_cache_dtype='float32'")
+
+    def encode(self, row: ImageTextDict) -> ImageTextDict:
+        pixels, channel_axis = self._rgb_view(row)
+        raw = np.rint((pixels * self.std + self.mean) / self.rescale).clip(0, 255).astype(np.uint8)
+        restored = self.levels[raw, np.arange(3)]
+        # Processors can pad patches with zeros after normalization.
+        zero_mask = (pixels == 0) & (restored != 0)
+        restored[zero_mask] = 0
+        if not np.allclose(restored, pixels, rtol=1e-6, atol=1e-6):
+            raise ValueError(
+                f"{self.processor_name} pixels do not round-trip through uint8. Set pixel_cache_dtype='float32'."
+            )
+        stored = np.moveaxis(raw, -1, channel_axis).reshape(row["pixel_values"].shape)
+        return {
+            **row,
+            "pixel_values": stored,
+            "_pixel_zero_mask": np.packbits(zero_mask) if zero_mask.any() else np.empty(0, np.uint8),
+        }
+
+    def decode(self, row: ImageTextDict) -> ImageTextDict:
+        pixels, channel_axis = self._rgb_view(row)
+        restored = self.levels[pixels, np.arange(3)]
+        zero_mask = row["_pixel_zero_mask"]
+        if zero_mask.size:
+            restored[np.unpackbits(zero_mask, count=restored.size).reshape(restored.shape).astype(bool)] = 0
+        decoded = np.moveaxis(restored, -1, channel_axis).reshape(row["pixel_values"].shape)
+        result = dict(row)
+        del result["_pixel_zero_mask"]
+        result["pixel_values"] = decoded
+        return result
+
+
+@dataclass
+class _Uint8ImageCacheProcessor[T](BatchProcessor[T, ImageTextDict]):
+    processor: BatchProcessor[T, ImageTextDict]
+    pixels: _Uint8Pixels
+
+    def __call__(self, batch: Sequence[T]) -> Sequence[ImageTextDict]:
+        return [self.pixels.encode(row) for row in self.processor(batch)]
+
+    @cached_property
+    def output_exemplar(self) -> ImageTextDict:
+        return self.pixels.encode(self.processor.output_exemplar)
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        return {**self.processor.metadata, "pixel_cache_dtype": "uint8"}
+
+    @property
+    def num_cpus(self) -> float | int:
+        return self.processor.num_cpus
 
 
 class ImageCaptionProcessor(BatchProcessor[ImageCaptionDict, ImageTextDict]):
@@ -383,6 +463,8 @@ class ImageTextTaskConfig(abc.ABC):
     max_length: int = 2048
     padding: bool = True
     mask_prompt: bool = True
+    pixel_cache_dtype: Literal["uint8", "float32"] = "uint8"
+    """On-disk pixel dtype. Dataset reads return processor-normalized pixels."""
 
     @cached_property
     def the_processor(self) -> ProcessorMixin:
@@ -391,6 +473,13 @@ class ImageTextTaskConfig(abc.ABC):
     @cached_property
     def the_tokenizer(self) -> PreTrainedTokenizerBase:
         return self.the_processor.tokenizer
+
+    @cached_property
+    def _uint8_pixels(self) -> _Uint8Pixels:
+        return _Uint8Pixels(self.the_processor)
+
+    def _dataset_from_cache(self, cache: TreeCache[ImageTextDict]) -> AsyncDataset[ImageTextDict]:
+        return cache.map(self._uint8_pixels.decode) if self.pixel_cache_dtype == "uint8" else cache
 
     @abc.abstractmethod
     def train_set(
@@ -414,21 +503,22 @@ class ImageTextIODatasetConfig(ImageTextTaskConfig):
     def train_set(
         self,
         options: CacheOptions = CacheOptions.default(),
-    ) -> TreeCache[ImageTextDict]:
-        dataset = self.build_or_load_cache(self.source.train_split, options)
-        if dataset is None:
+    ) -> AsyncDataset[ImageTextDict]:
+        cache = self.build_or_load_cache(self.source.train_split, options)
+        if cache is None:
             raise ValueError("No training set!")
-        return dataset
+        return self._dataset_from_cache(cache)
 
-    def validation_sets(self) -> Mapping[str, TreeCache[ImageTextDict]]:
-        dataset = self.build_or_load_cache(self.source.validation_split)
-        return {"": dataset} if dataset is not None else {}
+    def validation_sets(self) -> Mapping[str, AsyncDataset[ImageTextDict]]:
+        cache = self.build_or_load_cache(self.source.validation_split)
+        return {"": self._dataset_from_cache(cache)} if cache is not None else {}
 
     def build_or_load_cache(
         self,
         split: str,
         cache_options: CacheOptions = CacheOptions.default(),
     ) -> Optional[TreeCache[ImageTextDict]]:
+        """Build or open the on-disk cache in its configured storage format."""
         urls = self.source.urls_for_split(split) if self.source.id is None else None
         source = self.source.get_shard_source(split, urls=urls)
         if source is None:
@@ -445,13 +535,18 @@ class ImageTextIODatasetConfig(ImageTextTaskConfig):
                 )
             case _:
                 raise TypeError(f"Unsupported image source: {type(self.source).__name__}")
+        cache_processor = (
+            _Uint8ImageCacheProcessor(processor, self._uint8_pixels)
+            if self.pixel_cache_dtype == "uint8"
+            else processor
+        )
         source_config = asdict(self.source)
         for key in ("train_urls", "validation_urls", "train_split", "validation_split"):
             del source_config[key]
-        fingerprint = Hasher.hash({"source": source_config, "urls": urls, "processor": processor.metadata})
+        fingerprint = Hasher.hash({"source": source_config, "urls": urls, "processor": cache_processor.metadata})
         cache_dir = prefix_join(self.cache_dir, split)
         return build_or_load_cache(
-            prefix_join(cache_dir, f"processor-inputs/{fingerprint}"), source, processor, options=cache_options
+            prefix_join(cache_dir, f"processor-inputs/{fingerprint}"), source, cache_processor, options=cache_options
         )
 
 
@@ -520,10 +615,10 @@ class ImageTextMixtureDatasetConfig(ImageTextTaskConfig):
     def training_sets(
         self, options: CacheOptions = CacheOptions.default()
     ) -> Mapping[str, AsyncDataset[ImageTextDict]]:
-        return self.build_caches("train", options=options)
+        return {name: self._dataset_from_cache(cache) for name, cache in self.build_caches("train", options).items()}
 
     def validation_sets(self) -> Mapping[str, AsyncDataset[ImageTextDict]]:
-        return self.build_caches("validation")
+        return {name: self._dataset_from_cache(cache) for name, cache in self.build_caches("validation").items()}
 
     def build_caches(
         self,
@@ -539,6 +634,7 @@ class ImageTextMixtureDatasetConfig(ImageTextTaskConfig):
                 max_length=self.max_length,
                 padding=self.padding,
                 mask_prompt=self.mask_prompt,
+                pixel_cache_dtype=self.pixel_cache_dtype,
                 source=source,
                 cache_dir=prefix_join(self.cache_dir, name),
             )

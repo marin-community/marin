@@ -24,6 +24,7 @@ from transformers import (
     LlavaNextImageProcessor,
     LlavaNextProcessor,
     PreTrainedTokenizerFast,
+    Qwen2VLImageProcessorPil,
     Siglip2ImageProcessorPil,
     Siglip2Processor,
 )
@@ -31,7 +32,6 @@ from transformers import (
 from levanter.data.image import (
     ImageCaptionDatasetSourceConfig,
     ImageCaptionProcessor,
-    ImageTextConversationProcessor,
     ImageTextConversationSourceConfig,
     ImageTextIODatasetConfig,
     ImageTextMixtureDatasetConfig,
@@ -150,15 +150,34 @@ def test_caption_source_preserves_images_and_text_targets(tmp_path, caption_proc
     np.testing.assert_array_equal(processed["loss_mask"], processed["attention_mask"])
 
 
-def test_siglip2_caption_preserves_native_patch_inputs(caption_processor):
-    hf_processor = Siglip2Processor(
-        image_processor=Siglip2ImageProcessorPil(patch_size=4, max_num_patches=16),
-        tokenizer=caption_processor.tokenizer,
-    )
+@pytest.mark.parametrize("layout", ["channels-last", "channels-first"])
+def test_caption_cache_preserves_native_patch_inputs(tmp_path, caption_processor, monkeypatch, layout):
+    if layout == "channels-last":
+        hf_processor = Siglip2Processor(
+            image_processor=Siglip2ImageProcessorPil(patch_size=4, max_num_patches=16),
+            tokenizer=caption_processor.tokenizer,
+        )
+    else:
+        hf_processor = CLIPProcessor(
+            image_processor=Qwen2VLImageProcessorPil(patch_size=4, merge_size=1, do_resize=False),
+            tokenizer=caption_processor.tokenizer,
+        )
     image = Image.new("RGB", (12, 8), "blue")
-    record = {"image": image, "text": "red square"}
-    processor = ImageCaptionProcessor(hf_processor, max_length=12)
-    result = processor([record])[0]
+    image_path = tmp_path / "blue.png"
+    image.save(image_path)
+    records = tmp_path / "captions.jsonl"
+    records.write_text(json.dumps({"image": str(image_path), "text": "red square"}) + "\n")
+    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: hf_processor)
+    config = ImageTextIODatasetConfig(
+        processor="local-test-processor",
+        source=ImageCaptionDatasetSourceConfig(train_urls=[str(records)]),
+        cache_dir=str(tmp_path / "cache"),
+        max_length=12,
+    )
+    with set_current_client(LocalClient()):
+        dataset = config.train_set()
+    (result,) = asyncio.run(dataset.get_batch([0]))
+
     expected = hf_processor(
         images=[image],
         text=["red square"],
@@ -168,7 +187,9 @@ def test_siglip2_caption_preserves_native_patch_inputs(caption_processor):
         truncation=True,
         return_tensors="np",
     )
-    for field in ["pixel_values", "pixel_attention_mask", "spatial_shapes"]:
+    if layout == "channels-last":
+        assert (expected["pixel_attention_mask"] == 0).any()
+    for field in hf_processor.image_processor.model_input_names:
         np.testing.assert_array_equal(result[field], expected[field])
     np.testing.assert_array_equal(result["input_ids"], expected["input_ids"][0])
     np.testing.assert_array_equal(result["loss_mask"], expected["attention_mask"][0])
@@ -267,14 +288,32 @@ def llava_next_processor(caption_processor):
     )
 
 
-def test_multi_image_expansion_preserves_processor_features_and_assistant_targets(llava_next_processor) -> None:
+def test_multi_image_expansion_preserves_processor_features_and_assistant_targets(
+    tmp_path, llava_next_processor, monkeypatch
+) -> None:
     hf_processor = llava_next_processor
-    processor = ImageTextConversationProcessor(hf_processor, max_length=128)
     images = [Image.new("RGB", (8, 8), color) for color in ("red", "blue")]
     record = image_caption_to_conversation({"image": images[0], "text": "red"})
     record["images"] = images
     record["messages"][0]["content"].append({"type": "image"})
-    output = processor([record])[0]
+    paths = []
+    for index, image in enumerate(images):
+        path = tmp_path / f"image-{index}.png"
+        image.save(path)
+        paths.append(str(path))
+    records = tmp_path / "conversations.jsonl"
+    records.write_text(json.dumps({**record, "images": paths}) + "\n")
+    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: hf_processor)
+    config = ImageTextIODatasetConfig(
+        processor="local-test-processor",
+        source=ImageTextConversationSourceConfig(train_urls=[str(records)]),
+        cache_dir=str(tmp_path / "cache"),
+        max_length=128,
+    )
+    with set_current_client(LocalClient()):
+        dataset = config.train_set()
+    (output,) = asyncio.run(dataset.get_batch([0]))
+
     prompt = hf_processor.apply_chat_template(record["messages"], tokenize=False)
     expected = hf_processor(images=[images], text=[prompt], return_tensors="np")
     np.testing.assert_array_equal(output["pixel_values"], expected["pixel_values"])
@@ -347,3 +386,38 @@ def test_image_cache_follows_column_and_shard_changes(tmp_path, caption_processo
     ]:
         rows = asyncio.run(cache.get_batch(list(range(len(expected)))))
         assert [row["input_ids"].item() for row in rows] == expected
+
+
+def test_image_cache_dtype_controls_storage_without_changing_dataset_rows(tmp_path, caption_processor, monkeypatch):
+    pixels = np.arange(48, dtype=np.uint8).reshape(4, 4, 3)
+    image = Image.fromarray(pixels)
+    image_path = tmp_path / "ramp.png"
+    image.save(image_path)
+    records = tmp_path / "captions.jsonl"
+    records.write_text(json.dumps({"image": str(image_path), "text": "red square"}) + "\n")
+    monkeypatch.setattr("transformers.AutoProcessor.from_pretrained", lambda *args, **kwargs: caption_processor)
+    config = ImageTextIODatasetConfig(
+        processor="local-test-processor",
+        source=ImageCaptionDatasetSourceConfig(train_urls=[str(records)], validation_urls=[str(records)]),
+        cache_dir=str(tmp_path / "cache"),
+        max_length=12,
+    )
+    float_config = replace(config, pixel_cache_dtype="float32")
+    with set_current_client(LocalClient()):
+        byte_cache = config.build_or_load_cache("train")
+        float_cache = float_config.build_or_load_cache("train")
+        validation = config.validation_sets()[""]
+
+    assert byte_cache is not None and float_cache is not None
+    assert byte_cache.cache_dir != float_cache.cache_dir
+    (stored,) = asyncio.run(byte_cache.get_batch([0]))
+    (native,) = asyncio.run(float_cache.get_batch([0]))
+    (training_row,) = asyncio.run(config.train_set().get_batch([0]))
+    (validation_row,) = asyncio.run(validation.get_batch([0]))
+    assert stored["pixel_values"].dtype == np.uint8
+    np.testing.assert_array_equal(stored["pixel_values"], pixels.transpose(2, 0, 1)[None])
+    assert native["pixel_values"].dtype == np.float32
+    for row in (training_row, validation_row):
+        assert row.keys() == native.keys()
+        for key in native:
+            np.testing.assert_array_equal(row[key], native[key])
