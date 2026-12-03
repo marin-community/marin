@@ -614,7 +614,11 @@ print(1)
                 argv=("python3", "/tests/grade.py"),
                 placement=placement,
                 answer_path=None,
-                env={"VERIFYIT_JUDGE_BASE_URL": "http://invalid.example", "VERIFYIT_JUDGE_API_KEY": "wrong-key"},
+                env={
+                    "VERIFYIT_JUDGE_BASE_URL": "http://invalid.example",
+                    "VERIFYIT_JUDGE_API_KEY": "wrong-key",
+                    "VERIFYIT_JUDGE_MODEL": "wrong-model",
+                },
                 judge=JudgeSpec(references=("PASS",), request_timeout=240),
             ),
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),

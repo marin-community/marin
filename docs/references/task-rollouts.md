@@ -811,9 +811,10 @@ A valid reward file can supply a grade after a nonzero exit code. A command time
 `RewardFileFormat.VERDICT_JSON` requires a zero exit code and reads Verifyit's
 structured verdict, retaining scored, invalid-task and infrastructure-error
 outcomes with their details. A scripted judge declares `ScriptGrader.judge`.
-The runtime stages `/tests/judge.toml` and gives the grading command a temporary loopback URL,
-a placeholder API key, and the configured judge model. The worker holds the upstream key and
-uses it to forward bounded POST requests to `/v1/chat/completions` and `/v1/responses`.
+The runtime stages `/tests/judge.toml` and gives the grading command a temporary loopback URL
+and a placeholder API key. It uses `JudgeSpec.model` or the connection's default model. The
+worker holds the upstream key and forwards bounded POST requests to `/v1/chat/completions`
+and `/v1/responses`.
 Script judges require persistent process sessions in both fresh and shared machines.
 Local, Docker, local gVisor, and Daytona support these sessions. Iris SANDBOX machines
 reject script judges because they lack persistent process sessions.

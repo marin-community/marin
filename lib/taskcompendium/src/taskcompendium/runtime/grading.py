@@ -600,7 +600,7 @@ async def _relay_script_judge(
         yield {
             BASE_URL_ENV: url + JUDGE_RELAY_API_PATH,
             API_KEY_ENV: JUDGE_RELAY_KEY,
-            MODEL_ENV: grader.env.get(MODEL_ENV, model),
+            MODEL_ENV: model,
         }
 
 
