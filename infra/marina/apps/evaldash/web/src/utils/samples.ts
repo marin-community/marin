@@ -85,10 +85,7 @@ export function gsm8kGradedReference(row: SampleRow): string | null {
   return /^\d[\d,]*$/.test(normalized) ? normalized.replace(/,/g, '') : normalized
 }
 
-/**
- * A one-line reason for the outcome, extracted from the normalized fields: the picked-vs-gold choice
- * for MCQ, extracted-vs-reference for generation, the reward or recorded error for an agentic trial.
- */
+/** Render the one-line Why hint for a sample row. */
 export function sampleHint(row: SampleRow): string {
   const error = graderError(row)
   if (error) return `errored: ${truncate(error)}`
@@ -114,7 +111,6 @@ export function sampleHint(row: SampleRow): string {
   const reference = truncate(target)
   if (sampleOutcome(row) === 'ungraded') return answer ? `“${answer}” (ungraded)` : `ungraded${gradingNote(row)}`
   if (row.correct) return answer ? `“${answer}” ✓` : `✓${gradingNote(row)}`
-  // No reference recorded: the answer alone, or the verifier's note when nothing was extracted.
   if (!reference) return answer ? `“${answer}”` : `no extracted answer${gradingNote(row)}`
   return `“${answer}” vs “${reference}”`
 }
