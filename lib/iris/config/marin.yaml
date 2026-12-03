@@ -348,6 +348,10 @@ user_budgets:
       - ryan
     budget_limit: 150000
     max_band: PRIORITY_BAND_INTERACTIVE
+  # Loom service jobs keep their existing Interactive budget.
+  - user_ids: [loom]
+    budget_limit: 75000
+    max_band: PRIORITY_BAND_INTERACTIVE
   # Collaborator Batch ceiling.
   - user_ids:
       - principal:human-080
@@ -366,7 +370,6 @@ user_budgets:
       - kaiyue
       - marinazh
       - morrisy
-      - loom
     budget_limit: 0
     max_band: PRIORITY_BAND_BATCH
   # Scavenger ceiling.
