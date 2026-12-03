@@ -83,7 +83,7 @@ _ROLE_PLAN = SkyRLRolePlan(
 # task-selection step from the recipe in experiments/post_training/task_curation/
 # recipes. Both arms consume the identical selection, supplied at run time via
 # --tasks; the selection name is pinned once it is published.
-_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.4"
+_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.5"
 
 # The five-release selection (#105): one family per release, exact shares per
 # training update. 13/13/13/13/12 groups at train_batch_size 64 sum to 64; the
