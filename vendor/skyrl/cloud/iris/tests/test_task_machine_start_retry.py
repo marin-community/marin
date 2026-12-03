@@ -18,7 +18,8 @@ from taskcompendium.runtime.resources import inline_resource
 from tests.cpu.task_specs import NATIVE_ENVIRONMENT
 from hydra import compose, initialize_config_dir
 from shellbox.machine import Machine as ShellboxMachine
-from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, MachineStartupRefused, Result
+from shellbox.machine import Backend, Command, Machine, MachineOperationFailed, MachineSpec, Result
+from shellbox.task import MachineFactory
 from skyrl_train.rollouts.task_projections import WholeTaskProjection
 from skyrl_train.rollouts.task_worker import TaskRolloutWorker, TaskRolloutWorkerSpec
 from skyrl_train.rollouts.workers import WorkerShard
@@ -97,14 +98,12 @@ class RolloutEvidence:
 
 async def rollout_evidence(
     worker_config,
-    factory,
-    *,
+    *factories: MachineFactory,
     environment=SHELL_ENVIRONMENT,
     replies=None,
     retry=RETRY_SETTINGS,
     resources=None,
     grader=None,
-    verifier_factory=None,
 ):
     waits = []
 
@@ -116,7 +115,7 @@ async def rollout_evidence(
         task = task.model_copy(update={"resources": resources})
     if grader is not None:
         task = task.model_copy(update={"grader": grader})
-    machines = ShellboxContext((factory,) if verifier_factory is None else (factory, verifier_factory))
+    machines = ShellboxContext(factories)
     worker = TaskRolloutWorker(
         worker_config,
         WholeTaskProjection(worker_config, WorkerTokenizer()),
@@ -134,19 +133,6 @@ async def rollout_evidence(
     finally:
         await worker.shutdown()
     return RolloutEvidence(result, waits, batch)
-
-
-@pytest.mark.asyncio
-async def test_startup_refusal_tries_the_next_factory_in_the_same_attempt(worker_config):
-    class RefusingFactory(ShellSimMachineFactory):
-        async def create(self, spec):
-            raise MachineStartupRefused("Worker cannot start a machine")
-
-    fallback = ResettingFactory(failures=0)
-    evidence = await rollout_evidence(worker_config, RefusingFactory(), verifier_factory=fallback)
-    assert evidence.result.failure is None
-    assert fallback.creations == 1
-    assert evidence.waits == []
 
 
 @pytest.mark.asyncio
@@ -244,7 +230,7 @@ async def test_machine_failure_during_grading_keeps_the_sampled_rollout(worker_c
 
     factory = ResettingFactory(failures=0)
     grader = ScriptGrader(argv=("true",), placement={"kind": "grader_machine", "environment": NATIVE_ENVIRONMENT})
-    evidence = await rollout_evidence(worker_config, factory, grader=grader, verifier_factory=UnavailableVerifier())
+    evidence = await rollout_evidence(worker_config, factory, UnavailableVerifier(), grader=grader)
     assert factory.creations == 1
     assert evidence.waits == []
     assert evidence.result.failure.exception_type == "TaskMachineError"

@@ -22,7 +22,6 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.requirements import machine_spec
-from shellbox.users import setup_user
 from verifyit.grade import positive_candidate
 from verifyit.modes.grade_judge import JudgeConnection
 from verifyit.spec import ExactSpec, MathSpec, McqSpec, NumericSpec, StructureClosureSpec
@@ -57,9 +56,8 @@ from taskcompendium.pipeline.models import (
     WorkspaceFiles,
 )
 from taskcompendium.pipeline.verification import answer_event, control_result
-from taskcompendium.runtime.environment import resolve_host_environment
+from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
 from taskcompendium.runtime.output_capture import captured_output_files
-from taskcompendium.runtime.shell import upload_resources
 from taskcompendium.runtime.task_grading import grade_task, sandbox_grade
 
 CONTROLS_REVISION = "21"
@@ -313,18 +311,11 @@ async def _oracle_attempt(
             request = await asyncio.to_thread(resolve_host_environment, environment, request, dict(os.environ))
             machine = await lifetime.enter_async_context(machines.allocate_machine(request))
         workspace = request.workdir
-        user = setup_user(request)
-        await upload_resources(
-            machine,
-            (*task.resources.all, *task.resources.worker, *task.resources.oracle),
-            ORACLE_TIMEOUT,
-            user=user,
-        )
+        async with asyncio.timeout(ORACLE_TIMEOUT):
+            for resource in (*task.resources.all, *task.resources.worker, *task.resources.oracle):
+                await machine.upload_resource(resource)
         commands = [Command(("mkdir", "-p", workspace), timeout=ORACLE_TIMEOUT)] if workspace else []
-        commands.extend(
-            Command(("sh", "-c", setup), cwd=workspace or None, timeout=ORACLE_TIMEOUT, user=user)
-            for setup in environment.setup_commands
-        )
+        commands.extend(setup_commands(environment, request, timeout=ORACLE_TIMEOUT))
         commands.append(
             Command(
                 (

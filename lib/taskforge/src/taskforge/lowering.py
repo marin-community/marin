@@ -6,7 +6,7 @@
 """Bind authored tasks to Taskforge's machine factories and RolloutEngine limits."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from rolloutengine.engine import RolloutEngine
 from rolloutengine.harness.shell import DEFAULT_SHELL_TOOL, ShellHarness
@@ -71,26 +71,6 @@ def check_authored(task: TaskSpec) -> None:
         raise InvalidTaskSpec(reason)
 
 
-@dataclass(frozen=True, slots=True)
-class MachineLimits:
-    """A machine's CPU, memory, storage and GPU limits. ``None`` leaves the limit to the machine factory."""
-
-    memory_mb: int | None = None
-    cpus: int | None = None
-    storage_mb: int | None = None
-    gpus: int = 0
-
-
-@dataclass(frozen=True, slots=True)
-class MachineSettings:
-    """A Resource and lifecycle settings for a Taskforge machine."""
-
-    network: NetworkPolicy
-    limits: MachineLimits
-    startup_timeout: float | None
-    cleanup_timeout: float | None
-
-
 def requirements(
     *,
     image: str | None,
@@ -122,10 +102,6 @@ def requirements(
 IN_PROCESS_GRADER_TIMEOUT = 300.0
 """Deadline for graders without a declared command timeout; script graders own their timeout."""
 MACHINE_PREPARATION_TIMEOUT = 300.0
-GRADING_MACHINE = MachineSettings(
-    NetworkPolicy.DENY, MachineLimits(), SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT, None
-)
-"""Machine settings allowing scheduling plus resource installation and setup."""
 
 
 def verifier_timeout(grader: Grader) -> float:
@@ -142,57 +118,11 @@ def rollout_engine(machines: ShellboxContext, *, command_timeout: float | None) 
     return RolloutEngine(machines, {TOOL_HARNESS: ShellHarness(command_timeout=command_timeout)})
 
 
-def lower(
-    task: TaskSpec,
-    *,
-    task_machine: MachineSettings | None,
-    verifier_machine: MachineSettings | None,
-    limits: RolloutLimits,
-    machines: ShellboxContext,
-    judge_connection: JudgeConnection | None = None,
-) -> TaskRolloutSpec:
-    """The ``TaskRolloutSpec`` that runs ``task`` under ``TOOL_HARNESS``.
-
-    Supply a task machine exactly when the task offers shell tools, and a verifier machine exactly
-    when its grader uses a separate machine. The spec keeps the
-    engine's exact-token trace; callers can select ``TraceMode.MESSAGES`` for text-only evidence.
-
-    Raises:
-        ValueError: A machine is given where the task has none or missing where it has one, or
-            RolloutEngine rejects the lowered spec (``check``).
-        NotImplementedError: RolloutEngine cannot run the lowered spec.
-    """
-    if (task_machine is None) != (SHELL_CAPABILITY not in task.environment_requirements.capabilities):
-        raise ValueError("A task machine is given exactly when the task has the shell capability")
-    if (verifier_machine is None) != (grading_environment(task) is None):
-        raise ValueError("A verifier machine is given exactly when the task's grader uses a separate machine")
-    task = _hosted_task(task)
-    grading = grading_environment(task)
-    spec = TaskRolloutSpec(
-        task=task,
-        harness=TOOL_HARNESS,
-        judge_connection=judge_connection,
-        task_machine=(None if task_machine is None else machine_runtime(task_machine, task.environment_requirements)),
-        verifier_machine=(
-            None if verifier_machine is None or grading is None else machine_runtime(verifier_machine, grading)
-        ),
-        limits=limits,
-    )
-    rollout_engine(machines, command_timeout=None).check(spec)
-    return spec
-
-
-def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
-    """Bind Taskforge's run limits to the task's execution requirements."""
-    return MachineRuntimeSpec(
-        network=settings.network,
-        cpus=None if requirements.command_semantics is CommandSemantics.SHELL_SIMULATOR else settings.limits.cpus,
-        memory_mb=settings.limits.memory_mb,
-        storage_mb=settings.limits.storage_mb,
-        gpus=settings.limits.gpus,
-        startup_timeout=settings.startup_timeout,
-        cleanup_timeout=settings.cleanup_timeout,
-    )
+def machine_runtime(runtime: MachineRuntimeSpec, requirements: EnvironmentRequirements) -> MachineRuntimeSpec:
+    """Apply Taskforge's host CPU request only to Linux processes."""
+    if requirements.command_semantics is CommandSemantics.SHELL_SIMULATOR:
+        return runtime.model_copy(update={"cpus": None})
+    return runtime
 
 
 def host_requirements(requirements: EnvironmentRequirements) -> EnvironmentRequirements:
@@ -227,8 +157,7 @@ class LoweringSettings:
             it back to its source. ``None`` for generated tasks.
     """
 
-    task_machine: MachineSettings
-    verifier_machine: MachineSettings
+    runtime: MachineRuntimeSpec
     limits: RolloutLimits
     judge_model: str = ""
     source_images: frozenset[str] = frozenset()
@@ -250,11 +179,18 @@ def lowering_settings(policy: Policy) -> LoweringSettings:
     memory_mb = policy.setting("sandbox.memory_mb", int)
     if memory_mb <= 0:
         raise ValueError("sandbox.memory_mb must be positive")
-    settings = replace(GRADING_MACHINE, limits=MachineLimits(memory_mb=memory_mb, cpus=1))
+    runtime = MachineRuntimeSpec(
+        network=NetworkPolicy.DENY,
+        cpus=1,
+        memory_mb=memory_mb,
+        storage_mb=None,
+        gpus=0,
+        startup_timeout=SANDBOX_SCHEDULING_TIMEOUT + MACHINE_PREPARATION_TIMEOUT,
+        cleanup_timeout=None,
+    )
     task_id = policy.setting(SOURCE_TASK_ID, str)
     return LoweringSettings(
-        settings,
-        settings,
+        runtime,
         limits,
         policy.setting("judge.model", str),
         frozenset(policy.setting(SOURCE_IMAGES, tuple)),
@@ -292,7 +228,7 @@ def check_images(task: TaskSpec, settings: LoweringSettings) -> None:
         raise InvalidTaskSpec(f"task image must be {' or '.join(admitted)}, or null for ShellSim; got {image}")
 
 
-def lower_with_settings(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext) -> TaskRolloutSpec:
+def lower(task: TaskSpec, settings: LoweringSettings, machines: ShellboxContext) -> TaskRolloutSpec:
     """Lower with shared budgets and only the machines the task requires."""
     check_authored(task)
     judge = judge_spec(task.grader)
@@ -314,15 +250,21 @@ def lower_with_settings(task: TaskSpec, settings: LoweringSettings, machines: Sh
     timeout = verifier_timeout(task.grader)
     if judge is not None:
         timeout = max(timeout, settings.limits.model_turn_timeout or 0)
-    limits = settings.limits.model_copy(update={"verifier_timeout": timeout})
-    return lower(
-        task,
-        task_machine=settings.task_machine if SHELL_CAPABILITY in task.environment_requirements.capabilities else None,
-        verifier_machine=settings.verifier_machine if grading_environment(task) is not None else None,
-        limits=limits,
-        machines=machines,
+    task = _hosted_task(task)
+    environment = task.environment_requirements
+    grading = grading_environment(task)
+    spec = TaskRolloutSpec(
+        task=task,
+        harness=TOOL_HARNESS,
         judge_connection=connection,
+        task_machine=(
+            machine_runtime(settings.runtime, environment) if SHELL_CAPABILITY in environment.capabilities else None
+        ),
+        verifier_machine=None if grading is None else machine_runtime(settings.runtime, grading),
+        limits=settings.limits.model_copy(update={"verifier_timeout": timeout}),
     )
+    rollout_engine(machines, command_timeout=None).check(spec)
+    return spec
 
 
 def check_candidates(task: TaskSpec, candidates: Sequence[Candidate]) -> None:

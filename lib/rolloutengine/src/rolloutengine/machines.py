@@ -8,8 +8,6 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from functools import partial
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from rigging.task_errors import RetryDisposition, setup_exit_is_task_failure
 from shellbox.context import ShellboxContext
@@ -24,25 +22,13 @@ from shellbox.machine import (
 )
 from shellbox.requirements import MachineRuntimeSpec, machine_spec
 from shellbox.users import with_user
-from taskcompendium.models import EnvironmentRequirements, TaskSpec
-from taskcompendium.runtime.environment import resolve_host_environment
-from taskcompendium.runtime.resources import resource_bytes
+from taskcompendium.models import EnvironmentRequirements
+from taskcompendium.runtime.environment import resolve_host_environment, setup_commands
 
 from rolloutengine.cleanup import _Cleanup
 
 SETUP_OUTPUT_CHARS = 2000
 """How much of a failed setup command's stdout and stderr the error keeps, from the end."""
-
-
-async def _install_resources(machine: Machine, resources: tuple[TaskResource, ...]) -> None:
-    with TemporaryDirectory(prefix="rollout-files-") as directory:
-        for index, resource in enumerate(resources):
-            source = Path(directory) / str(index)
-            source.write_bytes(resource_bytes(resource))
-            source.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
-            if resource.mtime_ns is not None:
-                os.utime(source, ns=(resource.mtime_ns, resource.mtime_ns))
-            await machine.upload(source, f"/{resource.path}")
 
 
 def _attempt_machine(
@@ -111,14 +97,16 @@ async def _prepare_machine(
         spec = machine_spec(requirements, runtime, required_capabilities=required_capabilities)
         spec = await asyncio.to_thread(resolve_host_environment, requirements, spec, dict(os.environ))
 
-        machine = with_user(await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup)), user)
-        await _install_resources(machine, resources)
-        for command in requirements.setup_commands:
-            result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
+        machine = await owned.enter_async_context(_attempt_machine(machines, spec, runtime, cleanup))
+        for resource in resources:
+            await machine.upload_resource(resource)
+        for command in setup_commands(requirements, spec, timeout=runtime.startup_timeout):
+            result = await machine.run(command)
             if result.reason == ExitReason.TIMED_OUT:
-                raise MachineSetupTimeout(command, result)
+                raise MachineSetupTimeout(command.argv[-1], result)
             if result.exit_code != 0:
-                raise MachineSetupError(command, result)
+                raise MachineSetupError(command.argv[-1], result)
+        machine = with_user(machine, user)
         if user is not None:
             result = await machine.run(Command(("true",), timeout=runtime.startup_timeout))
             if result.reason == ExitReason.TIMED_OUT:
@@ -126,27 +114,6 @@ async def _prepare_machine(
             if result.exit_code != 0:
                 raise RuntimeError(f"Execution user startup probe failed: {result.reason}, exit={result.exit_code}")
     return machine
-
-
-@asynccontextmanager
-async def task_machine(
-    task: TaskSpec, machines: ShellboxContext, runtime: MachineRuntimeSpec, *, cleanup_timeout: float
-) -> AsyncIterator[Machine]:
-    """Start a machine for ``task``: install its resources and run its setup commands. Close it on exit.
-
-    The machine is for a harness that runs without the engine. ``runtime.cleanup_timeout``, when it is set,
-    replaces ``cleanup_timeout`` for the machine's close. A close that fails or misses its deadline raises
-    ``RuntimeError`` after the body returns. If the body raises, its exception propagates with a note that names
-    the failed closes.
-    """
-    async with prepare_machine(
-        task.environment_requirements,
-        task.resources.all + task.resources.worker,
-        machines,
-        runtime,
-        cleanup_timeout=cleanup_timeout,
-    ) as machine:
-        yield machine
 
 
 @asynccontextmanager

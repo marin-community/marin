@@ -77,11 +77,7 @@ from taskcompendium.pipeline.verification import verify_task
 from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.resources import inline_resource
-from taskcompendium.runtime.shell import (
-    CONTROL_PATH,
-    OUTPUT_PATH,
-    upload_resources,
-)
+from taskcompendium.runtime.shell import CONTROL_PATH, OUTPUT_PATH
 from taskcompendium.runtime.task_grading import grade_task
 
 GRADER_IMAGE = "fixture@sha256:" + "a" * 64
@@ -235,18 +231,14 @@ def test_resource_upload_preserves_nested_bytes_executable_modes_and_last_write(
             assert initialized.exit_code == 0
             permissions = await machine.run(Command(("chmod", "700", "/app")))
             assert permissions.exit_code == 0
-            await upload_resources(machine, resources, 10, user=None)
+            for resource in resources:
+                await machine.upload_resource(resource)
             result = await machine.run(Command(("/app/bin/read.sh",)))
             assert (result.exit_code, result.stdout) == (0, b"answer\n")
             opaque = await machine.run(Command(("cat", "/tests/opaque.bin")))
             assert (opaque.exit_code, opaque.stdout) == (0, b"\x00\xff")
             mode = await machine.run(Command(("stat", "-c", "%a", "/app")))
             assert (mode.exit_code, mode.stdout) == (0, b"700\n")
-            remaining = await machine.run(
-                Command(("find", "/tmp", "-maxdepth", "1", "-name", "taskcompendium-resources-*.tar"))
-            )
-            assert remaining.exit_code == 0
-            assert remaining.stdout == b""
         finally:
             await machine.close()
 

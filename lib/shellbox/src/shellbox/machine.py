@@ -5,6 +5,7 @@
 
 import errno
 import os
+import uuid
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -16,7 +17,14 @@ from typing import ClassVar, Protocol
 
 from rigging.task_errors import ErrorIdentity
 
-from shellbox.image import DockerBuildContext, DockerfileSource, PreparedImage, RegistryImage
+from shellbox.image import (
+    DockerBuildContext,
+    DockerfileSource,
+    PreparedImage,
+    RegistryImage,
+    TaskResource,
+    write_resource,
+)
 
 DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES = 1_048_576
 DEFAULT_MACHINE_WORKDIR = "/workspace"
@@ -300,6 +308,46 @@ class GuestHelperFailed(RuntimeError):
     """A guest utility that a transfer relies on is missing or failed; the caller's path is not at fault."""
 
 
+# Transfer helpers report pathname failures with exit statuses reserved for this protocol.
+_PATH_ERRNOS = {101: errno.EISDIR, 102: errno.ENOENT, 103: errno.ENOTDIR, 104: errno.EACCES, 106: errno.ENAMETOOLONG}
+_CLASSIFY_PATH = (
+    'if [ ${{#p}} -ge 4096 ]; then exit 106; fi; if [ -d "$p" ]; then exit 101; fi; '
+    'if [ -e "$p" ]; then [ -{access} "$p" ] || exit 104; else a=$p; while :; do '
+    'leaf=${{a##*/}}; [ ${{#leaf}} -le 255 ] || exit 106; [ ! -L "$a" ] || exit 102; '
+    "case $a in */*) a=${{a%/*}}; a=${{a:-/}};; *) a=.;; esac; "
+    '[ ! -e "$a" ] || break; done; [ -d "$a" ] || exit 103; [ -x "$a" ] || exit 104; {missing}; fi; '
+)
+
+
+def write_file_script(write: str) -> str:
+    """Write a file, classifying the guest path only if the write fails."""
+    return (
+        "case $p in */*) d=${p%/*}; d=${d:-/};; *) d=.;; esac; "
+        f'if {{ [ -d "$d" ] || mkdir -p -- "$d"; }} && {write}; then exit 0; fi; '
+        + _CLASSIFY_PATH.format(access="w", missing='[ -w "$a" ] || exit 104')
+        + "exit 1"
+    )
+
+
+def read_file_script(read: str) -> str:
+    """Inspect a readable file and classify failures on the guest path."""
+    return (
+        f'if [ ! -d "$p" ] && [ -r "$p" ]; then {read}; exit; fi; '
+        + _CLASSIFY_PATH.format(access="r", missing="exit 102")
+        + "exit 1"
+    )
+
+
+def check_guest_file(exit_code: int | None, detail: str, path: str) -> None:
+    """Distinguish a caller's path error from a failed transfer helper."""
+    if exit_code is None:
+        raise TimeoutError(f"Guest file operation timed out: {path}")
+    if (code := _PATH_ERRNOS.get(exit_code)) is not None:
+        raise GuestPathError(code, os.strerror(code), path)
+    if exit_code:
+        raise GuestHelperFailed(f"Guest file operation failed ({exit_code}): {detail}")
+
+
 class MachineCancelled(RuntimeError):
     """The machine or the job that owns it was cancelled before the operation completed."""
 
@@ -323,28 +371,41 @@ class Machine(Protocol):
 
     async def upload(self, source: Path, target: str) -> None: ...
 
+    async def upload_resource(self, resource: TaskResource) -> None:
+        """Install an inline file at its declared path from the machine root."""
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "resource"
+            write_resource(resource, source)
+            await self.upload(source, f"/{resource.path}")
+
     async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
-        """Write files in order. A lost write reply makes the result unknown."""
+        """Write bytes in order, keeping modes of existing files. Bad guest paths raise GuestPathError."""
+        for path, data in files:
+            try:
+                await self._write_file(path, data)
+            except RequestNotSent:
+                raise
+            except (TimeoutError, ConnectionError, ExecSetupFailed) as error:
+                raise CommandOutcomeUnknown(f"write outcome unknown: {error}") from error
+
+    async def _write_file(self, target: str, data: bytes) -> None:
+        staged = f"/tmp/.shellbox-write-{uuid.uuid4().hex}"
         with TemporaryDirectory() as directory:
             source = Path(directory) / "file"
-            for path, data in files:
-                source.write_bytes(data)
-                try:
-                    await self.upload(source, path)
-                except RequestNotSent:
-                    raise
-                except (TimeoutError, ConnectionError, ExecSetupFailed) as error:
-                    raise CommandOutcomeUnknown(f"write outcome unknown: {error}") from error
+            source.write_bytes(data)
+            await self.upload(source, staged)
+        write = write_file_script('cat "$2" > "$p"')
+        script = f'LC_ALL=C; p=$1; ({write}); status=$?; rm -f "$2"; exit "$status"'
+        result = await self.run(Command(("sh", "-c", script, "shellbox", target, staged), cwd="/"))
+        check_guest_file(result.exit_code, result.stderr.decode(errors="replace"), target)
 
     async def download(self, source: str, target: Path) -> None: ...
 
     async def download_file(self, source: str, target: Path) -> None:
-        """Download a file, rejecting directories."""
-        probe = await self.run(Command(("sh", "-c", 'test -d "$1"', "shellbox", source)))
-        if probe.exit_code == 0:
-            raise GuestPathError(errno.EISDIR, os.strerror(errno.EISDIR), source)
-        if probe.exit_code != 1:
-            raise GuestHelperFailed(f"Could not inspect guest path {source}: {probe.stderr.decode(errors='replace')}")
+        """Download one file. Bad guest paths, including directories, raise GuestPathError."""
+        script = f"LC_ALL=C; p=$1; {read_file_script('true')}"
+        probe = await self.run(Command(("sh", "-c", script, "shellbox", source)))
+        check_guest_file(probe.exit_code, probe.stderr.decode(errors="replace"), source)
         await self.download(source, target)
 
     async def close(self) -> None: ...

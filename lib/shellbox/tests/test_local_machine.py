@@ -46,6 +46,7 @@ from shellbox.machine import (
     Command,
     DockerImage,
     ExitReason,
+    GuestPathError,
     HostImage,
     MachineSpec,
     MachineTerminated,
@@ -846,6 +847,25 @@ def test_files_round_trip_between_host_paths_and_commands(tmp_path, factory):
     assert on_machine(factory, SPEC, scenario).stdout == b"from filefrom directory"
     assert (downloaded / "reward.txt").read_text() == "0.5\n"
     assert (downloaded / "passwd").read_bytes() == Path("/etc/passwd").read_bytes()
+
+
+def test_byte_write_follows_symlinks_and_keeps_the_files_mode(factory, tmp_path):
+    async def scenario(machine: LocalMachine) -> None:
+        created = await machine.run(
+            Command(("sh", "-c", "printf old > script && chmod 751 script && ln -s script link"))
+        )
+        assert created.exit_code == 0
+        await machine.upload_files([("/app/link", b"new")])
+        mode = await machine.run(Command(("stat", "-c", "%a", "/app/script")))
+        assert mode.stdout == b"751\n"
+        target = tmp_path / "download"
+        await machine.download_file("/app/script", target)
+        assert target.read_bytes() == b"new"
+        with pytest.raises(GuestPathError) as raised:
+            await machine.upload_files([("/app", b"invalid")])
+        assert raised.value.errno == errno.EISDIR
+
+    on_machine(factory, SPEC, scenario)
 
 
 def test_machines_run_side_by_side_on_private_filesystems_that_close_removes(factory):

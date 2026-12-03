@@ -1,7 +1,6 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-import asyncio
 import json
 import os
 import shutil
@@ -19,9 +18,7 @@ from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from marin.execution.lazy import run
 from rigging.filesystem.storage_path import StoragePath
-from shellbox.deployment import ShellboxConfig
-from shellbox.machine import Backend, Command, CommandSemantics, HostImage, Mount, NetworkPolicy
-from taskcompendium.models import EnvironmentRequirements
+from shellbox.machine import HostImage, Mount, NetworkPolicy
 from taskcompendium.pipeline.controls import control_machine_spec
 from taskcompendium.pipeline.inputs import SourceFormat
 from taskcompendium.runtime.environment import resolve_host_environment
@@ -349,22 +346,6 @@ def test_recipe_cli_requires_model_settings_only_when_review_is_chosen(tmp_path,
         assert [row["source_row"] for row in rows] == ["rows.jsonl:0"]
     finally:
         client.shutdown()
-
-
-def test_shell_only_campaign_does_not_load_ports_catalog(tmp_path):
-    machines = ShellboxConfig(
-        order=(Backend.SHELLSIM,),
-        options={Backend.SHELLSIM: {"pypi_catalog": (tmp_path / "absent-catalog.json").as_uri()}},
-    )
-    requirements = EnvironmentRequirements(command_semantics=CommandSemantics.SHELL_SIMULATOR)
-
-    async def check():
-        spec = control_machine_spec(requirements, 2048)
-        async with machines.context() as context, context.allocate_machine(spec) as machine:
-            result = await machine.run(Command(("sh", "-c", "echo hello > answer; cat answer")))
-            assert (result.exit_code, result.stdout) == (0, b"hello\n")
-
-    asyncio.run(check())
 
 
 def test_local_sample_reviews_selected_tasks_and_reuses_request_cache(tmp_path, monkeypatch, review_server):

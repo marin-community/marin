@@ -23,14 +23,20 @@ NO_AGENTIC_TASKS = "no-agentic-tasks"
 NO_IMAGE_SANDBOX = "no-image-sandbox"
 
 _BATCH_MIX = BatchMix({"agentic": Fraction(1, 2), "nonagentic": Fraction(1, 2)})
-_DAYTONA_RL_KEY = "DAYTONA_RL_API_KEY"
 _TRAINING_MACHINE_SLOTS = 256
+
+IMAGE_SANDBOX_DEPLOYMENT = RecipePatch(
+    environment=sections.Environment(
+        task_sessions={
+            "factory_order": ["shellsim", "daytona", "docker", "local"],
+            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
+        }
+    )
+)
 
 _AGENTIC_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            "factory_order": ["shellsim", "daytona", "docker", "local"],
-            "daytona": {"api_key_env": _DAYTONA_RL_KEY},
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             "agent_harnesses": {
                 PI_HARNESS: {
@@ -96,7 +102,7 @@ def agentic_preset(preset: Preset, *, name: str, limits: RecipePatch) -> Preset:
         batch_mix=_BATCH_MIX,
         checkpoint_evaluation=CHECKPOINT_EVALUATION if preset.evaluations else (),
         then=task_health_step,
-        recipe=_task_recipe(preset.recipe, _AGENTIC_RECIPE, limits, max_turns=128),
+        recipe=_task_recipe(preset.recipe, IMAGE_SANDBOX_DEPLOYMENT, _AGENTIC_RECIPE, limits, max_turns=128),
     )
 
 
@@ -104,9 +110,7 @@ TOOL_TURNS = 16
 _SHELL_TOOL_RECIPE = RecipePatch(
     environment=sections.Environment(
         task_sessions={
-            # Linux task machines and image graders are training work, so they use the RL organization.
-            "factory_order": ["shellsim", "daytona", "docker", "local"],
-            "daytona": {"api_key_env": _DAYTONA_RL_KEY, "ttl_minutes": 60},
+            "daytona": {"ttl_minutes": 60},
             "task_spec": {
                 "session": {"max_turns": TOOL_TURNS},
                 "task_machine": {
@@ -126,6 +130,6 @@ def shell_tool_preset(preset: Preset, *, name: str) -> Preset:
         preset,
         name=name,
         tasks_input="required",
-        recipe=_task_recipe(preset.recipe, _SHELL_TOOL_RECIPE, max_turns=TOOL_TURNS),
+        recipe=_task_recipe(preset.recipe, IMAGE_SANDBOX_DEPLOYMENT, _SHELL_TOOL_RECIPE, max_turns=TOOL_TURNS),
         gaps=tuple(gap for gap in preset.gaps if gap not in (NO_AGENTIC_TASKS, NO_IMAGE_SANDBOX)),
     )

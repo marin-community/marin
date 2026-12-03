@@ -248,12 +248,15 @@ starts no machine and does not grade. The turn limits and `total_turn_timeout` a
 at the end, the closes registered with `push` first, and `Rollout.metrics["cleanup_error_count"]` counts the closes that failed. An attempt that fails
 raises `RolloutInterrupted` with the rollout so far.
 
-`task_machine(task, machines, runtime, *, cleanup_timeout)` from `rolloutengine.machines` starts a machine for a
-task: it installs the task's resources and runs its setup commands. The machine closes when the `async with`
-block ends:
+Use `prepare_machine` to start a machine with the task's resources and setup commands. The machine closes
+when the context exits.
 
 ```python
-async with task_machine(task, machines, runtime, cleanup_timeout=30) as machine:
+from rolloutengine.machines import prepare_machine
+
+async with prepare_machine(
+    task.environment_requirements, task.resources.all + task.resources.worker, machines, runtime, cleanup_timeout=30
+) as machine:
     rollout = await harness_rollout(ShellHarness(command_timeout=30), task, model, machine=machine, limits=limits)
 ```
 

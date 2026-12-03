@@ -40,7 +40,7 @@ from taskforge.lowering import (
     InvalidTaskSpec,
     LoweringSettings,
     host_requirements,
-    lower_with_settings,
+    lower,
     lowering_settings,
     machine_runtime,
     rollout_engine,
@@ -141,7 +141,7 @@ class Environments(EnvFactory):
     @override
     async def create(self, requirements: EnvironmentRequirements, resources: tuple[TaskResource, ...] = ()) -> Env:
         requirements = host_requirements(requirements)
-        runtime = machine_runtime(self.settings.task_machine, requirements)
+        runtime = machine_runtime(self.settings.runtime, requirements)
         cleanup = self.settings.limits.cleanup_timeout
         if cleanup is None:
             raise ValueError("Environment cleanup timeout must be explicit")
@@ -200,7 +200,7 @@ def submit_gate(submission: Submission, *, settings: LoweringSettings, machines:
     if not submission.controls:
         return ("Supply at least one control candidate",)
     try:
-        lower_with_settings(submission.task, settings, machines)
+        lower(submission.task, settings, machines)
     except InvalidTaskSpec as error:
         return (str(error),)
     except (ValueError, NotImplementedError) as error:

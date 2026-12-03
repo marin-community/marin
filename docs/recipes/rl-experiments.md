@@ -31,7 +31,7 @@ cw-us-east-02a and `train-long-rno2a` runs the same recipe on cw-rno2a.
 | Preset | What it measures | Default work and estimated cost | Evaluation and gate | When to use it | Ran on GPU |
 |---|---|---|---|---| --- |
 | Snowball `train-long` | Full training and checkpoint quality | 40 H100s, 100 updates by default, hours to days. Check the plan and use the reported GPU-hours for cost. | EvalLite at step 0 and every 10 updates. Evaluation coverage invariants, without a calibrated control comparison. | Train a release candidate with checkpoint recovery and durable HF export. | Ran with a five-step SFT initializer and two RL updates |
-| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, hours to days plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires the [Daytona evaluation account and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
+| Snowball `train-long-checkpoint-eval` | Full training with agentic checkpoint evaluation | 40 H100s, 100 updates by default, hours to days plus Daytona sandbox costs. | EvalLite and agentic cohorts at each checkpoint evaluation. Coverage invariants without a calibrated control comparison. | Qualify training weights on the [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts). Requires [Daytona training and evaluation credentials and sandbox capacity](#agentic-checkpoint-evaluation). | CPU plan only |
 
 Mochi RL starts from the production SFT step-400407 export and its pinned Hugging Face tokenizer.
 Use `--sft PRESET` to build a starting model or `--init NAME@VERSION` to use a published model.
@@ -419,9 +419,10 @@ The dashboards are available through the [RL Grafana dashboard](https://grafana.
 
 `train-long-checkpoint-eval` uses the pinned
 [checkpoint evaluation cohorts](https://github.com/marin-community/marin/blob/main/experiments/post_training/README.md#checkpoint-evaluation-cohorts).
-Set `DAYTONA_EVAL_API_KEY` before submitting. The cohorts share SkyRL's
-evaluation pool with EvalLite. Daytona builds their task environments in
-declarative mode, and Terminus-2 evaluates the same frozen policy as EvalLite.
+Set `DAYTONA_RL_API_KEY` for training and `DAYTONA_EVAL_API_KEY` for checkpoint evaluation.
+Both phases use the same backend order. The cohorts share SkyRL's evaluation pool with EvalLite.
+Daytona builds their task environments in declarative mode, and Terminus-2 evaluates the same
+frozen policy as EvalLite.
 
 A checkpoint is eligible when it attempts every task and scores at least 99% of the EvalLite
 active set and 90% of each agentic cohort. `eval/all` weights verifier scores by the number

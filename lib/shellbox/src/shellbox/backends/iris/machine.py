@@ -7,19 +7,20 @@ import ast
 import asyncio
 import base64
 import errno
-import io
 import logging
 import math
 import os
 import re
 import shlex
+import stat
 import tarfile
 import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from functools import cached_property
 from pathlib import Path, PurePosixPath
 
@@ -61,7 +62,10 @@ from shellbox.machine import (
     RequestNotSent,
     Result,
     UnsupportedMachineSpec,
+    check_guest_file,
     matches_execution_requirements,
+    read_file_script,
+    write_file_script,
 )
 from shellbox.task import MachineFactory
 
@@ -69,30 +73,8 @@ from shellbox.task import MachineFactory
 # argument at 128 KiB (MAX_ARG_STRLEN). An upload chunk travels base64-encoded inside one
 # `sh -c` script, so 64 KiB of data (87,384 encoded bytes) leaves room for the target path.
 TRANSFER_CHUNK_BYTES = 64 * 1024
-# Guest path classes, as exit statuses above those sh and coreutils use for their own failures, and their errnos.
-PATH_ERRNOS = {101: errno.EISDIR, 102: errno.ENOENT, 103: errno.ENOTDIR, 104: errno.EACCES, 106: errno.ENAMETOOLONG}
-# Classifies why "$p" cannot be used, with sh builtins and ``test`` only; falling through means no path fault.
-# The walk drops one trailing component per pass, so it ends within the path's depth. ``test`` cannot tell a
-# looping link from a dangling one, so both report ENOENT.
-CLASSIFY_PATH = (
-    'if [ ${{#p}} -ge 4096 ]; then exit 106; fi; if [ -d "$p" ]; then exit 101; fi; '
-    'if [ -e "$p" ]; then [ -{access} "$p" ] || exit 104; else a=$p; while :; do '
-    'leaf=${{a##*/}}; [ ${{#leaf}} -le 255 ] || exit 106; [ ! -L "$a" ] || exit 102; '
-    "case $a in */*) a=${{a%/*}}; a=${{a:-/}};; *) a=.;; esac; "
-    '[ ! -e "$a" ] || break; done; [ -d "$a" ] || exit 103; [ -x "$a" ] || exit 104; {missing}; fi; '
-)
-# Prints the size of a readable file; a directory exits 101 before anything is read.
-READ_FILE = 'if [ ! -d "$p" ] && [ -r "$p" ]; then wc -c < "$p"; exit; fi; ' + (
-    CLASSIFY_PATH.format(access="r", missing="exit 102") + "exit 1"
-)
-# Creates or truncates a file, then classifies only a failed attempt: a dangling link may still be writable.
-WRITE_FILE = (
-    "case $p in */*) d=${p%/*}; d=${d:-/};; *) d=.;; esac; "
-    # ``true``, not the special builtin ``:``, whose failed redirection would exit a POSIX shell.
-    'if { [ -d "$d" ] || mkdir -p -- "$d"; } && true > "$p"; then exit 0; fi; '
-    + CLASSIFY_PATH.format(access="w", missing='[ -w "$a" ] || exit 104')
-    + "exit 1"
-)
+READ_FILE_SIZE = read_file_script('wc -c < "$p"')
+TRUNCATE_FILE = write_file_script('true > "$p"')
 
 logger = logging.getLogger(__name__)
 
@@ -378,21 +360,18 @@ class IrisMachine(Machine):
         return response.stdout
 
     async def _path_checked(self, script: str, path: str) -> str:
-        """Run a ``READ_FILE`` or ``WRITE_FILE`` script on a caller-chosen ``path``.
+        """Run a file transfer script on a caller-chosen ``path``.
 
         A classified path fault raises ``GuestPathError``; any other failure is the guest helpers'.
         """
         response = await self._script(f"LC_ALL=C; p={shlex.quote(path)}; {script}")
-        if (code := PATH_ERRNOS.get(response.exit_code)) is not None:
-            raise GuestPathError(code, os.strerror(code), path)
-        if response.exit_code:
-            raise GuestHelperFailed(f"Iris command failed ({response.exit_code}): {response.stderr or response.stdout}")
+        check_guest_file(response.exit_code, response.stderr or response.stdout, path)
         return response.stdout
 
     async def _upload_bytes(self, data: bytes, target: str, *, caller_path: bool = False) -> None:
         quoted = shlex.quote(target)
         if caller_path:
-            await self._path_checked(WRITE_FILE, target)
+            await self._path_checked(TRUNCATE_FILE, target)
         else:
             await self._checked(f"mkdir -p {shlex.quote(str(PurePosixPath(target).parent))} && : > {quoted}")
         for offset in range(0, len(data), TRANSFER_CHUNK_BYTES):
@@ -403,7 +382,7 @@ class IrisMachine(Machine):
         self, source: str, limit: int | None = None, *, caller_path: bool = False
     ) -> tuple[bytes, bool]:
         quoted = shlex.quote(source)
-        measured = self._path_checked(READ_FILE, source) if caller_path else self._checked(f"wc -c < {quoted}")
+        measured = self._path_checked(READ_FILE_SIZE, source) if caller_path else self._checked(f"wc -c < {quoted}")
         size = int((await measured).strip())
         count = size if limit is None else min(size, limit)
         chunks = []
@@ -414,7 +393,7 @@ class IrisMachine(Machine):
             if len(chunks[-1]) != length:
                 # The pipeline reports only its encoder's status; a file that vanished reads as a short chunk.
                 if caller_path:
-                    await self._path_checked(READ_FILE, source)
+                    await self._path_checked(READ_FILE_SIZE, source)
                 raise GuestHelperFailed(f"Read {len(chunks[-1])} of {length} bytes at offset {offset} of {source}")
         return b"".join(chunks), size > count
 
@@ -555,6 +534,11 @@ class IrisMachine(Machine):
                 await self._script(f"rm -f {shlex.quote(remote_archive)}")
             return
         await self._upload_bytes(source.read_bytes(), target, caller_path=True)
+        metadata = source.stat()
+        mode = stat.S_IMODE(metadata.st_mode)
+        mtime = Decimal(metadata.st_mtime_ns).scaleb(-9)
+        path = shlex.quote(target)
+        await self._checked(f"chmod {mode:o} -- {path} && touch -m -d @{mtime:f} -- {path}")
 
     async def download_file(self, source: str, target: Path) -> None:
         """Download one file; a directory raises ``GuestPathError`` with ``EISDIR`` before any transfer."""
@@ -562,32 +546,8 @@ class IrisMachine(Machine):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
 
-    async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
-        if len(files) < 4:
-            await super().upload_files(files)
-            return
-        remote = f"/tmp/.shellbox-upload-{uuid.uuid4().hex}"
-        archive = remote + ".tar"
-        commands = [shlex.join(("mkdir", "-p", remote)), shlex.join(("tar", "-xf", archive, "-C", remote))]
-        with io.BytesIO() as buffer:
-            with tarfile.open(fileobj=buffer, mode="w") as contents:
-                for index, (path, data) in enumerate(files):
-                    entry = tarfile.TarInfo(str(index))
-                    entry.size = len(data)
-                    contents.addfile(entry, io.BytesIO(data))
-                    commands.extend(
-                        (
-                            shlex.join(("mkdir", "-p", str(PurePosixPath(path).parent))),
-                            f"cat {shlex.quote(remote + '/' + str(index))} > {shlex.quote(path)}",
-                        )
-                    )
-            await self._upload_bytes(buffer.getvalue(), archive, caller_path=True)
-        # Redirection preserves write order, symlinks, and existing modes.
-        cleanup = shlex.join(("rm", "-rf", remote, archive))
-        script = " && ".join(commands) + f'; status=$?; {cleanup}; exit "$status"'
-        result = await self.run(Command(("sh", "-c", script), cwd="/"))
-        if result.exit_code != 0:
-            raise RuntimeError(f"Could not write files: {result.stderr.decode(errors='replace')}")
+    async def _write_file(self, target: str, data: bytes) -> None:
+        await self._upload_bytes(data, target, caller_path=True)
 
     async def download(self, source: str, target: Path) -> None:
         try:

@@ -5,20 +5,35 @@
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import replace
 
 from shellbox.machine import (
+    Command,
     HostImage,
     MachineSpec,
     UnsupportedMachineSpec,
 )
+from shellbox.users import setup_user
 
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import EnvironmentRequirements
 from taskcompendium.runtime.local import local_runtime
 
 _TEMPLATE_PATTERN = re.compile(r"\$\{([^}:]+)(?::-(.*))?\}")
+
+
+def setup_commands(
+    requirements: EnvironmentRequirements,
+    spec: MachineSpec,
+    *,
+    timeout: float | None,
+    env: dict[str, str] | None = None,
+) -> Iterator[Command]:
+    """Build setup commands in the machine workspace with its setup identity."""
+    user = setup_user(spec)
+    for script in requirements.setup_commands:
+        yield Command(("sh", "-c", script), cwd=spec.workdir or None, env=env or {}, timeout=timeout, user=user)
 
 
 def environment_identity(requirements: EnvironmentRequirements) -> tuple[str | None, str | None]:

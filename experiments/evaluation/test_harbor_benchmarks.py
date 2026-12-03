@@ -242,10 +242,9 @@ def test_swebench_multilingual_agents_work_offline_and_their_patch_grades_on_a_n
 
     [case] = evaluation_cases(artifact.path)
     assert case.task.environment_requirements.network == NetworkPolicy.DENY
-    assert "network" not in case.task.environment_requirements.capabilities
     grader = case.task.grader
     assert isinstance(grader, ScriptGrader) and isinstance(grader.placement, GraderMachine)
-    assert "network" in grader.placement.environment.capabilities
+    assert grader.placement.environment.network == NetworkPolicy.ALLOW
     assert grader.placement.collect
 
     def files(build):
@@ -516,7 +515,7 @@ def test_ds_1000_runs_offline_with_tmux_and_seaborn_data_in_its_image(source):
     task = source.config.recipe.convert(row, ConversionContext({}, None))
 
     assert isinstance(task, TaskSpec)
-    assert "network" not in task.environment_requirements.capabilities
+    assert task.environment_requirements.network == NetworkPolicy.DENY
     # Offline, Terminus cannot install tmux and seaborn cannot download its sample datasets, so the image has both.
     build = task.environment_requirements.docker_build
     assert build is not None

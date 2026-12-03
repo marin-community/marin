@@ -7,7 +7,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from shellbox.machine import Command, HostImage, Machine, MachineSpec, ProcessMachine, ProcessSession, Result
+from shellbox.image import TaskResource
+from shellbox.machine import (
+    Command,
+    HostImage,
+    Machine,
+    MachineSpec,
+    PackageSpec,
+    ProcessMachine,
+    ProcessSession,
+    Result,
+)
 
 
 @dataclass(frozen=True)
@@ -23,6 +33,9 @@ class _UserMachine(Machine):
 
     async def upload(self, source: Path, target: str) -> None:
         await self.machine.upload(source, target)
+
+    async def upload_resource(self, resource: TaskResource) -> None:
+        await self.machine.upload_resource(resource)
 
     async def upload_files(self, files: Sequence[tuple[str, bytes]]) -> None:
         await self.machine.upload_files(files)
@@ -49,8 +62,8 @@ class _UserProcessMachine(_UserMachine, ProcessMachine):
 
 
 def setup_user(spec: MachineSpec) -> str | None:
-    """Use the host user for host-mounted roots and root for image-owned directories."""
-    return None if isinstance(spec.source, HostImage) else "0"
+    """Use the default account for host and package environments and root for images."""
+    return None if isinstance(spec.source, HostImage | PackageSpec) else "0"
 
 
 def with_user(machine: Machine, user: str | None) -> Machine:

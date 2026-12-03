@@ -342,7 +342,6 @@ def test_prebuilt_image_with_separate_verifier(tmp_path):
     agent = task.environment_requirements
     assert agent.docker_image == pinned("alexgshaw/count-lines:20251031")
     assert (agent.working_directory, agent.environment_variables) == ("/app", {"DATA_DIR": "/setup_files"})
-    assert "network" not in agent.capabilities
     assert agent.readiness is not None
     assert agent.readiness.argv[-1] == "test -d /app"
     assert (agent.readiness.attempts, agent.readiness.command_timeout) == (4, 5.0)
@@ -409,7 +408,7 @@ def test_dockerfile_build_pins_every_external_base(tmp_path):
     )
     assert build_file(agent, "main.go") == DOCKERFILE_MULTISTAGE["environment/main.go"]
     assert agent.working_directory == "/workspace/project"
-    assert "network" in agent.capabilities
+    assert agent.network == NetworkPolicy.ALLOW
     # Harbor builds a separate verifier from tests/, not environment/.
     grader = lowered.grader
     assert isinstance(grader, ScriptGrader)
@@ -477,7 +476,6 @@ def test_harbor_main_override_keeps_only_the_tasks_own_variables(tmp_path):
         "SEC_EDGAR_API_KEY": "${SEC_EDGAR_API_KEY}",
         "MODEL_FOR_TOOLS": "${MODEL_FOR_TOOLS}",
     }
-    assert "network" in agent.capabilities
     # Harbor fills the ${CPUS} and ${MEMORY} limits from task.toml.
     assert (
         lowered.task.environment_requirements.cpus,
@@ -491,7 +489,6 @@ def test_harbor_main_override_without_a_network_denies_the_agent_network(tmp_pat
 
     lowered = lower(write_package(tmp_path, "package", files))
 
-    assert "network" not in lowered.task.environment_requirements.capabilities
     assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
 
 
@@ -615,11 +612,10 @@ def test_schema_1_4_runs_the_agent_offline_and_a_separate_verifier_online(tmp_pa
 
     lowered = lower(write_package(tmp_path, "package", files))
 
-    assert "network" not in lowered.task.environment_requirements.capabilities
     assert lowered.task.environment_requirements.network == NetworkPolicy.DENY
     placement = lowered.task.grader.placement
     assert isinstance(placement, GraderMachine)
-    assert "network" in placement.environment.capabilities
+    assert placement.environment.network == NetworkPolicy.ALLOW
 
 
 @pytest.mark.parametrize(

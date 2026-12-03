@@ -25,6 +25,7 @@ from skyrlrecipe.sampling import EvalSamplingParams
 
 from experiments.post_training import rl
 from experiments.post_training.rl_agentic_recipe import (
+    IMAGE_SANDBOX_DEPLOYMENT,
     NO_AGENTIC_TASKS,
     NO_IMAGE_SANDBOX,
     agentic_limits,
@@ -546,19 +547,7 @@ _PRESETS = (
     replace(
         _TRAIN_LONG,
         name="train-long-checkpoint-eval",
-        recipe=replace(
-            _TRAIN_LONG.recipe,
-            config=_TRAIN_LONG.recipe.config.merge(
-                RecipePatch(
-                    environment=sections.Environment(
-                        task_sessions={
-                            "factory_order": ["shellsim", "daytona", "docker", "local"],
-                            "daytona": {"api_key_env": "DAYTONA_RL_API_KEY"},
-                        }
-                    )
-                )
-            ),
-        ),
+        recipe=replace(_TRAIN_LONG.recipe, config=_TRAIN_LONG.recipe.config.merge(IMAGE_SANDBOX_DEPLOYMENT)),
         checkpoint_evaluation=CHECKPOINT_EVALUATION,
         gaps=(*_TRAIN_LONG.gaps, "agentic-eval-on-daytona"),
     ),

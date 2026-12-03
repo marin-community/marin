@@ -191,13 +191,41 @@ def test_iris_binary_command_and_file_round_trip(tmp_path: Path) -> None:
 
             source = tmp_path / "input.bin"
             source.write_bytes(b"\x00\xffpayload")
-            await machine.upload(source, str(tmp_path / "remote.bin"))
+            source.chmod(0o751)
+            mtime = 1_725_555_600
+            os.utime(source, (mtime, mtime))
+            remote = tmp_path / "remote input.bin"
+            await machine.upload(source, str(remote))
+            metadata = remote.stat()
+            assert metadata.st_mode & 0o777 == 0o751
+            assert metadata.st_mtime == mtime
             target = tmp_path / "download.bin"
-            await machine.download(str(tmp_path / "remote.bin"), target)
+            await machine.download(str(remote), target)
             assert target.read_bytes() == source.read_bytes()
         finally:
             await machine.close()
         assert job.cancelled
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_iris_byte_writes_keep_existing_modes_and_report_bad_paths(tmp_path: Path, count: int) -> None:
+    async def scenario() -> None:
+        machine, _ = local_machine(tmp_path)
+        script = tmp_path / "script"
+        script.write_bytes(b"old")
+        script.chmod(0o751)
+        other_files = [(str(tmp_path / f"other-{index}"), b"data") for index in range(count - 1)]
+        try:
+            await machine.upload_files([(str(script), b"new"), *other_files])
+            assert script.read_bytes() == b"new"
+            assert script.stat().st_mode & 0o777 == 0o751
+            with pytest.raises(GuestPathError) as raised:
+                await machine.upload_files([(str(tmp_path), b"invalid"), *other_files])
+            assert raised.value.errno == EISDIR
+        finally:
+            await machine.close()
 
     asyncio.run(scenario())
 

@@ -60,6 +60,7 @@ from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits,
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.context import ShellboxContext
+from shellbox.deployment import ShellboxConfig
 from shellbox.machine import (
     Backend,
     CommandOutputLost,
@@ -219,7 +220,8 @@ def published_corpora(tmp_path):
 
 
 async def run_evaluation(datasets, output, config, model, *, factory=None, **kwargs):
-    config = config.model_copy(update={"machine_backends": () if factory is None else (Backend.SHELLSIM,)})
+    if factory is not None:
+        config = config.model_copy(update={"deployment": ShellboxConfig(order=(factory.backend,))})
     machines = ShellboxContext(() if factory is None else (factory,))
     async with machines:
         return await evaluation.run_evaluation(datasets, output, config, model, machines=machines, **kwargs)
@@ -332,7 +334,7 @@ async def test_attempts_larger_than_the_store_s_batch_limit_are_saved(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("changed_setting", ["selection", "backend", "turn_budget", "token_budget"])
+@pytest.mark.parametrize("changed_setting", ["selection", "deployment", "turn_budget", "token_budget"])
 async def test_driver_resume_rejects_different_scoring_settings(
     tmp_path, published_corpora, run_config, changed_setting
 ):
@@ -343,7 +345,7 @@ async def test_driver_resume_rejects_different_scoring_settings(
     await run_evaluation(published_corpora, output, run_config, model)
     updates = {
         "selection": {"source_limit": 1},
-        "backend": {"task_machine": machine_runtime()},
+        "deployment": {"deployment": ShellboxConfig(order=(Backend.DOCKER,))},
         "turn_budget": {"limits": run_config.limits.model_copy(update={"max_turns": 2})},
         "token_budget": {"limits": run_config.limits.model_copy(update={"max_total_tokens": 128})},
     }

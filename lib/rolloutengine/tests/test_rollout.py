@@ -85,7 +85,7 @@ from rolloutengine.harness.core import Harness
 from rolloutengine.harness.external import AgentHarness, LengthStopPolicy
 from rolloutengine.harness.shell import WORKSPACE_INSTRUCTION, ShellHarness, ToolCallResult, ToolContext
 from rolloutengine.harness.step import StepHarness
-from rolloutengine.machines import MachineSetupError, task_machine
+from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     AttemptEnded,
@@ -1000,19 +1000,11 @@ class BuildRecordingFactory(RecordingShellSimFactory):
         return await super().create(spec)
 
 
-class RefusingBuildFactory(BuildRecordingFactory):
-    async def create(self, _spec):
-        raise UnsupportedMachineSpec("Image metadata refused at startup")
-
-
 @pytest.mark.parametrize("build_role", ["actor", "grader"])
-@pytest.mark.parametrize("fallback", [False, True], ids=["first_match", "startup_fallback"])
-async def test_build_context_is_built_by_a_backend_that_builds(build_role, fallback):
+async def test_build_context_is_built_by_a_backend_that_builds(build_role):
     task = file_task()
     build = BuildRecordingFactory()
     factories = {"build": build, "local": RecordingShellSimFactory()}
-    if fallback:
-        factories = {"refusing": RefusingBuildFactory(), **factories}
     build_runtime = machine_runtime()
     if build_role == "actor":
         task = task.model_copy(update={"environment_requirements": BUILD_ENVIRONMENT})
@@ -2345,7 +2337,7 @@ async def test_late_creation_remains_owned_and_closes_after_cancellation(interru
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(cancel):
+async def test_machine_cleanup_is_bounded_despite_repeated_cancellation(cancel):
     started = asyncio.Event()
     release = asyncio.Event()
     closed = asyncio.Event()
@@ -2369,7 +2361,6 @@ async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(
         arithmetic_task(environment_requirements=GRADER_ENVIRONMENT),
         machine=machine_runtime(cleanup_timeout=0.05),
         cleanup_timeout=5,
-        attempt_timeout=0.01,
     )
     pending = asyncio.create_task(
         engine(ReplayModel([{"role": "assistant", "content": "12"}]), {"local": Factory()}).run_task(spec)
@@ -2398,7 +2389,7 @@ async def test_cleanup_outside_attempt_is_bounded_despite_repeated_cancellation(
 async def test_startup_failure_cleanup_retains_primary_error_without_private_messages():
     closed = asyncio.Event()
 
-    class Machine:
+    class Machine(ShellboxMachine):
         async def upload(self, source, target):
             raise ConnectionError("private-startup-detail")
 
@@ -3351,22 +3342,6 @@ async def test_an_ungraded_workspace_task_needs_no_task_machine():
     assert (record.grade.status, record.grade.error) == (Outcome.UNAVAILABLE, "No evaluator")
 
 
-async def test_a_harness_runs_alone_on_a_local_machine():
-    task = file_task()
-    model = ReplayModel([shell_call("echo 12 > /workspace/answer"), {"role": "assistant", "content": "Done."}])
-    async with task_machine(
-        task, ShellboxContext((FixtureImageFactory(),)), machine_runtime(), cleanup_timeout=5
-    ) as machine:
-        rollout = await harness_rollout(
-            ShellHarness(command_timeout=None), task, model.complete, machine=machine, limits=rollout_limits()
-        )
-        written = await machine.run(Command(("cat", "/workspace/answer")))
-    assert written.stdout == b"12\n"
-    [conversation] = rollout.conversations
-    assert (conversation.response_token_ids, conversation.loss_mask) == ((20, 90, 91, 21), (1, 0, 0, 1))
-    assert rollout.stop_reason == "stop"
-
-
 async def test_a_harness_that_ignores_a_limit_runs_until_the_turn_deadline():
     class Stubborn(Harness):
         context_recovery = ContextRecovery.NEVER
@@ -4145,62 +4120,6 @@ async def test_a_cleanup_action_starts_even_when_its_deadline_is_shorter_than_a_
     with pytest.raises(TimeoutError):
         await finish_cleanup(close, timeout=1e-300)
     assert started.is_set()
-
-
-async def test_a_task_machine_reports_its_close_failure_when_the_body_fails():
-    class FailingClose:
-        async def run(self, command):
-            return Result(0, b"", b"", False, False, ExitReason.EXITED)
-
-        async def close(self):
-            raise OSError("close failed")
-
-    class Factory(DockerMachineFactory):
-        backend = Backend.DOCKER
-
-        async def create(self, spec):
-            return FailingClose()
-
-    with pytest.raises(ValueError, match="body failed") as caught:
-        task = arithmetic_task(environment_requirements=GRADER_ENVIRONMENT)
-        async with task_machine(task, ShellboxContext((Factory(),)), machine_runtime(), cleanup_timeout=1):
-            raise ValueError("body failed")
-    assert caught.value.__notes__ == ["Machine cleanup failed: ['machine_close']"]
-
-
-async def test_a_task_machine_raises_its_close_failure_after_a_clean_body():
-    class FailingClose:
-        async def run(self, command):
-            return Result(0, b"", b"", False, False, ExitReason.EXITED)
-
-        async def close(self):
-            raise OSError("close failed")
-
-    class Factory(DockerMachineFactory):
-        backend = Backend.DOCKER
-
-        async def create(self, spec):
-            return FailingClose()
-
-    task = arithmetic_task(environment_requirements=GRADER_ENVIRONMENT)
-    with pytest.raises(RuntimeError, match="machine_close"):
-        async with task_machine(task, ShellboxContext((Factory(),)), machine_runtime(), cleanup_timeout=1):
-            pass
-
-
-async def test_a_task_machine_closes_its_machine_when_setup_fails():
-    factory = RecordingShellSimFactory()
-    environment = GRADER_ENVIRONMENT.model_copy(update={"setup_commands": ("exit 3",)})
-    with pytest.raises(RuntimeError, match="setup command failed"):
-        async with task_machine(
-            arithmetic_task(environment_requirements=environment),
-            ShellboxContext((factory,)),
-            machine_runtime(),
-            cleanup_timeout=5,
-        ):
-            pass
-    with pytest.raises(RuntimeError):
-        await factory.machines[0].run(Command(("true",)))
 
 
 async def test_a_length_cut_tool_call_is_graded_without_execution():

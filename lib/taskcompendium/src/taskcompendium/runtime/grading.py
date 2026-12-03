@@ -65,7 +65,7 @@ from taskcompendium.models import (
     verifyit_answer_file,
     verifyit_spec,
 )
-from taskcompendium.runtime.environment import resolve_env_vars, resolve_host_environment
+from taskcompendium.runtime.environment import resolve_env_vars, resolve_host_environment, setup_commands
 from taskcompendium.runtime.output_capture import selected_output_files
 from taskcompendium.runtime.staging import StagedFile, resource_files, write_archive
 from taskcompendium.submission import conversation_messages, native_action_text, require_submission_compatibility
@@ -547,8 +547,7 @@ class Verifier:
                     self._environment,
                     self._grading,
                     env,
-                    preparation_timeout=self.request.startup_timeout,
-                    user=setup_user(self.request),
+                    self.request,
                 )
         except _StepFailed as failure:
             return failure.result
@@ -819,11 +818,11 @@ async def _grade_on(
     environment: EnvironmentRequirements,
     grading: _SandboxGrading,
     env: dict[str, str],
-    *,
-    preparation_timeout: float | None,
-    user: str | None,
+    request: MachineSpec,
 ) -> GradeResult:
     setup_started = time.monotonic()
+    preparation_timeout = request.startup_timeout
+    user = setup_user(request)
     await _install_grading_archive(machine, archive_path, preparation_timeout, user)
     if grading.workspace is not None:
         await _run_checked(
@@ -831,12 +830,8 @@ async def _grade_on(
             Command(("mkdir", "-p", grading.workspace), cwd="/", timeout=preparation_timeout),
             "Could not initialize the grading workspace",
         )
-    for setup in environment.setup_commands:
-        await _run_checked(
-            machine,
-            Command(("sh", "-c", setup), env=env, timeout=preparation_timeout, user=user),
-            "Grading environment setup failed",
-        )
+    for command in setup_commands(environment, request, timeout=preparation_timeout, env=env):
+        await _run_checked(machine, command, "Grading environment setup failed")
     # Setup provisions the declared environment; candidate files must replace its initial fixtures afterward.
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)

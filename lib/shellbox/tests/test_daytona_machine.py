@@ -502,24 +502,6 @@ def test_daytona_failed_creation_deletes_an_accepted_sandbox(error_type):
     asyncio.run(scenario())
 
 
-def test_snapshot_preflight_builds_without_starting_sandbox_and_reuses_image():
-    client = LocalDaytona()
-    factory = DaytonaMachineFactory(client_factory=lambda: client)
-    spec = MachineSpec(source=RegistryImage("fixture@sha256:" + "a" * 64), cpus=2, memory_mb=2049)
-
-    async def scenario():
-        first = await factory.prepare(spec)
-        second = await factory.prepare(spec)
-        assert first == second
-        assert len(client.snapshot.snapshots) == 1
-        snapshot = await client.snapshot.get(first)
-        assert snapshot.state == SnapshotState.ACTIVE
-        assert snapshot.params.resources.memory == 3
-        assert client.params is None
-
-    asyncio.run(scenario())
-
-
 @pytest.mark.parametrize("policy", [None, DaytonaNetworkPolicy(DaytonaNetworkMode.DOMAIN_ALLOW_LIST, "example.org")])
 @pytest.mark.requires_host_setsid
 def test_daytona_binary_command_and_files(tmp_path: Path, policy) -> None:
@@ -1665,11 +1647,13 @@ def test_daytona_accepts_numeric_root_and_declines_other_explicit_groups(tmp_pat
 
 @pytest.mark.parametrize("mode, exit_code", [(0o755, 0), (0o640, 126)])
 @pytest.mark.requires_host_setsid
-def test_daytona_upload_preserves_script_permissions(tmp_path: Path, mode: int, exit_code: int) -> None:
+def test_daytona_upload_preserves_script_metadata(tmp_path: Path, mode: int, exit_code: int) -> None:
     async def scenario() -> None:
         source = tmp_path / "grader.sh"
         source.write_text("#!/bin/sh\nprintf '1.0\\n'\n")
         source.chmod(mode)
+        mtime = 1_725_555_600
+        os.utime(source, (mtime, mtime))
         target = tmp_path / "remote" / "private grader.sh"
         machine = await DaytonaMachineFactory(LocalDaytona).create(
             MachineSpec(source=RegistryImage("ubuntu:24.04"), workdir=str(target.parent))
@@ -1677,6 +1661,7 @@ def test_daytona_upload_preserves_script_permissions(tmp_path: Path, mode: int, 
         try:
             await machine.upload(source, str(target))
             assert stat.S_IMODE(target.stat().st_mode) == mode
+            assert target.stat().st_mtime == mtime
             result = await machine.run(Command((str(target),)))
             assert result.exit_code == exit_code
             assert result.stdout == (b"1.0\n" if exit_code == 0 else b"")
@@ -1815,16 +1800,15 @@ def test_declarative_build_starts_sandbox_from_image_without_snapshot(tmp_path, 
     assert client.deleted and client.closed
 
 
-@pytest.mark.parametrize("invalid_source", ["add", "outside_context"])
-def test_snapshot_preflight_rejects_unsupported_build_sources(tmp_path, invalid_source):
+def test_daytona_rejects_dockerfile_outside_build_context(tmp_path):
     context = tmp_path / "context"
     context.mkdir()
-    dockerfile = (tmp_path if invalid_source == "outside_context" else context) / "Dockerfile"
-    dockerfile.write_text("FROM ubuntu:24.04\nADD payload /opt/\n")
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text("FROM ubuntu:24.04\n")
     client = LocalDaytona()
-    with pytest.raises(UnsupportedMachineSpec):
+    with pytest.raises(UnsupportedMachineSpec, match="build context root"):
         asyncio.run(
-            DaytonaMachineFactory(client_factory=lambda: client).prepare(
+            DaytonaMachineFactory(client_factory=lambda: client).create(
                 MachineSpec(source=DockerfileSource(context, dockerfile), cpus=1)
             )
         )

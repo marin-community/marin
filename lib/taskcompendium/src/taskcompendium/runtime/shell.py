@@ -4,14 +4,9 @@
 """Bind shell tasks to Shellbox machines without exposing private resources."""
 
 import json
-import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from pydantic import BaseModel, ConfigDict, Field
-from shellbox.image import TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     Command,
@@ -25,7 +20,6 @@ from taskcompendium.models import (
     FunctionDefinition,
     TaskSpec,
 )
-from taskcompendium.runtime.staging import resource_files, write_archive
 
 OUTPUT_PATH = "/output/command_capture.txt"
 CONTROL_PATH = "/controls/reference.sh"
@@ -137,25 +131,3 @@ async def run_shell_call(
             "stderr_truncated": result.stderr_truncated,
         }
     )
-
-
-async def upload_resources(
-    machine: Machine, resources: Sequence[TaskResource], timeout: float, *, user: str | None
-) -> None:
-    """Write task resources at their absolute paths, applying declared file modes."""
-    if not resources:
-        return
-    with TemporaryDirectory() as directory:
-        for resource in resources:
-            if resource.mtime_ns is not None:
-                raise ValueError("Oracle resources do not support mounting file timestamps")
-        archive = Path(directory) / "resources.tar"
-        target = f"/tmp/taskcompendium-resources-{uuid.uuid4().hex}.tar"
-        # Batch resources into one upload to avoid a machine RPC for every file.
-        # File-only entries preserve existing guest directory ownership and modes.
-        write_archive(archive, resource_files(resources, ""), [])
-        await machine.upload(archive, target)
-        for arguments in (("tar", "-xf", target, "-C", "/"), ("rm", "-f", target)):
-            result = await machine.run(Command(arguments, cwd="/", timeout=timeout, user=user))
-            if result.exit_code != 0:
-                raise RuntimeError(f"Could not stage task resources: {result.stderr.decode(errors='replace')}")

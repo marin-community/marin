@@ -39,9 +39,8 @@ from taskforge.effects.issues import Restart
 from taskforge.effects.log import EventLog
 from taskforge.harness.tools.adversary import AdversaryClaim
 from taskforge.lowering import (
-    GRADING_MACHINE,
     LoweringSettings,
-    lower_with_settings,
+    lower,
     requirements,
     rollout_engine,
 )
@@ -162,9 +161,9 @@ def event(script: bytes = SCRIPT, *, grader_timeout: float = 5) -> GradeCandidat
         timeout=grader_timeout,
     )
     task = arithmetic_task(grader=grader, resources=ResourceGroups(verifier=(inline_resource("grade.py", script),)))
-    spec = lower_with_settings(
+    spec = lower(
         task,
-        LoweringSettings(GRADING_MACHINE, GRADING_MACHINE, rollout_limits()),
+        LoweringSettings(machine_runtime(), rollout_limits()),
         ShellboxContext((ShellSimMachineFactory(),)),
     )
     return GradeCandidate(spec.model_copy(update={"trace": TraceMode.MESSAGES}), Candidate("12"))

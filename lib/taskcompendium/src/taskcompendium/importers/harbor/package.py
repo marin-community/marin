@@ -234,15 +234,6 @@ def _readiness(healthcheck: Healthcheck | None) -> ReadinessRequirement | None:
     )
 
 
-def _network_capabilities(allow_internet: bool) -> tuple[str, ...]:
-    return ("network",) if allow_internet else ()
-
-
-def _agent_internet(config: HarborTaskConfig, sources: _PrimarySources) -> bool:
-    """The agent phase's network, unless the Compose file takes ``main`` off the network."""
-    return config.agent_internet and (sources.compose is None or not sources.compose.main_network_disabled)
-
-
 def _environment_files(config: HarborTaskConfig, directory: Path, sources: _PrimarySources) -> tuple[TaskResource, ...]:
     """Harbor copies ``environment/`` into the working directory of a prebuilt image without build inputs."""
     environment_dir = directory / ENVIRONMENT_DIR
@@ -269,15 +260,16 @@ def _agent_environment(
         raise UnsupportedHarborFeature("MCP servers outside a Compose service group")
     compose_environment = {} if sources.compose is None else sources.compose.main_environment
     compose_workdir = None if sources.compose is None else sources.compose.main_working_directory
+    allow_internet = config.agent_internet and (sources.compose is None or not sources.compose.main_network_disabled)
     return EnvironmentRequirements(
-        capabilities=AGENT_CAPABILITIES + _network_capabilities(_agent_internet(config, sources)),
+        capabilities=AGENT_CAPABILITIES,
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=main.docker_image,
         docker_build=main.docker_build,
         working_directory=environment.workdir or compose_workdir or main.workdir,
         setup_commands=(LOG_DIRECTORIES,) + ((environment.setup.command,) if environment.setup else ()),
         execution_user=None if config.agent.user is None else str(config.agent.user),
-        network=NetworkPolicy.ALLOW if _agent_internet(config, sources) else NetworkPolicy.DENY,
+        network=NetworkPolicy.ALLOW if allow_internet else NetworkPolicy.DENY,
         cpus=environment.cpus,
         memory_mb=environment.memory_mb,
         storage_mb=environment.storage_mb,
@@ -295,7 +287,6 @@ def _verifier_environment(config: HarborTaskConfig, directory: Path, pin: Pin) -
     environment = config.verifier_environment
     lowered = lower_source(source, pin)
     return EnvironmentRequirements(
-        capabilities=_network_capabilities(config.verifier_internet),
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=lowered.docker_image,
         docker_build=lowered.docker_build,

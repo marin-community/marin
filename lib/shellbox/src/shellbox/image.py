@@ -78,6 +78,14 @@ class TaskResource(BaseModel):
         return value
 
 
+def write_resource(resource: TaskResource, target: Path) -> None:
+    """Materialize an inline file with its declared metadata."""
+    target.write_bytes(base64.b64decode(resource.source.content_base64))
+    target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
+    if resource.mtime_ns is not None:
+        os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))
+
+
 DOCKERFILE = "Dockerfile"
 """The path of a Docker build context's Dockerfile."""
 
@@ -114,10 +122,7 @@ def stage_image(
         for resource in source.files:
             target = root / resource.path
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(base64.b64decode(resource.source.content_base64))
-            target.chmod(0o644 if resource.mode is None else int(resource.mode, 8))
-            if resource.mtime_ns is not None:
-                os.utime(target, ns=(resource.mtime_ns, resource.mtime_ns))
+            write_resource(resource, target)
         yield DockerfileSource(root, root / DOCKERFILE)
 
 

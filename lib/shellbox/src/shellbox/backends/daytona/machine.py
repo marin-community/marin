@@ -20,6 +20,7 @@ from asyncio import sleep
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from enum import StrEnum
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
@@ -691,9 +692,14 @@ class DaytonaMachine(ProcessMachine):
             if result.exit_code:
                 raise RuntimeError(f"Failed to create {parent}: {result.result}")
             await self.sandbox.fs.upload_file_stream(source.read_bytes(), target)
-            mode = stat.S_IMODE(source.stat().st_mode)
+            metadata = source.stat()
+            mode = stat.S_IMODE(metadata.st_mode)
+            mtime = Decimal(metadata.st_mtime_ns).scaleb(-9)
             result = await self.sandbox.process.exec(
-                _control_command(f"chmod {mode:o} {shlex.quote(target)}"), cwd=CONTROL_CWD
+                _control_command(
+                    f"chmod {mode:o} {shlex.quote(target)} && touch -m -d @{mtime:f} {shlex.quote(target)}"
+                ),
+                cwd=CONTROL_CWD,
             )
         if result.exit_code:
             raise RuntimeError(f"Failed to upload {source}: {result.result}")
@@ -829,21 +835,6 @@ class DaytonaMachineFactory(MachineFactory):
             capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER,
             image_reference=reference,
         )
-
-    async def prepare(self, spec: MachineSpec) -> str:
-        """Prepare the snapshot used by create without starting a sandbox.
-
-        Pin registry sources by digest to reuse immutable image content.
-        """
-        if self.image_build != DaytonaImageBuild.SNAPSHOT:
-            raise ValueError(f"{self.image_build} image builds create no snapshot to prepare")
-        client_factory = self._clients()
-        timeout = self.create_timeout if spec.startup_timeout is None else spec.startup_timeout
-        source = self._check_spec(spec)
-        with stage_image(source) as staged:
-            request = snapshot_request_for_spec(replace(spec, source=staged))
-            async with _open_client(client_factory) as client, asyncio.timeout(timeout):
-                return await ensure_snapshot(client, request)
 
     @machine_errors("create")
     async def create(self, spec: MachineSpec) -> DaytonaMachine:

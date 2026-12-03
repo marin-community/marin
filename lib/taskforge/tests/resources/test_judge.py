@@ -18,7 +18,7 @@ from taskforge.effects.context import Context
 from taskforge.effects.events import Resolved
 from taskforge.effects.issues import Restart
 from taskforge.effects.log import EventLog
-from taskforge.lowering import InvalidTaskSpec, lower_with_settings, lowering_settings, requirements, rollout_engine
+from taskforge.lowering import InvalidTaskSpec, lower, lowering_settings, requirements, rollout_engine
 from taskforge.model.controls import Candidate
 from taskforge.model.llm import Completion
 from taskforge.policy import load_policy
@@ -45,10 +45,9 @@ async def test_cancel_host_judge_cancels_recorded_inference() -> None:
     ctx = Context(log=EventLog())
     client = BlockingInference(())
     task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
-    spec = lower_with_settings(
-        task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
-    )
-    engine = JudgeEngine(rollout_engine(ShellboxContext(), command_timeout=None), ctx, client)
+    machines = ShellboxContext()
+    spec = lower(task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), machines)
+    engine = JudgeEngine(rollout_engine(machines, command_timeout=None), ctx, client)
     operation = asyncio.create_task(GradingResource(engine, "judge").grade(GradeCandidate(spec, Candidate("Twelve"))))
     try:
         await asyncio.wait_for(entered.wait(), 5)
@@ -66,10 +65,9 @@ async def test_host_judge_preserves_provider_exhaustion_without_sdk_retry() -> N
     error = Restart("GLM exhausted availability window")
     client = FakeInference((error,))
     task = arithmetic_task(grader=verifyit_package(JudgeSpec(references=("12",), exact_gate=False)).grader)
-    spec = lower_with_settings(
-        task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), {}
-    )
-    engine = JudgeEngine(rollout_engine(ShellboxContext(), command_timeout=None), ctx, client)
+    machines = ShellboxContext()
+    spec = lower(task, lowering_settings(load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})), machines)
+    engine = JudgeEngine(rollout_engine(machines, command_timeout=None), ctx, client)
     with pytest.raises(Restart) as caught:
         await GradingResource(engine, "judge").grade(GradeCandidate(spec, Candidate("Twelve")))
     await ctx.drain()
@@ -92,9 +90,7 @@ async def test_host_judge_records_inference_and_replays_without_provider(rubric:
     )
     task = arithmetic_task(grader=verifyit_package(judge).grader)
     policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": "glm-5.3"})
-    spec = lower_with_settings(task, lowering_settings(policy), ShellboxContext()).model_copy(
-        update={"trace": TraceMode.MESSAGES}
-    )
+    spec = lower(task, lowering_settings(policy), ShellboxContext()).model_copy(update={"trace": TraceMode.MESSAGES})
     history = ()
     for replay in (False, True):
         client = FakeInference(() if replay else (Completion("PASS" if labels else "SCORE: 1"),), identity="judge")
@@ -130,4 +126,4 @@ def test_disabled_and_script_judges_return_actionable_authored_rejection(script:
     )
     policy = load_policy(DEFAULTS_DIR).overlaid({"judge.model": ""})
     with pytest.raises(InvalidTaskSpec, match="host VerifyitGrader" if script else "policy judge.model"):
-        lower_with_settings(arithmetic_task(grader=grader), lowering_settings(policy), ShellboxContext())
+        lower(arithmetic_task(grader=grader), lowering_settings(policy), ShellboxContext())

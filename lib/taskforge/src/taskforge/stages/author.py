@@ -83,7 +83,7 @@ def system_prompt(policy: Policy, machine: EnvironmentRequirements) -> str:
 
 
 def sandbox_limits(policy: Policy) -> str:
-    limits = lowering_settings(policy).task_machine.limits
+    limits = lowering_settings(policy).runtime
     return (
         f"Sandbox memory limit: {limits.memory_mb} MiB; CPU request: {limits.cpus}. "
         f"ShellSim cumulative output budget: {policy.setting('sandbox.output_budget_mb', int)} MiB. "

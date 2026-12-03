@@ -32,6 +32,7 @@ except ModuleNotFoundError as error:
         raise
     shellsim = None
 
+from shellbox.image import TaskResource
 from shellbox.machine import (
     DEFAULT_MACHINE_OUTPUT_LIMIT_BYTES,
     SHELL_SIMULATOR_CAPABILITIES,
@@ -308,6 +309,11 @@ class ShellSimMachine(Machine):
             len(result.stderr) > limit,
             ExitReason.EXITED,
         )
+
+    async def upload_resource(self, resource: TaskResource) -> None:
+        if resource.mtime_ns is not None:
+            raise UnsupportedMachineSpec("The built-in filesystem cannot preserve resource timestamps")
+        await super().upload_resource(resource)
 
     async def upload(self, source: Path, target: str) -> None:
         async with self._operation():
