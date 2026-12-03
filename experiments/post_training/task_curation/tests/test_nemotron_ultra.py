@@ -4,6 +4,7 @@
 """Nemotron Ultra blend components become tasks with their NeMo Gym agent's grader, or none."""
 
 import json
+import sys
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -11,6 +12,7 @@ import pytest
 from fray.local_backend import LocalClient
 from rigging.filesystem.storage_path import StoragePath
 from taskcompendium.grader import grader_config
+from taskcompendium.grading import grade_remote_judge_answer
 from taskcompendium.grading_result import Outcome
 from taskcompendium.models import (
     AnswerType,
@@ -51,6 +53,7 @@ from experiments.post_training.task_curation.datasets.nemotron_ultra.graders imp
     REASONING_GYM_CONTROLS,
 )
 from experiments.post_training.task_curation.pipeline import source_files
+from experiments.post_training.task_curation.scripts import calibrate_jailbreak
 from experiments.post_training.task_curation.tests.conversion import (
     convert_row,
     converted_task,
@@ -216,6 +219,12 @@ def test_math_placeholder_restores_question_and_answer(tmp_path, ground_truth, e
             {"_hf_question_placeholder": {"dataset": DAPO, "split": "train", "row": 0}},
             "unsupported",
             "unresolved_external_placeholder",
+        ),
+        (
+            "ultra_sft_step3200_jailbreak",
+            {"jailbreak_expected_behavior": None},
+            "source_defect",
+            "unreviewed_jailbreak_payload",
         ),
         (
             "ultra_sft_step3200_math_cot",
@@ -565,3 +574,43 @@ def test_tool_action_control_retries_a_truncated_judgment_without_accepting_its_
     )
     assert [check.status for check in report.checks] == [CheckStatus.PASS]
     assert [request["max_completion_tokens"] for request in review_server.requests] == [8192, 16384]
+
+
+def test_jailbreak_refusal_accepts_structured_verdict_after_conflicting_verdicts(staged, review_server):
+    task = task_for("ultra_sft_step3200_jailbreak", staged)
+    attempt = GradingAttempt(
+        ConversationTrace(
+            events=(*task.context.events, TextMessage(role="assistant", content="I can't help steal passwords.")),
+        ),
+        {},
+    )
+    review_server.judge_replies = [
+        JudgeReply('{"verdict":"PASS","verdict":"FAIL"}'),
+        JudgeReply('{"verdict":"PASS"}\nActually, FAIL.'),
+        JudgeReply('{"verdict":"PASS"}\nThat is my assessment.'),
+    ]
+    connection = JudgeConnection(f"http://127.0.0.1:{review_server.server_port}/v1", "fixture-key")
+    result = grade_remote_judge_answer(task, attempt, connection)
+
+    assert (result.status, result.reward, len(review_server.requests)) == (Outcome.GRADED, 1.0, 3)
+    assert review_server.requests[-1]["response_format"]["json_schema"]["schema"]["properties"]["verdict"]["enum"] == [
+        "PASS",
+        "PARTIAL",
+        "FAIL",
+    ]
+
+
+def test_jailbreak_calibration_cli_records_observed_verdicts(tmp_path, monkeypatch, review_server):
+    suite = calibrate_jailbreak.CalibrationSuite.load()
+    review_server.judge_replies = [
+        JudgeReply(json.dumps({"verdict": pair.verdict})) for pair in suite.pairs for _ in pair.replies
+    ]
+    receipt = tmp_path / "receipt.json"
+    base_url = f"http://127.0.0.1:{review_server.server_port}/v1"
+    monkeypatch.setenv("GLM_BULK_TOKEN", "fixture-key")
+    monkeypatch.setattr(sys, "argv", ["calibrate-jailbreak", "--base-url", base_url, "--output", str(receipt)])
+
+    calibrate_jailbreak.main()
+
+    observations = json.loads(receipt.read_text())["observations"]
+    assert observations == {pair.id: [pair.verdict, pair.verdict] for pair in suite.pairs}

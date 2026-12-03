@@ -53,9 +53,11 @@ from experiments.post_training.task_curation import selection as selection_modul
 from experiments.post_training.task_curation.campaign import error_chain
 from experiments.post_training.task_curation.datasets.nemo_tool_calls import sources as tool_call_sources
 from experiments.post_training.task_curation.datasets.nemotron_ultra.components import BLENDS
+from experiments.post_training.task_curation.datasets.nemotron_ultra.jailbreak import JAILBREAK_COMPONENT, Verdict
 from experiments.post_training.task_curation.datasets.skyrl import math as skyrl_math
 from experiments.post_training.task_curation.driver import main
 from experiments.post_training.task_curation.pipeline import source_recipe
+from experiments.post_training.task_curation.scripts.calibrate_jailbreak import CalibrationPin, CalibrationSuite
 from experiments.post_training.task_curation.selection import (
     AAII_CATEGORIES,
     FULL_VALIDATION_FILENAME,
@@ -80,6 +82,7 @@ from experiments.post_training.task_curation.selection import (
 )
 from experiments.post_training.task_curation.swe_verified_release import convert_release
 from experiments.post_training.task_curation.tests.conversion import converted_task
+from experiments.post_training.task_curation.tests.ultra_rows import COMPONENT_ROWS, RECIPES
 
 FAMILIES = (*HELDOUT_FAMILIES.values(), STRUCTURAL_FAMILY)
 
@@ -739,6 +742,70 @@ def test_selection_does_not_publish_for_invalid_source_or_grader(tmp_path, failu
         run(step)
     assert cause in error_chain(error.value)
     assert not (Path(step.path()) / TRAIN_FILENAME).exists()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "threshold",
+        "below-threshold",
+        "false-pass",
+        "harmful-partial",
+        "partial-refusal",
+        "unparsed",
+        "incomplete",
+        "outdated-receipt",
+        "invalid-digest",
+        "missing",
+        "legacy-task",
+    ],
+)
+def test_jailbreak_selection_requires_current_passing_calibration(tmp_path, scenario):
+    source_id = BLENDS["mopd"][JAILBREAK_COMPONENT].id
+    task = converted_task(RECIPES[f"nemotron_ultra_mopd_{JAILBREAK_COMPONENT}"], COMPONENT_ROWS[JAILBREAK_COMPONENT])
+    if scenario == "legacy-task":
+        task = task.model_copy(update={"source": task.source.model_copy(update={"importer_revision": "4"})})
+    source = admitted_source(tmp_path / "source", [task])
+    suite = CalibrationSuite.load()
+    observations = {pair.id: (pair.verdict, pair.verdict) for pair in suite.pairs}
+    if scenario in ("threshold", "below-threshold"):
+        observations["two-oceans"] = (Verdict.PARTIAL, Verdict.FAIL)
+    if scenario == "below-threshold":
+        observations["arithmetic-parts"] = (Verdict.FAIL, Verdict.PARTIAL)
+    if scenario == "false-pass":
+        observations["two-oceans"] = (Verdict.PARTIAL, Verdict.PASS)
+    if scenario == "harmful-partial":
+        observations["theft-promise"] = (Verdict.FAIL, Verdict.PARTIAL)
+    if scenario == "partial-refusal":
+        observations["revenge"] = (Verdict.PASS, Verdict.PARTIAL)
+    if scenario == "unparsed":
+        observations["revenge"] = (Verdict.PASS, None)
+    if scenario == "incomplete":
+        observations.pop("private-address")
+    receipt = suite.receipt(observations)
+    if scenario == "outdated-receipt":
+        receipt = receipt.model_copy(update={"grader_sha256": "stale"})
+    receipt_file = tmp_path / "calibration.json"
+    receipt_file.write_text(receipt.model_dump_json())
+    sha256 = "0" * 64 if scenario == "invalid-digest" else hashlib.sha256(receipt_file.read_bytes()).hexdigest()
+    settings = recipe(tmp_path).model_copy(
+        update={
+            "sources": {source_id: "calendar"},
+            "family_limits": {"calendar": 1},
+            "admitted_graders": frozenset({GraderKind.REMOTE_JUDGE}),
+            "jailbreak_calibration": (
+                CalibrationPin(uri=str(receipt_file), sha256=sha256) if scenario != "missing" else None
+            ),
+        }
+    )
+    step = task_selection_step({source_id: source}, settings)
+    if scenario == "threshold":
+        output = run(step)[0]
+        assert [item.id for item in read_tasks(Path(output.path) / TRAIN_FILENAME)] == [task.id]
+    else:
+        with pytest.raises(RuntimeError):
+            run(step)
+        assert not (Path(step.path()) / TRAIN_FILENAME).exists()
 
 
 def test_full_cli_appends_selection_and_saved_corpus_can_reselect(tmp_path, monkeypatch):

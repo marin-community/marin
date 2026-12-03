@@ -391,6 +391,8 @@ class JudgeSpec:
     ``system_role`` is the role of the ``system_prompt`` message, ``system`` or ``developer``.
     ``response_format`` is sent with each Chat Completions label request. An empty ``sampling`` table
     uses the endpoint defaults. The ``answers`` rubric always uses the endpoint sampling defaults.
+    The ``json_line`` label scanner requires a single-member JSON verdict. It accepts trailing
+    prose on subsequent lines if it contains no label, verdict field, or JSON or Markdown delimiters.
     """
 
     references: tuple[str, ...] = ()

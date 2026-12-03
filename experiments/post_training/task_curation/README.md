@@ -17,6 +17,9 @@ See [task selection](../../../docs/references/task-curation.md#final-task-select
 resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
 
+See [Nemotron Ultra jailbreak calibration](../../../docs/references/task-curation.md#nemotron-ultra-jailbreak-calibration)
+for reviewed labels and the receipt required to select jailbreak rows.
+
 ## EvalLite
 
 `--corpus <converted-corpus.json> --eval-lite
