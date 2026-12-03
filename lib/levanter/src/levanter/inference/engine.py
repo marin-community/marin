@@ -1324,6 +1324,9 @@ class InferenceEngine:
         max_prefill_size = self.config.max_prefill_size or self.model.Pos.size
         max_seq_len = decode_state.tokens.axis_size("position")
         max_slots = decode_state.max_seqs
+        if self.gen_state.window_pages is not None:
+            # Compact window caches admit one choice per prompt.
+            max_slots = min(max_slots, max_seqs_in_prefill)
 
         queue_tokens = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)
         queue_slot_ids = np.full((max_prefill_size,), INVALID, dtype=jnp.int32)

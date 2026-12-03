@@ -564,7 +564,7 @@ def test_snowball_paged_generation_matches_full_forward(
                     compute_dtype=jnp.float32,
                     max_seqs=4,
                     max_queued_tokens=8,
-                    max_seqs_in_prefill=4,
+                    max_seqs_in_prefill=2,
                     max_prefill_size=12,
                 ),
             )
