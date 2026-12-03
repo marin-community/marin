@@ -522,6 +522,8 @@ def test_attention_paged_decode_ragged_fill_in_chunks():
 def test_kv_cache_updates_sharded_heads_in_order(capacity):
     devices = jax.local_devices()[:2]
     heads = len(devices)
+    page_size = SLOT.size
+    cache_shape = (3, page_size, 2 * heads, 2)
     mesh = Mesh(np.asarray(devices), ("head",), (AxisType.Explicit,))
     with jax.set_mesh(mesh):
         cache_sharding = NamedSharding(mesh, P(None, None, "head", None))
@@ -530,7 +532,8 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity):
 
         # The third token overwrites the first one, and padded rows must leave
         # the otherwise valid location (0, 0) untouched.
-        destinations = hax.named(jnp.array([5, 9, 5] + [0] * (capacity - 3)), "position")
+        repeated = page_size + 1
+        destinations = hax.named(jnp.array([repeated, 2 * page_size + 1, repeated] + [0] * (capacity - 3)), "position")
         batch = PageBatchInfo(
             slot_ids=hax.named(jnp.array([0]), "seq"),
             page_indices=hax.named(jnp.array([[1, 2]]), ("seq", "page")),
@@ -538,7 +541,7 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity):
             cu_q_lens=hax.named(jnp.array([0, 3]), "seq"),
             num_seqs=jnp.array(1),
             new_token_dests=destinations,
-            page_size=4,
+            page_size=page_size,
         )
         keys = np.arange(capacity * heads * 2, dtype=np.float32).reshape(capacity, heads, 2) + 1
         values = -keys
@@ -549,7 +552,7 @@ def test_kv_cache_updates_sharded_heads_in_order(capacity):
         )
 
     interleaved = np.stack((keys, values), axis=2).reshape(capacity, 2 * heads, 2)
-    expected = np.full((3, 4, 2 * heads, 2), 7, dtype=np.float32)
+    expected = np.full(cache_shape, 7, dtype=np.float32)
     expected[1, 1] = interleaved[2]
     expected[2, 1] = interleaved[1]
     np.testing.assert_array_equal(updated.kv_pages.array, expected)
