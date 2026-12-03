@@ -97,20 +97,6 @@ PUNKT_TAB = Archive(
 )
 """The English Punkt sentence tokenizer the instruction-following scorers load through NLTK."""
 
-FINEDNA_IF_GRADER = Environment(
-    requirements=(
-        # This hash-pinned NLTK release postdates the shared transitive-dependency cutoff.
-        "nltk @ https://files.pythonhosted.org/packages/a2/04/"
-        "e7816813e409ca874ba2fcc35455db0e4130b79eb277e1f9edd270ca3c69/nltk-3.10.4-py3-none-any.whl"
-        "#sha256=769ba5413f265b7d3e87cd163cc28efa01e29eeef8bb6080bc907949d9fcfb51",
-        "langdetect==1.0.9",
-        "verifiable-instructions @ https://github.com/abukharin-nv/verifiable-instructions/archive/"
-        "f46a5ac87b1400a4f8973039844b6be9b56e3faf.zip",
-    ),
-    files={"/srv/nltk_data/tokenizers/punkt_tab/english": PUNKT_TAB},
-    env={"NLTK_DATA": "/srv/nltk_data"},
-)
-
 GRADER_PACKAGES = Environment(
     requirements=(
         *SCIENTIFIC_STACK,
@@ -172,7 +158,6 @@ STRUCTEVAL_GRADER_PACKAGES = Environment(
 )
 
 BUILDABLE_ENVIRONMENTS = (
-    FINEDNA_IF_GRADER,
     GRADER_PACKAGES,
     TOOLCHAIN_GRADER_PACKAGES,
     COMPILER_GRADER_PACKAGES,
