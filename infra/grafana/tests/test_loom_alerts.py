@@ -352,10 +352,10 @@ def test_resolution_updates_the_original_message_once_and_creates_no_run():
     assert asyncio.run(client.submit(resolved)) is None
 
     assert len(slack.roots) == len(slack.edits) == len(runs) == 1
-    header, _, details = slack.roots[0]["text"].partition("\n")
-    assert header.startswith(":large_green_circle: *K8sClusterUnreachable on cw-a* (resolved at ")
+    header, _, announcement = slack.roots[0]["text"].partition("\n")
+    assert header.startswith(":large_green_circle:")
     assert "|2026-07-23 12:07:10 UTC>" in header
-    assert details == original.partition("\n")[2]
+    assert announcement == original.removeprefix(":red_circle: ")
     assert sum(text.startswith("Resolved") for text in slack.reply_texts) == 1
 
 
@@ -374,7 +374,9 @@ def test_resolution_still_replies_when_slack_rejects_the_edit():
     slack.update_ok = True
     asyncio.run(client.submit(resolved))
 
-    assert slack.roots[0]["text"].splitlines()[0].endswith("(resolved)")
+    header = slack.roots[0]["text"].splitlines()[0]
+    assert header.startswith(":large_green_circle:")
+    assert "<!date^" not in header
     assert sum(text.startswith("Resolved") for text in slack.reply_texts) == 1
 
 

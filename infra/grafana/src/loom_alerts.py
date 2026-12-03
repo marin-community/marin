@@ -204,31 +204,26 @@ class SlackAnnouncer:
         announcement did not land.
         """
         tracked = self._threads.peek(thread_key)
-        if tracked is not None:
-            if tracked.resolved:
-                tracked.firing_text = _alert_card(payload, firing)
-                await self._update_root(client, tracked, tracked.firing_text)
-                await self.post(client, "Firing again after resolution.", thread=tracked.thread)
-                self._threads.mark_firing(thread_key)
-                return tracked.thread
-            await self._update_root(client, tracked, tracked.firing_text)
-            # A failed Loom delivery makes Grafana retry the same webhook for
-            # longer than the quiet period. Those retries are not new alerts.
-            if tracked.delivery_failed:
-                self._threads.refresh(thread_key)
-                return tracked.thread
-            # Grafana retries a failed webhook within seconds, and re-notifies an
-            # unresolved alert on its repeat_interval. Both land here; only the
-            # second is news, so a quiet period separates them.
-            if time.monotonic() - tracked.posted_at >= RENOTIFY_QUIET_PERIOD:
-                await self.post(client, "Still firing.", thread=tracked.thread)
-                self._threads.mark_posted(thread_key)
-            return tracked.thread
-        text = _alert_card(payload, firing)
-        thread = await self.post(client, text)
-        if thread is not None:
-            self._threads.put(thread_key, thread, text)
-        return thread
+        if tracked is None:
+            text = _alert_card(payload, firing)
+            thread = await self.post(client, text)
+            if thread is not None:
+                self._threads.put(thread_key, thread, text)
+            return thread
+
+        if tracked.resolved:
+            tracked.firing_text = _alert_card(payload, firing)
+        await self._update_root(client, tracked, tracked.firing_text)
+        if tracked.resolved:
+            await self.post(client, "Firing again after resolution.", thread=tracked.thread)
+            self._threads.mark_firing(thread_key)
+        elif tracked.delivery_failed:
+            # Loom delivery retries can outlast the quiet period.
+            self._threads.refresh(thread_key)
+        elif time.monotonic() - tracked.posted_at >= RENOTIFY_QUIET_PERIOD:
+            await self.post(client, "Still firing.", thread=tracked.thread)
+            self._threads.mark_posted(thread_key)
+        return tracked.thread
 
     async def link_session_once(
         self,
@@ -261,9 +256,8 @@ class SlackAnnouncer:
         if tracked is None:
             return
         alerts = _all_alerts(payload)
-        headline, separator, details = tracked.firing_text.partition("\n")
-        headline = headline.removeprefix(FIRING_MARKER)
-        resolved_text = f":large_green_circle: {headline} ({_resolution_status(alerts)}){separator}{details}"
+        announcement = tracked.firing_text.removeprefix(FIRING_MARKER)
+        resolved_text = f":large_green_circle: {_resolution_status(alerts)}\n{announcement}"
         await self._update_root(client, tracked, resolved_text)
         if tracked.resolved:
             return
@@ -559,23 +553,24 @@ def _slack_escape(text: str) -> str:
 
 
 def _resolution_status(alerts: list[Mapping[str, object]]) -> str:
-    """Use the last alert's end time to date a group resolution."""
+    """Date a group resolution only when every alert has a usable end time."""
     ends = []
     for alert in alerts:
         raw = alert.get("endsAt")
         if not isinstance(raw, str):
-            continue
+            return "Resolved"
         try:
             end = datetime.fromisoformat(raw)
-            if end.tzinfo is not None and end.year > 1:
-                ends.append(end.astimezone(UTC))
+            if end.tzinfo is None or end.year == 1:
+                return "Resolved"
+            ends.append(end.astimezone(UTC))
         except (ValueError, OverflowError):
-            continue
+            return "Resolved"
     if not ends:
-        return "resolved"
+        return "Resolved"
     end = max(ends)
     fallback = end.strftime("%Y-%m-%d %H:%M:%S UTC")
-    return f"resolved at <!date^{int(end.timestamp())}^{{date_short}} {{time_secs}}|{fallback}>"
+    return f"Resolved at <!date^{int(end.timestamp())}^{{date_short}} {{time_secs}}|{fallback}>"
 
 
 def _alert_card(payload: object, alerts: list[Mapping[str, object]]) -> str:
