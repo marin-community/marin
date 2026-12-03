@@ -28,7 +28,7 @@ def require_agentx_devices() -> None:
 
 
 def agentx_engine_config(concurrency: int, *, max_rounds: int = 6) -> InferenceEngineConfig:
-    """Build the paged generation configuration used by the v5p AgentX replay."""
+    """Build the 64K paged generation configuration for Snowball serving."""
     if not 1 <= concurrency <= AGENTX_MAX_CONCURRENCY:
         raise ValueError(f"AgentX supports 1 to {AGENTX_MAX_CONCURRENCY} concurrent sequences")
     return InferenceEngineConfig(
