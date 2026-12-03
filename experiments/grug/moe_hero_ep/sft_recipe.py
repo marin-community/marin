@@ -61,7 +61,8 @@ class MochiSFT:
     capacity_factor: float
     shadow_experts: ShadowExperts | None
     version: str
-    source_revision: str
+    source_revision: str | None
+    """The commit that trained the pinned run; ``None`` takes the submission's commit."""
     export_resources: ResourceConfig
     tokenizer_uri: str
     tokenizer_revision: str
@@ -70,9 +71,9 @@ class MochiSFT:
     eval_every: int = 0
     expert_placement: ExpertPlacement | None = None
     prepared_data: PreparedData | None = None
-    """A published LM data manifest that replaces the Harrier store plan; requires ``stop_after_steps``."""
-    output_prefix: str | None = None
-    """Storage root for a bounded run. Bounded runs default to three-day storage."""
+    """A published LM data manifest that replaces the Harrier store plan; requires ``updates``."""
+    updates: int | None = None
+    """The schedule length on ``prepared_data``, which defines no epoch."""
 
     def trained(
         self,
@@ -102,7 +103,7 @@ class MochiSFT:
             return self, prefix
         recipe = replace(self, stop_after_steps=stop, checkpoints="final" if export else "none")
         if prefix is None:
-            prefix = self.output_prefix or marin_temp_bucket(3, source_prefix=self.initialize_from)
+            prefix = marin_temp_bucket(3, source_prefix=self.initialize_from)
         return recipe, prefix
 
     def _training_artifact(
@@ -138,6 +139,7 @@ class MochiSFT:
             resources=resources,
             checkpoints=self.checkpoints,
             prepared_data=self.prepared_data,
+            updates=self.updates,
         )
         if prefix is None:
             return step
@@ -155,13 +157,14 @@ class MochiSFT:
         source_revision = self.source_revision
         export_resources = self.export_resources
         export_fn: Callable[..., None] = _export_final_sft
-        if self.checkpoints == "final":
+        if source_revision is None or self.checkpoints == "final":
             try:
                 source_revision = os.environ.get("GIT_COMMIT") or get_git_commit()
             except (CalledProcessError, OSError) as error:
                 raise ValueError("Set GIT_COMMIT to the source revision when exporting a new Mochi SFT run") from error
             if not source_revision:
-                raise ValueError("A final Mochi SFT export requires the submission's source revision")
+                raise ValueError("A new Mochi SFT export requires the submission's source revision")
+        if self.checkpoints == "final":
             # A final-only checkpoint can store a whole expert bank in one native chunk.
             gib = 1024**3
             reservation_increment = 64 * gib

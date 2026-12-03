@@ -374,13 +374,14 @@ def build_sft_run(
     resources: ResourceConfig | None = None,
     checkpoints: Literal["periodic", "final", "none"] = "periodic",
     prepared_data: PreparedData | None = None,
+    updates: int | None = None,
 ) -> ArtifactStep[HeroThroughputResult]:
     """Build the hero SFT run that continues ``initialize_from`` at ``start_step``.
 
     ``stop_after_steps`` bounds a smoke test to that many updates of the full one-epoch schedule.
     ``prepared_data`` replaces the Harrier store plan with a published LM data manifest. A manifest
-    defines no epoch, so ``stop_after_steps`` is then required and sets the optimizer horizon and decay;
-    the mixture clock starts at ``start_step``.
+    defines no epoch, so ``updates`` is then required and sets the optimizer horizon and decay; the
+    mixture clock starts at ``start_step``.
     ``checkpoint_root`` puts every checkpoint, permanent ones included, below one lifecycle-managed prefix.
     ``checkpoints`` selects periodic saves, a single final save, or training without checkpoint writes.
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
@@ -390,6 +391,8 @@ def build_sft_run(
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
     """
     allocation = sft_resources(dp_racks)
+    if (prepared_data is None) != (updates is None):
+        raise ValueError("prepared_data and updates must be set together")
     if prepared_data is not None and prepared_data.tokenizer != SFT_TOKENIZER:
         raise ValueError("prepared_data.tokenizer must match the Mochi SFT tokenizer")
     if muon_lr <= 0 or adam_lr <= 0:
@@ -413,9 +416,7 @@ def build_sft_run(
         updates = plan.steps
         decay_steps = plan.decay_steps
     else:
-        if stop_after_steps is None:
-            raise ValueError("Prepared Mochi SFT data requires an explicit update budget")
-        updates = stop_after_steps
+        assert updates is not None
         decay_steps = _sft_decay_steps(updates)
     num_train_steps = start_step + updates
     stop_step = num_train_steps if stop_after_steps is None else start_step + stop_after_steps
