@@ -84,6 +84,8 @@ CLAIMED_MARKER = "SHELLBOX_CLAIMED"
 CLIPPED_OUTPUT_SUFFIX = ".limited"
 PROVIDER_DIAGNOSTIC_CHAR_LIMIT = 4096
 DISK_FULL_MESSAGE = os.strerror(errno.ENOSPC)
+# Daytona's proxy reports a started sandbox whose runner cannot reach the container as a 400 with this text.
+CONTAINER_UNREACHABLE_MESSAGE = "failed to resolve container ip"
 # The exit trap records the command's status, so a request that lost its connection can still read it.
 RUN_COMMAND = (
     'pidfile=$1; completed=$2; shift 2; echo $$ > "$pidfile"; '
@@ -116,6 +118,7 @@ async def _create_sandbox(
 
     Raises:
         MachineUnavailable: Daytona removed the sandbox before it started.
+        MachineTerminated: The sandbox failed to start on the provider's side (see ``_provider_failed_start``).
     """
     assert params.name is not None
     backoff = ExponentialBackoff(initial=1, maximum=30, factor=2, jitter=0.5)
@@ -141,6 +144,39 @@ async def _create_sandbox(
             delay = max(retry_after, backoff.next_interval())
             logger.warning("Retrying throttled Daytona creation: delay=%.3f", delay)
             await sleep(delay)
+        except DaytonaError as error:
+            # The SDK reports a sandbox that failed to start without a status code; its state names the failure.
+            if error.status_code is None and await _provider_failed_start(client, params):
+                raise MachineTerminated(f"Daytona sandbox {params.name} failed to start: {error}") from error
+            raise
+
+
+def _container_unreachable(error: DaytonaError) -> bool:
+    """Whether Daytona's proxy could not reach a started sandbox's container, which a new sandbox can repair."""
+    return CONTAINER_UNREACHABLE_MESSAGE in error.message.lower()
+
+
+async def _provider_failed_start(
+    client: AsyncDaytona, params: CreateSandboxFromSnapshotParams | CreateSandboxFromImageParams
+) -> bool:
+    """Whether the sandbox's state shows that it failed to start on the provider's side.
+
+    ``ERROR`` is a provider failure. ``BUILD_FAILED`` is one only for a snapshot, whose image was already built; a
+    sandbox built from an image can fail on the task's own Dockerfile, which a retry cannot repair.
+    """
+    assert params.name is not None
+    try:
+        state = (await client.get(params.name)).state
+    except DaytonaError:
+        return False
+    return state == SandboxState.ERROR or (
+        state == SandboxState.BUILD_FAILED and isinstance(params, CreateSandboxFromSnapshotParams)
+    )
+    if state == SandboxState.ERROR or (
+        state == SandboxState.BUILD_FAILED and isinstance(params, CreateSandboxFromSnapshotParams)
+    ):
+        return state
+    return None
 
 
 async def _keep_active(sandbox: AsyncSandbox, interval: float) -> None:
@@ -494,7 +530,11 @@ class DaytonaMachine:
             if self.sandbox.state != SandboxState.STARTED:
                 raise MachineTerminated(f"Daytona sandbox {self.sandbox.id} is {self.sandbox.state}: {error}") from error
             # The SDK reports a failed file transfer's HTTP response without its status code.
-            if error.status_code is None or error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR:
+            if (
+                error.status_code is None
+                or error.status_code >= HTTPStatus.INTERNAL_SERVER_ERROR
+                or _container_unreachable(error)
+            ):
                 raise ConnectionError(f"Daytona cannot reach sandbox {self.sandbox.id}: {error}") from error
             raise
 
@@ -853,26 +893,31 @@ class DaytonaMachineFactory:
             if self.auto_stop_interval:
                 keepalive = asyncio.create_task(_keep_active(sandbox, self.auto_stop_interval * 60 / 3))
                 lifetime.push_async_callback(_stop_keepalive, keepalive)
-            prepared = await sandbox.process.exec(
-                _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
-            )
-            if prepared.exit_code:
-                raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
-            effective_spec = spec
-            if not spec.workdir:
-                default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
-                image_workdir = default_cwd.result.removesuffix("\n")
-                if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
-                    raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
-                effective_spec = replace(spec, workdir=image_workdir)
-            else:
-                workdir_result = await sandbox.process.exec(
-                    _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
-                    cwd=CONTROL_CWD,
-                    timeout=INTERRUPT_TIMEOUT,
+            try:
+                prepared = await sandbox.process.exec(
+                    _control_command("command -v setsid"), cwd=CONTROL_CWD, timeout=INTERRUPT_TIMEOUT
                 )
-                if workdir_result.exit_code:
-                    raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+                if prepared.exit_code:
+                    raise UnsupportedMachineSpec("Daytona task images require setsid for command timeout recovery")
+                effective_spec = spec
+                if not spec.workdir:
+                    default_cwd = await sandbox.process.exec(_control_command("pwd -L"), timeout=INTERRUPT_TIMEOUT)
+                    image_workdir = default_cwd.result.removesuffix("\n")
+                    if default_cwd.exit_code or not PurePosixPath(image_workdir).is_absolute():
+                        raise RuntimeError(f"Cannot resolve Daytona image workdir: {default_cwd.result!r}")
+                    effective_spec = replace(spec, workdir=image_workdir)
+                else:
+                    workdir_result = await sandbox.process.exec(
+                        _control_command(shlex.join(("mkdir", "-p", "--", spec.workdir))),
+                        cwd=CONTROL_CWD,
+                        timeout=INTERRUPT_TIMEOUT,
+                    )
+                    if workdir_result.exit_code:
+                        raise RuntimeError(f"Failed to create workdir {spec.workdir}: {workdir_result.result!r}")
+            except DaytonaError as error:
+                if not _container_unreachable(error):
+                    raise
+                raise ConnectionError(f"Daytona cannot reach new sandbox {sandbox.id}: {error}") from error
             machine = DaytonaMachine(
                 sandbox, effective_spec, lifetime, output_collection_timeout=self.output_collection_timeout
             )

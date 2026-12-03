@@ -1182,6 +1182,62 @@ def test_daytona_repeats_a_repeatable_request_that_lost_its_connection(tmp_path,
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "image_build,state,expected",
+    [
+        ("snapshot", "build_failed", MachineTerminated),
+        ("snapshot", "error", MachineTerminated),
+        ("image", "error", MachineTerminated),
+        # A sandbox built from the task's Dockerfile can fail on the Dockerfile itself.
+        ("image", "build_failed", DaytonaError),
+    ],
+)
+def test_daytona_creation_reports_a_provider_start_failure_as_a_lost_machine(image_build, state, expected):
+    async def endpoint(request):
+        record = sandbox_json("failed", state, "https://fixture.invalid/toolbox")
+        return web.json_response({**record, "errorReason": "context canceled"})
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                if image_build == "snapshot":
+                    params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                else:
+                    params = CreateSandboxFromImageParams(name="fixture", image="ubuntu:24.04")
+                with pytest.raises(DaytonaError if expected is DaytonaError else MachineTerminated) as caught:
+                    await _create_sandbox(client, params, 60)
+                assert type(caught.value) is expected
+                assert "context canceled" in str(caught.value)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("status", [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN, HTTPStatus.BAD_REQUEST])
+def test_daytona_creation_keeps_a_rejected_request_permanent(status):
+    """Credentials, quota and invalid parameters fail creation as the SDK's error, never as a lost machine."""
+
+    async def endpoint(request):
+        return web.json_response({"message": "Total CPU quota exceeded"}, status=status)
+
+    async def scenario():
+        app = web.Application()
+        app.router.add_route("*", "/{path:.*}", endpoint)
+        async with TestServer(app) as server:
+            async with AsyncDaytona(
+                DaytonaConfig(api_key="fixture", api_url=str(server.make_url("")).rstrip("/"))
+            ) as client:
+                params = CreateSandboxFromSnapshotParams(name="fixture", snapshot="fixture")
+                with pytest.raises(DaytonaError) as caught:
+                    await _create_sandbox(client, params, 60)
+                assert caught.value.status_code == status
+
+    asyncio.run(scenario())
+
+
 def _bad_gateway() -> ClientResponseError:
     url = URL("https://proxy.daytona.test/files/download")
     request = RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
@@ -1211,8 +1267,22 @@ def _sdk_error(error: Exception) -> DaytonaError:
         (DaytonaValidationError("Is the Sandbox started?"), None, MachineTerminated),
         (DaytonaValidationError("Invalid request", status_code=400), SandboxState.STARTED, DaytonaValidationError),
         (DaytonaValidationError("Invalid request", status_code=400), "unreachable", ConnectionError),
+        (
+            DaytonaValidationError("failed to resolve container IP after 3 attempts", status_code=400),
+            SandboxState.STARTED,
+            ConnectionError,
+        ),
     ],
-    ids=["lost-connection", "timed-out", "bad-gateway", "stopped", "destroyed", "started", "probe-unreachable"],
+    ids=[
+        "lost-connection",
+        "timed-out",
+        "bad-gateway",
+        "stopped",
+        "destroyed",
+        "started",
+        "probe-unreachable",
+        "container-unreachable",
+    ],
 )
 def test_daytona_provider_failures_report_a_lost_machine(provider_error, state, expected):
     class FailedRequest(LocalProcess):
@@ -1244,6 +1314,32 @@ def test_daytona_provider_failures_report_a_lost_machine(provider_error, state, 
             assert caught.value is provider_error or caught.value.__cause__ is provider_error
         finally:
             await machine.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "provider_error,expected",
+    [
+        (DaytonaValidationError("failed to resolve container IP after 3 attempts", status_code=400), ConnectionError),
+        (DaytonaValidationError("Invalid request", status_code=400), DaytonaValidationError),
+    ],
+    ids=["container-unreachable", "invalid-request"],
+)
+def test_daytona_creation_reports_an_unreachable_new_sandbox_as_a_lost_connection(provider_error, expected):
+    class UnreachableSetup(LocalProcess):
+        async def exec(self, command, **kwargs):
+            if "setsid" in command:
+                raise provider_error
+            return await super().exec(command, **kwargs)
+
+    client = LocalDaytona()
+    client.sandbox.process = UnreachableSetup()
+
+    async def scenario():
+        with pytest.raises(expected) as caught:
+            await DaytonaMachineFactory(lambda: client).create(MachineSpec(RegistryImage("ubuntu:24.04"), workdir=""))
+        assert caught.value is provider_error or caught.value.__cause__ is provider_error
 
     asyncio.run(scenario())
 
