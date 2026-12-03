@@ -275,17 +275,19 @@ test('training-only startup logs show the training dataset count', () => {
   assert.equal(driverSetup(rows.slice(0, 2), startup).trainingRows, null);
 });
 
-test('driver timers locate periodic and final evals and require one attempt', () => {
+test('trainer timer names locate phases even when the caller changes', () => {
   const row = (epoch_ms, seq, tail, method = '_finalize_training') => ({ epoch_ms, seq, key: '/user/job/0:0',
     line: 'skyrl_train.trainer:' + method + ':682 - ' + tail });
   const rows = [
-    row(90_000, 1, "Finished: 'eval', time cost: 10.00s", '_run_step_end_callbacks'),
+    row(79_000, 5, "Finished: 'save_checkpoints', time cost: 19.00s", '_save_intermediate_checkpoint'),
+    row(90_000, 1, "Finished: 'eval', time cost: 10.00s", '_evaluate_and_log'),
     row(110_000, 2, "Finished: 'eval', time cost: 9.00s"),
     row(141_000, 3, "Finished: 'save_checkpoints', time cost: 31.00s"),
     row(145_000, 4, 'Saved final checkpoint.'),
   ];
   assert.deepEqual(driverPhases(rows).map(({ kind, start, end }) => [kind, start, end]), [
-    ['evaluation', 80_000, 90_000], ['evaluation', 101_000, 110_000], ['checkpoint', 110_000, 145_000],
+    ['checkpoint', 60_000, 79_000], ['evaluation', 80_000, 90_000], ['evaluation', 101_000, 110_000],
+    ['checkpoint', 110_000, 145_000],
   ]);
   assert.deepEqual(driverPhases([...rows, { ...rows[0], key: '/user/job/0:1' }]), []);
 });

@@ -79,6 +79,7 @@ from experiments.evaluation.evals import (
     HarborDefinition,
     resolve_evaluations,
 )
+from experiments.evaluation.fleet import MARIN_EVAL_HARDWARE
 from experiments.evaluation.launch import (
     LaunchSpec,
     build_evaluation_batch,
@@ -598,6 +599,32 @@ def test_judge_prepare_failure_submits_no_serving_job(tmp_path, monkeypatch):
         assert "Model cache preparation failed" in (record.error or "")
 
 
+def test_startup_failure_records_every_task_of_a_server_spanning_tasks(tmp_path, monkeypatch):
+    def prepare(config):
+        raise RemoteInferenceStartupError("model did not become ready", jobs=())
+
+    _patch_inference_runtime(monkeypatch, lambda _config: pytest.fail("no model may be served"))
+    monkeypatch.setattr("marin.evaluation.runner.prepare_inference", prepare)
+    model = ModelConfig(
+        name="candidate",
+        location="org/candidate",
+        resource_hint=ResourceHint(gpu={"GB200": 4}),
+        serve=ServeConfig(tensor_parallel_size=1, data_parallel_size=16, auto_overrides=False),
+    )
+    hosted = _hosted_judge_batch(tmp_path, (_evaluation(tmp_path, "one", _successful_evaluation),))
+    batch = replace(
+        hosted, judge=None, model=model, accelerator=MARIN_EVAL_HARDWARE.select(model, Platform.GPU, override=None)
+    )
+
+    with pytest.raises(RuntimeError, match=r"step\(s\) failed"):
+        _run_test_batch(batch)
+
+    record = read_record(str(tmp_path / "records" / batch.evaluations[0].identity.run_id / "record.json"))
+    assert record.status is RunStatus.INFRA_FAILED
+    assert record.serving is not None
+    assert record.serving.task_count == 4
+
+
 def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path, monkeypatch):
     records = tmp_path / "records"
     endpoint = "https://iris.example/proxy/t/token/inference/v1"
@@ -650,8 +677,9 @@ def test_evaluation_steps_record_failures_without_blocking_other_steps(tmp_path,
     assert succeeded.provenance.eval_runtime == "test-runtime"
     assert succeeded.model.config is not None
     expected_config = json.loads(json.dumps(asdict(batch.model)))
-    # An unset NCCL setting is omitted from records so that earlier records keep their config digests.
+    # Unset optional serve settings are omitted from records so that earlier records keep their config digests.
     del expected_config["serve"]["vllm_use_nccl_symm_mem"]
+    del expected_config["serve"]["pipeline_layer_partition"]
     assert succeeded.model.config.model_dump(mode="json") == expected_config
     assert (tmp_path / "success" / "endpoint.txt").read_text() == endpoint
     assert {(row.run_id, row.status) for row in catalog_rows} == {

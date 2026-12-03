@@ -19,17 +19,29 @@ from taskcompendium.importers.harbor.package import JobSettings
 
 from experiments.evaluation.benchmark import EvaluationBenchmark, fixed_benchmarks
 from experiments.evaluation.benchmarks.harbor import (
+    COLLECT_TIMEOUT,
     IMAGE_LOCKS,
     PI_MAX_OUTPUT_TOKENS,
+    TMUX_INSTALL,
     HarborDataset,
+    PackageCopy,
     PackageEdit,
     github_packages,
     harbor_source,
     huggingface_packages,
     lock_images,
+    patch_apply_step,
+    patch_collect_command,
     pi_install,
+    workspace_tree_command,
 )
 from experiments.evaluation.benchmarks.harbor_judges import bixbench_answer, financeagent_answer, simpleqa_answer
+from experiments.evaluation.benchmarks.swebench_pro import (
+    SWEBENCH_PRO_DATASETS,
+    SWEBENCH_PRO_JOB,
+    SWEBENCH_PRO_MAX_INPUT_TOKENS,
+    SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
+)
 from experiments.evaluation.preparation import EvaluationCorpusRecipe
 from experiments.post_training.task_curation.harbor_packages import package_rows
 from experiments.post_training.task_curation.pipeline import HarborHubSource
@@ -41,6 +53,8 @@ VERSION = "2026.11.17.2"
 # The version of the datasets whose rule renders a judge spec into each task. Their recipe identity
 # does not cover the rendered judge, so a change to it bumps this version.
 JUDGED_VERSION = "2026.11.23"
+# Bump this version when package edits change how the agent runs or is graded.
+SWEBENCH_MULTILINGUAL_VERSION = "2026.11.26"
 # Terminal-Bench's build-pov-ray allows its agent and its verifier 12,000 seconds each.
 TERMINAL_BENCH_ATTEMPT_TIMEOUT = 8 * 60 * 60
 
@@ -296,6 +310,34 @@ SWEBENCH_VERIFIED_MINI_SWE = HarborDataset(
     version=VERSION,
     images=SWEBENCH_VERIFIED.recipe,
 )
+SWEBENCH_WORKSPACE = "/testbed"
+SWEBENCH_ENVIRONMENT = "[environment]\nbuild_timeout_sec = 1800.0\ncpus = 4\nmemory = '8G'\nstorage = '10G'\n"
+SWEBENCH_COLLECT = patch_collect_command(SWEBENCH_WORKSPACE)
+SWEBENCH_APPLY = patch_apply_step(SWEBENCH_WORKSPACE)
+# The agent works offline, so it cannot fetch the upstream fix. Its tests run in Harbor's separate verifier: a fresh
+# machine from the same image, with the network they need to install their log parser, which receives the agent's
+# changes as a patch in /logs/artifacts. The patch is taken against the image's whole workspace, so files the image
+# leaves untracked apply to the verifier's identical copy of them.
+SWEBENCH_MULTILINGUAL_EDITS = (
+    PackageCopy("environment/Dockerfile", "tests/Dockerfile"),
+    PackageEdit(
+        "environment/Dockerfile",
+        "RUN mkdir -p /logs\n",
+        "RUN mkdir -p /logs\n" f"RUN {workspace_tree_command(SWEBENCH_WORKSPACE)}\n",
+    ),
+    PackageEdit(
+        "task.toml",
+        SWEBENCH_ENVIRONMENT,
+        SWEBENCH_ENVIRONMENT.replace("[environment]", "[verifier.environment]")
+        + "allow_internet = true\n\n"
+        + f"[[verifier.collect]]\ncommand = '{SWEBENCH_COLLECT}'\ntimeout_sec = {COLLECT_TIMEOUT}\n\n"
+        + SWEBENCH_ENVIRONMENT
+        + "allow_internet = false\n",
+    ),
+    PackageEdit(
+        "tests/test.sh", 'exec > >(tee "$LOG_FILE") 2>&1\n', f'exec > >(tee "$LOG_FILE") 2>&1\n\n{SWEBENCH_APPLY}'
+    ),
+)
 SWEBENCH_MULTILINGUAL = HarborDataset(
     recipe="swebench-multilingual",
     benchmark="swebench-multilingual",
@@ -308,7 +350,8 @@ SWEBENCH_MULTILINGUAL = HarborDataset(
         "acf34269d8d282fc2fba779f973ef4cd0cf80c9745076294cbfc128601574325",
         root="datasets/swebench_multilingual",
     ),
-    version=VERSION,
+    version=SWEBENCH_MULTILINGUAL_VERSION,
+    edits=SWEBENCH_MULTILINGUAL_EDITS,
 )
 SWEBENCH_MULTILINGUAL_100_PACKAGES = frozenset(
     {
@@ -455,6 +498,7 @@ HARBOR_DATASETS = {
         SWEBENCH_VERIFIED_MINI_SWE,
         SWEBENCH_MULTILINGUAL,
         SWEBENCH_MULTILINGUAL_100,
+        *SWEBENCH_PRO_DATASETS,
     )
 }
 
@@ -498,17 +542,34 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
             trials=CAMPAIGN_TRIALS,
             protocol=PACKAGE_TIMEOUTS_PROTOCOL,
         ),
+        # tmux in the image: some task images lack it, and Terminus 2's install at startup needs the network.
         harbor_source(
             OT_TBLITE_3TRIAL,
             terminus,
             max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS,
             trials=CAMPAIGN_TRIALS,
             protocol=PACKAGE_TIMEOUTS_PROTOCOL,
+            job=JobSettings(agent_install=TMUX_INSTALL),
         ),
-        # Terminus 2 as Harbor ran it, with the 16,384-token replies of the Harbor runs this port reproduces.
+        # Match Harbor's 16,384-token reply limit and install tmux before the agent goes offline.
         *(
-            harbor_source(dataset, terminus, max_output_tokens=LONG_MAX_OUTPUT_TOKENS)
+            harbor_source(
+                dataset,
+                terminus,
+                max_output_tokens=LONG_MAX_OUTPUT_TOKENS,
+                job=JobSettings(agent_install=TMUX_INSTALL),
+            )
             for dataset in (SWEBENCH_MULTILINGUAL, SWEBENCH_MULTILINGUAL_100)
+        ),
+        *(
+            harbor_source(
+                dataset,
+                MiniSweAgent(),
+                max_input_tokens=SWEBENCH_PRO_MAX_INPUT_TOKENS,
+                max_output_tokens=SWEBENCH_PRO_MAX_OUTPUT_TOKENS,
+                job=SWEBENCH_PRO_JOB,
+            )
+            for dataset in SWEBENCH_PRO_DATASETS
         ),
         harbor_source(DS_1000_MINI_200, terminus, max_input_tokens=CAMPAIGN_MAX_INPUT_TOKENS, job=CAMPAIGN_JOB),
         harbor_source(
