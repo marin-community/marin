@@ -32,7 +32,12 @@ from finestore.rl.run_records import (
 )
 from iris.cli.connect import connect_controller, rpc_client
 from iris.cluster.client.job_info import get_job_info
-from iris.cluster.platforms.k8s.coreweave_topology import NVL72_GPUS_PER_NODE, SCHEDULABLE_RACK_NODES, is_rack_based
+from iris.cluster.platforms.k8s.coreweave_topology import (
+    NVL72_GPUS_PER_NODE,
+    SCHEDULABLE_RACK_NODES,
+    gpu_gang_coscheduling_level,
+    is_rack_based,
+)
 from iris.cluster.types import JobName, is_job_finished
 from iris.rpc import controller_pb2, job_pb2
 from rigging.config_discovery import find_project_root
@@ -1144,6 +1149,8 @@ def _launch_config_yaml(
             max_nodes_per_domain=SCHEDULABLE_RACK_NODES,
         )
         num_nodes = locality.num_nodes
+    elif num_nodes > 1:
+        gpu_gang_coscheduling_level(spec.topology.gpu_variant, spec.topology.gpus_per_node, num_nodes)
     task_env = recipe.get("extra_env", {})
     if not isinstance(task_env, dict):
         raise ValueError("SkyRL extra_env must be a mapping")
