@@ -330,16 +330,16 @@ test('allocation hover names the row, the series, its chips and the bucket', () 
 });
 
 test('the allocation legend names every series even when it wraps on a narrow panel', () => {
-  const users = Array.from({ length: 20 }, (_, index) => `user-${index}`);
+  const users = Array.from({ length: 19 }, (_, index) => `user-${index}`);
   render(<AllocationStrips frames={[allocationFrame('user', [
     ...users.map((user, index): [number, string, string, string, number] => [0, 'cw-a', 'H100', user, index + 1]),
     [0, 'cw-a', 'H100', 'others', 1],
   ])]} width={400} height={300} />);
 
   const legend = screen.getByRole('list', { name: 'Legend' });
-  expect(within(legend).getAllByRole('listitem')).toHaveLength(21);
+  expect(within(legend).getAllByRole('listitem')).toHaveLength(20);
   // Every named user has a colour of their own.
-  expect(new Set(users.map((user) => screen.getByTestId(`swatch-${user}`).style.background)).size).toBe(20);
+  expect(new Set(users.map((user) => screen.getByTestId(`swatch-${user}`).style.background)).size).toBe(19);
   // A clipped legend would hide the wrapped line's names; it takes the height it needs instead.
   expect(getComputedStyle(legend).overflow).not.toBe('hidden');
   expect(getComputedStyle(legend).height).toBe('');

@@ -452,7 +452,7 @@ end, so attempts not yet forwarded to the hub do not draw a drop; a cluster furt
 forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 7 days, and the dashboard opens on 6
 hours with auto-refresh off. The chip-type dropdown offers the route's generations (a GPU type, or
 a TPU slice's generation). Each cluster and chip type is its own row with its own scale, so chips of
-different types are never added together. The user chart names the twenty users with the most
+different types are never added together. The user chart names the nineteen users with the most
 chip-hours across the selection, each in a colour it keeps on every row, and groups the rest.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
