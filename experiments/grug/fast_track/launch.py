@@ -473,11 +473,10 @@ _WANDB_PROJECT = "marin_moe"
 def _submit_to_cluster(
     run_id: str, target_cluster: str | None, priority: str, tracking_category: str, tracking_gh_issue: str | None
 ) -> None:
-    """Re-exec this launcher as an Iris H100 job: wrap the same launcher args in ``iris job run ... --
-    python -m ...launch <args> --run``. Replaces the old ``irun`` shell wrapper. Never returns.
+    """Re-exec this launcher as an Iris H100 job with ``--run`` in place of ``--submit``.
 
-    The job is tagged ``tracking_category`` and, when given, ``tracking_gh_issue``; the training job it
-    dispatches inherits the issue.
+    The coordinator gets the tracking category and optional GitHub issue.
+    Its training job inherits the issue.
     """
     launch_args = [a for a in sys.argv[1:] if a != "--submit"]
     if "--run" not in launch_args:
@@ -615,7 +614,6 @@ def main(
         raise click.UsageError("--mix-cache and --mix-share go together")
     mix = TrainMix(mix_cache, mix_share) if mix_cache is not None and mix_share is not None else None
     if submit:
-        # Re-execs iris; never returns.
         _submit_to_cluster(
             run_id, target_cluster, priority, tracking_category or JobCategory.PRE_TRAINING.value, tracking_gh_issue
         )
