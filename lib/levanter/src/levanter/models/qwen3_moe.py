@@ -98,10 +98,6 @@ class Qwen3MoeConfig(LlamaConfig):
         return Axis(name="experts", size=self.num_experts)
 
     @property
-    def has_auxiliary_loss(self) -> bool:
-        return self.router_aux_loss_coef is not None
-
-    @property
     def TopExperts(self) -> Axis:
         return Axis(name="top_experts", size=self.num_experts_per_tok)
 

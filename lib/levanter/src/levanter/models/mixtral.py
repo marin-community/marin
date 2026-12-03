@@ -107,10 +107,6 @@ class MixtralConfig(MistralConfig):
     def Embed(self) -> Axis:
         return Axis(name="embed", size=self.hidden_dim)
 
-    @property
-    def has_auxiliary_loss(self) -> bool:
-        return self.lbl_coef is not None or self.rzl_coef is not None
-
     Heads = property(lambda self: Axis(name="heads", size=self.num_heads))
     KVHeads = property(lambda self: Axis(name="kv_heads", size=self.num_kv_heads))
     Layers = property(lambda self: Axis(name="layers", size=self.num_layers))

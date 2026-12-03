@@ -87,8 +87,7 @@ class TrainLmConfig:
     data_seed: Optional[int] = None  # if provided, will override the data seed from the trainer
     token_weighted_accumulation: bool = field(default=False, metadata={"fingerprint_omit_value": False})
     """Weight each microbatch by its loss-weighted token count when accumulating gradients, so the step
-    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally.
-    Models with an auxiliary loss are rejected: it would be reweighted by supervised tokens too."""
+    optimizes the token-weighted mean over the full batch. By default each microbatch counts equally."""
     initialize_from_checkpoint_path: Optional[str] = None
     """
     If provided, will initialize from this checkpoint, used for llama style ablation. This resets the data loader.
@@ -108,9 +107,6 @@ class TrainLmConfig:
 
     # TODO: really need to add callback framework
     log_entropy: bool = False
-
-    def __post_init__(self):
-        _check_token_weighted_accumulation(self)
 
 
 def _restore_lm_model_from_partial_checkpoint(
@@ -186,14 +182,6 @@ def _load_lm_model_from_configured_source(
     return model
 
 
-def _check_token_weighted_accumulation(config: TrainLmConfig) -> None:
-    if config.token_weighted_accumulation and config.model.has_auxiliary_loss:
-        raise ValueError(
-            "token_weighted_accumulation would reweight the model's auxiliary loss by supervised tokens; "
-            f"it is not supported for {type(config.model).__name__} with an auxiliary loss enabled"
-        )
-
-
 def _loss_weight_total(position_axis: str, example: LmExample) -> jax.Array:
     """Total weight of the next-token loss, matching the loss's own last-position mask."""
     Pos = example.loss_weight.resolve_axis(position_axis)
@@ -249,8 +237,6 @@ def main(config: TrainLmConfig):
                 converter.config_from_hf_config(converter.default_hf_config),
                 config.model,
             )
-            # The HF config can enable an auxiliary loss that the requested config did not.
-            _check_token_weighted_accumulation(config)
     elif isinstance(config.model, HFCompatConfig):
         converter = config.model.hf_checkpoint_converter()
         converter = converter.replaced(tokenizer=tokenizer)

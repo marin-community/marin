@@ -182,15 +182,6 @@ class LmConfig(draccus.PluginRegistry, abc.ABC, Generic[LmT], discover_packages_
         return False
 
     @property
-    def has_auxiliary_loss(self) -> bool:
-        """Whether the model's ``activations`` return an auxiliary loss, such as an MoE router loss.
-
-        The auxiliary loss is not weighted by ``LmExample.loss_weight``, so training options that
-        reweight the combined loss by supervised tokens must reject these models.
-        """
-        return False
-
-    @property
     @abc.abstractmethod
     def Embed(self) -> Axis:
         pass
