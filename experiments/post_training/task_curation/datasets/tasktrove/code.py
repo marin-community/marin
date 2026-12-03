@@ -255,7 +255,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
-                tags=("agentic", "single-turn", "language:python", "excluded"),
+                tags=("language:python", "excluded"),
                 count=8728,
                 notes=(
                     "Excluded pending SAMPLE/FULL QA of converter version 4. "
@@ -278,7 +278,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
-                tags=("agentic", "single-turn", "language:python"),
+                tags=("language:python"),
                 count=10000,
                 notes=(
                     "Keep rows with at least 5 test files; drop the zero-test fallback (currently full "
@@ -302,7 +302,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="competitive-programming",
-                tags=("agentic", "single-turn", "language:python"),
+                tags=("language:python"),
                 count=15713,
                 notes="50 hidden stdin/stdout cases per task. Best competitive source in the corpus.",
                 task_format=TaskFormat.TASKSPEC,
@@ -324,7 +324,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="stdin-stdout",
-                tags=("agentic", "language:python", "excluded"),
+                tags=("language:python", "excluded"),
                 count=10000,
                 notes=(
                     "Excluded pending SAMPLE/FULL QA of converter version 5. "

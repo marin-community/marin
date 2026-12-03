@@ -10,6 +10,8 @@ from pathlib import Path
 from finestore.rl.curation import TaskFormat
 from pydantic import BaseModel, ConfigDict
 
+from experiments.post_training.task_curation.datasets.derived_contract_measurements import derived_contract_receipts
+from experiments.post_training.task_curation.derived_contract_tags import bind_derived_contract_tags
 from experiments.post_training.task_curation.ingest_stages.converter_binding import load_converter
 from experiments.post_training.task_curation.ingest_stages.ingest_config import IngestConfig, IngestMode, UpstreamPin
 from experiments.post_training.task_curation.oversight_binding import bind_derived_oversight
@@ -74,7 +76,11 @@ def qualified_source(record: IngestAdmission) -> RlDataSource:
         # (the flow samples before the retention decision), so it binds through the plan
         # the same way the selected-source router binds it.
         retained = bind_sample_result(retained, record.sample, retention_plan=retained_plan_identity(record.retained))
-    return bind_derived_oversight(retained, record.sample, None)
+    retained = bind_derived_oversight(retained, record.sample, None)
+    # The registry rebuild bypasses the selected-source binder pass, so shape
+    # tags are assigned here from the measured contract, never inherited from
+    # the archived original_info.
+    return bind_derived_contract_tags(retained, derived_contract_receipts().get(record.source_id))
 
 
 def require_repair_lineage(

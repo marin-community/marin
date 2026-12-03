@@ -44,7 +44,7 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvalDataset]:
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
+            tags=("eval", "source:evalchemy", "benchmark", "llm-judge"),
             count=rows,
             task_format=TaskFormat.TASKSPEC,
         ),

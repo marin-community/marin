@@ -20,9 +20,7 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         task = import_row(row.data, canonical_sha256(row.data))
     except ValueError as error:
         return unsupported("predicted_action_contract", str(error))
-    return task.model_copy(
-        update={"id": row.id, "source": row.source, "tags": ("eval", "agentic", "single-turn", "tool-call-proxy")}
-    )
+    return task.model_copy(update={"id": row.id, "source": row.source, "tags": ("eval", "tool-call-proxy")})
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -36,7 +34,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="NeMo",
                 origin=SourceOrigin.NEMOTRON,
                 family="function-calling",
-                tags=("eval", "agentic", "single-turn", "license:cc-by-4.0"),
+                tags=("eval", "license:cc-by-4.0"),
                 task_format=TaskFormat.TASKSPEC,
                 notes="Exact function and JSON argument matching; alternative valid calls receive zero.",
             ),

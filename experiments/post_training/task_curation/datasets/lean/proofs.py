@@ -219,7 +219,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Lean kernel replay",
                 family="math-proof",
                 task_format=TaskFormat.TASKSPEC,
-                tags=("eval", "lean", "theorem-proving", "single-turn", "benchmark", "license:apache-2.0"),
+                tags=("eval", "lean", "theorem-proving", "benchmark", "license:apache-2.0"),
                 count=367,
                 notes="Audited ProofNet statements for Lean and Mathlib v4.34; proofs are not public.",
             ),

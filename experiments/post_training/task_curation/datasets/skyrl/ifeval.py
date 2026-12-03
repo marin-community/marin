@@ -190,7 +190,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.NEMOTRON,
                 family="instruction-following",
-                tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/ifeval"),
+                tags=("rlvr", "license:cc-by-4.0", "gym/ifeval"),
             ),
             config=CurationRecipe(
                 name="nemotron_if",
@@ -222,7 +222,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.ALLENAI,
                 family="instruction-following",
-                tags=("rlvr", "single-turn", "license:odc-by", "gym/ifeval"),
+                tags=("rlvr", "license:odc-by", "gym/ifeval"),
             ),
             config=CurationRecipe(
                 name="rlvr_ifeval",

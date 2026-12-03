@@ -69,8 +69,6 @@ def _declare() -> RlDataSource[CurationRecipe]:
                 family="swe-repo",
                 replacement_source_id=SEALED_REPLACEMENT_ID,
                 tags=(
-                    "agentic",
-                    "single-turn",
                     "license:cc-by-4.0",
                     "language:python",
                     "language:go",

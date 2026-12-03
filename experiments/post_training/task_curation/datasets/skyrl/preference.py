@@ -55,7 +55,7 @@ KTO_COMPONENTS = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.TRL,
             family="preference",
-            tags=("alignment", "multi-turn", "gym/preference"),
+            tags=("alignment", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -73,7 +73,7 @@ KTO_COMPONENTS = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.TRL,
             family="preference",
-            tags=("alignment", "single-turn", "gym/preference"),
+            tags=("alignment", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -91,7 +91,7 @@ KTO_COMPONENTS = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.TRL,
             family="preference",
-            tags=("alignment", "single-turn", "gym/preference"),
+            tags=("alignment", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."
@@ -172,7 +172,7 @@ HH_SUBSETS = (
             origin=SourceOrigin.ANTHROPIC,
             family="preference",
             task_format=TaskFormat.MARINSKYRL,
-            tags=("alignment", "multi-turn", "license:mit", "gym/preference"),
+            tags=("alignment", "license:mit", "gym/preference"),
             notes=(
                 "Interaction describes supported conversation structure. Conversational collections "
                 "can include one-turn examples."

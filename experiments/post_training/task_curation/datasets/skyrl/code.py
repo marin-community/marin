@@ -307,7 +307,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.CODEPARROT,
                 family="competitive-programming",
-                tags=("rlvr", "single-turn", "benchmark", "license:mit", "gym/lcb"),
+                tags=("rlvr", "benchmark", "license:mit", "gym/lcb"),
             ),
             config=CurationRecipe(
                 name="apps",
@@ -365,7 +365,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.OPEN_R1,
                 family="competitive-programming",
-                tags=("rlvr", "single-turn", "gym/lcb"),
+                tags=("rlvr", "gym/lcb"),
             ),
             config=CurationRecipe(
                 name="verifiable_code",
@@ -395,7 +395,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.GRETEL,
                 family="text-to-sql",
-                tags=("rlvr", "single-turn", "license:apache-2.0", "gym/text_to_sql"),
+                tags=("rlvr", "license:apache-2.0", "gym/text_to_sql"),
             ),
             config=CurationRecipe(
                 name="gretel_text_to_sql",

@@ -616,7 +616,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="preference",
-            tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1281,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
@@ -645,7 +645,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="preference",
-            tags=("alignment", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1243,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
@@ -661,7 +661,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # Every task is single-turn (2,000/2,000): the multi-turn tag
             # contradicted the derived contract and is replaced with single-turn
             # (the 2026-11-30 exclusion-declaration wiring).
-            tags=("agentic", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2000,
         ),
         "safety_en": SourceInfo(
@@ -673,7 +673,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="preference",
-            tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=629,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
@@ -717,7 +717,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             # Mixed derived contract (33 single-turn of 860): the multi-turn tag
             # contradicted it and is removed (the 2026-11-30 exclusion-declaration
             # wiring).
-            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=860,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
@@ -732,7 +732,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="swe-repo",
             # Mixed derived contract (153 single-turn of 3,903): the multi-turn tag
             # contradicted it and is removed.
-            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=3903,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
@@ -745,7 +745,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-abstention",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4025,
         ),
         "ultra_sft_step3200_calendar_v2": SourceInfo(
@@ -769,7 +769,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="competitive-programming",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=7929,
         ),
         "ultra_sft_step3200_instruction_following": SourceInfo(
@@ -781,7 +781,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=10409,
         ),
         "ultra_sft_step3200_jailbreak": SourceInfo(
@@ -793,7 +793,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="safety",
-            tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2861,
         ),
         "ultra_sft_step3200_lean": SourceInfo(
@@ -817,7 +817,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4776,
         ),
         "ultra_sft_step3200_math_tir": SourceInfo(
@@ -829,7 +829,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
-            tags=("agentic", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=5917,
         ),
         "ultra_sft_step3200_multichallenge_len40k": SourceInfo(
@@ -841,7 +841,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4028,
         ),
         "ultra_sft_step3200_nvarc_inductive": SourceInfo(
@@ -889,7 +889,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1385,
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
@@ -901,7 +901,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2097,
         ),
         "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
@@ -913,7 +913,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2077,
         ),
         "ultra_sft_step3200_structured_outputs_v2": SourceInfo(
@@ -949,7 +949,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=250,
         ),
         "ultra_v3_agentic_rl_step73_freeform_text_v2": SourceInfo(
@@ -961,7 +961,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=250,
         ),
         "ultra_v3_agentic_rl_step73_structured_outputs_v2": SourceInfo(
@@ -1006,7 +1006,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             family="swe-repo",
             # Mixed derived contract (40 single-turn of 932): the multi-turn tag
             # contradicted it and is removed.
-            tags=("agentic", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=932,
             notes=JUDGE_ROUTE_REPAIR_NOTE,
         ),
@@ -1033,7 +1033,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-abstention",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4025,
         ),
         "ultra_sft_step3200_calendar_v2": SourceInfo(
@@ -1057,7 +1057,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="competitive-programming",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=7929,
         ),
         "ultra_sft_step3200_instruction_following": SourceInfo(
@@ -1069,7 +1069,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=11828,
         ),
         "ultra_sft_step3200_jailbreak": SourceInfo(
@@ -1081,7 +1081,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="safety",
-            tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2861,
         ),
         "ultra_sft_step3200_lean": SourceInfo(
@@ -1105,7 +1105,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4776,
         ),
         "ultra_sft_step3200_math_tir": SourceInfo(
@@ -1117,7 +1117,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
-            tags=("agentic", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=5917,
         ),
         "ultra_sft_step3200_multichallenge_len40k": SourceInfo(
@@ -1129,7 +1129,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4028,
         ),
         "ultra_sft_step3200_nvarc_inductive": SourceInfo(
@@ -1165,7 +1165,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2089,
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
@@ -1177,7 +1177,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2097,
         ),
         "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
@@ -1189,7 +1189,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2077,
         ),
         "ultra_sft_step3200_structured_outputs_v2": SourceInfo(
@@ -1275,7 +1275,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-abstention",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4025,
         ),
         "ultra_sft_step3200_calendar_v2": SourceInfo(
@@ -1299,7 +1299,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="competitive-programming",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=7929,
         ),
         "ultra_sft_step3200_instruction_following": SourceInfo(
@@ -1311,7 +1311,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=10409,
         ),
         "ultra_sft_step3200_jailbreak": SourceInfo(
@@ -1323,7 +1323,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="safety",
-            tags=("alignment", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("alignment", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2861,
         ),
         "ultra_sft_step3200_lean": SourceInfo(
@@ -1347,7 +1347,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4776,
         ),
         "ultra_sft_step3200_math_tir": SourceInfo(
@@ -1359,7 +1359,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="math-answer",
-            tags=("agentic", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("license:cc-by-4.0", "gym/nemotron_ultra"),
             count=5917,
         ),
         "ultra_sft_step3200_multichallenge_len40k": SourceInfo(
@@ -1371,7 +1371,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "multi-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=4028,
         ),
         "ultra_sft_step3200_nvarc_inductive": SourceInfo(
@@ -1407,7 +1407,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="reasoning-gym",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1385,
         ),
         "ultra_sft_step3200_stem_mcqa": SourceInfo(
@@ -1419,7 +1419,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2097,
         ),
         "ultra_sft_step3200_stem_mcqa_cot_rima_new": SourceInfo(
@@ -1431,7 +1431,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="qa-multiple-choice",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=2077,
         ),
         "ultra_sft_step3200_structured_outputs_v2": SourceInfo(
@@ -1503,7 +1503,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1392,
         ),
         "ultra_sft_step3200_ds3_citation": SourceInfo(
@@ -1515,7 +1515,7 @@ BLENDS: dict[str, dict[str, SourceInfo]] = {
             build_path="MarinSkyRL",
             origin=SourceOrigin.NEMOTRON,
             family="instruction-following",
-            tags=("rlvr", "single-turn", "license:cc-by-4.0", "gym/nemotron_ultra"),
+            tags=("rlvr", "license:cc-by-4.0", "gym/nemotron_ultra"),
             count=1403,
         ),
         "ultra_sft_step3200_rdkit": SourceInfo(

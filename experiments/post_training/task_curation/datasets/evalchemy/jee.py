@@ -38,7 +38,7 @@ def sources() -> list[RlDataSource[EvalDataset]]:
                 build_path="Evalchemy",
                 origin=SourceOrigin.EVALCHEMY,
                 family="engineering-exam",
-                tags=("eval", "source:evalchemy", "single-turn", "benchmark"),
+                tags=("eval", "source:evalchemy", "benchmark"),
                 count=515,
                 task_format=TaskFormat.TASKSPEC,
             ),

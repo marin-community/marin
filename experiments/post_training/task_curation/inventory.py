@@ -26,6 +26,7 @@ from taskcompendium.convert.answers import source_evidence
 from taskcompendium.convert.structure_closure import structure_closure_task
 from taskcompendium.evaluation.corpus import EvaluationCase, evaluation_cases
 from taskcompendium.evaluation.spec import ChatGeneration, TextGeneration
+from taskcompendium.execution_applicability import is_nonagentic_task
 from taskcompendium.grader import grader_config
 from taskcompendium.identity import canonical_sha256, task_spec_sha256
 from taskcompendium.importers.evalchemy.assets.code_protocol import mbpp_example
@@ -436,7 +437,7 @@ def _manifest_records(tasks: tuple[TaskSpec, ...]) -> Iterator[dict[str, Any]]:
             "task_id": task.id,
             "family": family,
             "aaii_category": AAII_CATEGORIES[family],
-            "agentic": "agentic" in task.tags,
+            "agentic": not is_nonagentic_task(task),
             "grader_kind": _grader_kind(task),
             "upstream_pass_rate": None if contract is None else contract.get("pass_rate"),
         }
@@ -767,7 +768,7 @@ def prepare_eval_lite(config: EvalLiteConfig) -> None:
             "task_id": task.id,
             "family": part.family,
             "aaii_category": part.aaii_category,
-            "agentic": "agentic" in task.tags,
+            "agentic": not is_nonagentic_task(task),
             "grader_kind": _grader_kind(task),
             "part": part.source_id.lower().replace(":", "-"),
             "source": task.source.model_dump_json(),

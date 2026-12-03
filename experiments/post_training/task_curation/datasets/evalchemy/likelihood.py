@@ -74,7 +74,6 @@ def choice_source(
             tags=(
                 "eval",
                 "source:evalchemy",
-                "single-turn",
                 "benchmark",
                 "family:likelihood",
                 "task:" + original_task_name(template),

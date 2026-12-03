@@ -393,7 +393,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     )
     package = verifyit_package(spec, (resource,), environment=required_grader_environment(context))
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following", "multi-turn")})
+    task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following")})
     return NormalizedTask(task, normalized.changes)
 
 

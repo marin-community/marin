@@ -5501,11 +5501,13 @@ population and actor bindings the grading census measured, and for every task de
   `unknown` value.
 
 A population with more than one grader type derives the source-level value `mixed` and
-carries a per-value task-count breakdown. Declared shape tags (`agentic`, `single-turn`,
-`multi-turn`, `reply-only`) may remain only where they agree with the derived shape; the
-binder fails the source when a declared shape tag contradicts it, so hand-written shape
-tags drift instead of silently disagreeing. Declared tags keep only what the contract
-cannot tell: license, family and upstream provenance.
+carries a per-value task-count breakdown. Shape tags (`agentic`, `single-turn`,
+`multi-turn`, `reply-only`) are assigned by the build from this measured summary; no
+declaration carries them, and stored copies (archived admissions, registry objects) are
+ignored and never re-stored. A current population binding receives exactly the tags its
+measurement supports; an unmeasured or stale population carries no shape tags at all and
+stays pending. Tags keep only what the contract cannot tell: license, family and upstream
+provenance.
 
 Run the census in each data region exactly like the grading census, reusing its frozen
 bindings, then stage the per-region `receipts.json` indexes into
@@ -5524,8 +5526,9 @@ uv run iris --cluster marin job run --target-cluster cw-us-east-02a \
   --upload-hf derived-contract-census/staging/east-NEW_VERSION.json
 ```
 
-`bind_derived_contract_tags` runs as the final stage of `all_sources()`; it exposes the
-derived summary only while the measured population binding matches the configured pin, and
+`bind_derived_contract_tags` runs as the final stage of `all_sources()`; it assigns the
+shape tags and exposes the derived summary only while the measured population binding
+matches the configured pin, and
 projects the typed fields (`derived_agentic`, `derived_turns`, `derived_reply_only`,
 `derived_workspace_graded`, `grader_type`, `grader_type_counts`, judge rubric and reference
 counts) onto the catalog declaration the Atlas serves.
