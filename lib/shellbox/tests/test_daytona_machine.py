@@ -1183,19 +1183,21 @@ def test_daytona_repeats_a_repeatable_request_that_lost_its_connection(tmp_path,
 
 
 @pytest.mark.parametrize(
-    "image_build,state,expected",
+    "image_build,state,reason,expected",
     [
-        ("snapshot", "build_failed", MachineTerminated),
-        ("snapshot", "error", MachineTerminated),
-        ("image", "error", MachineTerminated),
+        ("snapshot", "build_failed", "context canceled", MachineTerminated),
+        ("snapshot", "error", "context canceled", MachineTerminated),
+        ("image", "error", "context canceled", MachineTerminated),
+        ("image", "build_failed", "rpc error: context canceled", MachineTerminated),
+        ("image", "build_failed", "context deadline exceeded", MachineTerminated),
         # A sandbox built from the task's Dockerfile can fail on the Dockerfile itself.
-        ("image", "build_failed", DaytonaError),
+        ("image", "build_failed", "RUN make returned a non-zero code: 2", DaytonaError),
     ],
 )
-def test_daytona_creation_reports_a_provider_start_failure_as_a_lost_machine(image_build, state, expected):
+def test_daytona_creation_reports_a_provider_start_failure_as_a_lost_machine(image_build, state, reason, expected):
     async def endpoint(request):
         record = sandbox_json("failed", state, "https://fixture.invalid/toolbox")
-        return web.json_response({**record, "errorReason": "context canceled"})
+        return web.json_response({**record, "errorReason": reason})
 
     async def scenario():
         app = web.Application()
@@ -1211,7 +1213,7 @@ def test_daytona_creation_reports_a_provider_start_failure_as_a_lost_machine(ima
                 with pytest.raises(DaytonaError if expected is DaytonaError else MachineTerminated) as caught:
                     await _create_sandbox(client, params, 60)
                 assert type(caught.value) is expected
-                assert "context canceled" in str(caught.value)
+                assert reason in str(caught.value)
 
     asyncio.run(scenario())
 
