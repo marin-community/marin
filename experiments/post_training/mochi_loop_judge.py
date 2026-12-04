@@ -14,6 +14,7 @@ from fractions import Fraction
 
 from marin.execution.lazy import ArtifactStep
 from marin.rl.skyrl import ArtifactHfModel, MegatronGeometry, SkyRLRetentionPolicy, SkyRLRolePlan
+from rigging.task_errors import AGENT_TIMEOUT_ERROR
 from skyrlrecipe import ContextBudget, RecipePatch, sections
 
 from experiments.post_training import rl
@@ -418,14 +419,19 @@ _JUDGE_PATCH = RecipePatch(
     ),
 )
 
-# Wall-clock timeouts that fail grading are MASKED in both arms (marin-logbooks
-# #105, .715 audit: 21% of reasoning_gym and 27% of POLARIS episodes end on
-# total_turn_timeout with 20-60k unclosed-think tokens acting as negatives in
-# mixed groups). A passing timeout keeps its reward. Deliberate deviation from
-# the .715/.744 treatment, which had no timeout masking.
+# Wall-clock timeouts that fail grading are MASKED in both arms. The .715 audit
+# (marin-logbooks #105) measured 21% of reasoning_gym and 27% of POLARIS
+# episodes ending on total_turn_timeout with 20-60k unclosed-think tokens
+# acting as negatives in mixed groups. A passing timeout keeps its reward. This
+# is a deliberate deviation from those audited runs, which had no timeout
+# masking. Consequence: masked rows carry zero loss mask and leave the
+# baseline, and the judge skips groups with excluded rows or empty loss masks,
+# so the judge arm judges only non-timeout failures; the two arms still mask
+# identically, so their comparison stays matched. Judging unmasked timeouts is
+# a candidate follow-up experiment.
 _TIMEOUT_MASK = RecipePatch(
     generator=sections.Generator(
-        error_handling=sections.ErrorHandling(mask_exceptions=("AgentTimeoutError",)),
+        error_handling=sections.ErrorHandling(mask_exceptions=(AGENT_TIMEOUT_ERROR,)),
     ),
 )
 
