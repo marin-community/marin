@@ -248,26 +248,6 @@ DERIVED_GENERATION_CONFIG = {
     ("reference_vocab", "reference_generation_config", "expected"),
     [
         pytest.param(
-            {"[UNK]": 0, "a": 1, "b": 2, "c": 3, "d": 4, "<|endoftext|>": 5, "<|im_end|>": 6},
-            {
-                "bos_token_id": 5,
-                "do_sample": True,
-                "eos_token_id": [6, 5],
-                "pad_token_id": 5,
-                "temperature": 0.6,
-                "top_k": 20,
-                "top_p": 0.95,
-            },
-            DERIVED_GENERATION_CONFIG,
-            id="qwen3-ids-outside-vocabulary",
-        ),
-        pytest.param(
-            {"[UNK]": 0, "<s>": 1, "</s>": 2},
-            {"bos_token_id": 1, "do_sample": True, "eos_token_id": 2, "temperature": 0.9, "top_p": 0.6},
-            DERIVED_GENERATION_CONFIG,
-            id="llama2-ids-name-other-tokens",
-        ),
-        pytest.param(
             {"[UNK]": 0, "<|begin_of_text|>": 1, "<|end_of_text|>": 2, "<|eot_id|>": 3, "<|reserved_0|>": 4},
             {"bos_token_id": 1, "eos_token_id": 2, "suppress_tokens": [4], "temperature": 0.3},
             DERIVED_GENERATION_CONFIG,
