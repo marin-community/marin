@@ -10,6 +10,7 @@ import sys
 import textwrap
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import click
@@ -117,6 +118,17 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
         set_job_info(None)
 
 
+class _RecordingIris:
+    """Stands in for the Iris client a launcher submits its coordinator through; records each submission."""
+
+    def __init__(self) -> None:
+        self.submissions: list[dict] = []
+
+    def submit(self, **kwargs):
+        self.submissions.append(kwargs)
+        return SimpleNamespace(job_id=JobName.from_wire("/fixture/rl-coordinator"))
+
+
 @pytest.mark.parametrize(
     ("decorator", "flags", "expected_tags", "expected_description"),
     [
@@ -146,22 +158,57 @@ def test_coordinator_request_replays_the_experiment_main(tmp_path, monkeypatch) 
     ],
     ids=["default", "launcher-category", "flags-win"],
 )
-def test_rl_launch_submits_tracking_tags(monkeypatch, decorator, flags, expected_tags, expected_description) -> None:
-    client = MagicMock(spec=IrisClient)
-    client.submit.return_value.job_id = JobName.from_wire("/fixture/rl-coordinator")
-    monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(client))
+def test_the_coordinator_is_tagged_and_replays_the_launch_in_place(
+    tmp_path, monkeypatch, decorator, flags, expected_tags, expected_description
+) -> None:
+    def native(output):
+        Path(output).mkdir(parents=True, exist_ok=True)
+        Path(output, "result.txt").write_text("completed")
+        return Artifact(path=output)
+
+    step = dataclasses.replace(
+        apply("tests/tagged-coordinator", native, version="2026.09.21", output=OUT),
+        runtime_args={"skyrl_execution": _execution()},
+    )
+    iris = _RecordingIris()
+    monkeypatch.setattr("marin.rl.cli.open_iris_client", lambda **_kwargs: nullcontext(iris))
+    monkeypatch.setenv("MARIN_PREFIX", str(tmp_path))
     monkeypatch.delenv("IRIS_TASK_ID", raising=False)
+    monkeypatch.delenv("IRIS_NSYS_TASKS", raising=False)
+    monkeypatch.delenv("MARIN_RL_COORDINATOR_GRAPH", raising=False)
 
     @click.command()
     @decorator
     def launch():
-        return [_step(_execution())]
+        return [step]
 
-    result = CliRunner().invoke(launch, ["--version", "2026.09.21", "--run", *flags])
-    assert result.exit_code == 0, (result.output, result.exception)
-    submission = client.submit.call_args.kwargs
-    assert submission["tags"] == expected_tags
-    assert submission["description"] == expected_description
+    argv = ["--version", "2026.09.21", "--run", *flags]
+    monkeypatch.setattr(sys, "argv", ["launch", *argv])
+    launched = CliRunner().invoke(launch, argv)
+
+    assert launched.exit_code == 0, (launched.output, launched.exception)
+    (coordinator,) = iris.submissions
+    assert coordinator["tags"] == expected_tags
+    assert coordinator["description"] == expected_description
+    command = coordinator["entrypoint"].command
+    assert command[:2] == ["python", "-m"] and command[3:] == argv
+    assert not Path(step.path(str(tmp_path)), "result.txt").exists()
+
+    # The coordinator re-enters the launcher with the arguments it was submitted with.
+    replayed = command[3:]
+    monkeypatch.setattr(sys, "argv", ["launch", *replayed])
+    monkeypatch.setenv("MARIN_RL_COORDINATOR_GRAPH", coordinator["environment"].env_vars["MARIN_RL_COORDINATOR_GRAPH"])
+    info = JobInfo(task_id=JobName.from_wire("/fixture/rl-coordinator/0"))
+    set_job_info(info)
+    try:
+        with iris_ctx_scope(IrisContext.from_job_info(info)):
+            in_place = CliRunner().invoke(launch, replayed)
+    finally:
+        set_job_info(None)
+
+    assert in_place.exit_code == 0, (in_place.output, in_place.exception)
+    assert len(iris.submissions) == 1
+    assert Path(step.path(str(tmp_path)), "result.txt").read_text() == "completed"
 
 
 def test_coordinator_request_requires_a_skyrl_step() -> None:

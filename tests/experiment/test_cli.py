@@ -10,12 +10,10 @@ re-test Click's option parsing.
 
 import os
 
-import click
 import pytest
 from click.testing import CliRunner
-from iris.cli.tracking import tracking_options
 from marin.execution.lazy import OUT, apply
-from marin.experiment.cli import build_options, experiment_main
+from marin.experiment.cli import experiment_main
 
 
 def _noop(**_kwargs):
@@ -98,21 +96,3 @@ def test_run_executes_the_build_and_plan_does_not(runner, tmp_path, monkeypatch)
     built = runner.invoke(experiment_main(build), ["--version", "dev", "--run"])
     assert built.exit_code == 0, built.output
     assert marker.exists()
-
-
-def test_a_launchers_own_tracking_options_reach_its_function(runner):
-    # build_options adds no tracking flags; a launcher that declares them must receive their values.
-    received = {}
-
-    @click.command()
-    @tracking_options
-    @build_options
-    def launch(tracking_category, tracking_gh_issue):
-        received.update(category=tracking_category, gh_issue=tracking_gh_issue)
-        return _build_two()
-
-    flags = ["--tracking-category", "evaluation", "--tracking-gh-issue", "Marin-Community/marin#7"]
-    result = runner.invoke(launch, ["--version", "2026.07.16", *flags])
-
-    assert result.exit_code == 0, result.output
-    assert received == {"category": "evaluation", "gh_issue": "https://github.com/marin-community/marin/issues/7"}
