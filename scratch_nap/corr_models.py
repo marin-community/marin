@@ -22,7 +22,8 @@ from scipy.stats import spearmanr
 
 # model key -> (display name, resolve rate, in correlation). Resolve = mean reward over 200 tasks of the latest
 # 200-task mini-swe-agent run of the marin-2026-11-30 policy (Nemotron: mean of its two runs, 0.802 and 0.770;
-# Mistral: its 199-task run, marked failed).
+# Mistral: its 199-task run, marked failed). DeepSeek is the trace source and Command A Plus returned empty replies
+# to 70% of requests in our setup, so both are drawn but left out of the correlations.
 MODELS = {
     "api_glm": ("GLM 5.3 Flash", 0.980, True),
     "api_deepseek": ("DeepSeek V4.1 Flash (trace source)", 0.970, False),
@@ -37,10 +38,13 @@ MODELS = {
     "mochi_sft": ("Mochi-SFT", 0.519, True),
     "api_trinity": ("Trinity Large Thinking", 0.510, True),
     "api_granite": ("Granite 4.2 30B", 0.373, True),
-    "api_command": ("Command A Plus", 0.335, True),
+    "api_command": ("Command A Plus (replies mostly empty; invalid)", 0.335, False),
     "api_snowball01": ("Snowball v0.1", 0.205, True),
 }
 OURS = {"mochi_sft"}
+# Label positions for the crowded upper-right of the scatter, in points from each marker.
+LABEL_OFFSETS = {"api_nemotron": (-6, -13), "api_qwen": (-6, 7), "api_muse": (-6, -13), "api_k2": (-6, -15),
+                 "api_inkling": (-8, 12), "api_mistral": (8, 12), "api_glm": (8, -12), "api_trinity": (6, -13)}
 LADDER = {"sft_d512": "Mix25 d512", "sft_d768": "Mix25 d768", "sft_d1024": "Mix25 d1024", "sft_d1536": "Mix25 d1536",
           "snowflake_sft_d512": "Snowflake d512", "snowflake_sft_d768": "Snowflake d768", "snowball_sft": "Snowball SFT 10.05"}
 CELLS = [("none", 0.0)] + [(m, h) for m in ("truncation", "masking") for h in (0.25, 0.5, 0.75, 1.0)]
@@ -125,7 +129,8 @@ def main() -> None:
         color = "#eb6834" if model in OURS else ("#2a78d6" if used else "white")
         ax.errorbar(resolve, row["f1"], yerr=[[row["f1"] - row["f1_lo"]], [row["f1_hi"] - row["f1"]]], fmt="o", ms=7,
                     color=color, mec=INK if not used else color, ecolor=MUTED, lw=1, zorder=3)
-        ax.annotate(name, (resolve, row["f1"]), textcoords="offset points", xytext=(6, 5), fontsize=8, color=INK)
+        ax.annotate(name, (resolve, row["f1"]), textcoords="offset points", xytext=LABEL_OFFSETS.get(model, (6, 5)),
+                    fontsize=8, color=INK, ha="right" if LABEL_OFFSETS.get(model, (6, 5))[0] < 0 else "left")
     for i, (model, name) in enumerate(m for m in LADDER.items() if m[0] in h0.index):
         row = h0.loc[model]
         side.errorbar(0, row["f1"], yerr=[[row["f1"] - row["f1_lo"]], [row["f1_hi"] - row["f1"]]], fmt="s", ms=5,
@@ -139,7 +144,7 @@ def main() -> None:
     if len(used_rows) >= 3:
         x, y = np.array(used_rows).T
         fig.suptitle(f"H=0 next-action F1 vs SWE-bench Pro 200 resolve rate: Pearson {np.corrcoef(x, y)[0, 1]:.2f}, "
-                     f"Spearman {spearmanr(x, y)[0]:.2f} ({len(x)} models; DeepSeek excluded)", fontsize=10.5, x=0.01,
+                     f"Spearman {spearmanr(x, y)[0]:.2f} ({len(x)} models; hollow points excluded)", fontsize=10.5, x=0.01,
                      ha="left")
     ax.set_xlabel("SWE-bench Pro 200 resolve rate (mini-swe-agent, marin-2026-11-30)")
     ax.set_ylabel("Next-action token F1 at H=0 (387 items, 95% CI over episodes)")
