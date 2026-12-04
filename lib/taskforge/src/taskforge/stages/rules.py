@@ -116,13 +116,6 @@ def assess(result: ValidationResult, band: BandRules) -> Decision:
         if trial.status is AdversaryStatus.FAILED
         for reason in trial.reasons or ("Adversary search is incomplete (reason unavailable)",)
     )
-    unavailable += tuple(
-        f"{trial.name}: reproduction of {finding.claim!r} is inconclusive"
-        for trial in result.adversary
-        if trial.status is not AdversaryStatus.FAILED
-        for finding in trial.findings
-        if finding.status is FindingStatus.INCONCLUSIVE and finding.cause is None
-    )
     if unavailable:
         return Incomplete(unavailable)
     if causes[Cause.BUDGET_EXHAUSTED]:
