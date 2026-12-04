@@ -40,6 +40,7 @@ from taskcompendium.grader import GraderPackage, grader_config, verifyit_package
 from taskcompendium.models import (
     SUBSET_LABEL,
     AnswerType,
+    ConversationInput,
     EnvironmentRequirements,
     FinalAction,
     GraderMachine,
@@ -50,6 +51,7 @@ from taskcompendium.models import (
     ResourceGroups,
     TaskResource,
     TaskSpec,
+    TextMessage,
 )
 from taskcompendium.pipeline.controls import answer_reply, reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
@@ -129,6 +131,20 @@ TOOL_ACTION_AGENTS = (
     "swe_pivot_single_step_tool_use_with_argument_comparison_agent",
     TOOLCALL_SCHEMA_AGENT,
 )
+SWE_PIVOT_AGENT = "swe_pivot_single_step_tool_use_with_argument_comparison_agent"
+SWE_PIVOT_NEXT_ACTION_INSTRUCTION = (
+    "You are continuing this session. The conversation above is the transcript so far. Your reply is exactly one "
+    "action — the next assistant action in this session: a single tool call from the advertised functions, or a text "
+    "reply when the conversation supports one. This action is graded on whether it is an appropriate next action "
+    "toward the task, not on completing the whole task in one step. Do not restate or summarize the transcript; act."
+)
+"""The SWE-pivot answer contract, stated to the model.
+
+The source rows replay a repository-fix task cut at one pivot; the historical user turn still
+asks for the full fix while the trainable episode ends after one action. Appending the contract
+as a final user event keeps the historical prefix byte-identical and makes the single-action
+episode explicit to the model (issue #12709, audit F2).
+"""
 ABSTENTION_AGENT = "abstention_simple_agent"
 MULTICHALLENGE_AGENT = "multichallenge_simple_agent"
 LEAN_AGENT = "math_formal_lean_refinement_agent"
@@ -734,12 +750,38 @@ def convert_rdkit(row: RawRow, context: ConversionContext) -> NormalizedTask | I
     return _scored(row, request, RDKIT_GRADE, context)
 
 
+def pivot_answer_contract(request: BlendRequest) -> BlendRequest:
+    """The SWE-pivot request with the single-action contract as its final user event.
+
+    The instruction lands after the historical prefix, so the source trajectory stays byte-identical
+    and the model, the judge and the rendered task all read the same events. Idempotent: a row whose
+    prefix already ends with the contract is returned unchanged.
+    """
+    events = request.context.events
+    last = events[-1] if events else None
+    if isinstance(last, TextMessage) and last.role == "user" and last.content == SWE_PIVOT_NEXT_ACTION_INSTRUCTION:
+        return request
+    change = NormalizationChange(
+        field="context.events[-1]",
+        reason="State the SWE-pivot single-action contract the episode actually grades",
+        original="Absent: the historical task wording asks for the full repository fix",
+        replacement=SWE_PIVOT_NEXT_ACTION_INSTRUCTION,
+    )
+    return replace(
+        request,
+        context=ConversationInput(events=(*events, TextMessage(role="user", content=SWE_PIVOT_NEXT_ACTION_INSTRUCTION))),
+        changes=(*request.changes, change),
+    )
+
+
 def _semantic_tool_action(
     row: RawRow,
     request: BlendRequest,
     context: ConversionContext,
 ) -> NormalizedTask:
     """Judge one next action against the public conversation and advertised schemas."""
+    if request.agent == SWE_PIVOT_AGENT:
+        request = pivot_answer_contract(request)
     reference = json.dumps(
         {
             "conversation": [event.model_dump(mode="json") for event in request.context.events],
