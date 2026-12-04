@@ -3,8 +3,7 @@
 
 """Freeze, check and submit the IF synthesis relay job, only with receipts that name the frozen plan.
 
-    uv run python -m experiments.post_training.if_synthesis.launch plan --launch DIR --tasks T --calibration C \
-        --gate G --run NAME
+    uv run python -m experiments.post_training.if_synthesis.launch plan --launch DIR --tasks T --gate G --run NAME
     uv run python -m experiments.post_training.if_synthesis.launch check  --launch DIR
     uv run python -m experiments.post_training.if_synthesis.launch submit --launch DIR
 
@@ -12,7 +11,7 @@
 refuses unless ``DIR/RINGTAIL-GO.json`` (``decision: GO``) and ``DIR/CPU-CLEAR.json`` (``decision: CLEAR``,
 ``ringtail_go_sha256`` = the GO file's sha256) both carry ``plan_sha256`` of the current ``plan.json`` and an
 unexpired ``expires_utc``; the worktree must be clean at the planned commit and every pinned file unchanged.
-It stages ``tasks.jsonl`` and ``calibration.jsonl`` with exclusive create, re-checks the receipts, then
+It stages ``tasks.jsonl`` with exclusive create, re-checks the receipts, then
 submits one Iris CPU job (no retries, secrets isolated, existing job is an error).
 """
 
@@ -45,6 +44,11 @@ RESOURCES = {"cpu": 2, "ram": "8GiB", "disk": "16GiB", "timeout_hours": 6}
 SLOTS_PER_ENDPOINT = 1
 WORKERS = 12
 K = 4
+# Ringtail's r3b decision, frozen into every plan: no helpfulness judge runs, the blind review gate is the judge.
+ON_GATE_HELPFULNESS_FAIL = (
+    "stop; no rerun without a new GO; choose between (a) a helpfulness judge recalibrated on fresh held-out rows "
+    "and (c) stopping the IF track"
+)
 
 
 def sha256_file(path: Path) -> str:
@@ -87,17 +91,15 @@ def glm_token() -> str:
     return res.stdout.strip()
 
 
-def call_cap(tasks: Path, calibration: Path) -> int:
-    """Each attempt is one answer call plus at most one judge call; each calibration row turn is one judge call."""
-    turns = sum(len(json.loads(line)["turns"]) for line in tasks.open())
-    judged = sum(sum(m["role"] == "assistant" for m in json.loads(line)["messages"]) for line in calibration.open())
-    return 2 * K * turns + judged
+def call_cap(tasks: Path) -> int:
+    """At most K answer calls per user turn."""
+    return K * sum(len(json.loads(line)["turns"]) for line in tasks.open())
 
 
-def write_plan(launch: Path, tasks: Path, calibration: Path, gate: Path, run: str) -> None:
+def write_plan(launch: Path, tasks: Path, gate: Path, run: str) -> None:
     if git("status", "--porcelain", "--", "experiments/post_training/if_synthesis"):
         raise RuntimeError("if_synthesis has uncommitted changes")
-    tasks_sha, calibration_sha = sha256_file(tasks), sha256_file(calibration)
+    tasks_sha = sha256_file(tasks)
     plan = {
         "job_name": f"if694-{run}",
         "cluster_config": str(CONFIG.relative_to(REPO)),
@@ -105,19 +107,18 @@ def write_plan(launch: Path, tasks: Path, calibration: Path, gate: Path, run: st
         "source_hashes": source_hashes(),
         "tasks_sha256": tasks_sha,
         "tasks_uri": f"{ASSETS}{tasks_sha}/tasks.jsonl",
-        "calibration_sha256": calibration_sha,
-        "calibration_uri": f"{ASSETS}{calibration_sha}/calibration.jsonl",
         "review_gate_sha256": sha256_file(gate),
         "output": f"{OUTPUT_ROOT}{run}",
         "models": list(MODELS),
         "slots_per_endpoint": SLOTS_PER_ENDPOINT,
         "workers": WORKERS,
         "k": K,
-        "call_cap": call_cap(tasks, calibration),
+        "call_cap": call_cap(tasks),
+        "on_gate_helpfulness_fail": ON_GATE_HELPFULNESS_FAIL,
         "resources": RESOURCES,
     }
     launch.mkdir(parents=True, exist_ok=True)
-    for src, name in ((tasks, "tasks.jsonl"), (calibration, "calibration.jsonl"), (gate, "REVIEW-GATE.md")):
+    for src, name in ((tasks, "tasks.jsonl"), (gate, "REVIEW-GATE.md")):
         dest = launch / name
         if dest.exists() and dest.read_bytes() != src.read_bytes():
             raise RuntimeError(f"{dest} exists with other content")
@@ -153,13 +154,10 @@ def approve(launch: Path, now: datetime.datetime | None = None) -> tuple[dict, s
         raise ValueError("if_synthesis sources changed")
     if (
         sha256_file(launch / "tasks.jsonl") != plan["tasks_sha256"]
-        or sha256_file(launch / "calibration.jsonl") != plan["calibration_sha256"]
         or sha256_file(launch / "REVIEW-GATE.md") != plan["review_gate_sha256"]
     ):
-        raise ValueError("tasks, calibration rows or review gate changed")
-    if plan["call_cap"] != call_cap(launch / "tasks.jsonl", launch / "calibration.jsonl") or plan["models"] != list(
-        MODELS
-    ):
+        raise ValueError("tasks or review gate changed")
+    if plan["call_cap"] != call_cap(launch / "tasks.jsonl") or plan["models"] != list(MODELS):
         raise ValueError("call cap or model allowlist changed")
     return plan, plan_sha
 
@@ -188,23 +186,18 @@ def preflight(fs, plan: dict, *, staged: bool) -> None:
     if fs.exists(plan["output"]) and fs.find(plan["output"]):
         raise RuntimeError("output prefix is not empty")
     if staged:
-        for uri, sha in (
-            (plan["tasks_uri"], plan["tasks_sha256"]),
-            (plan["calibration_uri"], plan["calibration_sha256"]),
-        ):
-            with fs.open(uri, "rb") as f:
-                if hashlib.sha256(f.read()).hexdigest() != sha:
-                    raise RuntimeError(f"staged {uri.rsplit('/', 1)[-1]} differs")
+        with fs.open(plan["tasks_uri"], "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != plan["tasks_sha256"]:
+                raise RuntimeError("staged tasks.jsonl differs")
     glm_token()
     print(json.dumps({"preflight": "OK", "job": plan["job_name"], "output": plan["output"], "staged": staged}))
 
 
 def stage(fs, launch: Path, plan: dict) -> None:
-    for uri, name in ((plan["tasks_uri"], "tasks.jsonl"), (plan["calibration_uri"], "calibration.jsonl")):
-        if fs.exists(uri):
-            continue  # preflight(staged=True) verifies its bytes
-        with fs.open(uri, "xb") as out:
-            out.write((launch / name).read_bytes())
+    if fs.exists(plan["tasks_uri"]):
+        return  # preflight(staged=True) verifies its bytes
+    with fs.open(plan["tasks_uri"], "xb") as out:
+        out.write((launch / "tasks.jsonl").read_bytes())
 
 
 def submit(launch: Path) -> None:
@@ -248,12 +241,11 @@ def main() -> None:
     ap.add_argument("action", choices=("plan", "check", "submit"))
     ap.add_argument("--launch", type=Path, required=True)
     ap.add_argument("--tasks", type=Path)
-    ap.add_argument("--calibration", type=Path)
     ap.add_argument("--gate", type=Path)
     ap.add_argument("--run", required=False)
     args = ap.parse_args()
     if args.action == "plan":
-        write_plan(args.launch, args.tasks, args.calibration, args.gate, args.run)
+        write_plan(args.launch, args.tasks, args.gate, args.run)
     elif args.action == "check":
         plan = json.loads((args.launch / "plan.json").read_text())
         preflight(cw_fs()[0], plan, staged=False)

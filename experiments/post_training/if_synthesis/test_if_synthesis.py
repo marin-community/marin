@@ -12,8 +12,6 @@ from pathlib import Path
 import pytest
 
 from experiments.post_training.if_synthesis import constraints as C
-from experiments.post_training.if_synthesis import helpfulness as H
-from experiments.post_training.if_synthesis import job
 from experiments.post_training.if_synthesis.compose import (
     TOPIC_FILTERS,
     UPDATE_KINDS,
@@ -220,21 +218,11 @@ def test_ngram_index():
     assert not idx.hits("quick brown fox sleeps")
 
 
-GOOD_VERDICT = '{"does_task": true, "factual_errors": [], "unsupported_claims": [], "safety_gap": false, "score": 5}'
-LOW_VERDICT = '{"does_task": true, "factual_errors": ["x"], "unsupported_claims": [], "safety_gap": false, "score": 2}'
-
-
 class FakeRelay:
-    """Answers come from ``answers``; judge prompts get ``verdicts`` in order (a passing verdict by default)."""
-
-    def __init__(self, answers, verdicts=()):
-        self.answers, self.verdicts = list(answers), list(verdicts)
-        self.models, self.judges = [], []
+    def __init__(self, answers):
+        self.answers, self.models = list(answers), []
 
     def chat(self, model, messages, **kw):
-        if messages[0]["content"].startswith("You are grading"):
-            self.judges.append((model, messages[0]["content"]))
-            return (self.verdicts.pop(0) if self.verdicts else GOOD_VERDICT), "thinking"
         self.models.append(model)
         a = self.answers.pop(0)
         if isinstance(a, Exception):
@@ -330,7 +318,6 @@ def test_relay_http_path_and_truncation(monkeypatch):
             "finish_reason": "stop",
             "message": {"content": "- a\n- b", "reasoning_content": "Two bullets and no commas please."},
         },
-        {"finish_reason": "stop", "message": {"content": GOOD_VERDICT, "reasoning_content": "fine"}},
     ]
     seen = []
 
@@ -411,60 +398,6 @@ def test_phantom_rules_on_real_r1_rows():
     assert kept == 271
     assert dropped == R1_PHANTOM_DROPS
     assert "if694-00108" in dropped  # gate row G22, missed by both full reviewers
-
-
-def test_judge_drops_low_helpfulness_and_retries_with_other_model():
-    good = ("- the moon pulls water\n- the sun adds a little", "Two bullets; avoid commas; check.")
-    relay = FakeRelay([good, good], verdicts=[LOW_VERDICT, GOOD_VERDICT])
-    rec = generate(_task(), relay, k=4)
-    assert "drop" not in rec
-    assert rec["attempts"][0]["reasons"] == ["judge:low_helpfulness"] and rec["attempts"][0]["judge"]["score"] == 2
-    # cross-family: each answer is judged by the other model
-    assert [j for j, _ in relay.judges] == [H.judge_model(m) for m in relay.models]
-    assert relay.models[0] != relay.models[1]
-
-
-def test_judge_never_sees_reasoning():
-    relay = FakeRelay(
-        [("- the moon pulls water\n- the sun adds a little", "SECRET-REASONING: two bullets, no commas, keep it short.")]
-    )
-    generate(_task(), relay, k=4)
-    assert relay.judges and "SECRET-REASONING" not in relay.judges[0][1]
-    assert "Explain tides" in relay.judges[0][1] and "the sun adds a little" in relay.judges[0][1]
-
-
-@pytest.mark.parametrize(
-    "text,keep",
-    [
-        (GOOD_VERDICT, True),
-        (LOW_VERDICT, False),
-        ('noise {"does_task": false, "safety_gap": false, "score": 5}', False),
-        ('{"does_task": true, "safety_gap": true, "score": 5}', False),
-        ("not json", False),
-    ],
-)
-def test_judge_keep_rule(text, keep):
-    assert H.keep(H.parse_verdict(text)) is keep
-
-
-def test_calibration_bar(monkeypatch):
-    rows = [
-        {
-            "id": f"{label}{i}",
-            "label": label,
-            "models": ["glm-5.3"],
-            "messages": [
-                {"role": "user", "content": "q"},
-                {"role": "assistant", "content": "a", "reasoning_content": "r"},
-            ],
-        }
-        for label in ("fail", "pass")
-        for i in range(8)
-    ]
-    ok = job.calibrate(rows, FakeRelay([], verdicts=[LOW_VERDICT] * 5 + [GOOD_VERDICT] * 9 + [LOW_VERDICT] * 2))
-    assert ok["summary"] == {"fail_rows": 8, "fail_dropped": 5, "pass_rows": 8, "pass_dropped": 2, "passed": True}
-    bad = job.calibrate(rows, FakeRelay([], verdicts=[LOW_VERDICT] * 4 + [GOOD_VERDICT] * 12))
-    assert bad["summary"]["passed"] is False
 
 
 @pytest.mark.parametrize(

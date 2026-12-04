@@ -3,10 +3,6 @@
 
 """Iris CPU job body: answer the frozen task packet on the pinned relays and write one object per task.
 
-Phase 0 grades the frozen calibration rows with the helpfulness judge and writes ``CALIBRATION.json``; the job
-stops before generating anything unless the judge separates the known failures from the known passes
-(``helpfulness.CALIBRATION_*``).
-
 The launcher (``launch.py``) passes the frozen plan. The job re-checks every pin it can see from inside the
 pod: the hash of each ``if_synthesis`` source file, the staged ``tasks.jsonl`` bytes, the model allowlist and
 the output prefix, which must be empty (objects are created exclusively, so nothing is overwritten).
@@ -27,7 +23,6 @@ from iris.client.client import iris_ctx
 from iris.cluster.types import JobName
 from rigging.secrets import require_secret
 
-from experiments.post_training.if_synthesis import helpfulness
 from experiments.post_training.if_synthesis.generate import generate, summarize
 from experiments.post_training.if_synthesis.relay import MODELS, Relay
 from experiments.post_training.if_synthesis.render import chat_template_kwargs
@@ -87,44 +82,15 @@ def resolve_relay_urls() -> list[str]:
     return urls
 
 
-def check_plan(plan: dict, tasks_bytes: bytes, calibration_bytes: bytes) -> None:
+def check_plan(plan: dict, tasks_bytes: bytes) -> None:
     if source_hashes() != plan["source_hashes"]:
         raise RuntimeError("if_synthesis sources differ from the plan")
     if sha256_bytes(tasks_bytes) != plan["tasks_sha256"]:
         raise RuntimeError("tasks.jsonl differs from the plan")
-    if sha256_bytes(calibration_bytes) != plan["calibration_sha256"]:
-        raise RuntimeError("calibration.jsonl differs from the plan")
     if tuple(plan["models"]) != MODELS:
         raise RuntimeError("model allowlist differs from the plan")
     if not plan["output"].startswith(OUTPUT_ROOT) or plan["output"].rstrip("/") == OUTPUT_ROOT.rstrip("/"):
         raise RuntimeError("unexpected output prefix")
-
-
-def calibrate(rows: list[dict], relay) -> dict:
-    """Judge every assistant turn of each labelled row; a row is dropped when any turn is."""
-    results = []
-    for row in rows:
-        turns, k = [], 0
-        for i, m in enumerate(row["messages"]):
-            if m["role"] != "assistant":
-                continue
-            ok, verdict, problem = helpfulness.judge(relay, row["models"][k], row["messages"][: i + 1])
-            turns.append({"keep": ok, "verdict": verdict, "problem": problem})
-            k += 1
-        results.append(
-            {"id": row["id"], "label": row["label"], "dropped": not all(t["keep"] for t in turns), "turns": turns}
-        )
-    fail_drops = sum(r["dropped"] for r in results if r["label"] == "fail")
-    pass_drops = sum(r["dropped"] for r in results if r["label"] == "pass")
-    summary = {
-        "fail_rows": sum(r["label"] == "fail" for r in results),
-        "fail_dropped": fail_drops,
-        "pass_rows": sum(r["label"] == "pass" for r in results),
-        "pass_dropped": pass_drops,
-        "passed": fail_drops >= helpfulness.CALIBRATION_MIN_FAIL_DROPS
-        and pass_drops <= helpfulness.CALIBRATION_MAX_PASS_DROPS,
-    }
-    return {"summary": summary, "rows": results}
 
 
 def run(plan: dict, plan_sha256: str, *, fs=None, relay=None) -> dict:
@@ -134,9 +100,7 @@ def run(plan: dict, plan_sha256: str, *, fs=None, relay=None) -> dict:
         raise RuntimeError("output prefix is not empty")
     with fs.open(plan["tasks_uri"], "rb") as f:
         tasks_bytes = f.read()
-    with fs.open(plan["calibration_uri"], "rb") as f:
-        calibration_bytes = f.read()
-    check_plan(plan, tasks_bytes, calibration_bytes)
+    check_plan(plan, tasks_bytes)
     tasks = [load_task(json.loads(line)) for line in tasks_bytes.decode().splitlines()]
     if relay is None:
         relay = Relay(
@@ -148,13 +112,6 @@ def run(plan: dict, plan_sha256: str, *, fs=None, relay=None) -> dict:
     with fs.open(f"{prefix}/PLAN.json", "xb") as f:
         f.write(json.dumps({"plan_sha256": plan_sha256, "plan": plan}, indent=1).encode())
     print(json.dumps({"event": "start", "plan_sha256": plan_sha256, "tasks": len(tasks)}), flush=True)
-
-    calibration = calibrate([json.loads(line) for line in calibration_bytes.decode().splitlines()], relay)
-    with fs.open(f"{prefix}/CALIBRATION.json", "xb") as f:
-        f.write(json.dumps(calibration, indent=1).encode())
-    print(json.dumps({"event": "calibration", **calibration["summary"]}), flush=True)
-    if not calibration["summary"]["passed"]:
-        raise RuntimeError("helpfulness judge failed calibration; no tasks generated")
 
     records, lock, counts, started = [], threading.Lock(), Counter(), time.time()
 
