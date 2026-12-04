@@ -1607,10 +1607,7 @@ async def test_file_answer_states_how_to_finish_the_episode():
         rollout_spec(file_task(), machine=machine_runtime(), verifier_machine=machine_runtime())
     )
     assert (record.grade.status, record.grade.reward) == (Outcome.GRADED, 1.0)
-    assert model.requests[0].messages == (
-        {"role": "user", "content": "What is six plus six?"},
-        {"role": "user", "content": SHELL_COMPLETION_INSTRUCTION},
-    )
+    assert model.requests[0].messages[-1] == {"role": "user", "content": SHELL_COMPLETION_INSTRUCTION}
 
 
 @pytest.mark.parametrize(

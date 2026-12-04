@@ -56,7 +56,7 @@ WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
 )
 SHELL_COMPLETION_INSTRUCTION = (
-    "When your work in the workspace is finished, reply with a short final summary and no tool call. "
+    "When you are finished, emit a reply with no tool calls. "
     "That reply ends the episode, and the task is then graded on the workspace you leave behind, "
     "not on the content of the summary."
 )
