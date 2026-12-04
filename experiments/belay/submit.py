@@ -178,9 +178,10 @@ def tracks_of_comment(text: str, instructions: str | None = None) -> tuple[tuple
     match = TRACK_MENTION.search(instructions or "") or TRACK_LINE.search(text)
     if match is None:
         return (DEFAULT_TRACK,), True
-    if match.group(1).lower() == LADDER:
+    named = match.group(1).lower()  # "Track: Custom" names the custom Track
+    if named == LADDER:
         return tuple(LADDER_RUNGS), False
-    return (parse_track(match.group(1)),), False
+    return (parse_track(named),), False
 
 
 def previous_tracks(entry: dict) -> tuple[Track, ...] | None:
