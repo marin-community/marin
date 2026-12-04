@@ -85,16 +85,15 @@ def test_a_converter_written_plain_text_instruction_owns_the_contract():
 
     The Reasoning Gym converters write their own instruction (``reasoning_gym_answer_format``),
     so a puzzle demanding a comma-separated list passes: the converter's instruction asks for
-    that list, and the runtime appends nothing generic beside it.
+    that list, and the runtime appends nothing generic beside it. The instruction is built
+    inline because a library test cannot import from ``experiments``.
     """
-    from experiments.post_training.task_curation.datasets.reasoning_gym.answer_format import (  # noqa: PLC0415
-        reasoning_gym_answer_format,
-    )
-
     prompt = "Sort the following words alphabetically: Zebra, Apple, Mango.\n" "Return them as a comma-separated list."
-    assert (
-        answer_contract_check(task_with(prompt, reasoning_gym_answer_format("word_sorting"))).status is CheckStatus.PASS
+    converter_written = PlainText(
+        instruction="Reply with only the sorted words as a comma-separated list. "
+        "Omit explanations, answer labels, and Markdown fences."
     )
+    assert answer_contract_check(task_with(prompt, converter_written)).status is CheckStatus.PASS
     assert answer_contract_check(task_with(prompt, PlainText())).status is CheckStatus.FAIL
 
 
