@@ -13,7 +13,7 @@ from typing import Any
 from finestore.eval import ARCHIVE_SAMPLES_TABLE
 from finestore.reader import ReadView
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
-from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, SummaryKind, TrialAggregation
 from taskcompendium.identity import canonical_sha256
 
 from evalrecords.records import (
@@ -141,6 +141,15 @@ def _reduce(values: list[tuple[str, float, float]], kind: SummaryKind) -> tuple[
     return mean, stderr
 
 
+def _best_trials(observations: list[tuple[str, float, float]], trials: int) -> list[tuple[str, float, float]]:
+    """One observation per item whose trials all scored, at its best trial's value."""
+    items: dict[str, tuple[float, float, int]] = {}
+    for source, value, weight in observations:
+        best, first_weight, scored = items.get(source, (value, weight, 0))
+        items[source] = (max(best, value), first_weight, scored + 1)
+    return [(source, value, weight) for source, (value, weight, scored) in items.items() if scored == trials]
+
+
 def _length_stops(prefix: str, stop_reasons: list[str | None]) -> dict[str, float]:
     """Count the scored attempts that stopped at a token limit, when every one of them recorded a stop reason."""
     if not stop_reasons or None in stop_reasons:
@@ -205,6 +214,12 @@ def _benchmark_summary(
             values[metric.name].append(datum)
             for group, label in sample_groups.items():
                 group_values[f"{group}={label}"][metric.name].append(datum)
+    for metric in protocol.metrics:
+        if metric.trial_aggregation is not TrialAggregation.MAX:
+            continue
+        for metrics in (values, *group_values.values()):
+            if metric.name in metrics:
+                metrics[metric.name] = _best_trials(metrics[metric.name], protocol.trials.count)
     summary = {}
     for metric, observations in values.items():
         summary[metric], stderr = _reduce(observations, reductions[metric])

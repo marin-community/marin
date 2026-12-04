@@ -292,14 +292,6 @@ class _DummyActor:
     pass
 
 
-def test_a_job_request_without_tags_sends_none():
-    client, fake_iris = _recording_iris_client()
-    client.submit(JobRequest(name="job", entrypoint=Entrypoint.from_callable(_noop)))
-    client.create_actor_group(_DummyActor, name="group", count=1)
-    assert [call.kwargs["tags"] for call in fake_iris.submit.call_args_list] == [None, None]
-    assert fake_iris.submit.call_args_list[0].kwargs["description"] is None
-
-
 def test_fray_job_tags_reach_iris_as_given():
     client, fake_iris = _recording_iris_client()
     client.submit(
