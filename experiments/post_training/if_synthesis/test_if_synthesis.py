@@ -3,9 +3,11 @@
 
 import gzip
 import json
+import os
 import random
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -359,3 +361,38 @@ def test_phantom_variants(reasoning, reason):
 def test_phantom_rules_spare_ordinary_reasoning():
     ok = "The user wants a solar system summary in three bullets; check that each bullet is short."
     assert reasoning_problems(ok, has_system_message=False) == []
+
+
+# Pilot r1 kept rows (job if694-pilot-r1) that the phantom rules must drop: the 45 rows the blind review and the
+# term scan found, plus 2 that cite "reasoning effort" or "knowledge cutoff". Gate rows G01-G46 and G22 are in it.
+R1_ITEMS = Path(os.environ.get("IF694_R1_ITEMS", "/mnt/storage/karan-scratchpad/task-694/pilot-r1-out/items"))
+R1_PHANTOM_DROPS = frozenset(
+    f"if694-{n:05d}"
+    for n in (
+        *(7, 17, 20, 21, 22, 23, 26, 36, 41, 44, 47, 52, 53, 54, 56, 57, 71, 72, 84, 87, 93, 108, 121, 132),
+        *(150, 152, 156, 158, 174, 184, 200, 206, 210, 211, 222, 223, 236, 248, 251, 261, 268, 269, 273, 276),
+        *(283, 291, 296),
+    )
+)
+
+
+def test_phantom_rules_on_real_r1_rows():
+    if not R1_ITEMS.is_dir():
+        pytest.skip("pilot r1 items not available")
+    dropped, kept = set(), 0
+    for path in sorted(R1_ITEMS.glob("*.json")):
+        row = json.loads(path.read_text())
+        if "drop" in row:
+            continue
+        kept += 1
+        reasons = [
+            x
+            for m in row["messages"]
+            if m["role"] == "assistant"
+            for x in reasoning_problems(m["reasoning_content"], has_system_message=False)
+        ]
+        if any(x.startswith("phantom") for x in reasons):
+            dropped.add(row["id"])
+    assert kept == 271
+    assert dropped == R1_PHANTOM_DROPS
+    assert "if694-00108" in dropped  # gate row G22, missed by both full reviewers
