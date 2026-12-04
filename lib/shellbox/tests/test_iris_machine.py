@@ -1080,6 +1080,40 @@ def test_iris_without_a_launcher_uses_the_command_budget_for_each_admission_atte
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("phase", ["before-probe", "before-fallback"])
+def test_iris_without_a_launcher_reports_missing_cwd_without_closing_machine(tmp_path: Path, phase: str) -> None:
+    workdir = tmp_path / "work"
+    remove_on_probe = phase == "before-fallback"
+    if remove_on_probe:
+        workdir.mkdir()
+
+    class MissingCwdRpc(CountingRpc):
+        def exec_in_container(self, request, timeout_ms):
+            nonlocal remove_on_probe
+            response = super().exec_in_container(request, timeout_ms)
+            if remove_on_probe and response.stdout.startswith("SHELLBOX_NO_LAUNCHER_"):
+                workdir.rmdir()
+                remove_on_probe = False
+            return response
+
+    rpc = MissingCwdRpc(prelude="setsid() { return 127; }; python3() { return 127; }; ")
+    machine, job = local_machine(workdir, rpc)
+
+    async def scenario() -> None:
+        try:
+            result = await machine.run(Command(("sh", "-c", "printf ran > ../command-ran"), timeout=5))
+            assert (result.exit_code, result.reason, result.stdout) == (1, ExitReason.EXITED, b"")
+            assert result.stderr
+            assert not job.cancelled
+            assert not (tmp_path / "command-ran").exists()
+            workdir.mkdir()
+            assert (await machine.run(Command(("printf", "ready"), timeout=5))).stdout == b"ready"
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("mode", ["setsid", "python3"])
 def test_iris_timed_command_preserves_default_sigint_disposition(tmp_path: Path, mode: str) -> None:
     machine, _ = local_machine(tmp_path, _supervisor_rpc(tmp_path, mode))
@@ -1095,6 +1129,28 @@ def test_iris_timed_command_preserves_default_sigint_disposition(tmp_path: Path,
             result = await machine.run(Command((sys.executable, "-c", probe), timeout=5))
             assert result.reason is ExitReason.EXITED
             assert result.exit_code == 128 + signal.SIGINT
+        finally:
+            await machine.close()
+
+    asyncio.run(scenario())
+
+
+def test_iris_without_a_launcher_keeps_command_env_out_of_cwd_setup(tmp_path: Path) -> None:
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    shadow = tmp_path / "shadow"
+    (shadow / "work").mkdir(parents=True)
+    rpc = CountingRpc(
+        prelude=f"cd {shlex.quote(str(tmp_path))}; setsid() {{ return 127; }}; python3() {{ return 127; }}; "
+    )
+    machine, _ = local_machine(tmp_path, rpc)
+
+    async def scenario() -> None:
+        try:
+            result = await machine.run(
+                Command(("sh", "-c", 'pwd; printf "%s" "$CDPATH"'), cwd="work", env={"CDPATH": str(shadow)}, timeout=5)
+            )
+            assert result == Result(0, f"{workdir}\n{shadow}".encode(), b"", False, False, ExitReason.EXITED)
         finally:
             await machine.close()
 

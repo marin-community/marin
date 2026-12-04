@@ -433,10 +433,11 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
         f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
         f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
     )
-    direct_script = f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n"
     if command.timeout is not None:
-        direct_script += (
-            f"({command_line})\n_sb_rc=$?\n"
+        direct_script = (
+            f"cd {shlex.quote(cwd)} 2>> {shlex.quote(stderr_path)} || {{ "
+            f"printf '%s 1 %s\\n' {exited_marker} {EXIT_STATUS_TERMINATOR}; exit 1; }}\n"
+            f"(\n{exports}\n{command_line}\n)\n_sb_rc=$?\n"
             f"printf '%s %s %s\\n' {exited_marker} \"$_sb_rc\" {EXIT_STATUS_TERMINATOR}\n"
             'exit "$_sb_rc"'
         )
@@ -459,7 +460,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
         exec_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
         cleanup_paths = (stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path)
     else:
-        direct_script += command_line
+        direct_script = f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n{command_line}"
         script = direct_script
         exec_timeout = None
         cleanup_paths = (stdin_path, stdout_path, stderr_path)
