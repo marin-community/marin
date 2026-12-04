@@ -8,12 +8,13 @@ from dataclasses import replace
 from types import MappingProxyType
 
 import pytest
+from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import RunStatus, read_record
 from marin.evaluation.runner import _record
 from marin.inference import vllm_backend
 
 import experiments.evaluation.launch as launch_module
-from experiments.evaluation.policy.identity import CheckoutState, PolicyRunId, current_checkout
+from experiments.evaluation.policy.identity import CheckoutState, current_checkout
 from experiments.evaluation.policy.plan import (
     BlockedInvalid,
     SkipCompliant,
@@ -36,7 +37,7 @@ from experiments.evaluation.policy.tests.support import (
     write_archive,
     write_policy_record,
 )
-from experiments.evaluation.policy.verify import Verdict, check_record, newest_compliant
+from experiments.evaluation.policy.verify import check_record, newest_compliant
 
 
 def test_baseline_below_benchmark_window_requires_exclusion(qwen):

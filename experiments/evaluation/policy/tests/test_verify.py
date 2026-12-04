@@ -6,6 +6,7 @@
 from dataclasses import replace
 
 import pytest
+from evalrecords.policy_runs import Verdict, json_differences
 from evalrecords.records import PromptFormat, RunStatus
 
 from experiments.evaluation.curated import selection_dataset
@@ -20,7 +21,7 @@ from experiments.evaluation.policy.tests.support import (
     write_archive,
     write_policy_record,
 )
-from experiments.evaluation.policy.verify import Verdict, check_record, json_differences
+from experiments.evaluation.policy.verify import check_record
 
 
 def test_compliant_full_run_and_protocol_exclusions_pass(qwen, tmp_path):

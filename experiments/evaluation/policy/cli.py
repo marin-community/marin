@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 import click
+from evalrecords.policy_runs import PolicyRunId, Verdict
 from evalrecords.records import EvalRunRecord, EvaluationSelection
 from iris.cli.connect import open_iris_client
 from iris.rpc.proto_display import PRIORITY_BAND_NAMES, priority_band_name, priority_band_value
@@ -26,7 +27,6 @@ from experiments.evaluation.policy.identity import (
     CheckoutState,
     FoundRun,
     PlannedEvaluation,
-    PolicyRunId,
     TargetModel,
     current_checkout,
 )
@@ -46,7 +46,6 @@ from experiments.evaluation.policy.plan import (
 from experiments.evaluation.policy.schema import Policy, validate_policy
 from experiments.evaluation.policy.verify import (
     RunCheck,
-    Verdict,
     check_record,
     find_record,
     latest_attempts_by_checkout,
