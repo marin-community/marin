@@ -185,3 +185,48 @@ def test_the_multiturnchat_ruling_carries_exactly_the_measured_125_rows():
     )
     # Every locator is a served-pin positional locator.
     assert all(entry.startswith("tasks.parquet:") for entry in by_reason["grader/empty-reply-passes"])
+
+
+CURRICULUM_EASY_SOURCE = "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
+CURRICULUM_EASY_CENSUS_RECEIPTS = (
+    "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json",
+    "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
+)
+"""The sealed 42-row exclusion census the 2026-12-04 ruling cites."""
+
+
+def test_the_curriculum_easy_ruling_carries_exactly_the_measured_42_rows():
+    """The 2026-12-04 curriculum-easy ruling: 17 audit rows + 25 prior f3/env rows.
+
+    The 17 audit rows are the #105 control audit's ungradeable tasks (comment
+    7410691106: missing grader-env dependencies, collection failures, fixture and
+    deliverable drift, unsatisfiable tests); every content-changing repair would edit
+    the hidden tests embedded in the task spec's verifier resources, changing task
+    identity, so the rows drop without repair. The 25 prior rows are the drops #12843
+    promised but never recorded (22 f3-census hard solution imports, 3 environment
+    build refusals), which the v2 release already omitted; recording them binds the
+    improve's conservation diff to drop exactly these rows against the served v1 pin.
+    Every entry cites the sealed census receipt pinned by URI and payload sha256.
+    """
+    entries = ruled_exclusions.load_ruled_exclusions(CURRICULUM_EASY_SOURCE)
+    assert len(entries) == 42
+    by_reason: dict[str, int] = {}
+    for entry in entries:
+        by_reason[entry.reason] = by_reason.get(entry.reason, 0) + 1
+        assert (entry.evidence[0].uri, entry.evidence[0].sha256) == CURRICULUM_EASY_CENSUS_RECEIPTS
+        assert entry.task_id.startswith("tasks.parquet:")
+    assert by_reason == {
+        "task/hard-solution-import": 22,
+        "environment/build-blocked": 3,
+        "task/unsatisfiable-tests": 6,
+        "task/missing-fixtures": 2,
+        "environment/missing-dependency": 2,
+        "task/instruction-test-drift": 2,
+        "environment/collection-failure": 1,
+        "environment/incompatible-venv": 1,
+        "task/deliverable-test-drift": 3,
+    }
+    # No locator repeats; together the 42 cover the served pin's 505 minus the 463 candidate.
+    locators = [int(entry.task_id.split(":")[1]) for entry in entries]
+    assert len(set(locators)) == 42
+    assert all(0 <= locator < 505 for locator in locators)
