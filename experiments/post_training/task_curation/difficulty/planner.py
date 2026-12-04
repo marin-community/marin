@@ -29,7 +29,7 @@ from experiments.post_training.task_curation.difficulty_output_budget import req
 MAX_TASKS_PER_JOB = 20
 MAX_GPU_HOURS_PER_JOB = 40.0
 DECLARATIVE_EVIDENCE = "daytona:data:declarative"
-PANEL_INVENTORY_REVISION = "2026-12-03-schema-acceptance"
+PANEL_INVENTORY_REVISION = "2026-12-04-verifier-params"
 
 
 @dataclass(frozen=True)
