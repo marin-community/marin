@@ -126,12 +126,12 @@ LEAN_GRADE = (
 )
 
 TOOLCALL_SCHEMA_AGENT = "toolcall_schema_single_step_tool_use_with_argument_comparison_agent"
+SWE_PIVOT_AGENT = "swe_pivot_single_step_tool_use_with_argument_comparison_agent"
 TOOL_ACTION_AGENTS = (
     "single_step_tool_use_with_argument_comparison_agent",
-    "swe_pivot_single_step_tool_use_with_argument_comparison_agent",
+    SWE_PIVOT_AGENT,
     TOOLCALL_SCHEMA_AGENT,
 )
-SWE_PIVOT_AGENT = "swe_pivot_single_step_tool_use_with_argument_comparison_agent"
 SWE_PIVOT_NEXT_ACTION_INSTRUCTION = (
     "You are continuing this session. The conversation above is the transcript so far. Your reply is exactly one "
     "action — the next assistant action in this session: a single tool call from the advertised functions, or a text "

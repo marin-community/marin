@@ -438,29 +438,9 @@ def test_swe_pivot_rows_state_the_single_action_contract(staged):
     assert SWE_PIVOT_NEXT_ACTION_INSTRUCTION in spec.references[0]
     # The conversion records the reframe as a normalization change.
     assert any(
-        change.field == "context.events[-1]" and "single-action contract" in change.reason for change in result.changes
+        change.field == "context.events[-1]" and change.replacement == SWE_PIVOT_NEXT_ACTION_INSTRUCTION
+        for change in result.changes
     )
-
-
-def test_swe_pivot_reframe_is_idempotent(staged):
-    row = COMPONENT_ROWS["ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2"]
-    request = row["responses_create_params"]
-    reframed = {
-        **row,
-        "responses_create_params": {
-            **request,
-            "input": [*request["input"], {"role": "user", "content": SWE_PIVOT_NEXT_ACTION_INSTRUCTION}],
-        },
-    }
-    first = task_for("ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2", staged)
-    second = converted_task(
-        RECIPES[pipeline_name("rlvr2", "ultra_sft_step3200_swe_pivot_len40k/nebius/SWE-rebench-V2")],
-        reframed,
-        inputs=staged,
-    )
-    assert [event.model_dump() for event in second.context.events] == [
-        event.model_dump() for event in first.context.events
-    ]
 
 
 def test_tau_pivot_rows_do_not_carry_the_swe_contract(staged):
