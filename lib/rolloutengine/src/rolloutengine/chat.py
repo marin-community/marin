@@ -106,8 +106,8 @@ class ChatModel:
             logprobs=None,
             stop_reason=stop_reason,
             text=message["content"],
-            reasoning=served.get("reasoning"),
-            refusal=served.get("refusal"),
+            reasoning=served.get("reasoning") or None,
+            refusal=served.get("refusal") or None,
             metadata=metadata,
             usage=TokenUsage(usage.prompt_tokens, usage.completion_tokens),
         )
