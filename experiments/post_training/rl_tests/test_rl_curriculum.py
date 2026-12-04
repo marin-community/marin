@@ -82,6 +82,7 @@ def test_curriculum_preset_trains_and_validates_on_one_unbuilt_holdout_selection
     callbacks = {item["type"]: item for item in launch["skyrl"]["trainer"]["callbacks"]}
     preset = table.by_name["train-long-agentic-curriculum"]
     assert callbacks["best_checkpoint"]["selection_window"] == preset.best_window > 1
+    assert callbacks["best_checkpoint"]["selection_interval"] == callbacks["evaluation"]["eval_steps"]
 
 
 def _task_row(index: int, tags: dict) -> dict:
@@ -89,7 +90,8 @@ def _task_row(index: int, tags: dict) -> dict:
     task = TaskSpec(
         id=identifier,
         source=Source(dataset="fixture", revision="1", row=identifier, importer_revision="1"),
-        context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {index}."),)),
+        # Each prompt belongs to two tasks, so holding one out must also drop its twin from training.
+        context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {index % 310}."),)),
         environment_requirements=EnvironmentRequirements(),
         answer_type=AnswerType.TEXT,
         answer_format=PlainText(),
@@ -126,6 +128,9 @@ def test_curriculum_holdout_is_seeded_disjoint_and_records_its_population(tmp_pa
     def ids(values):
         return {json.loads(row[TASK_SPEC_COLUMN])["id"] for row in values}
 
+    def prompts(values):
+        return {json.loads(row[TASK_SPEC_COLUMN])["context"]["events"][-1]["content"] for row in values}
+
     held_out = []
     for seed in (17, 18):
         step = curriculum_holdout_step(source, TrainingHoldout(count=200, seed=seed))
@@ -133,9 +138,11 @@ def test_curriculum_holdout_is_seeded_disjoint_and_records_its_population(tmp_pa
         directory = Path(step.path())
         train = pq.read_table(directory / TRAIN_FILENAME).to_pylist()
         validation = pq.read_table(directory / VALIDATION_FILENAME).to_pylist()
-        assert len(train) == 420 and len(validation) == 200
-        assert ids(train).isdisjoint(ids(validation))
-        assert ids(train) | ids(validation) == ids(rows)
+        assert len(validation) == 200
+        assert prompts(train).isdisjoint(prompts(validation))
+        dropped = [row for row in rows if json.loads(row[TASK_SPEC_COLUMN])["id"] not in ids(train) | ids(validation)]
+        assert dropped and prompts(dropped) <= prompts(validation)
+        assert len(train) == 620 - 200 - len(dropped)
         summary = json.loads((directory / SUMMARY_FILENAME).read_text())
         assert summary["training_holdout"]["count"] == 200
         assert summary["training_holdout"]["seed"] == seed
@@ -151,9 +158,11 @@ def test_curriculum_holdout_is_seeded_disjoint_and_records_its_population(tmp_pa
 
 def test_best_checkpoint_uses_three_evaluation_mean_and_restores_window(tmp_path):
     result = run_native_test("cloud.iris.tests.native_best_checkpoint_window", [str(tmp_path)])
-    assert result["selected"]["step"] == 15
-    assert result["selected"]["accuracy"] == pytest.approx(0.6)
     assert result["windows"][:2] == [None, None]
-    assert result["windows"][2:] == pytest.approx([0.4, 1.1 / 3, 0.6, 1.7 / 3])
-    assert result["saved"] == [9, 15]
+    assert result["windows"][2:6] == pytest.approx([0.4, 1.1 / 3, 0.6, 1.7 / 3])
+    # The skipped evaluation at step 21 empties the window: 0.8, 0.1 and 1.0 would otherwise beat 0.6 at step 24.
+    assert result["windows"][6:8] == [None, None]
+    assert result["windows"][8] == pytest.approx(1.0)
+    assert result["saved"] == [9, 15, 30]
+    assert result["selected"]["step"] == 30
     assert result["export"] == result["selected"]

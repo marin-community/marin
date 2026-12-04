@@ -117,7 +117,8 @@ its parent, seed, population and held-out task IDs, and both training and valida
 The preset evaluates the held-out prompts every 3 updates with one answer per prompt and saves a
 checkpoint at each evaluation. The best checkpoint maximizes the arithmetic mean of the last three
 evaluations; every evaluation in the window must meet the 99% coverage requirement, the earlier
-checkpoint wins ties, and the window survives a restart. The run keeps the best checkpoint and the
+checkpoint wins ties, and the window survives a restart. If a restart skips an evaluation, the window
+starts over, so it never spans a gap. The run keeps the best checkpoint and the
 rolling resume checkpoints, and exports the best one.
 
 Because the holdout comes from each run's own selection, scores are comparable only between runs

@@ -17,7 +17,8 @@ from skyrl_train.callbacks.builtin import SELECTION_SCORE_METRIC, BestCheckpoint
 
 verify_checkout(Path(sys.argv[1]), builtin)
 root = Path(sys.argv[2])
-params = dict(initial_model_uri="sft-final", expected_tasks=200, minimum_scored_tasks=198, selection_window=3)
+params = dict(initial_model_uri="sft-final", expected_tasks=200, minimum_scored_tasks=198, selection_window=3, selection_interval=3
+)
 
 
 async def main():
@@ -33,7 +34,8 @@ async def main():
     )
     callback = BestCheckpointCallback(**params)
     windows = []
-    for step, score in zip((3, 6, 9, 12, 15, 18), (0.9, 0.1, 0.2, 0.8, 0.8, 0.1)):
+    # Step 21 has no evaluation: its checkpoint committed before a restart skipped the evaluation.
+    for step, score in zip((3, 6, 9, 12, 15, 18, 24, 27, 30), (0.9, 0.1, 0.2, 0.8, 0.8, 0.1, 1.0, 1.0, 1.0)):
         current["step"] = step
         if step == 15:
             # A restart rebuilds the callback; the window restores from the persisted history.
@@ -43,7 +45,7 @@ async def main():
             "eval/all/num_scored": 200,
             "eval/all/avg_verifier_score": score,
         }
-        state = TrainerState(global_step=step, epoch=0, total_steps=18, num_steps_per_epoch=18)
+        state = TrainerState(global_step=step, epoch=0, total_steps=30, num_steps_per_epoch=30)
         await callback.on_evaluate_async(state, TrainerControl(), trainer=trainer, metrics=metrics)
         windows.append(metrics.get(SELECTION_SCORE_METRIC))
     selected = json.loads((root / BEST_CHECKPOINT_FILENAME).read_text())

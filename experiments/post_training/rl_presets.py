@@ -245,7 +245,11 @@ class Training:
                     initial_model_uri=initial_model_uri,
                     expected_tasks=expected_tasks,
                     minimum_scored_tasks=minimum_scored_tasks,
-                    **({"selection_window": preset.best_window} if preset.best_window > 1 else {}),
+                    **(
+                        {"selection_window": preset.best_window, "selection_interval": evaluation.every}
+                        if preset.best_window > 1
+                        else {}
+                    ),
                 )
             )
         every = preset.checkpoint_every
@@ -445,8 +449,10 @@ class Preset:
             raise ValueError("checkpoint_every must be positive")
         if self.keep_every is not None and self.keep_every <= 0:
             raise ValueError("keep_every must be positive")
-        if self.best_window < 1 or (self.best_window > 1 and self.checkpoints != "best"):
-            raise ValueError('best_window must be positive and needs checkpoints="best" above 1')
+        if self.best_window < 1:
+            raise ValueError("best_window must be positive")
+        if self.best_window > 1 and (self.checkpoints != "best" or not self.evaluations[0].every):
+            raise ValueError('best_window above 1 needs checkpoints="best" and a scheduled primary evaluation')
         if self.training_holdout is not None:
             primary = self.evaluations[0] if len(self.evaluations) == 1 else None
             if primary is None or (primary.source, primary.file, primary.sample) != ("tasks", _HOLDOUT_FILE, None):

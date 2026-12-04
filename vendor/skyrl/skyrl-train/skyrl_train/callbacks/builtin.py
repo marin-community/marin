@@ -226,6 +226,7 @@ class BestCheckpointCallback(TrainerCallback):
         minimum_scored_tasks: int,
         selection_metric: str = POOLED_VERIFIER_SCORE_METRIC,
         selection_window: int = 1,
+        selection_interval: int | None = None,
         save_after_fraction: float = 0.0,
         preservation_max_drop: dict[str, float] | None = None,
     ):
@@ -237,7 +238,10 @@ class BestCheckpointCallback(TrainerCallback):
         self.selection_metric = selection_metric
         if selection_window < 1:
             raise ValueError("selection_window must be positive")
+        if selection_window > 1 and (selection_interval is None or selection_interval < 1):
+            raise ValueError("A selection window needs the positive evaluation interval")
         self.selection_window = selection_window
+        self.selection_interval = selection_interval
         self.score_history: list[tuple[int, float | None]] = []
         self.save_after_fraction = save_after_fraction
         self.preservation_max_drop = dict(preservation_max_drop or {})
@@ -258,6 +262,9 @@ class BestCheckpointCallback(TrainerCallback):
         if self.score_history and self.score_history[-1][0] == step:
             self.score_history[-1] = (step, score)
         else:
+            # A checkpoint commits before its evaluation, so a restart can skip one. Never bridge that gap.
+            if self.score_history and step - self.score_history[-1][0] != self.selection_interval:
+                self.score_history = []
             self.score_history.append((step, score))
         self.score_history = self.score_history[-self.selection_window :]
         io.makedirs(root, exist_ok=True)
