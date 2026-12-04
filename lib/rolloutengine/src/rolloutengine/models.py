@@ -95,6 +95,21 @@ class ModelResponseError(ValueError):
             self.response = json.loads(self.response_json, parse_constant=lambda _value: None)
 
 
+class ModelRequestError(RuntimeError):
+    """A request failure that can carry the tokens rendered by the transport."""
+
+    prompt_token_ids: tuple[int, ...] | None = None
+
+
+class RenderedRequestFailure(ModelRequestError):
+    """Carry the rendered prompt while preserving the transport's failure identity."""
+
+    def __init__(self, error: Exception, prompt_token_ids: tuple[int, ...]):
+        self.error = error
+        self.prompt_token_ids = prompt_token_ids
+        super().__init__(str(error))
+
+
 @dataclass(frozen=True)
 class ModelTurn:
     """The transport's answer to one ``ModelRequest``: the parsed message and the exact tokens.
@@ -164,8 +179,8 @@ class ContextRejected(Exception):
 class GenerationLimitReached(Exception):
     """The rendered prompt leaves no permitted generation budget.
 
-    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt without
-    rendering it. The engine records them only when no turn of the conversation completed.
+    ``prompt_token_ids`` are the rendered prompt tokens, or empty when the server rejected the prompt
+    before rendering it.
     """
 
     def __init__(self, prompt_token_ids: tuple[int, ...]):
@@ -189,6 +204,8 @@ class ConversationRecord:
     """The sampling log probability of each response token, 0.0 for observation tokens. None if a turn had none."""
     steps: tuple["RolloutStep", ...] = ()
     """One step per model turn of this conversation: the turn, the transition, and where its tokens end."""
+    unanswered_request: ModelRequest | None = None
+    """The last sent model request when the conversation ended without its response."""
 
 
 @dataclass(frozen=True)
@@ -213,6 +230,15 @@ class Rollout:
     """For an interrupted attempt: the failure identity with its exception name, category, cause,
     operation, provider status, and retry disposition."""
 
+    rejected_request: ModelRequest | None = None
+    """The terminal rejected request when the harness could have recovered but ended instead."""
+
+
+class TaskGradeSource(StrEnum):
+    OUTPUT_CAPTURE = "output_capture"
+    SUBMISSION_VALIDATION = "submission_validation"
+    TASK_GRADING = "task_grading"
+
 
 @dataclass(frozen=True)
 class GradedRollout:
@@ -220,10 +246,9 @@ class GradedRollout:
 
     rollout: Rollout
     grade: GradeResult
-    """The verdict of the task's grader on the last conversation that has a model turn.
-
-    Without one, the grader grades the work on the machine, and a task whose answer is the conversation is unavailable.
-    """
+    """The result of task grading or the reason the submission could not be graded."""
+    grade_source: TaskGradeSource | None = None
+    """Which part of task grading produced evidence for this attempt."""
 
 
 class RolloutOperation(StrEnum):
@@ -258,12 +283,19 @@ class GradedRolloutInterrupted(RolloutInterrupted):
     unavailable when the attempt stopped before grading.
     """
 
-    def __init__(self, rollout: Rollout, operation: RolloutOperation, grade: GradeResult):
+    def __init__(
+        self,
+        rollout: Rollout,
+        operation: RolloutOperation,
+        grade: GradeResult,
+        grade_source: TaskGradeSource | None = None,
+    ):
         super().__init__(rollout, operation)
         self.grade = grade
+        self.grade_source = grade_source
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return type(self), (self.rollout, self.operation, self.grade)
+        return type(self), (self.rollout, self.operation, self.grade, self.grade_source)
 
 
 class RolloutEnded(Exception):
@@ -280,6 +312,8 @@ class LimitReached(RolloutEnded):
 
 class RolloutContractError(ValueError):
     """Rollout evidence violates the exact-token contract."""
+
+    partial_rollout: GradedRollout | None = None
 
 
 @dataclass(frozen=True)
@@ -304,8 +338,9 @@ class RolloutStep:
     transition: Transition
     response_end: int
     """The index of the turn's last response token in the conversation's ``response_token_ids``."""
-    messages: tuple[dict[str, Any], ...]
-    """The chat at this step, through the turn's message."""
+    message_index: int
+    """The index of the turn's message in the conversation's ``messages``."""
+    request_options: dict[str, Any] = field(default_factory=dict)
 
 
 class RolloutEventType(StrEnum):

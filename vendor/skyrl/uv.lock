@@ -2768,7 +2768,7 @@ requires-dist = [
     { name = "humanfriendly", specifier = ">=10.0" },
     { name = "kubernetes", marker = "extra == 'controller'", specifier = ">=31.0.0,!=36.0.0,<37" },
     { name = "marin-finelog", editable = "../../lib/finelog" },
-    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.91.dev46512346829" },
+    { name = "marin-finelog-server", marker = "extra == 'controller'", specifier = ">=0.2.92.dev46679254584" },
     { name = "marin-finestore", editable = "../../lib/finestore" },
     { name = "marin-iris-native", specifier = ">=0.1.17.dev44059082845" },
     { name = "marin-rigging", editable = "../../lib/rigging" },
@@ -3054,11 +3054,16 @@ provides-extras = ["pipeline"]
 [package.metadata.requires-dev]
 pdbthink = [{ name = "pdbthink", url = "https://github.com/Open-Athena/pdbthink/archive/1bf06a464b2eab2f1e16c4dd16714314f225e196.tar.gz" }]
 test = [
+    { name = "emoji", specifier = "==2.16.0" },
+    { name = "langdetect", specifier = "==1.0.9" },
     { name = "marin-shellbox", extras = ["shellsim"], editable = "../../lib/shellbox" },
+    { name = "nltk", specifier = ">=3.10.3" },
     { name = "pdbthink", url = "https://github.com/Open-Athena/pdbthink/archive/1bf06a464b2eab2f1e16c4dd16714314f225e196.tar.gz" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio" },
+    { name = "pytest-json-report", specifier = ">=1.5" },
     { name = "pytest-timeout" },
+    { name = "syllapy", specifier = "==0.8.0" },
 ]
 
 [[package]]

@@ -35,7 +35,6 @@ from experiments.post_training.rl_compose import BATCH_SETTINGS
 from experiments.post_training.rl_presets import (
     CHECKPOINT_EVALUATION,
     RL_TRAINING_BASE,
-    SAMPLED_TRAJECTORIES,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     Evaluation,
@@ -47,6 +46,7 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
     WindowStatistic,
+    curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import (
     FULL_VALIDATION_FILENAME,
@@ -404,7 +404,6 @@ _AGENTIC_PATCH = RecipePatch(
         sampling_params=sections.SamplingParams(
             temperature=0.7, stop_token_ids=STOP_TOKEN_IDS, skip_special_tokens=False
         ),
-        trajectory_retention=SAMPLED_TRAJECTORIES,
     ),
 )
 
@@ -543,6 +542,14 @@ _PRESETS = (
     ),
     _TRAIN_MEDIUM_AGENTIC,
     _TRAIN_LONG_AGENTIC,
+    # 36 * 64 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
+    curriculum_preset(
+        _TRAIN_LONG_AGENTIC.with_updates(36),
+        name="train-long-agentic-curriculum",
+        holdout=200,
+        every=3,
+        window=3,
+    ),
     _TRAIN_MEDIUM_TOOLS,
     replace(
         _TRAIN_LONG,

@@ -22,7 +22,6 @@ from experiments.post_training.mochi_assets import (
 from experiments.post_training.rl_agentic_recipe import agentic_limits, agentic_preset
 from experiments.post_training.rl_presets import (
     RL_TRAINING_BASE,
-    SAMPLED_TRAJECTORIES,
     STOP_TOKEN_IDS,
     UPDATE_SECONDS_METRIC,
     Evaluation,
@@ -33,6 +32,7 @@ from experiments.post_training.rl_presets import (
     Recipe,
     Training,
     WindowStatistic,
+    curriculum_preset,
 )
 from experiments.post_training.task_curation.selection import VALIDATION_FILENAME
 from vendor.skyrl.marinskyrl.model_files import MODEL_MANIFEST_FILENAME
@@ -97,6 +97,9 @@ THREE_RACK = replace(
     ),
 )
 
+# FULL_AND_PIECEWISE replays one full graph for capturable uniform decode batches and runs prefill and mixed
+# batches piecewise. The pinned vLLM wheel keeps CUDA graphs for ShortConv models only when
+# vllm::grug_moe_short_conv is in splitting_ops; otherwise it runs them without graphs.
 _SPLITTING_OPS = ("vllm::unified_attention_with_output", "vllm::unified_kv_cache_update", "vllm::grug_moe_short_conv")
 _ONE_TURN = RL_TRAINING_BASE.merge(
     RecipePatch(
@@ -144,12 +147,12 @@ _ONE_TURN = RL_TRAINING_BASE.merge(
             ),
             engine_init_kwargs={
                 "model_loader_extra_config": {"distributed": False, "concurrency": 4, "memory_limit": 8 * 1024**3},
-                "compilation_config": {"mode": 3, "cudagraph_mode": "PIECEWISE", "splitting_ops": _SPLITTING_OPS},
+                "compilation_config": {
+                    "mode": 3,
+                    "cudagraph_mode": "FULL_AND_PIECEWISE",
+                    "splitting_ops": _SPLITTING_OPS,
+                },
             },
-            trajectory_retention=SAMPLED_TRAJECTORIES.replace(
-                max_bytes_per_step=64 * 1024**2,
-                max_bytes_per_run=512 * 1024**2,
-            ),
         ),
         trajectory_runner=sections.TrajectoryRunner(
             rollout_workers=sections.RolloutWorkers(num_workers=32, cpus_per_worker=2, start_interval_seconds=0)
@@ -269,6 +272,9 @@ _LEARNING_MEDIUM = replace(
 
 # Agentic updates and their checkpoint cohorts take about an hour, so 30 updates fit the 48-hour job.
 _AGENTIC_UPDATES = 30
+_TRAIN_LONG_AGENTIC = agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(
+    _AGENTIC_UPDATES
+)
 
 MOCHI = ModelPresets(
     model="mochi",
@@ -279,9 +285,17 @@ MOCHI = ModelPresets(
         _TRAIN_LONG,
         _TRAIN_LONG_3RACK,
         agentic_preset(_TRAIN_MEDIUM, name="train-medium-agentic", limits=_AGENTIC_LIMITS),
-        agentic_preset(_TRAIN_LONG, name="train-long-agentic", limits=_AGENTIC_LIMITS).with_updates(_AGENTIC_UPDATES),
+        _TRAIN_LONG_AGENTIC,
         agentic_preset(_TRAIN_LONG_3RACK, name="train-long-agentic-3rack", limits=_AGENTIC_LIMITS).with_updates(
             _AGENTIC_UPDATES
+        ),
+        # 72 * 32 * 8 prompt groups match the RL reference in issue #11337 (comment 7056588184).
+        curriculum_preset(
+            _TRAIN_LONG_AGENTIC.with_updates(72),
+            name="train-long-agentic-curriculum",
+            holdout=200,
+            every=3,
+            window=3,
         ),
     ),
     namespace="mochi-rl",

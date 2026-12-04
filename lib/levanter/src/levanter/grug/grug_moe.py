@@ -22,7 +22,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import jax.scipy as jsp
-from haliax.jax_utils import is_amd_instinct, named_call
+from haliax.jax_utils import is_amd_instinct, named_call, tree_checkpoint_name
 from jax import shard_map
 from jax.sharding import PartitionSpec as P
 from jax.sharding import reshard
@@ -32,6 +32,7 @@ from levanter.grug._moe.common import (
     _DEFAULT_EP_CAPACITY_FACTOR,
     _EP_MOE_IMPLEMENTATIONS,
     _TRANSPORT_CAPACITY_MOE_IMPLEMENTATIONS,
+    _CHECKPOINT_SELECTED_EXPERTS,
     _init_weight,
     MOE_REMAT_SAVE_NAMES as MOE_REMAT_SAVE_NAMES,
     CapacityDrops,
@@ -52,7 +53,7 @@ from levanter.grug._moe.ep_common import (
 from levanter.grug._moe.ep_deepep import _moe_mlp_ep_deepep_local
 from levanter.grug._moe.ep_fixed_all_to_all import _moe_mlp_ep_fixed_a2a_local
 from levanter.grug._moe.ep_fixed_pooled_wave_all_to_all import _moe_mlp_ep_fixed_pooled_wave_a2a_local
-from levanter.grug._moe.ep_ragged_all_to_all import ShadowExperts, _moe_mlp_ep_ragged_a2a_local
+from levanter.grug._moe.ep_ragged_all_to_all import ShadowExperts, _moe_mlp_ep_ragged_a2a_local, capacity_block_experts
 from levanter.grug._moe.ep_ring import (
     _gather_dispatch_combine,
     _moe_mlp_ep_ring_local,
@@ -314,7 +315,7 @@ class QBRoutedMoE(eqx.Module):
             router_probs = jax.nn.softmax(router_logits, axis=-1)
             topk_logits, selected_experts = jax.lax.top_k(biased_logits, self.num_experts_per_token + 1)
             qb_alpha = topk_logits[:, -1:]
-            selected_experts = selected_experts[:, :-1]
+            selected_experts = tree_checkpoint_name(selected_experts[:, :-1], _CHECKPOINT_SELECTED_EXPERTS)
             selected_logits = jnp.take_along_axis(router_logits, selected_experts, axis=-1)
             combine_weights = jax.nn.sigmoid(selected_logits)
             # Keep sigmoid rounding consistent when AD fuses expert-weight renormalization.
@@ -376,7 +377,7 @@ class MoEExpertMlp(eqx.Module):
     w_down: jax.Array
     implementation: MoeImplementation = eqx.field(static=True)
     activation: MoeActivation = eqx.field(static=True)
-    capacity_factor: float = eqx.field(static=True)
+    capacity_factor: float | None = eqx.field(static=True)
     pooled_transport_capacity_factor: float | None = eqx.field(static=True, default=None)
     expert_chunks: int = eqx.field(static=True, default=1)
     num_expert_waves: int = eqx.field(static=True, default=1)
@@ -394,7 +395,7 @@ class MoEExpertMlp(eqx.Module):
         gate_up_initializer_std: float | None = None,
         implementation: MoeImplementation | str | None = None,
         activation: MoeActivation = ActivationFunctionEnum.silu,
-        capacity_factor: float = _DEFAULT_EP_CAPACITY_FACTOR,
+        capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR,
         pooled_transport_capacity_factor: float | None = None,
         expert_chunks: int = 1,
         num_expert_waves: int = 1,
@@ -465,7 +466,7 @@ def moe_mlp(
     activation: MoeActivation = ActivationFunctionEnum.silu,
     implementation: MoeImplementation | str | None = None,
     mesh: jax.sharding.Mesh | jax.sharding.AbstractMesh | None = None,
-    capacity_factor: float = _DEFAULT_EP_CAPACITY_FACTOR,
+    capacity_factor: float | None = _DEFAULT_EP_CAPACITY_FACTOR,
     pooled_transport_capacity_factor: float | None = None,
     report_capacity_overflow: bool = False,
     expert_chunks: int = 1,
@@ -485,6 +486,9 @@ def moe_mlp(
     `implementation=None` picks `ring_gather_combine` on GPUs and `ring` on other backends. Expert-parallel
     implementations such as these run only on an expert axis of size two or more. Without one they fall back to the
     local `scatter` path, so a single-device call never reaches them.
+
+    `capacity_factor=None` selects dropless capacity from the EP backend and the active mesh.
+    Backends with a separately configured transport cap still require explicit capacity settings.
 
     With `implementation="ragged_all_to_all"` on an expert axis of size two or
     more, SiLU experts with bfloat16 or float32 tokens on an SM100 GPU with
@@ -628,6 +632,22 @@ def moe_mlp(
             and pooled_transport_capacity_factor is None
         ):
             raise ValueError(f"{resolved_implementation} requires pooled_transport_capacity_factor")
+
+        if capacity_factor is None:
+            if resolved_implementation in ("ring", "ring_gather_combine"):
+                capacity_factor = float(expert_axis_size)
+            elif resolved_implementation == "fixed_all_to_all":
+                # A single expert may get every assignment from a sender.
+                capacity_factor = float(num_experts)
+            elif resolved_implementation == "ragged_all_to_all":
+                # A single local chunk may get every assignment from all EP shards.
+                local_experts = num_experts // expert_axis_size
+                chunks = local_experts // capacity_block_experts(local_experts)
+                capacity_factor = float(expert_axis_size * chunks)
+            elif resolved_implementation == "deepep":
+                capacity_factor = _DEFAULT_EP_CAPACITY_FACTOR  # DeepEP ignores the factor.
+            else:
+                raise ValueError(f"{resolved_implementation} requires an explicit capacity_factor")
 
         if resolved_implementation == "ring":
             shard_local_fn = partial(

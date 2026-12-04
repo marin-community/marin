@@ -38,7 +38,7 @@ from taskcompendium.submission import (
     submission_instruction,
 )
 
-from rolloutengine.harness.core import HarnessContext, ModelSession
+from rolloutengine.harness.core import HarnessContext, ModelSession, UnsupportedTask
 from rolloutengine.models import (
     LENGTH_STOP_REASON,
     ContextRecovery,
@@ -163,11 +163,13 @@ def _provider_tools(
     bound: dict[str, _ProviderTool] = {}
     for name, requirement in task.environment_requirements.tool_providers.items():
         if requirement.action_interface not in providers:
-            raise ValueError(f"No tool provider is registered for action interface {requirement.action_interface!r}")
+            raise UnsupportedTask(
+                f"No tool provider is registered for action interface {requirement.action_interface!r}"
+            )
         provider = providers[requirement.action_interface]
         for definition in provider.tools(requirement):
             if definition.name in reserved or definition.name in bound:
-                raise ValueError(f"Provider tool collides with another advertised tool: {definition.name}")
+                raise UnsupportedTask(f"Provider tool collides with another advertised tool: {definition.name}")
             bound[definition.name] = _ProviderTool(definition, provider, name, requirement)
     return bound
 
@@ -206,7 +208,7 @@ class ShellHarness:
             if tool.name not in provider_tools:
                 raise NotImplementedError(f"No shell binding or registered tool provider serves {tool.name!r}")
             if tool != provider_tools[tool.name].definition:
-                raise ValueError(f"Interaction tool {tool.name!r} differs from its provider's definition")
+                raise UnsupportedTask(f"Interaction tool {tool.name!r} differs from its provider's definition")
 
     async def run(self, context: HarnessContext, session: ModelSession) -> None:
         task, machine = context.task, context.machine
