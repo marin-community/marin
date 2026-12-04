@@ -226,7 +226,10 @@ PRODUCTION workloads share one Kueue priority within their respective bands, so
 request shape cannot cause same-band preemption. A higher band still outranks
 every tier in the band below it. Pod `priorityClassName` remains the ordinary
 Iris band, so this ordering affects Kueue admission and preemption but does not
-change kube-scheduler priority within an admitted workload.
+change kube-scheduler priority within an admitted workload. Fray's
+`preemptible=False` requests non-spot worker placement on backends that support
+it. CoreWeave Kubernetes does not map that constraint to pod placement or
+exempt the workload from Kueue preemption or node eviction.
 
 For example, a `batch` CPU coordinator uses tier `5`, its separately admitted
 accelerator child uses tier `6`, and a co-scheduled CPU/GPU group uses tier `7`.
