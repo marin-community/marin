@@ -566,13 +566,14 @@ EXECUTABLE_GRADER_RECIPE_VERSION = "6"
 REASONING_MARKUP_RECIPE_VERSION = "7"
 # The reasoning-gym component's re-seal lands version 9 (main's #11987/#12238
 # bump) with its receipts; the shipped script's fail-closed catch rides with
-# this landing at the held version. Version 11 repairs the grader's scoring
-# semantics (#12693): propositional_logic grades by entailment, numeric
-# references compare exact values, emoji_mystery ignores trailing punctuation,
-# wrong-answer floors score 0, and the anagram-ambiguous letter_jumble rows
-# are excluded.
-REASONING_GYM_RECIPE_VERSION = "11"
-JUDGE_GRADED_RECIPE_VERSION = "11"
+# this landing at the held version. The #12693 scoring repairs (propositional
+# entailment, exact numeric references, emoji_mystery punctuation, binarized
+# wrong-answer floors, the letter_jumble and contradictory-premise exclusions)
+# ride the same way: the version stays held at the registry-bound 9 here, and
+# the v11 mint branch (benfeuer/run105-rgym-v11) carries the 11 bump with the
+# release receipts.
+REASONING_GYM_RECIPE_VERSION = "9"
+JUDGE_GRADED_RECIPE_VERSION = "10"
 """The 2026-11-30 mopd repair: eight formerly ungraded components rebind to the
 maintained judge converters (GenRM absolute judge for the preference rows, the
 semantic next-action judge for the SWE rows), so every converted task carries
