@@ -277,11 +277,24 @@ EXP7_SPEC = replace(
 EXP7_262K_32NODE = SFTPreset(
     "exp7-262k-32node", EXP7_SPEC, replace(MIXTURE_RESOURCES, disk="512GB", target_cluster="cw-rno2a", regions=())
 )
+# Scratch smoke: Experiment 7's configuration at 4 nodes and 2 updates, one sequence per GPU-node slot as at 32 nodes.
+EXP7_SMOKE_NODES = 4
+EXP7_SMOKE_4NODE = SFTPreset(
+    "exp7-smoke-262k-4node",
+    replace(
+        EXP7_SPEC,
+        name="checkpoints/snowball/exp7-smoke-262k-4node",
+        batch_size=MIXTURE_BATCH_SIZE * EXP7_SMOKE_NODES // MIXTURE_NODES,
+        num_train_steps=2,
+    ),
+    replace(EXP7_262K_32NODE.resources, replicas=EXP7_SMOKE_NODES),
+)
 SNOWBALL_SFT = (
     OPENTHOUGHTS_32K_4NODE,
     MIXTURE_262K_32NODE,
     V10_1_262K_32NODE,
     EXP7_262K_32NODE,
+    EXP7_SMOKE_4NODE,
     VLLM_PARITY_32K_4NODE,
 )
 
