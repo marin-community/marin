@@ -137,8 +137,8 @@ def _tool_using_attempt(task_id: str, final_reply: tuple[int, ...], stop_reason:
         grade=GradeResult(Outcome.GRADED, 1.0 if stop_reason == "stop" else 0.0),
         stop_reason=stop_reason,
         steps=(
-            TrainingStep(tool_call, TrainingTransition(done=False), 1, ()),
-            TrainingStep(final, TrainingTransition(done=True), 4, ()),
+            TrainingStep(tool_call, TrainingTransition(done=False), 1, 1),
+            TrainingStep(final, TrainingTransition(done=True), 4, 3),
         ),
     )
 
