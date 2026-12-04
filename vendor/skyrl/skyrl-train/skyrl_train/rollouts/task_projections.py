@@ -500,10 +500,11 @@ def _attach_span_tags(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout
 
 def _response_turn_spans(rollout: TrainingRollout) -> list[tuple[int, int]]:
     """Half-open [start, end) spans of each model turn's own sampled tokens."""
-    if not rollout.steps:
-        return [(0, len(rollout.response_token_ids))] if rollout.response_token_ids else []
+    conversation = rollout.conversation
+    if not conversation.steps:
+        return [(0, len(conversation.response_token_ids))] if conversation.response_token_ids else []
     spans = []
-    for step in rollout.steps:
+    for step in conversation.steps:
         length = len(step.turn.response_token_ids)
         end = step.response_end + 1
         spans.append((end - length, end))

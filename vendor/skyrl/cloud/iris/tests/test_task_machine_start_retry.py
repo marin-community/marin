@@ -145,10 +145,10 @@ async def test_lost_connection_at_machine_start_restarts_the_rollout(worker_conf
     factory = ResettingFactory(failures)
     evidence = await rollout_evidence(worker_config, factory)
     assert factory.creations == RETRY_SETTINGS.max_retries + 1
-    assert (evidence.result.failure is None) == recovers
+    assert (evidence.result.graded.rollout.failure is None) == recovers
     # Each restart waits first, because the resets arrive in bursts.
     assert len(evidence.waits) == RETRY_SETTINGS.max_retries and all(wait > 0 for wait in evidence.waits)
-    assert evidence.result.metrics["rollout_retries"] == RETRY_SETTINGS.max_retries
+    assert evidence.result.graded.rollout.metrics["rollout_retries"] == RETRY_SETTINGS.max_retries
 
 
 @pytest.mark.asyncio
@@ -167,7 +167,7 @@ async def test_connection_loss_before_first_model_turn_restarts_machine(
     evidence = await rollout_evidence(worker_config, factory, environment=environment, resources=resources)
     assert factory.creations == 2
     assert evidence.waits == [1]
-    assert evidence.result.failure is None
+    assert evidence.result.graded.rollout.failure is None
 
 
 @pytest.mark.asyncio
@@ -177,7 +177,7 @@ async def test_lost_connection_in_a_model_command_keeps_the_failure(worker_confi
     evidence = await rollout_evidence(worker_config, factory, replies=replies)
     assert factory.creations == 1
     assert evidence.waits == []
-    assert evidence.result.failure.exception_type == "TaskMachineError"
+    assert evidence.result.graded.rollout.failure.exception_type == "TaskMachineError"
     assert evidence.batch["error_treatments"] == ["mask"]
     assert evidence.batch["exclude_from_baseline"] == [True]
     assert not any(evidence.batch["loss_masks"][0])
@@ -195,7 +195,7 @@ async def test_task_obeys_zero_retry_budget(worker_config):
     )
     assert factory.creations == 1
     assert evidence.waits == []
-    assert evidence.result.failure.exception_type == "TaskMachineError"
+    assert evidence.result.graded.rollout.failure.exception_type == "TaskMachineError"
 
 
 @pytest.mark.asyncio
@@ -209,8 +209,8 @@ async def test_permanent_provider_failure_does_not_restart_the_machine(worker_co
     evidence = await rollout_evidence(worker_config, factory)
     assert factory.creations == 1
     assert evidence.waits == []
-    assert evidence.result.failure.cause_type == "DaytonaError"
-    assert evidence.result.failure.provider_status_code == 401
+    assert evidence.result.graded.rollout.failure.cause_type == "DaytonaError"
+    assert evidence.result.graded.rollout.failure.provider_status_code == 401
 
 
 @pytest.mark.asyncio
@@ -224,10 +224,10 @@ async def test_lost_connection_during_grading_keeps_the_sampled_rollout(worker_c
     evidence = await rollout_evidence(worker_config, factory, grader=grader, verifier_factory=UnavailableVerifier())
     assert factory.creations == 1
     assert evidence.waits == []
-    assert evidence.result.failure.exception_type == "TaskMachineError"
-    assert evidence.result.failure.operation == "grade"
-    assert evidence.result.failure.retry_disposition is RetryDisposition.TRANSIENT
-    assert evidence.result.steps
+    assert evidence.result.graded.rollout.failure.exception_type == "TaskMachineError"
+    assert evidence.result.graded.rollout.failure.operation == "grade"
+    assert evidence.result.graded.rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
+    assert evidence.result.conversation.steps
     assert evidence.batch["error_treatments"] == ["mask"]
     assert evidence.batch["exclude_from_baseline"] == [True]
     assert not any(evidence.batch["loss_masks"][0])
@@ -264,10 +264,12 @@ async def test_yaml_spec_worker_retries_machine_start(tmp_path):
         (result,) = await worker.generate(request)
     finally:
         await worker.shutdown()
-    assert result.failure is None
+    assert result.graded.rollout.failure is None
     assert factory.creations == 3
     assert waits == [1, 2]
-    final = read_rollout(run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.rollout_id)
+    final = read_rollout(
+        run_records_root(str(tmp_path)), attempt_id=attempt_id, rollout_id=result.graded.rollout.rollout_id
+    )
     assert final is not None
     records = read_rollout_group(run_records_root(str(tmp_path)), attempt_id=attempt_id, group_id=final.attempt.group_id)
     assert [record.attempt.retry_index for record in records] == [0, 1, 2]
@@ -287,8 +289,8 @@ async def test_model_failure_after_sampled_work_does_not_restart(worker_config, 
     evidence = await rollout_evidence(worker_config, factory, replies=replies)
     assert factory.creations == 1
     assert evidence.waits == []
-    assert evidence.result.steps
-    assert evidence.result.failure.retry_disposition is RetryDisposition.TRANSIENT
+    assert evidence.result.conversation.steps
+    assert evidence.result.graded.rollout.failure.retry_disposition is RetryDisposition.TRANSIENT
 
 
 @pytest.mark.asyncio
@@ -308,11 +310,11 @@ async def test_agent_setup_retries_signal_exit(worker_config, exit_code, retries
         environment=environment,
         retry=RetrySettings(max_retries=1, jitter=0),
     )
-    assert evidence.result.failure is not None
-    assert evidence.result.failure.diagnostics["setup_exit_code"] == exit_code
-    assert evidence.result.failure.diagnostics["setup_stderr"] == setup_error
-    assert evidence.result.failure.retry_disposition is disposition
-    assert evidence.result.metrics["rollout_retries"] == retries
+    assert evidence.result.graded.rollout.failure is not None
+    assert evidence.result.graded.rollout.failure.diagnostics["setup_exit_code"] == exit_code
+    assert evidence.result.graded.rollout.failure.diagnostics["setup_stderr"] == setup_error
+    assert evidence.result.graded.rollout.failure.retry_disposition is disposition
+    assert evidence.result.graded.rollout.metrics["rollout_retries"] == retries
     assert len(evidence.waits) == retries
 
 
@@ -360,6 +362,6 @@ async def test_unconfirmed_cleanup_keeps_a_transient_startup_failure_terminal(wo
     assert shutdown.value.subgroup(lambda error: error is close_error) is not None
     assert factory.creations == 1
     assert waits == []
-    assert not result.steps
+    assert not result.conversation.steps
     assert result.grade.diagnostics[CLEANUP_ERRORS_DIAGNOSTIC]
-    assert result.failure.retry_disposition is RetryDisposition.TRANSIENT
+    assert result.graded.rollout.failure.retry_disposition is RetryDisposition.TRANSIENT

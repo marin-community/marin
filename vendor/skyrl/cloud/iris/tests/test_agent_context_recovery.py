@@ -123,7 +123,7 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
         batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
-    assert result.failure is None
+    assert result.graded.rollout.failure is None
     assert result.grade.status == Outcome.GRADED
     assert batch["response_ids"] == [[3]]
     assert batch["loss_masks"] == [[1]]
@@ -174,9 +174,9 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
         await worker.shutdown()
 
     assert (result.grade.status, result.grade.reward) == (Outcome.GRADED, 1.0)
-    assert result.failure is None
-    assert result.steps == result.response_token_ids == ()
-    assert batch["verification_results"][0].score == 1.0
+    assert result.graded.rollout.failure is None
+    assert result.conversation.steps == result.conversation.response_token_ids == ()
+    assert batch["verification_results"][0].reward == 1.0
     assert batch["loss_masks"] == [[0]]
     assert batch["rollout_logprobs"][0] == pytest.approx([0.0])
 
@@ -230,7 +230,7 @@ async def test_training_machine_limit_leaves_inline_work_unblocked(agent_harness
             await first_creation.wait()
             assert machines.creations == 1
             release_machine.set()
-        assert all(result.failure is None for result in pending.result())
+        assert all(result.graded.rollout.failure is None for result in pending.result())
         assert machines.creations == 2
     finally:
         await worker.shutdown()

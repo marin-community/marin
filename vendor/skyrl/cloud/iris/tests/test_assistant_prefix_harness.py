@@ -166,11 +166,11 @@ async def test_assistant_prefix_worker_preserves_continuation_and_rejects_parsed
     if parsed_channel:
         assert result.grade.status != Outcome.GRADED
         return
-    assert result.messages[-1] == {"role": "assistant", "content": response}
-    assert result.prompt_token_ids == (1, 2)
-    assert result.response_token_ids == (11, 12, 13)
-    assert result.loss_mask == (1, 1, 1)
-    assert result.logprobs == (-0.1, -0.2, -0.3)
+    assert result.conversation.messages[-1] == {"role": "assistant", "content": response}
+    assert result.conversation.prompt_token_ids == (1, 2)
+    assert result.conversation.response_token_ids == (11, 12, 13)
+    assert result.conversation.loss_mask == (1, 1, 1)
+    assert result.conversation.logprobs == (-0.1, -0.2, -0.3)
 
 
 @pytest.mark.asyncio
@@ -236,8 +236,8 @@ async def test_assistant_prefix_worker_grades_only_an_ended_turn_without_its_ter
     finally:
         await worker.shutdown()
     assert result.grade.reward == reward
-    assert result.messages[-1]["content"] == content
-    assert result.response_token_ids == (7, stop_token)
+    assert result.conversation.messages[-1]["content"] == content
+    assert result.conversation.response_token_ids == (7, stop_token)
 
 
 @pytest.mark.asyncio
