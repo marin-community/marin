@@ -29,7 +29,7 @@ import pyarrow.parquet as pq
 from evalrecords.metric_selection import PUBLICATION_METRICS, base_metric, declared_sample_metric, primary_filter
 from evalrecords.records import BenchmarkMetricRef, EvalRunRecord, MetricKind
 from evalrecords.rollout_attempts import RUN_OBJECT
-from evalrecords.rollout_results import logical_samples
+from evalrecords.rollout_results import logical_samples, terminal_attempts
 from finestore.eval import (
     ARCHIVE_SAMPLES_TABLE,
     FILTER_COLUMN,
@@ -41,12 +41,14 @@ from finestore.eval import (
     sample_from_archive_row,
     samples_schema,
 )
-from finestore.layout import FormatVersionError
+from finestore.layout import BlobTables, FormatVersionError
 from finestore.migrations import LEGACY_READ_FORMAT_VERSION, LegacyReadView
 from finestore.reader import ReadView
 from fsspec.core import url_to_fs
 from pydantic import BaseModel, ConfigDict
 from rigging.filesystem.storage_path import StoragePath
+
+from .attempt_transcript import attempt_trajectory
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +57,9 @@ CACHE_TTL = 120.0
 # A lazily-loaded trajectory is capped so one request cannot pull an unbounded object into memory.
 # Trajectories run tens of KB to a few MB; 16 MiB leaves headroom while refusing a pathological file.
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
+# An attempt's evidence repeats the conversation on every step, so it is far larger than the
+# transcript served from it; evidence past this size is refused before it is read.
+MAX_EVIDENCE_BYTES = 256 * 1024 * 1024
 
 # The finestore reference scheme a migrated sample uses for its trajectory.
 _ARCHIVE_URI_PREFIX = "finestore://"
@@ -65,6 +70,8 @@ _VERIFIER_URI_PREFIX = "harbor-verifier://"
 # The streams a Harbor verifier writes under a trial attempt, by the name the browser shows.
 _VERIFIER_RELPATHS = {"stdout": "verifier/test-stdout.txt", "stderr": "verifier/test-stderr.txt"}
 _STREAM_NOT_WRITTEN = "not written by this trial"
+# A curated attempt's conversation, addressed by the evidence blob the attempt recorded.
+_ATTEMPT_URI_PREFIX = "evaluation-attempt://"
 _HARBOR_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
 
 
@@ -186,6 +193,7 @@ class _TtlCache(Generic[T]):
 _table_cache: _TtlCache[pa.Table] = _TtlCache(CACHE_TTL)
 _artifact_cache: _TtlCache[ArtifactResponse] = _TtlCache(CACHE_TTL)
 _discovery_cache: _TtlCache[tuple[int, tuple[str, ...]]] = _TtlCache(CACHE_TTL)
+_attempt_blob_cache: _TtlCache[dict[tuple[str, str], str]] = _TtlCache(CACHE_TTL)
 # Wrapped in a tuple so a trial with no selected attempt is remembered as well as one with.
 _attempt_dir_cache: _TtlCache[tuple[StoragePath | None]] = _TtlCache(CACHE_TTL)
 
@@ -242,6 +250,23 @@ def _archive_task_table(results_path: str, task: str) -> pa.Table:
         table = pa.table({})
     _table_cache.put(key, table)
     return table
+
+
+def _attempt_evidence_blobs(results_path: str) -> dict[tuple[str, str], str]:
+    """The evidence blob of each logical trial in a curated run, by sample ``(trial_id, doc_id)``."""
+    cached = _attempt_blob_cache.get(results_path)
+    if cached is not None:
+        return cached
+    reader = _archive_view(results_path)
+    blobs = {}
+    if reader.read_blob(RUN_OBJECT) is not None:
+        blobs = {
+            (f"{row['dataset']}/{row['trial']}/{row['retry']}", row["task_id"]): row["result_blob"]
+            for row in terminal_attempts(reader).values()
+            if row["result_blob"]
+        }
+    _attempt_blob_cache.put(results_path, blobs)
+    return blobs
 
 
 # --------------------------------------------------------------------------------------------------
@@ -463,9 +488,13 @@ def fetch_samples(
     page_indices = indices[offset : offset + limit]
     page_rows = table.take(pa.array(page_indices, type=pa.int64())).to_pylist(maps_as_pydicts="strict")
     page = []
+    attempt_blobs = _attempt_evidence_blobs(results_path) if page_rows and "trial_id" in page_rows[0] else {}
     for row, index in zip(page_rows, page_indices, strict=True):
         sample = SampleRow.model_validate(sample_from_archive_row(row).model_dump())
         trial_id = row.get("trial_id") or ""
+        attempt_blob = attempt_blobs.get((trial_id, sample.doc_id))
+        if sample.trajectory_uri is None and attempt_blob is not None:
+            sample = sample.model_copy(update={"trajectory_uri": f"{_ATTEMPT_URI_PREFIX}{attempt_blob}"})
         if sample.kind is SampleKind.AGENTIC and _HARBOR_TRIAL_ID.fullmatch(trial_id):
             artifacts: dict[str, object] = {
                 "trial_id": trial_id,
@@ -563,6 +592,39 @@ def _resolve_archive_artifact(results_path: str, uri: str, max_bytes: int) -> Ar
     )
 
 
+def _resolve_attempt_trajectory(results_path: str, uri: str, max_bytes: int) -> ArtifactResponse:
+    """Resolve an ``evaluation-attempt://`` reference to the attempt's conversation as a trajectory.
+
+    The cap applies to the trajectory: evidence repeats the conversation on every step, so the blob
+    is far larger than what is served.
+    """
+    name = uri.removeprefix(_ATTEMPT_URI_PREFIX)
+    try:
+        reader = _archive_view(results_path)
+        descriptor = reader.point(BlobTables.DESCRIPTORS, name=name)
+        if descriptor is None:
+            return _unavailable_artifact(uri, "attempt evidence is not present in the archive")
+        if descriptor["size"] > MAX_EVIDENCE_BYTES:
+            return _unavailable_artifact(
+                uri,
+                f"attempt evidence is {descriptor['size']} bytes; exceeds the {MAX_EVIDENCE_BYTES}-byte cap",
+                size=descriptor["size"],
+                truncated=True,
+            )
+        text = json.dumps(attempt_trajectory(json.loads(reader.read_blob(name))))
+    except Exception as exc:
+        logger.info("attempt evidence resolve failed for %s: %s", uri, exc)
+        return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
+    size = len(text.encode())
+    if size > max_bytes:
+        return _unavailable_artifact(
+            uri, f"transcript is {size} bytes; exceeds the {max_bytes}-byte cap", size=size, truncated=True
+        )
+    return ArtifactResponse(
+        available=True, reason=None, uri=uri, media_type="application/json", size=size, truncated=False, text=text
+    )
+
+
 def _selected_attempt_dir(results_path: str, trial_id: str) -> StoragePath | None:
     """The attempt directory Harbor selected for a trial, or None without one unambiguous trial result.
 
@@ -630,7 +692,8 @@ def _fetch_trial_artifact(
 def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> ArtifactResponse:
     """Resolve one sample-referenced artifact URI to decoded text, size-capped.
 
-    A ``finestore://`` reference resolves from the run's archive. ``sotopia-summary://`` and
+    A ``finestore://`` reference resolves from the run's archive, and ``evaluation-attempt://`` from a
+    curated attempt's evidence blob, converted to a trajectory. ``sotopia-summary://`` and
     ``harbor-verifier://`` references resolve by trial ID under the run's Harbor job tree. Legacy
     ``gs://``/``s3://`` URIs are resolved in place, path-restricted to under ``results_path``.
     Anything missing, out of tree, or oversized returns ``available=False`` with a reason instead of
@@ -648,6 +711,13 @@ def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_A
     if uri.startswith(_ARCHIVE_URI_PREFIX):
         response = _resolve_archive_artifact(results_path, uri, max_bytes)
         if response.available:
+            _artifact_cache.put(cache_key, response)
+        return response
+
+    if uri.startswith(_ATTEMPT_URI_PREFIX):
+        # An over-cap answer is cached too: reaching it means reading and parsing the whole evidence.
+        response = _resolve_attempt_trajectory(results_path, uri, max_bytes)
+        if response.available or response.truncated:
             _artifact_cache.put(cache_key, response)
         return response
 

@@ -6,6 +6,8 @@ import json
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from evaldash.attempt_transcript import attempt_trajectory
+from evaldash.fixtures import build_native_fixtures
 from evaldash.samples import fetch_artifact, fetch_samples, list_sample_tasks
 from evalrecords.lm_eval_samples import export_lm_eval_samples, sample_from_lm_eval
 from evalrecords.records import MetricKind
@@ -613,3 +615,48 @@ def test_harbor_verifier_output_is_available_to_sample_viewer(tmp_path) -> None:
     assert stderr.available is False
     assert stderr.reason == "not written by this trial"
     assert fetch_artifact(str(results), f"harbor-verifier://{trial_id}/../../result.json").available is False
+
+
+def test_curated_generation_sample_links_its_attempt_conversation(tmp_path) -> None:
+    build_native_fixtures(str(tmp_path))
+    results = str(tmp_path / "native-fixture-gsm8k-0shot" / "results")
+
+    row, other = fetch_samples(results, "gsm8k-0shot", offset=0, limit=2, correct="all").rows
+    artifact = fetch_artifact(results, row.trajectory_uri)
+    capped = fetch_artifact(results, other.trajectory_uri, max_bytes=16)
+
+    assert not capped.available
+    assert artifact.available
+    assert not fetch_artifact(results, "evaluation-attempt://evaluation/attempts/absent.json").available
+    user, agent = json.loads(artifact.text)["steps"]
+    assert (user["source"], agent["source"]) == ("user", "agent")
+    assert agent["message"].startswith("The answer is")
+    assert "adding the terms" in agent["reasoning_content"]
+    assert agent["metrics"] == {"prompt_tokens": 16, "completion_tokens": 8}
+
+
+def test_attempt_trajectory_attaches_turns_and_tool_results_to_the_replies_that_made_them() -> None:
+    call = {"id": "call-1", "function": {"name": "bash", "arguments": '{"command": "ls"}'}}
+    messages = [
+        {"role": "system", "content": "Use the shell."},
+        {"role": "user", "content": "How many files are in /tmp?"},
+        {"role": "assistant", "content": "None."},
+        {"role": "user", "content": "List the files."},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call-1", "content": "a.txt"},
+        {"role": "assistant", "content": "There is one file."},
+    ]
+    look = {"metadata": {"reasoning": "Look first."}, "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+    done = {"metadata": {}, "usage": {"prompt_tokens": 14, "completion_tokens": 5}, "stop_reason": "stop"}
+    steps = [{"messages": messages[:5], "turn": look}, {"messages": messages, "turn": done}]
+
+    trajectory = attempt_trajectory({"conversations": [{"messages": messages, "steps": steps}]})
+
+    assert [step["source"] for step in trajectory["steps"]] == ["system", "user", "agent", "user", "agent", "agent"]
+    example, called = trajectory["steps"][2], trajectory["steps"][4]
+    assert example["reasoning_content"] is None
+    assert example["metrics"] == {}
+    assert called["reasoning_content"] == "Look first."
+    assert called["tool_calls"] == [{"tool_call_id": "call-1", "function_name": "bash", "arguments": {"command": "ls"}}]
+    assert called["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.txt"}]
+    assert trajectory["final_metrics"] == {"total_prompt_tokens": 24, "total_completion_tokens": 7}
