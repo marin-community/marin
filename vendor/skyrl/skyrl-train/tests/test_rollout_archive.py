@@ -13,6 +13,7 @@ from finestore.rl.rollouts import (
     GradeStatus,
     GradeVerdict,
     GraderSource,
+    RolloutLog,
     TaskInputRow,
     iter_rollout_conversations,
     iter_rollouts,
@@ -345,6 +346,52 @@ async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     [grade] = record.attempt.grades
     assert (grade.source, grade.score) == (GraderSource.TASK_GRADING, 1.0)
     assert (record.attempt.outcome.status, record.attempt.outcome.reward) == (GradeStatus.SUBMISSION_FAILURE, 0.0)
+
+
+@pytest.mark.parametrize("cancel_waiters", [False, True], ids=["active", "cancelled"])
+@pytest.mark.asyncio
+async def test_archive_reports_commit_failure(tmp_path, monkeypatch, cancel_waiters):
+    failure = OSError("archive storage unavailable")
+
+    def fail_commit(self, records, artifacts):
+        raise failure
+
+    monkeypatch.setattr(RolloutLog, "write", fail_commit)
+    task = text_task()
+    task_row = task_input(lowered_task(task))
+    archive = RolloutArchive(str(tmp_path), "attempt", "run")
+    submitted = asyncio.Queue()
+
+    async def write(group_id):
+        rollout = TrainingRollout(
+            task_id=task.id,
+            messages=(),
+            prompt_token_ids=(1,),
+            response_token_ids=(2,),
+            loss_mask=(1,),
+            logprobs=None,
+            grade=GradeResult(Outcome.GRADED, 1.0),
+            stop_reason="stop",
+            rollout_id=group_id,
+        )
+        completed = CompletedRollout(rollout, task_row, TrajectoryID(group_id, 0), group_id, 0, 123)
+        submitted.put_nowait(group_id)
+        await archive.write_group((completed,), BatchMetadata(1, "train"), {})
+
+    waiters = [asyncio.create_task(write(group_id)) for group_id in ("first", "second")]
+    for _ in waiters:
+        await submitted.get()
+    if cancel_waiters:
+        for waiter in waiters:
+            waiter.cancel()
+        await asyncio.gather(*waiters, return_exceptions=True)
+        with pytest.raises(OSError, match="archive storage unavailable"):
+            await archive.close()
+    else:
+        try:
+            assert await asyncio.gather(*waiters, return_exceptions=True) == [failure, failure]
+        finally:
+            await archive.close()
 
 
 @pytest.mark.asyncio
