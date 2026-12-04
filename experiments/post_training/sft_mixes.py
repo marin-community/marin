@@ -71,6 +71,9 @@ _V10_1_RELEASE = ArtifactStep.adopt(
     read_only=True,
 )
 # Cap 256 and lookahead 128 are the packing the Exp3 runtime used for these caches.
+# The recomputed assistant-only mask equals the release's stored loss weights on every chat source
+# but sft/source/calibforge-relay/terminus2 (1.1% of the mixture weight), whose stored weights
+# score only some assistant turns; serialized chat scores all of them. Accepted for these presets.
 V10_1 = PreparedData(
     apply(
         "documents/sft-mixes/exp3-v10-1-packed",
