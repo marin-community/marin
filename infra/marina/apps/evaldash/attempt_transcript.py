@@ -78,7 +78,7 @@ def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _not_run_reason(harness: object, answer: object) -> str | None:
-    """Why the harness ran nothing from a reply, read from the prompt it sent next, or None if it ran."""
+    """Return the rejection reason if the harness's next prompt matches a known rejection prefix."""
     if not isinstance(answer, str):
         return None
     for rule in REPLY_NOT_RUN.get(harness, ()):
@@ -123,7 +123,6 @@ def _terminus_reply(content: object) -> dict[str, Any] | None:
     }
     if reply.get("task_complete"):
         step["annotations"] = {"task_complete": json.dumps(reply["task_complete"])}
-    # The reply as the model wrote it, for a reader who wants the exact text.
     step["extra"] = {"raw_message": content}
     return step
 
@@ -171,12 +170,8 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
     reason when the model produced it. A tool message joins the agent step that called it; every
     other message is its own step.
 
-    A harness starts a conversation whenever it opens a model session: one per request when it sends
-    the whole history each time, or one per context handoff. Such a conversation opens with messages
-    an earlier one already holds. Those appear once, and a conversation that does not simply carry on
-    from the one before it says on its first step which earlier step its context resumes from. A
-    harness that compacts its context sends a summary followed by the recent messages it kept; those
-    appear once too, and the summary says which steps follow it.
+    Repeated prefixes appear once. When a conversation resumes at an earlier step, its first new
+    step names that point. A compaction summary lists the earlier steps the harness sent after it.
     """
     steps: list[dict[str, Any]] = []
     harness = (((evidence.get("item") or {}).get("operation") or {}).get("harness") or {}).get("kind")

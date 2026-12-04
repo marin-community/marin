@@ -30,7 +30,7 @@ export interface TranscriptStep {
   outputs: string[]
   usage: [string, number][]
   annotations: [string, string][]
-  /** Why the harness ran nothing from this reply; null when it ran. */
+  /** The rejection reason when the transcript identifies a reply the harness skipped. */
   notRun: string | null
 }
 
@@ -51,7 +51,6 @@ export interface ToolArgument {
   tone: 'removed' | 'added' | null
 }
 
-/** The annotation a converter puts on a reply whose commands or tool calls the harness never ran. */
 const NOT_RUN = 'not_run'
 const INLINE_ARGUMENT_CHARS = 80
 const SUMMARY_CHARS = 60
@@ -155,12 +154,12 @@ export function stepSummary(step: TranscriptStep): string {
   return clipped(typeof ran === 'string' ? ran : first.name) + more
 }
 
+const UNSAFE_INTEGER = /\d{16,}/
+
 /**
  * The fields of text that wraps multi-line output in a JSON object, as a shell tool that reports
  * `{"returncode": 0, "output": "…"}` does, so the output reads as lines. Null for any other text.
  */
-const UNSAFE_INTEGER = /\d{16,}/
-
 export function wrappedOutput(text: string): Record<string, unknown> | null {
   if (!text.startsWith('{')) return null
   // A number too long to hold exactly would be shown rounded, so such output stays as text.
@@ -186,7 +185,7 @@ export function escapesWrittenOut(text: string): string {
   return text.replace(/\\([nt"\\/])/g, (_, escaped: string) => ESCAPES[escaped])
 }
 
-/** Whether a message is JSON or similar markup, which is shown as written and not as prose. */
+/** Detect an opening JSON object or array delimiter even when the reply is incomplete. */
 export function writtenAsData(message: string): boolean {
   return /^\s*[{[]/.test(message)
 }
