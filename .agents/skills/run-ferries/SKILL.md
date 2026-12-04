@@ -96,8 +96,7 @@ uv run iris --cluster=marin job run --no-wait --cpu=1 --memory=2G --extra=cpu \
   -- python -m experiments.ferries.daily
 ```
 
-Ferries and canaries are `ci-testing` jobs, and a daily ferry is tagged with its run issue; see
-[job tags](../use-iris/references/job-tags.md).
+See [job tags](../use-iris/references/job-tags.md) for the tracking flags.
 
 After launch, capture and post to the issue:
 - Iris job id (printed by `iris job run`, form `/<user>/iris-run-job-YYYYMMDD-HHMMSS`)
