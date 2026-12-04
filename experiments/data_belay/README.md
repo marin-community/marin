@@ -319,9 +319,39 @@ answer BPB −4.9%, choice loss −2.6%) and amplifies educational text's gain o
 −2.4% and −3.7%). The weighting alone does not explain the change: averaging answer BPB relative to the control, as
 knowledge now does, calls FineWeb-Edu 20% `better` only at d1024, and Edu against FineWeb only at d768.
 
+## Eval contamination
+
+Supply a JSON manifest for group-specific, already built Datakit Blooms. Build each Bloom from the exact verdict
+eval revisions and splits you intend to claim, using `build_eval_bloom_step` with 13-word features, contiguous stride,
+blank-line paragraphs, a 50% overlap threshold and two distinct matches. Give the step's output directory: the scan
+reads the feature version and ngram config from its artifact and rejects a Bloom built any other way. Coverage lists describe the records actually indexed, so only declare a set when its Bloom
+matches the run's eval source. A broad general-purpose Datakit Bloom does not establish this coverage by itself.
+
+```json
+{
+  "groups": {
+    "knowledge": {
+      "bloom_dir": "/path/to/pinned/knowledge-bloom",
+      "eval_sets": ["trivia_qa"]
+    }
+  },
+  "drop_set_dirs": ["/path/to/drop-sets/_global"]
+}
+```
+
+This example measures the indexed TriviaQA set. The report names the missing knowledge sets, all Paloma and
+Uncheatable subsets, and the remaining Eval Policy verdict sets. A scan records the share of prepared documents
+that match at least one covered set per group and leaves the candidate data intact. `drop_set_dirs` lists the
+Datakit corpus-common ngram drop sets to ignore, as Datakit decon does. Without them, the counts are an upper bound on
+what Datakit decon would mark, and the command output says so.
+
 ## Limits
 
-- No contamination scan yet: a gain on one eval set alone needs a check for leakage.
+- A gain on one eval set alone needs a check for leakage. Both prepare commands can scan the decoded documents in
+  the prepared train cache using `--eval-scan-manifest PATH`. The command prints marked-document fractions for
+  configured verdict groups and names the uncovered sets in every group. The cache manifest carries the same counts
+  and coverage. Groups without a pinned Bloom are reported as uncovered. Bloom hits are overlap indicators, and the
+  precision-oriented Datakit matcher can miss embedded or reformatted material.
 - A verdict says whether a candidate helps at one share, not how much compute it saves. For a source under serious
   consideration, run a second share (as FineMath's dose response did) and read the compute saved at equal loss off the
   control's loss curve, by hand for now.
