@@ -109,10 +109,10 @@ carries the job key plus `(task_id, attempt_id)`. `node_name` (Kubernetes) or
 
 Joining `iris.task` or `iris.task_event`: `(task_id, attempt_id)` alone is
 ambiguous, because a job name that is reused after the job ends restarts its
-task and attempt ids. Both carry `attempt_uid`; join on it. `iris.task` rows
-written before their workers and node agents carried the uid have it NULL; for
-those, match `(task_id, attempt_id)` and bound the join by the attempt's
-lifetime as well. Match `cluster` too, since the same job name can run on two
+task and attempt ids. Both carry `attempt_uid`; match on it as well. An
+`iris.task` row has it NULL when its writer did not know the uid, as in every
+row written before workers and node agents carried it and for a pod without the
+uid label; for those, bound the join by the attempt's lifetime instead. Match `cluster` too, since the same job name can run on two
 clusters at once. On the hub, where this query is meant to run, `marin`'s own
 `iris.task` rows have an empty `cluster`:
 
@@ -121,9 +121,9 @@ SELECT a.attempt_uid, max(t.memory_peak_mb) AS peak_memory_mb
 FROM "iris.controller_db__task_attempts" a
 JOIN "iris.task" t
   ON COALESCE(NULLIF(t.cluster, ''), 'marin') = a.cluster
+ AND t.task_id = a.task_id AND t.attempt_id = a.attempt_id
  AND (t.attempt_uid = a.attempt_uid
       OR (t.attempt_uid IS NULL
-          AND t.task_id = a.task_id AND t.attempt_id = a.attempt_id
           AND t.ts >= a.started_at AND t.ts <= coalesce(a.finished_at, now())))
 WHERE a.root_job_id = '/user/job' AND a.state = 'TASK_STATE_SUCCEEDED'
   AND a.ts >= now() - INTERVAL '7 days' AND t.ts >= now() - INTERVAL '7 days'

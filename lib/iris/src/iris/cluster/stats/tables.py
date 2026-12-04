@@ -401,9 +401,10 @@ class IrisTaskAttempt:
     """A snapshot of one controller ``task_attempts`` row, written when the attempt changes.
 
     An attempt is identified by ``attempt_uid``. ``(task_id, attempt_id)`` repeats
-    when a job name is reused, so a join to ``iris.task_event`` or ``iris.task`` uses
-    their ``attempt_uid``. ``iris.task`` rows written before that column existed have
-    it NULL; such a join also needs ``ts`` between ``started_at`` and ``finished_at``. ``(cluster, root_job_id,
+    when a job name is reused, so a join to ``iris.task_event`` or ``iris.task`` also
+    matches their ``attempt_uid``. An ``iris.task`` row's uid is NULL when its writer did
+    not know it (rows from before the column existed, a pod without the uid label); for
+    such rows the join needs ``ts`` between ``started_at`` and ``finished_at`` instead. ``(cluster, root_job_id,
     root_submitted_at_ms, job_id, submitted_at_ms)`` joins ``iris.controller_db__jobs``. ``node_name`` (Kubernetes)
     or ``worker_id`` (worker VMs) places the attempt on a machine.
     """
