@@ -25,6 +25,11 @@ class BankOptimizer(StrEnum):
     ADAM = "adam"
 
 
+class MomentumDtype(StrEnum):
+    FLOAT32 = "float32"
+    BFLOAT16 = "bfloat16"
+
+
 _EXPERT_BANK_SUFFIXES = (".expert_mlp.w_gate", ".expert_mlp.w_up", ".expert_mlp.w_down")
 
 
@@ -168,6 +173,7 @@ def scale_with_grug_muonh(
     coefficient_type: CoefficientType = "quintic",
     use_syrk: bool = True,
     expert_normalization: ExpertNormalization = ExpertNormalization.ALL_EXPERTS,
+    momentum_dtype: jnp.dtype | None = None,
 ) -> optax.GradientTransformation:
     """MuonH transform for the stacked hero model: Newton-Schulz direction + Frobenius hyperball step."""
     expert_normalization = ExpertNormalization(expert_normalization)
@@ -178,6 +184,7 @@ def scale_with_grug_muonh(
         muon_eps=muon_eps,
         coefficient_type=coefficient_type,
         use_syrk=use_syrk,
+        momentum_dtype=momentum_dtype,
     )
 
     def init_fn(params):
@@ -227,6 +234,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     ``expert_normalization`` selects a shared Frobenius sphere for each layer's
     routed expert bank or a separate sphere for each routed expert.
     ``bank_optimizer`` can route the scanned 4-D expert banks to Adam.
+    ``momentum_dtype`` stores the MuonH momentum in that dtype instead of the parameters'.
     """
 
     adam_lr: float = 6e-4
@@ -246,6 +254,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
     bank_optimizer: BankOptimizer = field(
         default=BankOptimizer.MUONH, metadata={"fingerprint_omit_value": BankOptimizer.MUONH}
     )
+    momentum_dtype: MomentumDtype | None = field(default=None, metadata={"fingerprint_omit_value": None})
 
     def __post_init__(self):
         extension = self.schedule_extension
@@ -283,6 +292,7 @@ class GrugMoeMuonHConfig(OptimizerConfig):
                         coefficient_type=self.coefficient_type,
                         use_syrk=self.use_syrk,
                         expert_normalization=self.expert_normalization,
+                        momentum_dtype=None if self.momentum_dtype is None else jnp.dtype(self.momentum_dtype),
                     )
                 )
                 components.append(_match_named_update_sharding())
@@ -351,6 +361,7 @@ __all__ = [
     "BankOptimizer",
     "ExpertNormalization",
     "GrugMoeMuonHConfig",
+    "MomentumDtype",
     "ScheduleExtension",
     "scale_with_grug_muonh",
 ]
