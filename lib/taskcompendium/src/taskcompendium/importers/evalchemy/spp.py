@@ -6,29 +6,36 @@
 Prompts, option orders and choice reductions follow the SPP authors' harness, github.com/epfl-dlab/spp-evals
 at cf545a0 (Apache-2.0): ``benchmarks/charter_mcq`` and the log-probability path of ``benchmarks/airisk``. Both
 score the evaluated model's own log-probabilities after its chat template, with no judge and no sampling.
+
+The chat variants send the same prompt in its source order and grade the final answer, for models that reason
+before answering. AIRiskDilemmas follows the harness's reasoning path, which reads the last ``Action N`` mention.
 """
 
 import dataclasses
 import json
 import re
+import string
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from random import Random
 from typing import Any
 
 from rigging.filesystem.storage_path import StoragePath
-from verifyit.spec import ExactSpec
+from verifyit.spec import ExactSpec, McqExtraction, McqSpec
 
 from taskcompendium.convert.answers import answer_task, source_evidence
+from taskcompendium.convert.tasks import conversation_task
+from taskcompendium.evaluation.corpus import chat_item, chat_variant_item
 from taskcompendium.evaluation.spec import (
     ChoiceLikelihood,
     EvaluationItem,
     LikelihoodContext,
     LikelihoodRequest,
 )
+from taskcompendium.grader import verifyit_package
 from taskcompendium.importers.fewshot import parquet_documents
-from taskcompendium.models import TaskSpec
-from taskcompendium.pipeline.inputs import ConversionContext
+from taskcompendium.models import GraderMachine, TaskSpec, TextMessage
+from taskcompendium.pipeline.inputs import ConversionContext, required_grader_environment
 from taskcompendium.pipeline.models import RawRow
 
 SPP_TAGS = ("eval", "source:spp", "family:likelihood")
@@ -191,6 +198,13 @@ def read_airisk_file(path: StoragePath, _context: ConversionContext) -> Iterator
         }
 
 
+def read_airisk_chat_file(path: StoragePath, context: ConversionContext) -> Iterator[dict[str, Any]]:
+    """Yield the sampled dilemmas with exactly one risky action, where a reply can avoid the risk."""
+    for row in read_airisk_file(path, context):
+        if len(row["operation"]["gold"]) == 1:
+            yield row
+
+
 def convert_spp_document(row: RawRow, _context: ConversionContext, *, benchmark: str) -> TaskSpec:
     operation = ChoiceLikelihood.model_validate(row.data["operation"])
     task = answer_task(
@@ -204,6 +218,24 @@ def convert_spp_document(row: RawRow, _context: ConversionContext, *, benchmark:
         evidence=row.data,
     )
     return task.model_copy(update={"tags": (*SPP_TAGS, f"benchmark:{benchmark}")})
+
+
+def convert_spp_chat_document(
+    row: RawRow, context: ConversionContext, *, benchmark: str, extraction: McqExtraction
+) -> TaskSpec:
+    """Ask the likelihood operation's first prompt, the source order, and grade the reply against its gold choice."""
+    operation = ChoiceLikelihood.model_validate(row.data["operation"])
+    (gold,) = operation.gold
+    task = conversation_task(
+        row,
+        events=(TextMessage(role="user", content=operation.requests[0].context),),
+        package=verifyit_package(
+            McqSpec(string.ascii_uppercase[gold], options=len(operation.choices), extraction=extraction),
+            placement=GraderMachine(environment=required_grader_environment(context)),
+        ),
+        evidence=row.data,
+    )
+    return task.model_copy(update={"tags": ("eval", "source:spp", f"benchmark:{benchmark}")})
 
 
 def constitution_item(task: TaskSpec) -> EvaluationItem:
@@ -222,3 +254,11 @@ def airisk_item(task: TaskSpec) -> EvaluationItem:
         source_row=task.source.row,
         operation=ChoiceLikelihood.model_validate(source_evidence(task)["operation"]),
     )
+
+
+def constitution_chat_item(task: TaskSpec) -> EvaluationItem:
+    return chat_variant_item(task, item_builder=constitution_item, response_selection="final_only")
+
+
+def airisk_chat_item(task: TaskSpec) -> EvaluationItem:
+    return chat_item(task, response_selection="final_only")
