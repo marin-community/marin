@@ -528,12 +528,12 @@ def rollout_counter_metrics(group_metrics: Sequence[dict[str, float]]) -> dict[s
             ):
                 rollout_metrics[name] = rollout_metrics.get(name, 0.0) + value
 
-    # Ratio metrics under the summed prefix are recomputed from their counts;
+    # The masked-timeout fraction is derived from the summed counts here;
     # summing the per-batch fractions would weight batches wrongly.
-    if any(MASKED_TIMEOUT_FRACTION_METRIC in metrics for metrics in group_metrics):
-        total_timeouts = rollout_metrics.get(TIMEOUTS_METRIC, 0.0)
+    total_timeouts = rollout_metrics.get(TIMEOUTS_METRIC, 0.0)
+    if total_timeouts:
         rollout_metrics[MASKED_TIMEOUT_FRACTION_METRIC] = (
-            rollout_metrics.get(MASKED_TIMEOUTS_METRIC, 0.0) / total_timeouts if total_timeouts else 0.0
+            rollout_metrics.get(MASKED_TIMEOUTS_METRIC, 0.0) / total_timeouts
         )
 
     return rollout_metrics
