@@ -295,10 +295,10 @@ def sources() -> list[RlDataSource]:
         _rebuilt_cohort(
             config=PrebuiltCohort(
                 name="calibforge-v3-rebuilt",
-                version="2026.12.04.1",
+                version="2026.12.04.2",
                 repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
-                revision="81a900abda2cc96bedf61ed66d6859a7f2ec9642",
-                expected_rows=1350,
+                revision="41eb4e300b959ab388d6788619dcb896aa6dd79d",
+                expected_rows=1347,
             ),
             info=SourceInfo(
                 data_restriction=DataRestriction.OPEN,
@@ -313,7 +313,7 @@ def sources() -> list[RlDataSource]:
                 daytona_snapshot_count=7,
                 daytona_count_basis=(
                     "production snapshot_identity over the lowered task specs at the pinned revision: "
-                    "1,350 specs, seven distinct digest-pinned base identities, zero failures"
+                    "1,347 specs, seven distinct digest-pinned base identities, zero failures"
                 ),
                 daytona_execution_failures=0,
                 oracle_validation=OracleValidation.SKIPPED,
@@ -327,12 +327,14 @@ def sources() -> list[RlDataSource]:
                         "artifact (no host-side output capture), the generated wrapper replaces the "
                         "grading machine's provisioned workspace with the agent's final one so deletions "
                         "propagate, and the archive's own verifier timeout is honored. Positive control "
-                        "pending: a no-op leg (~50 untouched workspaces, every grade 0 with >0 executed "
-                        "tests, any pristine 1.0 excluded) and a policy leg (production Mochi or a pinned "
-                        "API model, bar at least one graded 1.0 with a byte-diffed workspace)"
+                        "passed on both legs: the no-op leg graded 48 of 50 untouched workspaces exactly 0 "
+                        "with 491 executed tests recorded through the artifact path and zero tool calls "
+                        "(the two holdouts were the verifier timeouts now excluded), and the policy leg "
+                        "(pinned Together GLM-5.3-Flash through the same harness) produced graded 1.0s "
+                        "with tool calls and byte-diffed workspaces on tasks the no-op leg graded 0"
                     ),
-                    reviewed=1350,
-                    admitted=1350,
+                    reviewed=1347,
+                    admitted=1347,
                     level=OversightLevel.NONE,
                 ),
                 notes=(
@@ -349,11 +351,13 @@ def sources() -> list[RlDataSource]:
                     "trailing 12 KiB after the receipt, so the pytest summary lands inside the grader "
                     "command's 16 KiB head-capture where v2's apt-get noise consumed it (1,455 of 2,901 "
                     "captured stdouts truncated). The archive's own verifier timeout replaces the "
-                    "lowering's flat default. Seven defect tasks from #105's control are excluded: six "
+                    "lowering's flat default. Ten defect tasks are excluded: six from #105's control "
                     "whose verifiers execute zero tests in the rebuilt environment (two ship no Python "
                     "interpreter for pytest, two crash at collection, two run tests but write no CTRF "
-                    "report so the executed-test count cannot be recorded) and one pre-solved task whose "
-                    "untouched workspace already grades 1.0. 1,350 tasks, seven digest-pinned bases, "
+                    "report so the executed-test count cannot be recorded), one pre-solved task whose "
+                    "untouched workspace already grades 1.0, two from the v3 positive control whose "
+                    "verifiers run past their own declared 600 s timeout, and one that writes no CTRF "
+                    "report even under a working agent. 1,347 tasks, seven digest-pinned bases, "
                     "importer_revision 5. Upstream: "
                     "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f. "
                     "The repository is private pending release."

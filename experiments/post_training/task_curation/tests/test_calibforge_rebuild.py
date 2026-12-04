@@ -420,17 +420,21 @@ def test_the_wrapper_emits_the_verifier_tail_inside_the_capture(tmp_path):
 
 
 def test_rebuild_cohort_excludes_verifier_failures_and_pre_solved_tasks(tmp_path):
-    """The defect evidence from #105's control excludes those tasks from the rebuilt cohort."""
+    """The defect evidence from #105's and v3's controls excludes those tasks from the rebuilt cohort."""
     cohort = tmp_path / "cohort.parquet"
     verifier_failed = "contrastive_solver/mathematics_20260507_170244_001"
     pre_solved = "multi_solver/software-engineering_20260416_020953_009"
     setup_failed = "contrastive_solver/software-engineering_20260507_093408_007"
+    verifier_timed_out = "contrastive_solver/software-engineering_20260509_154924_024"
+    no_ctrf = "contrastive_solver/system-administration_20260604_194036_001"
     healthy = "contrastive_solver/data-processing_20260420_020307_004"
     payload = native_task("FROM ubuntu:24.04\nWORKDIR /app\n")
     rows = [
         {"path": verifier_failed, "source": verifier_failed, "task_binary": payload},
         {"path": pre_solved, "source": pre_solved, "task_binary": payload},
         {"path": setup_failed, "source": setup_failed, "task_binary": payload},
+        {"path": verifier_timed_out, "source": verifier_timed_out, "task_binary": payload},
+        {"path": no_ctrf, "source": no_ctrf, "task_binary": payload},
         {"path": healthy, "source": healthy, "task_binary": payload},
     ]
     schema = pa.schema([("path", pa.string()), ("source", pa.string()), ("task_binary", pa.binary())])
@@ -441,5 +445,9 @@ def test_rebuild_cohort_excludes_verifier_failures_and_pre_solved_tasks(tmp_path
     assert statuses[verifier_failed].reason == VERIFIER_FAILURES[verifier_failed]
     assert statuses[pre_solved].status == EXCLUDED_PRE_SOLVED
     assert statuses[setup_failed].status == EXCLUDED_SETUP_FAILURE
+    assert statuses[verifier_timed_out].status == EXCLUDED_VERIFIER_FAILURE
+    assert statuses[verifier_timed_out].reason == VERIFIER_FAILURES[verifier_timed_out]
+    assert statuses[no_ctrf].status == EXCLUDED_VERIFIER_FAILURE
+    assert statuses[no_ctrf].reason == VERIFIER_FAILURES[no_ctrf]
     assert statuses[healthy].status == REBUILT
     assert [row["path"] for row in outcome.lowered] == [healthy]

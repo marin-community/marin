@@ -41,7 +41,7 @@ gate, and four tasks crashed the host-side output-capture budget at grade time.
 | Output capture removed | `output_paths` is empty and the host-side capture never runs: the four tasks whose workspaces exceeded the capture's 1 MiB-per-file limit grade through the artifact path instead |
 | Verifier stdout | The wrapper redirects the archive verifier's own output to `/logs/verifier/test-stdout.txt` (preserving its exit status) and emits its trailing 12 KiB after the receipt, so the pytest summary lands inside the grader command's 16 KiB head-capture where V2's apt-get noise consumed it (1,455 of 2,901 captured stdouts truncated) |
 | Verifier timeout | The archive's own `task.toml [verifier] timeout_sec` replaces the lowering's flat 600 s default |
-| Defect exclusions | Seven tasks from #105's control are excluded: six whose verifiers execute zero tests in the rebuilt environment (two bases ship no Python interpreter for pytest, two crash at collection, two run tests but write no CTRF report so the executed-test count cannot be recorded) and one pre-solved task whose untouched workspace already grades 1.0 |
+| Defect exclusions | Ten tasks from the #105 and v3 controls are excluded: six whose verifiers execute zero tests in the rebuilt environment (two bases ship no Python interpreter for pytest, two crash at collection, two run tests but write no CTRF report so the executed-test count cannot be recorded), one pre-solved task whose untouched workspace already grades 1.0, two whose verifiers run past their own declared 600 s timeout, and one that writes no CTRF report even under a working agent (32 tool calls, changed workspace, still no report) |
 | Repair revision | `importer_revision` 5; recipe `calibforge_rebuild.py` in this repository |
 
 The receipt semantics from V2 carry over with one addition: the archive's `tests/test.sh`
@@ -64,7 +64,7 @@ preserved unchanged inside the wrapper. The rebuild changes the lowering, not th
 | --- | --- |
 | Upstream source | CalibForge V1, `smartie-continuation-20261016/calibforge` |
 | Upstream revision | `6a6429ccba098e11ea9f6297a70cb43a34670c0f` |
-| Admission set | V2's 1,357-task cohort minus the seven defect exclusions (the decontamination exclusion list is unrecoverable; the complement of the published cohort is the admission set) |
+| Admission set | V2's 1,357-task cohort minus the ten defect exclusions (the decontamination exclusion list is unrecoverable; the complement of the published cohort is the admission set) |
 | Rebuild code | `experiments/post_training/task_curation/calibforge_rebuild.py` |
 | Format | TaskCompendium task specs (one row per task) |
 
@@ -72,8 +72,8 @@ preserved unchanged inside the wrapper. The rebuild changes the lowering, not th
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt | 1,350 |
-| Excluded: verifier executes zero tests | 6 |
+| Rebuilt | 1,347 |
+| Excluded: verifier executes zero tests | 9 |
 | Excluded: pre-solved (pristine 1.0) | 1 |
 | Excluded: V1 complement | 848 |
 | Deferred | 0 |
@@ -90,12 +90,16 @@ The cohort ships no oracle solutions, so execution was qualified without one:
   generated wrapper replaces the grading machine's provisioned workspace with the
   agent's, and the archive's own verifier timeout is honored. Each property is covered
   by the rebuild's execution tests.
-- **Positive control** — pending: a no-op leg (roughly 50 untouched workspaces through
-  the full rollout engine; every grade 0 with more than zero executed tests, any
-  pristine 1.0 excluded cohort-wide) and a policy leg (production Mochi policy or a
-  pinned API model through the same harness; bar: at least one graded 1.0 with a
-  byte-diffed workspace, tool calls on the majority of rollouts, and every no-op graded
-  0).
+- **Positive control** — passed (recorded on #12730): the no-op leg ran 50 stratified
+  untouched workspaces through the full rollout engine with Daytona machines; 48/50
+  graded exactly 0 with 491 executed tests recorded (CTRF-verified through the
+  artifact path), zero pristine 1.0s, zero tool calls; the four output-capture
+  RuntimeError tasks from #105 all graded through the artifact path. The policy leg
+  (pinned Together GLM-5.3-Flash through the same harness) produced graded 1.0s with
+  tool calls and byte-diffed workspaces on tasks the no-op leg graded 0; the auditor
+  verified every 1.0 had tool calls, a changed workspace, and a no-op 0. The control's
+  three holdouts (two verifier timeouts at the native budget, one no-CTRF under a
+  working agent) are excluded above.
 - **Reward contract** — unchanged from V2: JSON_METRICS-first with the NUMBER fallback;
   a verifier that writes no reward file leaves no receipt and the fallback reports the
   grading failure rather than a graded 0.0.

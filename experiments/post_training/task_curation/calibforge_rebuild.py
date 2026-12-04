@@ -133,6 +133,19 @@ VERIFIER_FAILURES = {
     "contrastive_solver/system-administration_20260610_111702_001": (
         "verifier_failure: verifier base ships no Python interpreter for pytest"
     ),
+    # The v3 positive control (recorded on #12730) added three: two whose verifiers
+    # exceed their own declared timeout, so grading fails closed at the native budget
+    # the lowering binds, and one that writes no CTRF report even when a working agent
+    # changes the workspace (Leg B: 32 tool calls, a changed workspace, still no report).
+    "contrastive_solver/software-engineering_20260509_154924_024": (
+        "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
+    ),
+    "multi_solver/software-engineering_20260416_020953_023": (
+        "verifier_failure: the archive verifier runs past its own declared 600 s timeout"
+    ),
+    "contrastive_solver/system-administration_20260604_194036_001": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
 }
 """Tasks excluded because their verifier never executes a test in the rebuilt environment."""
 
