@@ -87,9 +87,10 @@ test('tool arguments separate short values from long text and mark edits', () =>
   assert.equal(shown[0].structure, null)
 })
 
-test('a nested group starts expanded only when it is small', () => {
+test('a nested group starts expanded only when it has few entries', () => {
   assert.equal(startsExpanded({ force: true, paths: ['a.py', 'b.py'] }), true)
-  assert.equal(startsExpanded({ patch: { body: 'x'.repeat(100_000) } }), false)
+  assert.equal(startsExpanded({ judge: { text: 'x'.repeat(100_000) } }), true)
+  assert.equal(startsExpanded(Array.from({ length: 500 }, (_, i) => i)), false)
 })
 
 test('verifier tests are read from pytest summary and verbose lines', () => {

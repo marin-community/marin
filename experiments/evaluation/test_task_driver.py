@@ -204,7 +204,9 @@ def test_retry_exhaustion_preserves_all_failed_physical_attempts_and_later_grade
     with pytest.raises(EvaluationInfrastructureError):
         execute_with_retries(recovery_corpora, output, driver_config, "http://fixture.test/v1", "unused", None)
     terminal = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
-    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == [0, 1, 2]
+    assert sorted(row["retry"] for row in terminal if row["outcome"] == "infra_error") == list(
+        range(task_worker.DEFAULT_MAX_ATTEMPTS)
+    )
     assert len([row for row in terminal if row["outcome"] == "graded"]) == 7
 
 
