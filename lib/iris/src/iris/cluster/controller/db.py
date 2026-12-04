@@ -177,6 +177,7 @@ class Tx:
         # isn't. Lazy-fill guards compare it against a per-key invalidation seq to
         # reject a fill computed from a pre-invalidation snapshot (the stale set).
         self.seq = seq
+        self._initial_row_changes = conn.connection.driver_connection.total_changes
         # Per-transaction extension slot: a write helper may attach one typed cache
         # object here to memoize a lookup across calls within one transaction (e.g.
         # the federation changelog gate resolving a job's requester once per root).
@@ -200,6 +201,11 @@ class Tx:
                 "Pass a SQLAlchemy construct (select/insert/update/delete/text)."
             )
         return self.conn.execute(stmt, params or {})
+
+    @property
+    def has_row_changes(self) -> bool:
+        """Whether this transaction has changed any rows."""
+        return self.conn.connection.driver_connection.total_changes != self._initial_row_changes
 
     def register(self, hook: Callable[[], None]) -> None:
         """Register a post-commit hook.

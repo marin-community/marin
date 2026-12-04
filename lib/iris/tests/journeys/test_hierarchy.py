@@ -32,6 +32,32 @@ def test_root_cancellation_terminates_only_live_descendants(journey):
     assert journey.job(unrelated).state == job_pb2.JOB_STATE_RUNNING
 
 
+def test_parent_cancel_during_reconcile_keeps_child_attempt_killed(journey, monkeypatch):
+    parent = journey.submit("coordinator")
+    journey.settle()
+    child = journey.submit_child(parent, "workers")
+    backend_class = type(journey.backend)
+    autoscale = backend_class.autoscale
+
+    def cancel_while_provisioning(backend, request):
+        # Reconcile has already observed the child running when autoscale begins.
+        journey.cancel(parent)
+        return autoscale(backend, request)
+
+    with monkeypatch.context() as interleaving:
+        interleaving.setattr(backend_class, "autoscale", cancel_while_provisioning)
+        journey.step()
+    journey.settle()
+
+    assert journey.job(child).state == job_pb2.JOB_STATE_KILLED
+    task = journey.task(child[0])
+    assert task.state == job_pb2.TASK_STATE_KILLED
+    assert [attempt.state for attempt in task.attempts] == [job_pb2.TASK_STATE_KILLED]
+    assert (child[0].wire_id, task.current_attempt_id) in {
+        (event.task_id, event.attempt_id) for event in journey.backend_events(kind="stopped")
+    }
+
+
 def test_parent_failure_marks_child_as_parent_terminated(journey):
     root = journey.submit("failed-root")
     journey.settle()
