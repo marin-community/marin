@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""The curriculum-easy improve: a whole-population environment rebuild plus the 42-row
+"""The curriculum-easy improve: a whole-population environment rebuild plus the 48-row
 ruled exclusion at the served v1 pin (#12695)."""
 
 import hashlib
@@ -30,9 +30,10 @@ SERVED_REVISION = "7a71017f7c78bfc7938a42e28709467fa0b08908"
 V2_REPOSITORY = "open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2"
 V2_REVISION = "f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc"
 RULED_SOURCE = "TaskTrove:DCAgent__exp_rpt_curriculum-easy"
-RULED_COUNT = 42
+RULED_COUNT = 48
 AUDIT_COUNT = 17
-CANDIDATE_COUNT = 463
+CONTROL_COUNT = 6
+CANDIDATE_COUNT = 457
 
 
 def staged_row(doc_id: str, spec: str, *, task_sha256: str | None = None) -> RawRow:
@@ -48,10 +49,11 @@ def rows(repository: str, revision: str) -> list[dict]:
     return pq.read_table(local).to_pylist()
 
 
-def test_the_candidate_release_is_the_v2_bytes_minus_the_audit_rows() -> None:
+def test_the_candidate_release_is_the_v2_bytes_minus_the_audit_and_control_rows() -> None:
     """The candidate pin's rows are the run-consumed v2 release's own rows minus the 17
-    audit rows, byte-identical; the ruled document binds the served pin's positional
-    locators, which is where all 42 drops are recorded."""
+    audit rows and the 6 control-verified grader defects, byte-identical; the ruled
+    document binds the served pin's positional locators, which is where all 48 drops
+    are recorded."""
     served = {record["id"]: record for record in rows(SERVED_REPOSITORY, SERVED_REVISION)}
     v2 = {record["id"]: record for record in rows(V2_REPOSITORY, V2_REVISION)}
     candidate = rows(REPOSITORY, REVISION)
@@ -63,9 +65,10 @@ def test_the_candidate_release_is_the_v2_bytes_minus_the_audit_rows() -> None:
     assert set(record["id"] for record in candidate) <= set(served)
 
 
-def test_the_ruled_document_carries_exactly_the_42_measured_drops() -> None:
-    """42 ruled rows: the 17 #105 control-audit rows (comment 7410691106) plus the 25
-    prior f3/env drops #12843 promised but never recorded. Together they are exactly the
+def test_the_ruled_document_carries_exactly_the_48_measured_drops() -> None:
+    """48 ruled rows: the 17 #105 control-audit rows (comment 7410691106), the 6
+    control-verified grader defects (ruling message c37ae47a), and the 25 prior
+    f3/env drops #12843 promised but never recorded. Together they are exactly the
     served rows the candidate lacks."""
     entries = load_ruled_exclusions(RULED_SOURCE)
     assert len(entries) == RULED_COUNT

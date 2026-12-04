@@ -71,8 +71,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -82,8 +82,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -97,8 +97,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -108,8 +108,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -119,8 +119,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -130,8 +130,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -141,8 +141,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -156,8 +156,23 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "sha256": "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json"
+     },
+     {
+      "sha256": "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json"
+     }
+    ],
+    "reason": "grader/noop-collection-defect",
+    "ruling": "Coordinator ruling 2026-12-04 (message c37ae47a; selfinstruct grader/defect precedent d572ac78ab): the task's hidden tests hard-fail pytest collection when the deliverable module is absent \u2014 bespoke import dances that re-raise their own ImportError after trying several module paths, or spec_from_file_location on a missing file at module scope (the #12449 import-attribution family) \u2014 so the grader cannot produce a reward on the noop (empty-submission) control and every backend-oracle retry reproduces the same INFRA_ERROR while sibling sampled controls pass on the same sandbox infra. Measured in the improve prepare's sealed backend-oracle control pass (463 sampled rows, 457 all-pass, two attempts plus a force-rerun failing on exactly the same 6 tasks). Repair would edit the hidden tests embedded in the task spec's verifier resources, changing task identity, so the row drops from the qualification without repair. Observed at the 91ef01756913 conversion.",
+    "task_id": "tasks.parquet:24"
+   },
+   {
+    "evidence": [
+     {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -167,8 +182,23 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "sha256": "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json"
+     },
+     {
+      "sha256": "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json"
+     }
+    ],
+    "reason": "grader/noop-collection-defect",
+    "ruling": "Coordinator ruling 2026-12-04 (message c37ae47a; selfinstruct grader/defect precedent d572ac78ab): the task's hidden tests hard-fail pytest collection when the deliverable module is absent \u2014 bespoke import dances that re-raise their own ImportError after trying several module paths, or spec_from_file_location on a missing file at module scope (the #12449 import-attribution family) \u2014 so the grader cannot produce a reward on the noop (empty-submission) control and every backend-oracle retry reproduces the same INFRA_ERROR while sibling sampled controls pass on the same sandbox infra. Measured in the improve prepare's sealed backend-oracle control pass (463 sampled rows, 457 all-pass, two attempts plus a force-rerun failing on exactly the same 6 tasks). Repair would edit the hidden tests embedded in the task spec's verifier resources, changing task identity, so the row drops from the qualification without repair. Observed at the 91ef01756913 conversion.",
+    "task_id": "tasks.parquet:60"
+   },
+   {
+    "evidence": [
+     {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -178,8 +208,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -189,8 +219,23 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "sha256": "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json"
+     },
+     {
+      "sha256": "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json"
+     }
+    ],
+    "reason": "grader/noop-collection-defect",
+    "ruling": "Coordinator ruling 2026-12-04 (message c37ae47a; selfinstruct grader/defect precedent d572ac78ab): the task's hidden tests hard-fail pytest collection when the deliverable module is absent \u2014 bespoke import dances that re-raise their own ImportError after trying several module paths, or spec_from_file_location on a missing file at module scope (the #12449 import-attribution family) \u2014 so the grader cannot produce a reward on the noop (empty-submission) control and every backend-oracle retry reproduces the same INFRA_ERROR while sibling sampled controls pass on the same sandbox infra. Measured in the improve prepare's sealed backend-oracle control pass (463 sampled rows, 457 all-pass, two attempts plus a force-rerun failing on exactly the same 6 tasks). Repair would edit the hidden tests embedded in the task spec's verifier resources, changing task identity, so the row drops from the qualification without repair. Observed at the 91ef01756913 conversion.",
+    "task_id": "tasks.parquet:116"
+   },
+   {
+    "evidence": [
+     {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -200,8 +245,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -215,8 +260,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -230,8 +275,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -241,8 +286,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -256,8 +301,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "environment/build-blocked",
@@ -267,8 +312,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -282,8 +327,23 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "sha256": "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json"
+     },
+     {
+      "sha256": "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json"
+     }
+    ],
+    "reason": "grader/noop-collection-defect",
+    "ruling": "Coordinator ruling 2026-12-04 (message c37ae47a; selfinstruct grader/defect precedent d572ac78ab): the task's hidden tests hard-fail pytest collection when the deliverable module is absent \u2014 bespoke import dances that re-raise their own ImportError after trying several module paths, or spec_from_file_location on a missing file at module scope (the #12449 import-attribution family) \u2014 so the grader cannot produce a reward on the noop (empty-submission) control and every backend-oracle retry reproduces the same INFRA_ERROR while sibling sampled controls pass on the same sandbox infra. Measured in the improve prepare's sealed backend-oracle control pass (463 sampled rows, 457 all-pass, two attempts plus a force-rerun failing on exactly the same 6 tasks). Repair would edit the hidden tests embedded in the task spec's verifier resources, changing task identity, so the row drops from the qualification without repair. Observed at the 91ef01756913 conversion.",
+    "task_id": "tasks.parquet:186"
+   },
+   {
+    "evidence": [
+     {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -293,8 +353,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -304,8 +364,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -315,8 +375,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -330,8 +390,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -345,8 +405,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -360,8 +420,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -371,8 +431,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "environment/build-blocked",
@@ -382,8 +442,23 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "sha256": "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json"
+     },
+     {
+      "sha256": "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json"
+     }
+    ],
+    "reason": "grader/noop-collection-defect",
+    "ruling": "Coordinator ruling 2026-12-04 (message c37ae47a; selfinstruct grader/defect precedent d572ac78ab): the task's hidden tests hard-fail pytest collection when the deliverable module is absent \u2014 bespoke import dances that re-raise their own ImportError after trying several module paths, or spec_from_file_location on a missing file at module scope (the #12449 import-attribution family) \u2014 so the grader cannot produce a reward on the noop (empty-submission) control and every backend-oracle retry reproduces the same INFRA_ERROR while sibling sampled controls pass on the same sandbox infra. Measured in the improve prepare's sealed backend-oracle control pass (463 sampled rows, 457 all-pass, two attempts plus a force-rerun failing on exactly the same 6 tasks). Repair would edit the hidden tests embedded in the task spec's verifier resources, changing task identity, so the row drops from the qualification without repair. Observed at the 91ef01756913 conversion.",
+    "task_id": "tasks.parquet:313"
+   },
+   {
+    "evidence": [
+     {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -393,8 +468,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -408,8 +483,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -423,8 +498,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -438,8 +513,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -449,8 +524,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -464,8 +539,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -475,8 +550,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -486,8 +561,23 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "sha256": "561e0f225c3c15c5ca9938a41c6a6bd281e106bb54c86ee670dcc5eb6eea5bce",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/bc8db5af4db24b3e9c4ca10bdc80d70b/refused-controls.json"
+     },
+     {
+      "sha256": "f4c92dcb60e148ce5e0d343fb76981b385717ae2453be4b25de5d9d7e9290d8c",
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/ingest/028706eefa64d7819209e5c14c1686f4824cf53308322e609d0e33ace56763ee/91ef017569138e828c6c6c5a4b75d44ed940c4cd/atlas-ingest/1008e6dfe764085298ec95d9a5df8152cc9961ba0281a432959efad1511897c8/backend-oracle/2026.12.04.0933/attempts/dfcc51a262ff4e53991347173b72895b/refused-controls.json"
+     }
+    ],
+    "reason": "grader/noop-collection-defect",
+    "ruling": "Coordinator ruling 2026-12-04 (message c37ae47a; selfinstruct grader/defect precedent d572ac78ab): the task's hidden tests hard-fail pytest collection when the deliverable module is absent \u2014 bespoke import dances that re-raise their own ImportError after trying several module paths, or spec_from_file_location on a missing file at module scope (the #12449 import-attribution family) \u2014 so the grader cannot produce a reward on the noop (empty-submission) control and every backend-oracle retry reproduces the same INFRA_ERROR while sibling sampled controls pass on the same sandbox infra. Measured in the improve prepare's sealed backend-oracle control pass (463 sampled rows, 457 all-pass, two attempts plus a force-rerun failing on exactly the same 6 tasks). Repair would edit the hidden tests embedded in the task spec's verifier resources, changing task identity, so the row drops from the qualification without repair. Observed at the 91ef01756913 conversion.",
+    "task_id": "tasks.parquet:382"
+   },
+   {
+    "evidence": [
+     {
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -501,8 +591,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -512,8 +602,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "environment/build-blocked",
@@ -523,8 +613,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -538,8 +628,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -549,8 +639,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",
@@ -564,8 +654,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -575,8 +665,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      }
     ],
     "reason": "task/hard-solution-import",
@@ -586,8 +676,8 @@
    {
     "evidence": [
      {
-      "sha256": "1fbd97d541097dbc9f79ca083b8fb389d47fce731622f605dba840cc0a07b948",
-      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v1/exclusions.json"
+      "uri": "s3://marin-us-east-02a/marin/rl-data/atlas/improve/curriculum-easy/exclusion-census-v2/exclusions.json",
+      "sha256": "112f5870dc30d39a903a14849584f33fdc879993496d4d3f6c687b00f1198815"
      },
      {
       "sha256": "f510400bd263c2f4ae754cb055f052b90ad38ce35e90ce04feab0ca973265cc7",

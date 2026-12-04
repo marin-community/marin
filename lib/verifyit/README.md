@@ -66,6 +66,23 @@ When a box is present, its entire content must be a numeric literal, optionally 
 Thousands separators require groups of three digits. Multiple literals such as `12 or 13` or
 `2 + 2`, malformed numbers and nonfinite values are malformed submissions and receive reward `0.0`.
 
+For a single multiple-choice reference such as `\textbf{(D)}\ 7`, the default grader accepts
+the correct letter or an equivalent value. A reply that gives both must match both.
+A single uppercase letter from A through E is read as a label.
+When symbolic parsing yields no expression, a partial expression, or an undefined value,
+the grader compares the choice value as text, ignoring whitespace and LaTeX spacing commands.
+It also removes outer math delimiters and a trailing period.
+
+Other default math references, including lists of choice labels such as `(A) and (C)`,
+must parse as one whole LaTeX expression. Each member of a LIST reference must parse separately.
+TaskCompendium rejects partial parses and undefined expressions during conversion as
+`invalid_reference`.
+
+Scalar `MathSpec` contracts may set `positive_symbols = ["a_1", "a_2"]` when the public problem
+explicitly states those symbols are positive. If ordinary comparison fails, the grader checks
+whether the parsed scalar expressions simplify to exactly the same value under those assumptions.
+The default is an empty list, so unrestricted variables keep their usual comparison.
+
 Numeric `expected` is a required literal string; `tolerance_abs` and `tolerance_rel`
 are required finite nonnegative floats. For example, `expected = "1/2"`, `tolerance_abs = 0.0`,
 `tolerance_rel = 0.0` accepts both `1/2` and `0.5` without losing integer or decimal precision.

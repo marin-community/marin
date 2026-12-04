@@ -1,55 +1,183 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""POLARIS-53K training intake with its original deterministic DeepScaleR reward."""
+"""POLARIS-53K training intake with per-answer-type contracts.
 
-from pathlib import Path
+Each row's reference answer selects its contract at conversion (marin#12792): a choice
+reference grades its option letter, a word reference grades normalized exact text, several
+independent values grade as one unordered set through the verifyit math comparator, and every
+other mathematical reference grades as a boxed value. References a stock grader cannot carry —
+proof requests, piecewise ``cases`` answers, choice references without a usable option list,
+and references the math parser rejects — drop with their counts recorded by rejection reason.
+"""
+
+import re
+from typing import Any
 
 from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
-from taskcompendium.convert.answers import source_defect
-from taskcompendium.convert.script_grader import grade_script, script_package, shipped_files
-from taskcompendium.convert.tasks import conversation_task
-from taskcompendium.models import TaskSpec, TextMessage
-from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat, required_grader_environment
+from taskcompendium.convert.answers import (
+    answer_task,
+    math_answer_task,
+    source_defect,
+    unsupported,
+)
+from taskcompendium.models import Boxed, TaskSpec
+from taskcompendium.pipeline.controls import reference_reply
+from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
-from verifyit.spec import DEFAULT_OUTPUT
+from verifyit.modes.grade_math import math_reference_choice
+from verifyit.spec import ExactSpec, MathType, McqExtraction, McqSpec
 
-from experiments.post_training.task_curation.datasets.environments import POLARIS_GRADER_PACKAGES
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
 
-HERE = Path(__file__).parent
 REVISION = "296f8e34132e63f4a1d70e0dcc8bddebb43f03e4"
+UPSTREAM = "https://github.com/ChenxinAn-fdu/POLARIS"
 SCORER_REVISION = "eda12fe22dd83aca59ec46a67147240dc483f62b"
-SCORER = grade_script(HERE / "grade.py", *shipped_files(HERE / "scorers", "polaris_math.py", "LICENSE"))
+
+PROOF_DEMAND = re.compile(r"\b(?:prove|show)\s+that\b", re.IGNORECASE)
+QED_MARKER = re.compile(r"\\(?:square|blacksquare)|\\ qed\b")
+# A piecewise key states its value per branch: a `cases` environment, or branch text with
+# if/else markers.
+PIECEWISE = re.compile(r"\\begin\{cases\}|\\text\{\s*(?:if|else)\b|\b(?:if|else)\b.*\b(?:if|else)\b")
+# Name text only: letters with periods, apostrophes, and hyphens, but no digits or math.
+# A formatted choice reference (`\textbf{(D)}~182`, `(D) 182`) never matches, so checking
+# words first only rescues punctuated names such as `D. E. Knuth` from the choice split.
+WORD_REFERENCE = re.compile(r"[A-Za-z][A-Za-z.'\- ]*")
+WORD_LETTERS = re.compile(r"[A-Za-z]")
+# Only spaced "and"/"or" joins several values; a LaTeX comma (as in `\max{3a,3b,3c}` or
+# `$306,\!956.63`) stays inside one member.
+SEVERAL_VALUES = re.compile(r"\s+(?:and|or)\s+")
+AMC_OPTION = re.compile(
+    r"\\textbf\{\(([A-J])\)\s*(\\?\s*\}?)" r"((?:(?!\\textbf\{).)+?)" r"(?=\\textbf\{\(|$)",
+    re.DOTALL,
+)
+
 RUBRIC = """
-Assess the complete original problem and hidden answer independently. Preserve proof requests,
-domains, LaTeX and the released difficulty estimate. The estimate is model performance, not truth.
-The native deterministic DeepScaleR reward requires </think> and extracts the boxed answer from
-the segment immediately after its first occurrence. A bare correct box receives zero by design;
-this format restriction is a property of the source. The LLM fallback is disabled as upstream.
+Assess the complete original problem and reference answer independently. Preserve domains,
+LaTeX, and the released difficulty estimate; the estimate is model performance, not truth.
+
+Each task carries one answer contract its reference selects: a boxed mathematical value, an
+option letter with its listed choices, boxed exact words, or a JSON list of values. Check that
+the reference satisfies its own contract and the problem asks for exactly what it grades.
+
+A reference that no contract can carry is dropped at conversion, not graded permissively.
 Check missing premises, malformed references and contradictions without repairing the source.
-The released answer is a hidden grading reference; no executable passing oracle is supplied.
 """
 
 
-def convert(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRejection:
+def _plain_option(value: str) -> str:
+    """An option's text with its LaTeX spacing and text wrappers removed."""
+    value = value.replace("\\qquad", " ").replace("\\quad", " ").replace("$", "")
+    value = re.sub(r"^\s*\\\s*", "", value.strip())
+    for command in ("text", "mathrm", "mbox"):
+        value = re.sub(r"\\" + command + r"\{([^}]*)\}", r"\1", value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def _options(problem: str) -> dict[str, str]:
+    """The problem's labeled multiple-choice options, keyed by letter."""
+    return {match.group(1): _plain_option(match.group(3)) for match in AMC_OPTION.finditer(problem)}
+
+
+def _consecutive(options: dict[str, str]) -> bool:
+    letters = sorted(options)
+    return letters == [chr(65 + index) for index in range(len(letters))]
+
+
+def _several_members(reference: str) -> list[str]:
+    return [member.strip() for member in SEVERAL_VALUES.split(reference) if member.strip()]
+
+
+def _evidence(row: RawRow, problem: str, answer: str) -> dict[str, Any]:
+    return {
+        "problem": problem,
+        "answer": answer,
+        "difficulty": row.data.get("difficulty"),
+        "upstream": UPSTREAM,
+        "scorer_revision": SCORER_REVISION,
+    }
+
+
+def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRejection:
+    """Bind the contract the reference answer selects, or reject the row with its reason."""
     problem, answer = row.data.get("problem"), row.data.get("answer")
     if not isinstance(problem, str) or not problem.strip() or not isinstance(answer, str) or not answer.strip():
         return source_defect("missing_prompt_or_reference", "problem and answer must be nonempty strings")
-    package = script_package(
-        SCORER,
-        {"problem": problem, "answer": answer},
-        environment=required_grader_environment(context),
-        timeout=60.0,
-        answer_path=DEFAULT_OUTPUT,
-    )
-    return conversation_task(
+    prompt, reference = problem.strip(), answer.strip()
+    evidence = _evidence(row, problem, answer)
+    if QED_MARKER.search(reference) or (PROOF_DEMAND.search(prompt) and QED_MARKER.search(prompt)):
+        return unsupported(
+            "unsupported_proof_contract", "The requested proof is outside every answer-comparator contract"
+        )
+    if PIECEWISE.search(reference):
+        return unsupported("unsupported_piecewise_reference", "A piecewise cases answer cannot state one value")
+    if _is_word(reference):
+        return answer_task(
+            row,
+            prompt=prompt,
+            spec=ExactSpec(expected=(reference,), ignore_case=True),
+            answer_format=Boxed(),
+            evidence=evidence,
+        )
+    choice = math_reference_choice(reference)
+    if choice is not None:
+        return _choice_task(row, prompt=prompt, choice=choice, evidence=evidence)
+    members = _several_members(reference)
+    if len(members) >= 2:
+        return _several_task(row, prompt=prompt, reference=reference, evidence=evidence)
+    return math_answer_task(row, prompt=prompt, answer=reference, answer_format=Boxed(), evidence=evidence)
+
+
+def _is_word(reference: str) -> bool:
+    """A reference of letter text alone, including multi-word phrases like 'D. E. Knuth'.
+
+    A spaced 'and'/'or' inside such a phrase ('I and II') is a Roman-numeral statement list
+    the exact-text contract carries whole; the several-values split sees only symbolic
+    references, which never match this pattern.
+    """
+    return bool(WORD_REFERENCE.fullmatch(reference)) and len(WORD_LETTERS.findall(reference)) >= 3
+
+
+def _choice_task(
+    row: RawRow, *, prompt: str, choice: tuple[str, str], evidence: dict[str, Any]
+) -> TaskSpec | ImportRejection:
+    """Grade the reference's option letter, reading the letter or the option's own text."""
+    label, value = choice
+    options = _options(prompt)
+    letters = sorted(options)
+    if not options or not _consecutive(options) or label not in options:
+        return unsupported(
+            "unsupported_choice_reference", f"The reference names option {label!r} without a complete option list"
+        )
+    if not options[label].startswith(_plain_option(value)):
+        return source_defect(
+            "choice_reference_mismatch",
+            f"The reference label {label!r} and its option text disagree: {value!r}",
+        )
+    return answer_task(
         row,
-        events=(TextMessage(role="user", content=problem),),
-        package=package,
-        evidence={"difficulty": row.data.get("difficulty"), "scorer_revision": SCORER_REVISION},
+        prompt=f"{prompt}\n\nReturn one option letter from A through {letters[-1]}.",
+        spec=McqSpec(
+            expected=label,
+            options=len(letters),
+            extraction=McqExtraction.SUPERGPQA_REFERENCE,
+            option_texts=tuple(options[letter] for letter in letters),
+        ),
+        evidence=evidence,
+    )
+
+
+def _several_task(row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]) -> TaskSpec | ImportRejection:
+    """Grade several independent values as one unordered set, boxed by contract."""
+    return math_answer_task(
+        row,
+        prompt=prompt,
+        answer=reference,
+        answer_format=Boxed(),
+        evidence=evidence,
+        math_override=MathType.SET,
     )
 
 
@@ -64,9 +192,12 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="POLARIS-53K",
                 build_path="POLARIS training intake",
                 family="math-answer",
-                tags=("rlvr", "license:apache-2.0"),
+                tags=("rlvr", "single-turn", "license:apache-2.0"),
                 task_format=TaskFormat.TASKSPEC,
-                notes=f"Original deterministic DeepScaleR reward {SCORER_REVISION}; LLM fallback disabled.",
+                notes=(
+                    "Per-answer-type contracts with standard verifyit graders (marin#12792), replacing the "
+                    f"upstream DeepScaleR extraction reward {SCORER_REVISION} that mis-scored prose answers."
+                ),
             ),
             config=CurationRecipe(
                 name="polaris-53k",
@@ -77,8 +208,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 version="2026.11.16.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
-                controls=Controls(),
-                grader=POLARIS_GRADER_PACKAGES,
+                controls=Controls(golden=reference_reply),
             ),
         )
     ]
