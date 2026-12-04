@@ -144,14 +144,18 @@ function clipped(text: string): string {
   return line.length > SUMMARY_CHARS ? `${line.slice(0, SUMMARY_CHARS)}…` : line
 }
 
-/** The outline label for a step: what its first tool call ran, else the start of what it said. */
+/** The arguments that hold what a shell or terminal call ran. */
+const COMMAND_ARGUMENTS = new Set(['command', 'keystrokes'])
+
+/** The outline label for a step: its first tool call, else the start of what it said. */
 export function stepSummary(step: TranscriptStep): string {
   if (!step.calls.length) return clipped(step.message || step.reasoning || step.outputs[0] || '')
   const [first] = step.calls
-  // A shell or terminal call is known by its command, which is its first text argument.
-  const ran = Object.values(first.arguments).find((value) => typeof value === 'string')
+  const [argument, text] = Object.entries(first.arguments).find(([, value]) => typeof value === 'string') ?? []
   const more = step.calls.length > 1 ? ` +${step.calls.length - 1}` : ''
-  return clipped(typeof ran === 'string' ? ran : first.name) + more
+  if (typeof text !== 'string') return clipped(first.name) + more
+  // A command says what a shell call did; any other call needs its tool's name to be told apart.
+  return clipped(COMMAND_ARGUMENTS.has(argument ?? '') ? text : `${first.name} ${text}`) + more
 }
 
 const UNSAFE_INTEGER = /\d{16,}/

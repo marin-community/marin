@@ -143,3 +143,17 @@ test('string escapes in an unreadable reply are written out for reading', () => 
   const reply = String.raw`{"keystrokes": "echo \"hi\"\nsed 's/\\n/x/' a\tb`
   assert.equal(escapesWrittenOut(reply), '{"keystrokes": "echo "hi"\nsed \'s/\\n/x/\' a\tb')
 })
+
+test('the step list names the tool unless the call is a command', () => {
+  const summary = (name, args) =>
+    stepSummary(
+      transcriptFromTrajectory({
+        steps: [{ step_id: 1, source: 'agent', tool_calls: [{ tool_call_id: 'a', function_name: name, arguments: args }] }],
+      }).steps[0],
+    )
+  assert.equal(summary('bash', { command: 'ls -la' }), 'ls -la')
+  assert.equal(summary('bash_command', { keystrokes: 'make\n', duration: 1 }), 'make')
+  assert.equal(summary('edit', { path: 'src/foo.py', old_text: 'a' }), 'edit src/foo.py')
+  assert.equal(summary('read', { path: 'src/foo.py' }), 'read src/foo.py')
+  assert.equal(summary('finish', {}), 'finish')
+})
