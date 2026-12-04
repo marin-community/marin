@@ -15,6 +15,7 @@ from skyrl_train.rollouts.loop_judge import (
     LoopJudgeConfig,
     METRIC_PREFIX,
     judge_context,
+    parse_loop_verdict,
 )
 from skyrl_train.trajectory_runners.types import BatchMetadata, PreferenceRequestBatch, TrajectoryID
 from skyrl_train.trajectory_runners.trajectory_processing import rollout_counter_metrics
@@ -31,6 +32,37 @@ def verdict(*, looping=False, off_policy=False):
         name: {"flag": flag, "confidence": 0.9, "evidence_span": "recheck" if flag else ""}
         for name, flag in (("looping", looping), ("rambling", False), ("off_policy", off_policy))
     }
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        # A complete verdict followed by trailing prose: the run's observed failure mode
+        # ("Extra data": strict first-{-to-last-} spanning mixed both into one document).
+        '{"looping": {"flag": true, "confidence": 0.9, "evidence_span": "recheck"}, '
+        '"rambling": {"flag": false, "confidence": 0.9, "evidence_span": ""}, '
+        '"off_policy": {"flag": false, "confidence": 0.9, "evidence_span": ""}} '
+        "The trace loops on the same recheck step.",
+        # Braces inside string values must not end the object early or swallow the tail.
+        'Prefix prose. {"looping": {"flag": true, "confidence": 0.9, "evidence_span": "while (true) { edge }"}, '
+        '"rambling": {"flag": false, "confidence": 0.9, "evidence_span": ""}, '
+        '"off_policy": {"flag": false, "confidence": 0.9, "evidence_span": ""}}',
+        # Escaped quotes inside strings stay inside strings.
+        '{"looping": {"flag": false, "confidence": 0.9, "evidence_span": "say \\"}\\""}, '
+        '"rambling": {"flag": false, "confidence": 0.9, "evidence_span": ""}, '
+        '"off_policy": {"flag": false, "confidence": 0.9, "evidence_span": ""}}',
+    ],
+    ids=["trailing-prose", "braces-in-strings", "escaped-quotes"],
+)
+def test_parse_accepts_first_complete_json_object(reply):
+    verdict = parse_loop_verdict(reply)
+    assert verdict.looping.flag is True or verdict.looping.flag is False
+    assert verdict.off_policy.flag is False
+
+
+def test_parse_rejects_truncated_json():
+    with pytest.raises(ValueError, match="no complete JSON object"):
+        parse_loop_verdict('{"looping": {"flag": true, "confidence": 0.9, "evidence_span": "recheck"')
 
 
 def batch(scores, *, phase="train", token_rewards=False):

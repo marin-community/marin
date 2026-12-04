@@ -137,6 +137,38 @@ class LoopVerdict:
         return self.looping.flag or self.rambling.flag
 
 
+def _end_of_first_json_object(text: str, start: int) -> int | None:
+    """The index of the ``}`` closing the first complete JSON object, or ``None``.
+
+    Brace-aware and string-aware: braces inside JSON string values do not count,
+    and a stray opening quote never swallows the rest of the reply. Judges
+    append trailing prose after the verdict often enough that spanning from the
+    first ``{`` to the last ``}`` mixes both into one invalid document.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
 @dataclass(frozen=True)
 class JudgeResult:
     reply: str | None
@@ -169,9 +201,12 @@ def write_judge_trace(path: str, trace: JudgeTrace) -> None:
 
 def parse_loop_verdict(text: str) -> LoopVerdict:
     """Read the three category verdicts; reject incomplete or malformed schemas."""
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end < start:
+    start = text.find("{")
+    if start < 0:
         raise ValueError("judge returned no JSON object")
+    end = _end_of_first_json_object(text, start)
+    if end is None:
+        raise ValueError("judge returned no complete JSON object")
     verdict = json.loads(text[start : end + 1])
     if not isinstance(verdict, dict):
         raise ValueError("judge verdict must be an object")
