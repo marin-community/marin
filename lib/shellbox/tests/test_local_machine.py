@@ -1375,7 +1375,7 @@ def test_real_local_http_relay_serves_concurrent_requests(factory):
 
         async with (
             asyncio.TaskGroup() as service_tasks,
-            serve_http(machine, handler, task_group=service_tasks, port=8787) as endpoint,
+            serve_http(machine, handler, task_group=service_tasks) as endpoint,
         ):
             slow = asyncio.create_task(
                 machine.run(Command(("python3", "-c", HTTP_CLIENT, endpoint + "/slow"), timeout=15))

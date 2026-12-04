@@ -9,6 +9,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from secrets import token_urlsafe
 from typing import Literal
 
 import httpx
@@ -23,6 +24,7 @@ MAX_BODY = http_service_guest.MAX_BODY
 MAX_PENDING = http_service_guest.MAX_PENDING
 MAX_PATH = http_service_guest.MAX_PATH
 WIRE_LIMIT = http_service_guest.WIRE_LIMIT
+MAX_TCP_PORT = 65535
 TRANSPORT_TIMEOUT = 30
 CLEANUP_TIMEOUT = 5
 ENDED_STDERR_BYTES = 2048
@@ -52,6 +54,7 @@ class _WireFrame(BaseModel):
 
 class _ReadyFrame(_WireFrame):
     type: Literal["ready"]
+    port: int = Field(ge=1, le=MAX_TCP_PORT)
 
 
 class _RequestFrame(_WireFrame):
@@ -157,8 +160,8 @@ async def serve_http(
     machine: Machine,
     handler: Callable[[HttpRequest], Awaitable[HttpResponse]],
     *,
-    port: int,
     task_group: asyncio.TaskGroup,
+    port: int = 0,
 ) -> AsyncIterator[str]:
     """Run a host handler behind one foreground machine-local HTTP listener.
 
@@ -167,22 +170,25 @@ async def serve_http(
     authority. Caller headers and streaming are unsupported. Close this context
     before closing the machine or its container group and leaving task_group.
     The caller's group owns pump failures, including after startup has returned.
+    By default the guest chooses a free loopback port when it binds the listener.
     """
-    if not 1 <= port <= 65535:
+    if not 0 <= port <= MAX_TCP_PORT:
         raise ValueError("HTTP service port is out of range")
     if not isinstance(machine, ProcessMachine):
         raise UnsupportedMachineSpec("HTTP services require persistent process sessions")
     source = Path(http_service_guest.__file__).read_text()
-    session = await machine.open_process(Command(("python3", "-u", "-c", source, str(port))))
+    session = await machine.open_process(Command(("python3", "-I", "-S", "-u", "-c", source, str(port)), cwd="/"))
     pump: asyncio.Task[None] | None = None
     primary: BaseException | None = None
 
     try:
         frames = _Frames(session)
         async with asyncio.timeout(TRANSPORT_TIMEOUT):
-            _ReadyFrame.model_validate_json(await frames.receive())
+            ready = _ReadyFrame.model_validate_json(await frames.receive())
+        if port and ready.port != port:
+            raise ValueError("Sandbox HTTP service bound an unexpected port")
         pump = task_group.create_task(_pump(frames, handler))
-        yield f"http://127.0.0.1:{port}"
+        yield f"http://127.0.0.1:{ready.port}"
     except BaseException as error:
         primary = error
         raise
@@ -212,17 +218,23 @@ async def serve_http(
 async def forward_http_posts(
     machine: Machine,
     *,
-    port: int,
     upstream: str,
     routes: Mapping[str, str],
     headers: Mapping[str, str],
     timeout: float,
-) -> AsyncIterator[None]:
-    """Forward only the declared POST routes using host-supplied headers."""
+) -> AsyncIterator[str]:
+    """Yield a private guest URL that forwards only declared POST routes.
+
+    The random URL prefix authorizes use of this listener for its lifetime.
+    Give the URL only to the command that needs it. The host sends its own
+    headers and uses the route mapping to construct the upstream path.
+    """
+    prefix = f"/{token_urlsafe(32)}"
+    authorized_routes = {prefix + route: target for route, target in routes.items()}
     async with httpx.AsyncClient(timeout=timeout, trust_env=False, headers=headers) as client:
 
         async def forward(request: HttpRequest) -> HttpResponse:
-            target = routes.get(request.path)
+            target = authorized_routes.get(request.path)
             if request.method != "POST" or target is None:
                 return HttpResponse(404, b"{}")
             async with client.stream("POST", upstream.rstrip("/") + target, content=request.body) as response:
@@ -237,8 +249,8 @@ async def forward_http_posts(
 
         try:
             async with asyncio.TaskGroup() as services:
-                async with serve_http(machine, forward, port=port, task_group=services):
-                    yield
+                async with serve_http(machine, forward, task_group=services) as url:
+                    yield url + prefix
         except BaseExceptionGroup as errors:
             if len(errors.exceptions) == 1:
                 raise errors.exceptions[0]  # noqa: B904

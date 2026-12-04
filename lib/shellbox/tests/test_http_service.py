@@ -15,7 +15,7 @@ import pytest
 import shellbox.http_service as http_service
 from shellbox.backends.docker.machine import DockerMachineFactory, docker
 from shellbox.backends.gvisor.machine import GvisorMachineFactory
-from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, HttpServiceEnded, serve_http
+from shellbox.http_service import MAX_BODY, HttpRequest, HttpResponse, HttpServiceEnded, forward_http_posts, serve_http
 from shellbox.machine import Command, DockerImage, MachineSpec, NetworkPolicy, Result
 from shellbox.process_session import SubprocessSession
 
@@ -76,6 +76,42 @@ def available_port() -> int:
         return listener.getsockname()[1]
 
 
+@pytest.mark.asyncio
+async def test_forward_http_posts_isolates_concurrent_relays(monkeypatch):
+    original = httpx.AsyncHTTPTransport.handle_async_request
+    calls = []
+
+    async def upstream(transport, request):
+        if request.url.host != "judge.invalid":
+            return await original(transport, request)
+        calls.append((request.url.path, request.headers["Authorization"]))
+        return httpx.Response(200, json={"score": 1})
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", upstream)
+    machine = ProcessMachine()
+
+    def relay(key: str):
+        return forward_http_posts(
+            machine,
+            upstream="https://judge.invalid/v1",
+            routes={"/score": "/score"},
+            headers={"Authorization": f"Bearer {key}"},
+            timeout=10,
+        )
+
+    async with httpx.AsyncClient(trust_env=False) as client, relay("first") as first:
+        async with relay("second") as second:
+            first_url, second_url = httpx.URL(first), httpx.URL(second)
+            assert first_url.port != second_url.port
+            wrong_url = second_url.copy_with(path=first_url.path + "/score")
+            assert (await client.post(wrong_url)).status_code == 404
+            assert (await client.post(second + "/score")).json() == {"score": 1}
+        with pytest.raises(httpx.ConnectError):
+            await client.post(second + "/score")
+        assert (await client.post(first + "/score")).json() == {"score": 1}
+    assert calls == [("/v1/score", "Bearer second"), ("/v1/score", "Bearer first")]
+
+
 def test_http_capability_serves_concurrent_requests_and_hides_provider_errors(caplog):
     async def check():
         blocked = asyncio.Event()
@@ -128,9 +164,10 @@ def test_http_capability_rejects_malformed_guest_body_before_host_dispatch(body)
 
     class MalformedFrameMachine(ProcessMachine):
         async def open_process(self, command):
+            ready = json.dumps({"type": "ready", "port": int(command.argv[-1])})
             script = (
                 "import sys\n"
-                'print(\'{"type":"ready"}\', flush=True)\n'
+                f"print({ready!r}, flush=True)\n"
                 f"print({frame!r}, flush=True)\n"
                 "sys.stdin.buffer.read()\n"
             )
@@ -287,10 +324,8 @@ def test_http_capability_repeated_cancellation_finishes_owned_process_cleanup():
 def test_http_capability_rejects_oversized_guest_frames_and_reaps_process():
     class OversizedFrameMachine(ProcessMachine):
         async def open_process(self, command):
-            script = (
-                'import os\nos.write(1, b\'{"type":"ready"}\\n\')\n'
-                f"os.write(1, b'x' * {http_service.WIRE_LIMIT + 1})\n"
-            )
+            ready = json.dumps({"type": "ready", "port": int(command.argv[-1])}).encode() + b"\n"
+            script = f"import os\nos.write(1, {ready!r})\nos.write(1, b'x' * {http_service.WIRE_LIMIT + 1})\n"
             return await super().open_process(replace(command, argv=("python3", "-u", "-c", script)))
 
     async def check():

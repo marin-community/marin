@@ -168,6 +168,8 @@ finally:
 ```
 
 `serve_http` starts one Python HTTP listener through a persistent process session.
+It binds a free loopback port inside the machine by default and yields the URL.
+Pass `port` when the caller needs a fixed listener address.
 The required `task_group` owns the listener pump and reports late helper failures to
 its owner, even when startup ran in a completed phase task. Close the service
 context before leaving that group.

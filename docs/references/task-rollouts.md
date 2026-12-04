@@ -775,7 +775,7 @@ The engine grades by grader kind:
 | `ScriptGrader` or `VerifyitGrader` with an `AgentMachine` placement | `taskcompendium.runtime.grading.grade_in_agent_machine` runs the grader on the task machine |
 | `NoGrader` | `GradeResult(Outcome.UNAVAILABLE, None, reason)` |
 
-A judge grades on the host even when its grader declares a placement, so it uses no verifier machine. It calls
+A Verifyit judge runs on the host even when its grader declares a placement. It calls
 the service of `TaskRolloutSpec.judge_connection`, or else of `VERIFYIT_JUDGE_BASE_URL` with the key in
 `VERIFYIT_JUDGE_API_KEY`. The judge model is `JudgeSpec.model`, or else `VERIFYIT_JUDGE_MODEL`. The judge reads the
 conversation's answer, or for a `file` answer the captured file's text. Each judge request has `JudgeSpec.request_timeout`, 120 s by default, and for every rubric except
@@ -813,8 +813,17 @@ A valid reward file can supply a grade after a nonzero exit code. A command time
 `RewardFileFormat.VERDICT_JSON` requires a zero exit code and reads Verifyit's
 structured verdict, retaining scored, invalid-task and infrastructure-error
 outcomes with their details. A scripted judge declares `ScriptGrader.judge`.
-The runtime stages `/tests/judge.toml` and sets the judge connection for the verifier.
-A fresh Daytona verifier receives a machine-local endpoint. Its requests are forwarded through the host client, where the upstream key stays.
+The runtime stages `/tests/judge.toml` and gives the grading command a temporary loopback URL
+and a placeholder API key. It uses `JudgeSpec.model` or the connection's default model. The
+worker holds the upstream key and forwards bounded POST requests to `/v1/chat/completions`
+and `/v1/responses`.
+Script judges require persistent process sessions in both fresh and shared machines.
+Local, Docker, local gVisor, and Daytona support these sessions. Iris SANDBOX machines
+reject script judges because they lack persistent process sessions.
+Shared grading stages files as root. Local machines built from `HostImage` require a root
+worker for that placement.
+The URL authorizes requests only while that command runs. In a shared machine, processes
+that can inspect the grader's environment or loopback traffic can use the URL during that interval.
 
 `GradeResult.failure` identifies timeout, execution failure, missing reward, empty reward, or invalid reward.
 An incorrect answer receives a numeric grade. A grading failure has no reward.

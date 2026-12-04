@@ -17,8 +17,8 @@ import math
 import os
 import tarfile
 import time
-from collections.abc import Mapping
-from contextlib import AbstractAsyncContextManager, nullcontext
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -28,7 +28,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 from shellbox.http_service import forward_http_posts
-from shellbox.machine import Backend, Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
+from shellbox.machine import Command, ExitReason, Machine, MachineFactory, MachineSpec, Result
 from verifyit.modes.grade_judge import API_KEY_ENV, BASE_URL_ENV, MODEL_ENV, JudgeConnection
 from verifyit.spec import Spec, render_spec
 
@@ -73,10 +73,11 @@ SPEC_PATH = "/tests/verifier.toml"
 VERDICT_DIRECTORY = "/logs/verifier"
 VERDICT_PATH = f"{VERDICT_DIRECTORY}/verdict.json"
 JUDGE_SPEC_PATH = "/tests/judge.toml"
-JUDGE_RELAY_PORT = 8790
-JUDGE_RELAY_URL = f"http://127.0.0.1:{JUDGE_RELAY_PORT}/v1"
 JUDGE_RELAY_KEY = "machine-local-judge-relay"
-JUDGE_RELAY_ROUTES = MappingProxyType({"/v1/chat/completions": "/chat/completions", "/v1/responses": "/responses"})
+JUDGE_RELAY_API_PATH = "/v1"
+JUDGE_RELAY_ROUTES = MappingProxyType(
+    {JUDGE_RELAY_API_PATH + path: path for path in ("/chat/completions", "/responses")}
+)
 STATE_PATH = "/app/state.json"
 STAGING_ARCHIVE = "/tmp/taskcompendium-grading.tar"
 DIAGNOSTIC_OUTPUT_BYTES = 16_384
@@ -370,16 +371,23 @@ async def _file_reward(machine: Machine, reward: FileReward, timeout: float, dia
     return _infra_error("Grader did not write a reward file", GradingFailure.MISSING_REWARD, diagnostics)
 
 
-async def _script_reward(machine: Machine, grader: ScriptGrader, timeout: float, env: Mapping[str, str]) -> GradeResult:
-    result = await machine.run(
-        Command(
-            grader.argv,
-            cwd=grader.cwd,
-            env={**env, **grader.env},
-            timeout=timeout,
-            output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
+async def _script_reward(
+    machine: Machine,
+    grader: ScriptGrader,
+    timeout: float,
+    env: Mapping[str, str],
+    judge_connection: JudgeConnection | None,
+) -> GradeResult:
+    async with _relay_script_judge(machine, grader, judge_connection) as judge_env:
+        result = await machine.run(
+            Command(
+                grader.argv,
+                cwd=grader.cwd,
+                env={**env, **grader.env, **judge_env},
+                timeout=timeout,
+                output_limit_bytes=DIAGNOSTIC_OUTPUT_BYTES,
+            )
         )
-    )
     diagnostics = _diagnostics(result)
     if isinstance(grader.reward, ExitCodeReward):
         passed = result.reason == ExitReason.EXITED and result.exit_code == 0
@@ -578,34 +586,35 @@ def _answer_files(task: TaskSpec, attempt: GradingAttempt, grading: _SandboxGrad
     return []
 
 
-def _grading_env(
-    grading: _SandboxGrading, attempt: GradingAttempt, judge_connection: JudgeConnection | None
-) -> dict[str, str]:
-    """Variables the grading command receives beyond its environment's: the stop reason and a script judge."""
-    env = {}
-    if attempt.stop_reason is not None:
-        env["TASKCOMPENDIUM_STOP_REASON"] = attempt.stop_reason
-    if isinstance(grading.grader, ScriptGrader) and grading.grader.judge is not None:
-        if judge_connection is None:
-            raise ValueError("A script judge requires an explicit connection")
-        model = grading.grader.judge.model.strip() or (judge_connection.default_model or "").strip()
-        if not model:
-            raise ValueError("A script judge requires an explicit model")
-        env.update({BASE_URL_ENV: judge_connection.base_url, API_KEY_ENV: judge_connection.api_key, MODEL_ENV: model})
-    return env
+def _grading_env(attempt: GradingAttempt) -> dict[str, str]:
+    return {} if attempt.stop_reason is None else {"TASKCOMPENDIUM_STOP_REASON": attempt.stop_reason}
 
 
-def _relay_script_judge(
-    machine: Machine, connection: JudgeConnection, request_timeout: float
-) -> AbstractAsyncContextManager[None]:
-    return forward_http_posts(
+@asynccontextmanager
+async def _relay_script_judge(
+    machine: Machine, grader: ScriptGrader, connection: JudgeConnection | None
+) -> AsyncIterator[dict[str, str]]:
+    judge = grader.judge
+    if judge is None:
+        yield {}
+        return
+    if connection is None:
+        raise ValueError("A script judge requires an explicit connection")
+    model = judge.model.strip() or (connection.default_model or "").strip()
+    if not model:
+        raise ValueError("A script judge requires an explicit model")
+    async with forward_http_posts(
         machine,
-        port=JUDGE_RELAY_PORT,
         upstream=connection.base_url,
         routes=JUDGE_RELAY_ROUTES,
         headers={"Authorization": f"Bearer {connection.api_key}", "Content-Type": "application/json"},
-        timeout=request_timeout,
-    )
+        timeout=judge.request_timeout,
+    ) as url:
+        yield {
+            BASE_URL_ENV: url + JUDGE_RELAY_API_PATH,
+            API_KEY_ENV: JUDGE_RELAY_KEY,
+            MODEL_ENV: model,
+        }
 
 
 async def grade_in_agent_machine(
@@ -630,7 +639,6 @@ async def grade_in_agent_machine(
     answers = _answer_files(task, attempt, grading)
     if isinstance(answers, GradeResult):
         return answers
-    env = _grading_env(grading, attempt, judge_connection)
     try:
         with TemporaryDirectory(prefix="taskcompendium-grading-") as directory:
             archive_path = Path(directory) / "grading.tar"
@@ -653,7 +661,7 @@ async def grade_in_agent_machine(
             )
             await _install_grading_archive(task_machine, archive_path, grading.limit, ROOT)
         await _prepare_reward_files(task_machine, grading, grading.limit)
-        return await _staged_reward(task_machine, grading, env)
+        return await _staged_reward(task_machine, grading, _grading_env(attempt), judge_connection)
     except _StepFailed as failure:
         return failure.result
 
@@ -704,13 +712,6 @@ async def _grade_staged(
     assert isinstance(placement, GraderMachine)
     environment = placement.environment
     files = _grading_files(task, attempt, grading, submissions)
-    judge = grading.grader.judge if isinstance(grading.grader, ScriptGrader) else None
-    relay_connection = judge_connection if judge is not None and factory.backend is Backend.DAYTONA else None
-    guest_connection = (
-        replace(relay_connection, base_url=JUDGE_RELAY_URL, api_key=JUDGE_RELAY_KEY)
-        if relay_connection is not None
-        else judge_connection
-    )
     try:
         for command in placement.collect:
             assert task_machine is not None
@@ -752,24 +753,20 @@ async def _grade_staged(
                 # A grader without a workspace starts where its environment does.
                 if environment.working_directory is None and grading.workspace is not None:
                     prepared = replace(prepared, workdir=grading.workspace)
-                prepared = replace(prepared, env={**prepared.env, **_grading_env(grading, attempt, guest_connection)})
+                prepared = replace(prepared, env={**prepared.env, **_grading_env(attempt)})
                 machine = await factory.create(prepared)
             try:
-                async with (
-                    _relay_script_judge(machine, relay_connection, judge.request_timeout)
-                    if relay_connection is not None and judge is not None
-                    else nullcontext()
-                ):
-                    setup_seconds = time.monotonic() - setup_started
-                    result = await _grade_on(
-                        machine,
-                        archive_path,
-                        submission_archive,
-                        environment,
-                        grading,
-                        preparation_timeout=machine_spec.startup_timeout,
-                        user=setup_user(factory.backend),
-                    )
+                setup_seconds = time.monotonic() - setup_started
+                result = await _grade_on(
+                    machine,
+                    archive_path,
+                    submission_archive,
+                    environment,
+                    grading,
+                    judge_connection=judge_connection,
+                    preparation_timeout=machine_spec.startup_timeout,
+                    user=setup_user(factory.backend),
+                )
                 return replace(result, verifier_setup_seconds=setup_seconds + result.verifier_setup_seconds)
             finally:
                 await machine.close()
@@ -786,6 +783,7 @@ async def _grade_on(
     environment: EnvironmentRequirements,
     grading: _SandboxGrading,
     *,
+    judge_connection: JudgeConnection | None,
     preparation_timeout: float | None,
     user: str | None,
 ) -> GradeResult:
@@ -807,7 +805,7 @@ async def _grade_on(
     await _install_grading_archive(machine, submission_archive, preparation_timeout, user)
     await _prepare_reward_files(machine, grading, preparation_timeout)
     setup_seconds = time.monotonic() - setup_started
-    result = await _staged_reward(machine, grading, {})
+    result = await _staged_reward(machine, grading, {}, judge_connection)
     return replace(result, verifier_setup_seconds=setup_seconds)
 
 
@@ -822,13 +820,15 @@ async def _prepare_reward_files(machine: Machine, grading: _SandboxGrading, prep
         await _run_checked(machine, Command(argv, timeout=preparation_timeout), "Cannot prepare reward files")
 
 
-async def _staged_reward(machine: Machine, grading: _SandboxGrading, env: Mapping[str, str]) -> GradeResult:
+async def _staged_reward(
+    machine: Machine, grading: _SandboxGrading, env: Mapping[str, str], judge_connection: JudgeConnection | None
+) -> GradeResult:
     """Run the staged grader and read its reward."""
     if grading.spec is not None:
         assert grading.workspace is not None, "Verifyit specs always name a workspace"
         return await _verifyit_reward(machine, grading.spec, grading.workspace, grading.limit, env)
     assert isinstance(grading.grader, ScriptGrader)
-    return await _script_reward(machine, grading.grader, grading.limit, env)
+    return await _script_reward(machine, grading.grader, grading.limit, env, judge_connection)
 
 
 async def _install_grading_archive(

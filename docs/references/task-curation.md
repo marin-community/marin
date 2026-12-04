@@ -890,6 +890,9 @@ sandboxes through its API.
 Neither path requires a Docker daemon in the Zephyr worker. Without an image backend,
 controls can still use package locks through Local or explicit simulator requirements
 through ShellSim. Programmatic callers pass grading machines through `RecipeSettings.machines`.
+Script judges require persistent process sessions for the worker-authenticated relay.
+For image grading, `--image-backend daytona` supports that relay. Iris SANDBOX jobs
+selected by `--image-backend gvisor` report the script judge as unsupported.
 Grading machines never have network access. Add `--run` to execute, with `GLM_BULK_TOKEN` in the driver environment;
 the review endpoint is resolved from the Iris GLM relay job (`--relay-job`) unless
 `--base-url` overrides it. `--mode sample` is a test run that

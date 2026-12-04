@@ -48,6 +48,7 @@ from taskcompendium.identity import canonical_sha256
 from taskcompendium.importers.evalchemy.code import convert_python
 from taskcompendium.importers.nemo_predicted_action import import_row
 from taskcompendium.models import (
+    AgentMachine,
     AnswerType,
     AssistantToolCalls,
     CommandSemantics,
@@ -78,7 +79,13 @@ from taskcompendium.models import (
 from taskcompendium.pipeline.inputs import ConversionContext
 from taskcompendium.pipeline.models import CheckStatus, RawRow
 from taskcompendium.pipeline.verification import verify_task
-from taskcompendium.runtime.grading import SPEC_PATH, STAGING_ARCHIVE, grade_empty_in_sandbox, grade_in_sandbox
+from taskcompendium.runtime.grading import (
+    SPEC_PATH,
+    STAGING_ARCHIVE,
+    grade_empty_in_sandbox,
+    grade_in_agent_machine,
+    grade_in_sandbox,
+)
 from taskcompendium.runtime.models import RuntimeEvidence, grading_attempt
 from taskcompendium.runtime.resources import inline_resource
 from taskcompendium.runtime.shell import (
@@ -295,6 +302,7 @@ class LocalGradingMachine:
     root: Path
     workdir: str
     env: dict[str, str] = field(default_factory=dict)
+    processes: list[asyncio.subprocess.Process] = field(default_factory=list)
     remove_exit_code: int = 0
     closed: bool = False
 
@@ -324,6 +332,7 @@ class LocalGradingMachine:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        self.processes.append(process)
 
         async def stop() -> None:
             if process.returncode is None:
@@ -607,14 +616,13 @@ def test_script_judge_receives_explicit_connection_without_serializing_credentia
     [request] = judge_server.requests
     assert request["model"] == "pinned-judge"
     assert request["messages"][-1]["content"] == "Reference: 12\nCandidate: twelve"
+    assert judge_server.authorization == ["Bearer runtime-private-key"]
     assert "runtime-private-key" not in task.model_dump_json()
 
 
+@pytest.mark.parametrize("entrypoint", ["fresh", "empty", "shared"])
 @pytest.mark.asyncio
-async def test_daytona_script_judge_uses_a_host_credential(tmp_path, script_grading_task, judge_server, monkeypatch):
-    class DaytonaGradingMachines(LocalGradingMachines):
-        backend = Backend.DAYTONA
-
+async def test_script_judge_uses_a_host_credential(tmp_path, script_grading_task, judge_server, monkeypatch, entrypoint):
     handle_request = httpx.AsyncHTTPTransport.handle_async_request
 
     async def check_judge_timeout(transport, request):
@@ -623,44 +631,75 @@ async def test_daytona_script_judge_uses_a_host_credential(tmp_path, script_grad
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", check_judge_timeout)
     script = b"""
-import json, os, urllib.error, urllib.request
+import json, os, urllib.error, urllib.parse, urllib.request
 
 url = os.environ['VERIFYIT_JUDGE_BASE_URL']
+assert os.environ['VERIFYIT_JUDGE_API_KEY'] not in ('', 'wrong-key')
+assert 'host-only-' + 'key' not in os.environ.values()
+endpoint = urllib.parse.urlsplit(url)
+assert endpoint.hostname == '127.0.0.1'
 body = json.dumps({'model': os.environ['VERIFYIT_JUDGE_MODEL'], 'top_k': 20}).encode()
-try:
-    urllib.request.urlopen(urllib.request.Request(url + '/files', data=body))
-except urllib.error.HTTPError as error:
-    assert error.code == 404
-else:
-    raise AssertionError('An undeclared route was accepted')
-request = urllib.request.Request(url + '/chat/completions', data=body, headers={'Authorization': 'Bearer guest-key'})
-with urllib.request.urlopen(request) as response:
-    print(float(json.load(response)['choices'][0]['message']['content'] == 'PASS'))
+origin = f'{endpoint.scheme}://{endpoint.netloc}'
+for request in (
+    urllib.request.Request(origin + '/v1/chat/completions', data=body),
+    urllib.request.Request(url + '/files', data=body),
+    urllib.request.Request(url + '/chat/completions?model=other', data=body),
+    urllib.request.Request(url + '/chat/completions'),
+):
+    try:
+        urllib.request.urlopen(request)
+    except urllib.error.HTTPError as error:
+        assert error.code == 404
+    else:
+        raise AssertionError('An unauthorized request was accepted')
+for path in ('/chat/completions', '/responses'):
+    request = urllib.request.Request(url + path, data=body, headers={'Authorization': 'Bearer guest-key'})
+    with urllib.request.urlopen(request) as response:
+        assert json.load(response)['choices'][0]['message']['content'] == 'PASS'
+print(1)
 """
+    placement = AgentMachine() if entrypoint == "shared" else GraderMachine(environment=GRADER_ENVIRONMENT)
     task = script_grading_task.model_copy(
         update={
             "grader": ScriptGrader(
                 argv=("python3", "/tests/grade.py"),
-                placement=GraderMachine(environment=GRADER_ENVIRONMENT),
+                placement=placement,
                 answer_path=None,
+                env={
+                    "VERIFYIT_JUDGE_BASE_URL": "http://invalid.example",
+                    "VERIFYIT_JUDGE_API_KEY": "wrong-key",
+                    "VERIFYIT_JUDGE_MODEL": "wrong-model",
+                },
                 judge=JudgeSpec(references=("PASS",), request_timeout=240),
             ),
             "resources": ResourceGroups(verifier=(inline_resource("grade.py", script),)),
         }
     )
-    machines = DaytonaGradingMachines(tmp_path)
+    machines = LocalGradingMachines(tmp_path)
     connection = JudgeConnection(
         f"http://127.0.0.1:{judge_server.server_port}/v1", "host-only-key", default_model="pinned-judge"
     )
-    result = await grade_in_sandbox(
-        task, GradingAttempt(finished(task)), machines, GRADER_MACHINE, judge_connection=connection
-    )
+    attempt = GradingAttempt(finished(task))
+    if entrypoint == "shared":
+        machine = await machines.create(replace(GRADER_MACHINE, workdir="/app"))
+        try:
+            result = await grade_in_agent_machine(task, attempt, machine, judge_connection=connection)
+            assert not machine.closed
+        finally:
+            await machine.close()
+    elif entrypoint == "empty":
+        result = await grade_empty_in_sandbox(task, machines, GRADER_MACHINE, judge_connection=connection)
+    else:
+        result = await grade_in_sandbox(task, attempt, machines, GRADER_MACHINE, judge_connection=connection)
 
     assert (result.status, result.reward) == (Outcome.GRADED, 1.0), result
-    assert judge_server.requests == [{"model": "pinned-judge", "top_k": 20}]
-    assert judge_server.authorization == ["Bearer host-only-key"]
+    assert judge_server.requests == [{"model": "pinned-judge", "top_k": 20}] * 2
+    assert judge_server.authorization == ["Bearer host-only-key"] * 2
     [machine] = machines.machines
-    assert "host-only-key" not in machine.env.values()
+    assert "VERIFYIT_JUDGE_API_KEY" not in machine.env
+    assert "VERIFYIT_JUDGE_BASE_URL" not in machine.env
+    [relay] = machine.processes
+    assert relay.returncode is not None
     assert machine.closed
     assert "host-only-key" not in json.dumps(result.diagnostics)
     assert all(b"host-only-key" not in path.read_bytes() for path in (tmp_path / "tests").rglob("*") if path.is_file())
