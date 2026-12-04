@@ -249,6 +249,48 @@ def test_storage_alert_links_viewer_and_starts_owner_investigation():
     assert "<@USER_ID>" in runs[0]["session"]["goal"]
 
 
+def test_capacity_digest_posts_all_firing_clusters_in_one_message(monkeypatch):
+    slack = FakeSlack()
+    runs: list[dict] = []
+    payload = alert_payload()
+    payload["groupKey"] = '{}:{alertname="IrisPreemptibleCapacityHigh"}'
+    payload["commonLabels"] = {"notification": "capacity-daily", "alertname": "IrisPreemptibleCapacityHigh"}
+    payload["commonAnnotations"] = {}
+    payload["alerts"] = [
+        {
+            "status": status,
+            "labels": {**payload["commonLabels"], "cluster": cluster, "chip_type": "gb200"},
+            "annotations": {
+                "summary": f"{cluster} has {idle} idle GB200s.",
+                "related_label": "Cluster capacity",
+                "related_url": f"https://grafana.example.com/d/capacity?var-cluster={cluster}",
+            },
+        }
+        for cluster, idle, status in [("cw-b", 21, "firing"), ("cw-a", 53, "firing"), ("cw-c", 0, "resolved")]
+    ]
+
+    client = client_for(slack, runs=runs)
+    now = time.monotonic()
+    monkeypatch.setattr(loom_alerts.time, "monotonic", lambda: now)
+    asyncio.run(client.submit(payload))
+    asyncio.run(client.submit(payload))
+
+    (post,) = slack.roots
+    assert "cw-a has 53 idle GB200s." in post["text"]
+    assert "cw-b has 21 idle GB200s." in post["text"]
+    assert "cw-c" not in post["text"]
+    for cluster in ("cw-a", "cw-b"):
+        assert f"<https://grafana.example.com/d/capacity?var-cluster={cluster}|Cluster capacity>" in post["text"]
+    assert runs[0]["idempotency_key"] == runs[1]["idempotency_key"]
+
+    now += 24 * 60 * 60
+    asyncio.run(client.submit(payload))
+
+    assert len(slack.roots) == 2
+    assert runs[2]["slack"]["thread_ts"] != runs[0]["slack"]["thread_ts"]
+    assert runs[2]["idempotency_key"] != runs[0]["idempotency_key"]
+
+
 def test_operator_behavior_routes_independently_of_alert_name():
     runs: list[dict] = []
     payload = hero_stall_payload()
