@@ -588,9 +588,9 @@ warning, omits the step's reference metrics and JSONL, and continues training.
 ## Outcome-gated loop judge
 
 `generator.loop_judge.enabled=true` enables the frozen-rubric loop judge in
-TaskCompendium rollout workers. The launch derives `trace_root` under the run's
-experiments directory and owns that path; the recipe never sets it, and the
-worker rejects a non-object-store prefix. The worker calls VerifyIt's
+TaskCompendium rollout workers. The launch derives `trace_root` as
+`<ctx.output_path>/trace_jobs/loop_judge_traces` and owns that path; the recipe
+never sets it, and the worker rejects a non-object-store prefix. The worker calls VerifyIt's
 `judge_reply` with GLM-5.3-Flash, endpoint-default sampling, and low reasoning
 effort. Configure the judge endpoint through the job's `remote_judge` session or
 the `VERIFYIT_JUDGE_*` environment.

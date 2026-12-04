@@ -159,12 +159,17 @@ _SHARED_PROTOCOL = RecipePatch(
                 tail_tokens=4096,
                 minimum_occurrences=4,
                 penalty=1.0,
-                ngram=8,
-                ngram_ratio_threshold=0.5,
-                ngram_min_tokens=64,
-                near_dup_jaccard=0.8,
-                near_dup_window=8,
-                near_dup_chain=3,
+                family=sections.Family(
+                    periodic_max_period_tokens=512,
+                    periodic_tail_tokens=4096,
+                    periodic_minimum_occurrences=4,
+                    ngram=8,
+                    ngram_ratio_threshold=0.5,
+                    ngram_min_tokens=64,
+                    near_dup_jaccard=0.8,
+                    near_dup_window=8,
+                    near_dup_chain=3,
+                ),
             ),
             non_termination=sections.NonTermination(penalty=1.0),
             overlong=sections.Overlong(penalty_scale=0.0),
@@ -174,8 +179,8 @@ _SHARED_PROTOCOL = RecipePatch(
 )
 
 # LoopJudge is mounted on the Generator section; the launch derives the
-# durable trace root under the run's experiments directory. The control arm
-# differs ONLY here — enabled=False.
+# durable trace root as <ctx.output_path>/trace_jobs/loop_judge_traces.
+# The control arm differs ONLY here — enabled=False.
 _JUDGE_PATCH = RecipePatch(
     generator=sections.Generator(
         loop_judge=sections.LoopJudge(

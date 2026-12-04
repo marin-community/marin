@@ -676,6 +676,14 @@ class SamplingParams(Section):
     min_tokens: NonNegativeInt = unset_field()
 
 
+class LoopJudge(Section):
+    enabled: bool = field(False)
+    penalty: NonNegativeFloat = field(1.0)
+    reward_floor: float = field(-2.0)
+    "Terminal-reward floor for judged failed rows; 0 disables the floor."
+    max_concurrent: PositiveInt = field(4)
+
+
 class Family(Section):
     periodic_max_period_tokens: int = field(512)
     "The family's own periodic-run rule, independent of the token-credit tail window above."
@@ -687,14 +695,6 @@ class Family(Section):
     near_dup_jaccard: int | float = field(0.8)
     near_dup_window: int = field(8)
     near_dup_chain: int = field(3)
-
-
-class LoopJudge(Section):
-    enabled: bool = field(False)
-    penalty: NonNegativeFloat = field(1.0)
-    reward_floor: float = field(-2.0)
-    "Terminal-reward floor for judged failed rows; 0 disables the floor."
-    max_concurrent: PositiveInt = field(4)
 
 
 class Loop(Section):
