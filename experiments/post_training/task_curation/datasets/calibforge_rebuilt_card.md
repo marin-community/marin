@@ -1,6 +1,6 @@
 ---
 license: other
-pretty_name: CalibForge V2 rebuilt (TaskCompendium)
+pretty_name: CalibForge V3 rebuilt (TaskCompendium)
 tags:
 - agentic
 - reinforcement-learning
@@ -12,14 +12,16 @@ language:
 - en
 ---
 
-# CalibForge V2, rebuilt with verifier execution receipts
+# CalibForge V3, rebuilt as workspace-state tasks
 
-TaskCompendium-format rebuild of the CalibForge V1 cohort at repair revision 4: the
-file-delivery defect is fixed and every verifier reports a structured executed-test
-count. This cohort supersedes `calibforge-v1-rebuilt`
-(`open-athena/calibforge-v1-rebuilt-taskcompendium-20261111`), whose grader argv
-pointed at `/tests/test.sh` while the runtime staged the verifier at
-`/tests/tests/test.sh` — every graded episode exited 127 before any test ran.
+TaskCompendium-format rebuild of the CalibForge cohort at repair revision 5: the
+lowering is the SWE-importer shape, the agent works through the harness shell tool,
+and grading receives the machine's final workspace. This cohort supersedes
+`calibforge-v2-rebuilt`
+(`open-athena/calibforge-v2-rebuilt-taskcompendium-20261203`), whose lowering never
+advertised the shell capability and graded a plain-text answer: in the #105 control,
+0 of 3,771 rollouts made a single tool call, 234 attempts failed the text-submission
+gate, and four tasks crashed the host-side output-capture budget at grade time.
 
 > **Private pending release.** This repository is private. It is used for training and
 > auditability within Marin and is not a public dataset release; do not cite it as one.
@@ -29,17 +31,32 @@ pointed at `/tests/test.sh` while the runtime staged the verifier at
 > graders are the original tasks' own verifiers, not a reviewed specification. Scores
 > produced from them are not comparable across sources or over time.
 
-## What changed from V1
+## What changed from V2
 
 | Change | Detail |
 | --- | --- |
-| Verifier staging | the archive's `tests/test.sh` is staged unmodified as `test.source.sh`; the generated `test.sh` wrapper runs it, preserves its exit status, and writes the reward receipt |
-| Executed-test receipts | when the archive's `reward.txt` parses as a JSON number, the wrapper writes `reward.json` (`{"reward": <number>, "total": <CTRF summary.tests>}`) beside the numeric `reward.txt`; the reward contract is JSON_METRICS-first with the NUMBER fallback. A verifier that writes no reward file leaves no receipt, so the fallback reports the grading failure (`missing_reward`) rather than a graded 0.0, and an unparseable reward reaches the fallback's `invalid_reward` instead of being replaced by zero. The executed-test count is read from the CTRF report without an interpreter, so the three pinned bases that ship no `python3` report their counts too |
-| Repair revision | `importer_revision` 4; recipe `calibforge_rebuild.py` in this repository |
+| Shell capability | `environment_requirements.capabilities` is `("shell", "filesystem")`, so the harness binds its shell tool and a rollout can act on the workspace (V2 bound no tool at all) |
+| Answer contract | `answer_type` is `WORKSPACE_STATE` with `answer_path=None`: the answer is the machine's final workspace, not assistant text (V2's plain-text gate rejected 234 of #105's 3,771 attempts) |
+| Workspace transfer | A collect command tars the agent's working directory on its own machine and a file artifact carries it into a fresh grading machine; the generated wrapper **replaces** the grading machine's freshly provisioned workspace with the agent's before running the verifier, so agent-side deletions propagate (30 tasks' tests assert a file's absence) |
+| Output capture removed | `output_paths` is empty and the host-side capture never runs: the four tasks whose workspaces exceeded the capture's 1 MiB-per-file limit grade through the artifact path instead |
+| Verifier stdout | The wrapper redirects the archive verifier's own output to `/logs/verifier/test-stdout.txt` (preserving its exit status) and emits its trailing 12 KiB after the receipt, so the pytest summary lands inside the grader command's 16 KiB head-capture where V2's apt-get noise consumed it (1,455 of 2,901 captured stdouts truncated) |
+| Verifier timeout | The archive's own `task.toml [verifier] timeout_sec` replaces the lowering's flat 600 s default |
+| Defect exclusions | Seven tasks from #105's control are excluded: six whose verifiers execute zero tests in the rebuilt environment (two bases ship no Python interpreter for pytest, two crash at collection, two run tests but write no CTRF report so the executed-test count cannot be recorded) and one pre-solved task whose untouched workspace already grades 1.0 |
+| Repair revision | `importer_revision` 5; recipe `calibforge_rebuild.py` in this repository |
+
+The receipt semantics from V2 carry over with one addition: the archive's `tests/test.sh`
+stages unmodified as `test.source.sh`; the generated `test.sh` wrapper runs it,
+preserves its exit status, and writes `reward.json`
+(`{"reward": <number>, "total": <CTRF summary.tests>, "report": <0|1>}`) beside the numeric
+`reward.txt` only when that file parses as a JSON number — a crashed verifier stays a
+`missing_reward` grading failure rather than a graded 0.0, and the CTRF count is read
+without an interpreter so the python-free bases report their counts. The `report` flag
+distinguishes a verifier that wrote no CTRF report (`report: 0`) from one whose tests ran
+and executed zero of them, so an executed-test assertion never mistakes missing evidence
+for a measured count.
 
 Every task's own instruction, fixture bytes, file modes and verifier script are
-preserved unchanged inside the wrapper. The rebuild changes staging and receipts,
-not the task.
+preserved unchanged inside the wrapper. The rebuild changes the lowering, not the task.
 
 ## Provenance
 
@@ -47,20 +64,19 @@ not the task.
 | --- | --- |
 | Upstream source | CalibForge V1, `smartie-continuation-20261016/calibforge` |
 | Upstream revision | `6a6429ccba098e11ea9f6297a70cb43a34670c0f` |
-| Admission set | V1's published 1,357-task set (the decontamination exclusion list is unrecoverable; the complement of the published cohort is the admission set) |
+| Admission set | V2's 1,357-task cohort minus the seven defect exclusions (the decontamination exclusion list is unrecoverable; the complement of the published cohort is the admission set) |
 | Rebuild code | `experiments/post_training/task_curation/calibforge_rebuild.py` |
 | Format | TaskCompendium task specs (one row per task) |
-
-Every task's own instruction, fixture bytes, file modes and verifier are preserved. The
-rebuild changes the environment and the staging mechanism, not the task.
 
 ## Cohort
 
 | Outcome | Count |
 | --- | --- |
-| Rebuilt | 1,357 |
+| Rebuilt | 1,350 |
+| Excluded: verifier executes zero tests | 6 |
+| Excluded: pre-solved (pristine 1.0) | 1 |
+| Excluded: V1 complement | 848 |
 | Deferred | 0 |
-| Excluded (V1 complement) | 848 |
 
 **Seven** distinct snapshot identities over digest-pinned bases; zero snapshot-build
 failures.
@@ -69,23 +85,20 @@ failures.
 
 The cohort ships no oracle solutions, so execution was qualified without one:
 
-- **Delivery** — the verifier runs at the path the grader argv reads: the revision-3
-  run's 76 of 76 sampled tasks graded with verifier exit 0 (V1 exited 127 on every
-  graded row), and revision 4 changes only the wrapper's receipt-writing logic.
-- **Verifier liveness with receipts** — each sampled task's verifier runs in a real
-  sandbox against the untouched workspace. For revision 4, a 47-of-76 sample was
-  graded before the run was stopped by directive: 44 negative verdicts with
-  structured executed-test counts of 1–37 tests (388 tests total), reward 0.0,
-  verifier exit 0, no infrastructure error; one `unverified_execution` (the known
-  non-CTRF verifier family); two machine-level timeouts that the revision-3 run had
-  graded as negative verdicts and that were not retried by directive. The
-  receipt-writing logic itself is covered by the wrapper's execution tests (crash
-  writes no receipt, `1.0` passes through, `nan` writes no receipt, the CTRF count
-  reads without an interpreter, a missing CTRF reports total 0).
-- **Reward contract** — every sampled grader wrote the JSON receipt beside the numeric
-  reward file; the composition reads JSON_METRICS first. A verifier that writes no
-  reward file leaves no receipt, and the fallback reports the grading failure rather
-  than a graded 0.0.
+- **Lowering shape** — the shell capability binds (`resolve_shell_tool` returns a tool),
+  the answer is the machine's final workspace carried through collect-and-artifact, the
+  generated wrapper replaces the grading machine's provisioned workspace with the
+  agent's, and the archive's own verifier timeout is honored. Each property is covered
+  by the rebuild's execution tests.
+- **Positive control** — pending: a no-op leg (roughly 50 untouched workspaces through
+  the full rollout engine; every grade 0 with more than zero executed tests, any
+  pristine 1.0 excluded cohort-wide) and a policy leg (production Mochi policy or a
+  pinned API model through the same harness; bar: at least one graded 1.0 with a
+  byte-diffed workspace, tool calls on the majority of rollouts, and every no-op graded
+  0).
+- **Reward contract** — unchanged from V2: JSON_METRICS-first with the NUMBER fallback;
+  a verifier that writes no reward file leaves no receipt and the fallback reports the
+  grading failure rather than a graded 0.0.
 
 ## License
 
@@ -99,5 +112,6 @@ with the rest of this repository.
 `tasks.parquet` holds one row per admitted task: `path` (the upstream task id) and
 `lowered_task_spec` (the TaskCompendium spec the rollout consumes). The spec carries
 the instruction as its context, the archived tests as verifier resources, the fixtures
-as `all` resources, the pinned base image, and the setup command that stages them.
-
+as `all` resources, the pinned base image, the setup command that stages them, the
+shell and filesystem capabilities, and the workspace-state answer contract with its
+collect command and artifact.

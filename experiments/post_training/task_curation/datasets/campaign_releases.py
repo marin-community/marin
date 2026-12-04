@@ -247,7 +247,7 @@ def sources() -> list[RlDataSource]:
                 build_path="Campaign Release",
                 origin=SourceOrigin.TASKTROVE,
                 family="terminal-agent",
-                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted", EXCLUDED_TAG),
                 task_format=TaskFormat.TASKCOMPENDIUM,
                 daytona_snapshot_count=7,
                 daytona_count_basis=(
@@ -284,6 +284,77 @@ def sources() -> list[RlDataSource]:
                     "1,357 tasks over V1's published admission set (the decontamination exclusion list is "
                     "unrecoverable; the complement of the published cohort is the admission set), seven "
                     "digest-pinned bases, importer_revision 4. Upstream: "
+                    "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f. "
+                    "Superseded by calibforge-v3-rebuilt: the v2 lowering never advertised the shell "
+                    "capability and graded a text answer, so no rollout could ever touch the workspace "
+                    "(#105's control: 0/3,771 rollouts with a tool call, 234 submission failures, four "
+                    "tasks crashing the output-capture budget). The repository is private pending release."
+                ),
+            ),
+        ),
+        _rebuilt_cohort(
+            config=PrebuiltCohort(
+                name="calibforge-v3-rebuilt",
+                version="2026.12.04.1",
+                repo="open-athena/calibforge-v3-rebuilt-taskcompendium-20261204",
+                revision="PLACEHOLDER-REVISION",
+                expected_rows=1350,
+            ),
+            info=SourceInfo(
+                data_restriction=DataRestriction.OPEN,
+                upstream_dataset="smartie-calibforge-rebuilt-v3",
+                upstream_name="Snowball Smartie CalibForge V3 rebuilt cohort (TaskCompendium)",
+                subset=None,
+                build_path="Campaign Release",
+                origin=SourceOrigin.TASKTROVE,
+                family="terminal-agent",
+                tags=("agentic", "multi-turn", "license:cc-by-4.0", "campaign-release", "converted"),
+                task_format=TaskFormat.TASKCOMPENDIUM,
+                daytona_snapshot_count=7,
+                daytona_count_basis=(
+                    "production snapshot_identity over the lowered task specs at the pinned revision: "
+                    "1,350 specs, seven distinct digest-pinned base identities, zero failures"
+                ),
+                daytona_execution_failures=0,
+                oracle_validation=OracleValidation.SKIPPED,
+                oversight=OversightEvidence(
+                    campaign="RL Data Atlas",
+                    recipe_revision="calibforge_rebuild.py @ importer_revision 5 (dq-repair-contract #12730)",
+                    verification=(
+                        "Lowering-shape verification: the shell capability binds (resolve_shell_tool returns "
+                        "a tool, so a rollout can act on the workspace), the answer is the machine's final "
+                        "workspace state carried to a fresh grading machine through a collect command and "
+                        "artifact (no host-side output capture), the generated wrapper replaces the "
+                        "grading machine's provisioned workspace with the agent's final one so deletions "
+                        "propagate, and the archive's own verifier timeout is honored. Positive control "
+                        "pending: a no-op leg (~50 untouched workspaces, every grade 0 with >0 executed "
+                        "tests, any pristine 1.0 excluded) and a policy leg (production Mochi or a pinned "
+                        "API model, bar at least one graded 1.0 with a byte-diffed workspace)"
+                    ),
+                    reviewed=1350,
+                    admitted=1350,
+                    level=OversightLevel.NONE,
+                ),
+                notes=(
+                    "Workspace-state lowering of the CalibForge cohort (#12730, repair of "
+                    "calibforge-v2-rebuilt): tasks advertise the shell and filesystem capabilities in the "
+                    "SWE-importer shape, the answer is the machine's final workspace, and grading receives "
+                    "that workspace through a collect command that tars the working directory on the "
+                    "agent's machine and a file artifact that carries it into a fresh grading machine, "
+                    "whose generated wrapper replaces the provisioned workspace with the agent's before "
+                    "running the archive's own verifier unmodified — so agent-side deletions propagate "
+                    "too, and the four tasks that crashed v2's 1 MiB-per-file output-capture budget grade "
+                    "through the artifact path instead. The wrapper redirects the verifier's own output "
+                    "to /logs/verifier/test-stdout.txt (preserving its exit status) and emits its "
+                    "trailing 12 KiB after the receipt, so the pytest summary lands inside the grader "
+                    "command's 16 KiB head-capture where v2's apt-get noise consumed it (1,455 of 2,901 "
+                    "captured stdouts truncated). The archive's own verifier timeout replaces the "
+                    "lowering's flat default. Seven defect tasks from #105's control are excluded: six "
+                    "whose verifiers execute zero tests in the rebuilt environment (two ship no Python "
+                    "interpreter for pytest, two crash at collection, two run tests but write no CTRF "
+                    "report so the executed-test count cannot be recorded) and one pre-solved task whose "
+                    "untouched workspace already grades 1.0. 1,350 tasks, seven digest-pinned bases, "
+                    "importer_revision 5. Upstream: "
                     "smartie-continuation-20261016/calibforge @ 6a6429ccba098e11ea9f6297a70cb43a34670c0f. "
                     "The repository is private pending release."
                 ),

@@ -30,6 +30,7 @@ import tomlkit
 from harbor_config.models.task.config import EnvironmentConfig
 from taskcompendium.models import (
     AnswerType,
+    ArtifactKind,
     CommandSemantics,
     ConversationInput,
     EnvironmentRequirements,
@@ -45,6 +46,8 @@ from taskcompendium.models import (
     TaskResource,
     TaskSpec,
     TextMessage,
+    VerifierArtifact,
+    VerifierCommand,
 )
 from tomlkit.items import Table
 
@@ -79,6 +82,8 @@ REBUILT = "rebuilt_pending_oracle_and_admission"
 DEFERRED = "deferred"
 EXCLUDED_DECONTAMINATION = "excluded_decontamination"
 EXCLUDED_SETUP_FAILURE = "excluded_setup_failure"
+EXCLUDED_VERIFIER_FAILURE = "excluded_verifier_failure"
+EXCLUDED_PRE_SOLVED = "excluded_pre_solved"
 
 
 NORMALIZED_CPUS = 2
@@ -100,6 +105,44 @@ SETUP_FAILURES = {
     ),
 }
 """Tasks excluded from the cohort because their own setup does not complete."""
+
+VERIFIER_FAILURES = {
+    # Every graded attempt at these tasks executed zero tests: the receipt wrapper
+    # reads the executed-test count from the archive verifier's CTRF report, and
+    # no attempt ever reported one, on any base the rebuild serves (evidence: the
+    # #105 control-arm traces, recorded on #12730). Four of them crash before any
+    # test runs (two bases ship no Python interpreter for the verifier's pytest,
+    # one image never installs the torch the tests import, one tests a module the
+    # prompt's deliverables never produce); two run their tests but write no CTRF
+    # report, so their receipts cannot carry the executed-test count.
+    "contrastive_solver/mathematics_20260507_170244_001": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
+    "contrastive_solver/model-training_20260604_144210_001": (
+        "verifier_failure: tests crash at collection, no module named torch"
+    ),
+    "contrastive_solver/software-engineering_20260603_181444_011": (
+        "verifier_failure: tests crash at collection, no module named table_format"
+    ),
+    "contrastive_solver/system-administration_20260420_020307_002": (
+        "verifier_failure: tests run but the archive verifier writes no CTRF report"
+    ),
+    "contrastive_solver/system-administration_20260606_172554_003": (
+        "verifier_failure: verifier base ships no Python interpreter for pytest"
+    ),
+    "contrastive_solver/system-administration_20260610_111702_001": (
+        "verifier_failure: verifier base ships no Python interpreter for pytest"
+    ),
+}
+"""Tasks excluded because their verifier never executes a test in the rebuilt environment."""
+
+PRE_SOLVED = {
+    # The archive's own tests pass against the task's untouched workspace: all seven
+    # #105 attempts at this task graded reward 1.0 with zero tool calls, so no agent
+    # work separates it from the reward and it trains nothing.
+    "multi_solver/software-engineering_20260416_020953_009": "pre_solved: the untouched workspace already grades 1.0",
+}
+"""Tasks excluded because their own fixtures satisfy their verifier."""
 
 _META_COMMANDS = {"from", "cmd", "entrypoint", "label", "expose", "stopsignal", "healthcheck"}
 _INNOCUOUS_RUN = {"mkdir", "chmod", "touch", "ln", "rm"}
@@ -458,50 +501,144 @@ VERIFIER_RECEIPT_PATH = "/logs/verifier/reward.json"
 """The structured execution receipt beside the archive's numeric reward file."""
 
 VERIFIER_REWARD_PATH = "/logs/verifier/reward.txt"
-REPAIR_IMPORTER_REVISION = "4"
-"""The repaired lowering's version: V1 published importer_revision 1 rows, so consumers can
-tell the receipt-bearing rebuild apart from the release it replaces. Revision 4 fixes the
-receipt wrapper's grading semantics: it no longer turns a missing or unparseable reward
-file into a graded 0.0."""
 
 SOURCE_TEST_SH = "test.source.sh"
 """The archive's own verifier, staged beside the wrapper that reports its execution."""
 
-RECEIPT_WRAPPER = f"""#!/usr/bin/env bash
-# Run the archive's own verifier unchanged, then report its execution as a structured
-# receipt: reward from the archive's reward file, executed-test count from its CTRF
-# report. The wrapper preserves the original script's exit status.
+WORKSPACE_ARCHIVE = "/tmp/calibforge-workspace.tar"
+"""Where the collect command archives the agent's working directory on its own machine.
+
+The path sits outside any declared output workspace so the archive never captures
+itself, and the grading machine receives it as a file artifact at the same path."""
+
+VERIFIER_STDOUT_LOG = "/logs/verifier/test-stdout.txt"
+"""The archive verifier's own output, written beside its receipt for the truncated capture.
+
+The grader command's stdout capture keeps only its first 16 KiB (DIAGNOSTIC_OUTPUT_BYTES),
+and the archive verifiers routinely spend that budget on apt-get and tool downloads
+before pytest prints a single line. Redirecting the archive verifier's output to a log
+and emitting only the log's tail keeps the test summary inside the capture."""
+
+VERIFIER_STDOUT_TAIL_BYTES = 12288
+"""The trailing stdout bytes the wrapper emits after the receipt: apt noise from the
+archive verifier's own installs stays in the log file, and the test summary lands
+inside the 16 KiB head-capture the grader command's diagnostics keep."""
+
+DEFAULT_VERIFIER_TIMEOUT = 600.0
+"""The grader timeout when the archive's task.toml declares no verifier timeout."""
+
+REPAIR_IMPORTER_REVISION = "5"
+"""The repaired lowering's version, distinguishing this receipt-bearing,
+workspace-state rebuild in published cohorts from the releases it replaces."""
+
+
+def workspace_collect_command(workdir: str) -> VerifierCommand:
+    """Archive the agent's whole working directory for the grading machine.
+
+    Runs as root on the agent's machine before artifacts are copied, so files the
+    agent made private still travel. The tar dereferences no links and its own
+    size is what the artifact budget bounds: a directory artifact would stage the
+    agent's tree as an overlay over the grading machine's provisioned workspace,
+    resurrecting files the agent deleted, so the wrapper needs the tree in one
+    archive it can extract itself over a replaced workspace.
+    """
+    return VerifierCommand(
+        argv=(
+            "tar",
+            "-cf",
+            WORKSPACE_ARCHIVE,
+            "-C",
+            workdir,
+            "--",
+            ".",
+        )
+    )
+
+
+def workspace_wrapper(workdir: str) -> str:
+    """Replace the grading machine's workspace with the agent's, then grade and report.
+
+    The grading machine provisions the task's fixtures itself (its environment runs the
+    same setup), so replacing rather than overlaying the workspace is what carries
+    agent-side deletions into the verifier's view. The archive's members are workspace
+    entries (the collect command runs tar with ``-C workdir -- .``), so extraction
+    happens with the workspace as target. The archive's own verifier then runs unchanged
+    as test.source.sh with its output redirected to a log, and the wrapper reports the
+    structured execution receipt (reward from the archive's reward file, executed-test
+    count from its CTRF report) and the log's tail, preserving the original script's
+    exit status throughout.
+
+    The grader runs this script with ``cwd`` at the workspace itself, so the script
+    leaves that directory before removing it (a process keeps a deleted directory as
+    its working directory otherwise) and re-enters the replaced one before the
+    verifier runs, and a missing or unreadable archive fails the script instead of
+    grading the machine's initial fixtures.
+    """
+    return f"""#!/usr/bin/env bash
 set -u
-mkdir -p /logs/verifier
-bash "$(dirname "$0")/{SOURCE_TEST_SH}"
+mkdir -p {shlex.quote(workdir)} /logs/verifier
+# Leave the workspace before replacing it: the grader starts this script with the
+# workspace as its working directory, and a process that deletes its own working
+# directory keeps running in the deleted inode, where the verifier's relative paths
+# would read and write a directory no longer reachable by its path.
+cd / || exit 1
+# Replace the freshly provisioned workspace with the agent's final one: setup re-created
+# the task's initial fixtures on the grading machine, and an overlay would resurrect
+# whatever the agent deleted. rm runs as the grading user inside its own workspace.
+rm -rf {shlex.quote(workdir)} || exit 1
+mkdir -p {shlex.quote(workdir)} || exit 1
+# Fail closed on a missing or corrupt archive: an extraction failure must not grade
+# the machine's initial fixtures as a legitimate attempt.
+tar -xf {WORKSPACE_ARCHIVE} -C {shlex.quote(workdir)} || exit 1
+cd {shlex.quote(workdir)} || exit 1
+bash "$(dirname "$0")/{SOURCE_TEST_SH}" > {VERIFIER_STDOUT_LOG} 2>&1
 status=$?
-# Write the receipt only when the archive's reward file exists and parses as a JSON
-# number, so a crashed verifier (no reward file) stays a MISSING_REWARD grading failure
-# instead of becoming a graded 0.0, and a malformed reward reaches the NUMBER fallback's
-# INVALID_REWARD rather than being replaced by zero. Anything else the fallback reads
-# itself.
 reward=$(head -n 1 {VERIFIER_REWARD_PATH} 2>/dev/null || true)
 receipt=1
 case "$reward" in
   ''|*[[:space:]]*) receipt=0 ;;
   *) printf '%s\\n' "$reward" | grep -Eq '^-?(0|[1-9][0-9]*)(\\.[0-9]+)?([eE][+-]?[0-9]+)?$' || receipt=0 ;;
 esac
-if [ "$receipt" -eq 0 ]; then
-  exit "$status"
+if [ "$receipt" -eq 1 ]; then
+  # A missing or unparseable CTRF report reads as zero tests but sets report=0, so the
+  # receipt distinguishes "no evidence" from "tests ran and none executed" and the
+  # no-op control can assert executed tests on it.
+  total=$(sed -n 's/.*"tests": *\\([0-9][0-9]*\\).*/\\1/p' /logs/verifier/ctrf.json 2>/dev/null | head -n 1)
+  case "$total" in
+    ''|*[!0-9]*) total=0; report=0 ;;
+    *) report=1 ;;
+  esac
+  printf '{{"reward": %s, "total": %s, "report": %s}}\\n' "$reward" "$total" "$report" > {VERIFIER_RECEIPT_PATH}
 fi
-# Read the CTRF executed-test count without an interpreter: three of the pinned bases
-# ship no python3, and sed/grep are present wherever bash is.
-total=$(sed -n 's/.*"tests": *\\([0-9][0-9]*\\).*/\\1/p' /logs/verifier/ctrf.json 2>/dev/null | head -n 1)
-case "$total" in
-  ''|*[!0-9]*) total=0 ;;
-esac
-printf '{{"reward": %s, "total": %s}}\\n' "$reward" "$total" > {VERIFIER_RECEIPT_PATH}
+tail -c {VERIFIER_STDOUT_TAIL_BYTES} {VERIFIER_STDOUT_LOG} 2>/dev/null
 exit "$status"
 """
 
 
+def _native_verifier_timeout(document: dict) -> float:
+    """The archive's own verifier timeout, or the lowering's default when it declares none.
+
+    The native task.toml declares ``[verifier] timeout_sec``; honoring it keeps a slow
+    verifier from being cut at the lowering's flat default when the session budget
+    allows it. The effective limit remains the minimum of this and the session's
+    verifier timeout.
+    """
+    declared = (document.get("verifier") or {}).get("timeout_sec")
+    if declared is None:
+        return DEFAULT_VERIFIER_TIMEOUT
+    if not isinstance(declared, (int, float)) or isinstance(declared, bool):
+        raise DeferredRebuild("requires_numeric_verifier_timeout")
+    return float(declared)
+
+
 def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
-    """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier."""
+    """Lower a rebuilt task into the rollout envelope preserving its workspace, setup and verifier.
+
+    The task is a workspace task in the SWE-importer shape: the agent works through the
+    harness shell tool (``capabilities`` advertises it), its answer is the machine's final
+    workspace state, and grading runs in a fresh machine that receives that state through
+    the collect command and artifact its grader placement declares.
+    """
     with open_task_tar(task_binary) as archive:
         files = {member.name: archive.extractfile(member).read() for member in archive.getmembers() if member.isfile()}
     document = tomllib.loads(files["task.toml"].decode())
@@ -511,12 +648,14 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
     if workdir == "/":
         raise DeferredRebuild("requires_explicit_output_workspace")
     setup_script = setup_script_name((environment.get("setup") or {}).get("command", ""))
+    verifier_timeout = _native_verifier_timeout(document)
 
     def resource(path: str, content: bytes, mode: str | None = None) -> TaskResource:
         payload = base64.b64encode(content).decode()
         return TaskResource(path=path, source=InlineFile(content_base64=payload), mode=mode)
 
     requirements = EnvironmentRequirements(
+        capabilities=("shell", "filesystem"),
         command_semantics=CommandSemantics.LINUX_PROCESS,
         docker_image=base_ref,
         working_directory=workdir,
@@ -539,7 +678,7 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
             verifier.append(resource(SOURCE_TEST_SH, files[path], "0755" if files[path].startswith(b"#!") else None))
         else:
             verifier.append(resource(staged, files[path]))
-    verifier.append(resource("test.sh", RECEIPT_WRAPPER.encode()))
+    verifier.append(resource("test.sh", workspace_wrapper(workdir).encode()))
     setup = tuple(
         resource(path, files[path], "0755" if files[path].startswith(b"#!") else None)
         for path in sorted(files)
@@ -549,13 +688,20 @@ def lowered_task_spec(task_id: str, task_binary: bytes) -> LoweredSpec:
         id=task_id,
         context=ConversationInput(events=(TextMessage(role="user", content=files["instruction.md"].decode()),)),
         environment_requirements=requirements,
-        output_paths=(workdir,),
-        answer_type=AnswerType.TEXT,
+        answer_type=AnswerType.WORKSPACE_STATE,
         answer_format=PlainText(),
         grader=ScriptGrader(
             argv=("bash", "/tests/test.sh"),
             cwd=workdir,
-            placement=GraderMachine(environment=requirements),
+            placement=GraderMachine(
+                environment=requirements,
+                collect=(workspace_collect_command(workdir),),
+                artifacts=(
+                    VerifierArtifact(source=WORKSPACE_ARCHIVE, target=WORKSPACE_ARCHIVE, kind=ArtifactKind.FILE),
+                ),
+            ),
+            answer_path=None,
+            timeout=verifier_timeout,
             reward=FileReward(
                 files=(
                     RewardFile(path=VERIFIER_RECEIPT_PATH, format=RewardFileFormat.JSON_METRICS),
@@ -587,9 +733,9 @@ class TaskEvidence:
 
     def to_dict(self) -> dict:
         """The manifest row: only the fields this task's status carries."""
-        if self.status in (EXCLUDED_DECONTAMINATION,):
+        if self.status in (EXCLUDED_DECONTAMINATION, EXCLUDED_PRE_SOLVED):
             return {"task_id": self.task_id, "status": self.status}
-        if self.status in (EXCLUDED_SETUP_FAILURE, DEFERRED):
+        if self.status in (EXCLUDED_SETUP_FAILURE, EXCLUDED_VERIFIER_FAILURE, DEFERRED):
             return {"task_id": self.task_id, "status": self.status, "reason": self.reason}
         return {
             "task_id": self.task_id,
@@ -625,6 +771,12 @@ def _rebuild_cohort(cohort: Path, excluded: set[str]) -> _RebuildOutcome:
             continue
         if path in SETUP_FAILURES:
             evidence.append(TaskEvidence(task_id=path, status=EXCLUDED_SETUP_FAILURE, reason=SETUP_FAILURES[path]))
+            continue
+        if path in VERIFIER_FAILURES:
+            evidence.append(TaskEvidence(task_id=path, status=EXCLUDED_VERIFIER_FAILURE, reason=VERIFIER_FAILURES[path]))
+            continue
+        if path in PRE_SOLVED:
+            evidence.append(TaskEvidence(task_id=path, status=EXCLUDED_PRE_SOLVED, reason=PRE_SOLVED[path]))
             continue
         source_sha256 = hashlib.sha256(raw).hexdigest()
         try:
@@ -664,6 +816,9 @@ def _evidence_manifest(
         "excluded_sha256": hashlib.sha256(excluded.read_bytes()).hexdigest(),
         "cohort_count": len(evidence),
         "excluded_count": sum(1 for row in evidence if row.status == EXCLUDED_DECONTAMINATION),
+        "setup_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_SETUP_FAILURE),
+        "verifier_failure_count": sum(1 for row in evidence if row.status == EXCLUDED_VERIFIER_FAILURE),
+        "pre_solved_count": sum(1 for row in evidence if row.status == EXCLUDED_PRE_SOLVED),
         "rebuilt_count": len(records),
         "deferred_count": sum(1 for row in evidence if row.status == DEFERRED),
         # The Atlas counter measures the snapshot identities from these refs; the
