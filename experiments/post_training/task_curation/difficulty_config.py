@@ -13,14 +13,19 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from experiments.post_training.task_curation.difficulty_output_budget import require_solver_protocol
 from experiments.post_training.task_curation.difficulty_provider import ProviderLimits
 
-GRADING_ACCOUNT = "rl"
+GRADING_ACCOUNT = "data"
 """The Daytona organization serving every difficulty grader machine.
 
-The 2026-12-04 ruling: TPU-campaign grading always runs on Daytona, sized to
-the RL organization (6000 vCPU; the admission reserve below holds ~2000 vCPU
-for difficulty). The DATA organization keeps source-declaration measurement;
-the eval organization is overflow only, never routed here.
+The 2026-12-04 ruling: TPU-campaign grading always runs on Daytona. The
+coordinator's 15:25 EST ruling the same day sizes it to the DATA organization
+(2000 vCPU), which permits the declarative sandbox builds the waves use;
+the RL organization rejects them and its snapshot budget stays reserved for
+the training relaunch. The eval organization is overflow only, never routed.
 """
+DAYTONA_GRADING_ACCOUNTS = frozenset({"rl", "data"})
+"""Daytona organizations a planned attempt batch may name. The routing guard
+checks "Daytona, any grading org; never local": the stamp selects the action
+identity, while the credential the controller carries selects the org."""
 SELF_HOSTED_SOLVERS = (Solver.SMALL, Solver.LARGE, Solver.SNOWBALL)
 SOLVER_POOL_GPU_COUNT = 64
 TOGETHER_API_KEY_ENV = "TOGETHER_API_KEY"

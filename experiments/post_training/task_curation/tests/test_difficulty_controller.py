@@ -123,7 +123,7 @@ def test_reconcile_collects_and_recovers_submissions_beyond_iris_history_limit(t
 @pytest.mark.parametrize("serving_pool", [None, "registry"])
 def test_controller_resolves_versioned_credentials_before_external_submission(tmp_path, monkeypatch, serving_pool):
     requested = []
-    monkeypatch.setenv("DAYTONA_RL_API_KEY", "fixture-stray-env")
+    monkeypatch.setenv("DAYTONA_DATA_API_KEY", "fixture-stray-env")
 
     class SecretManager:
         def access_secret_version(self, *, name):
@@ -148,7 +148,7 @@ def test_controller_resolves_versioned_credentials_before_external_submission(tm
     def scheduler_submit(command, *, check, env):
         resolved = {}
         for index, value in enumerate(command):
-            if value == "--secret" and command[index + 1] == "DAYTONA_RL_API_KEY":
+            if value == "--secret" and command[index + 1] == "DAYTONA_DATA_API_KEY":
                 resolved[command[index + 1]] = resolve_secret_spec(command[index + 2]).value
         accepted.write_text(
             json.dumps(
@@ -175,10 +175,10 @@ def test_controller_resolves_versioned_credentials_before_external_submission(tm
         excluded_sources=frozenset({"held-source"}),
     )
     assert requested == [
-        "projects/hai-gcp-models/secrets/DAYTONA_RL_API_KEY/versions/1",
+        "projects/hai-gcp-models/secrets/DAYTONA_DATA_API_KEY/versions/1",
     ]
     assert json.loads(accepted.read_text())["job_name"].startswith("atlas-difficulty-reconciler-controller-")
-    assert json.loads(accepted.read_text())["daytona"]["DAYTONA_RL_API_KEY"] == "fixture-value"
+    assert json.loads(accepted.read_text())["daytona"]["DAYTONA_DATA_API_KEY"] == "fixture-value"
     submitted = json.loads(accepted.read_text())
     assert submitted["priority"] == ("production" if serving_pool else "interactive")
     assert submitted["failure_retries"] == ("3" if serving_pool else "0")

@@ -47,8 +47,8 @@ from experiments.post_training.task_curation.difficulty.launch import JOB_TIMEOU
 from experiments.post_training.task_curation.difficulty.ledger import record_action_failure
 from experiments.post_training.task_curation.difficulty.state import ActionFailure, GapReason
 from experiments.post_training.task_curation.difficulty_config import (
+    DAYTONA_GRADING_ACCOUNTS,
     DECLARED_JUDGE_PINS,
-    GRADING_ACCOUNT,
     SELF_HOSTED_SOLVERS,
     SUBSTITUTE_JUDGE_MODEL,
     SUBSTITUTE_JUDGE_PIN,
@@ -428,7 +428,7 @@ def require_daytona_connection_environment(daytona_api_key: str | None) -> None:
     missing = [
         name
         for name, value in (
-            ("DAYTONA_RL_API_KEY", daytona_api_key),
+            ("DAYTONA_DATA_API_KEY", daytona_api_key),
             ("DAYTONA_API_URL", os.environ.get("DAYTONA_API_URL")),
             ("DAYTONA_TARGET", os.environ.get("DAYTONA_TARGET")),
         )
@@ -477,7 +477,7 @@ def run_trial_worker(
                 "Provider credential %s is absent from the job bundle; tasks referencing it fail at dispatch", name
             )
     if daytona_api_key is not None:
-        secrets["DAYTONA_RL_API_KEY"] = daytona_api_key
+        secrets["DAYTONA_DATA_API_KEY"] = daytona_api_key
     for name, value in secrets.items():
         path = secrets_dir / name
         path.write_text(value)
@@ -661,12 +661,15 @@ def run_batch(args: argparse.Namespace) -> None:
         )
     daytona_api_key = None
     if has_daytona:
-        # The 2026-12-04 ruling: every grader runs on Daytona in the RL organization.
-        # An action planned for any other account is stale or misrouted and fails closed.
+        # The 2026-12-04 ruling: every grader runs on Daytona, never the LOCAL
+        # tier. The account stamp selects the action identity; the org any
+        # grading account in DAYTONA_GRADING_ACCOUNTS names is valid — the
+        # credential this controller carries (DATA, per the coordinator's
+        # 15:25 EST ruling) selects the organization.
         routed_account = action.get("daytona_account")
-        if routed_account != GRADING_ACCOUNT:
-            raise ValueError("Difficulty Daytona attempts require the RL grading account")
-        daytona_api_key = require_secret("DAYTONA_RL_API_KEY")
+        if routed_account not in DAYTONA_GRADING_ACCOUNTS:
+            raise ValueError("Difficulty Daytona attempts require a Daytona grading account")
+        daytona_api_key = require_secret("DAYTONA_DATA_API_KEY")
         require_daytona_connection_environment(daytona_api_key)
     pool = (
         solver_pool_record(args.solver, args.solver_pool)

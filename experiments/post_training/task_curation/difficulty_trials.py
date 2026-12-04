@@ -748,18 +748,18 @@ def math_deadline_phase(trial: Trial) -> str | None:
 
 
 def worker_host_capabilities(authentication: dict[str, str], environment: Mapping[str, str]) -> HostCapabilities:
-    """Bind Difficulty's Daytona authority exclusively to the RL credential."""
+    """Bind Difficulty's Daytona authority to the DATA credential."""
     source = dict(environment)
     source.pop("DAYTONA_API_KEY", None)
-    if source.get("DAYTONA_RL_API_KEY"):
-        source["DAYTONA_API_KEY"] = source["DAYTONA_RL_API_KEY"]
+    if source.get("DAYTONA_DATA_API_KEY"):
+        source["DAYTONA_API_KEY"] = source["DAYTONA_DATA_API_KEY"]
     capabilities = host_capabilities_from_environment(
         source,
         model_authentication=authentication,
     )
     connection = capabilities.daytona
     if connection is not None and not (connection.api_key and connection.api_url and connection.target):
-        # client_factory's error names no field; name the missing one and whether the RL
+        # client_factory's error names no field; name the missing one and whether the DATA
         # credential reached this process, so a wave-side wiring gap is visible at once.
         missing = [
             name
@@ -772,8 +772,8 @@ def worker_host_capabilities(authentication: dict[str, str], environment: Mappin
         ]
         raise UnsupportedMachineSpec(
             "Daytona connection is incomplete for a Difficulty trial: missing "
-            f"{', '.join(missing)}; DAYTONA_RL_API_KEY "
-            f"{'present' if source.get('DAYTONA_RL_API_KEY') else 'ABSENT'} in the worker environment"
+            f"{', '.join(missing)}; DAYTONA_DATA_API_KEY "
+            f"{'present' if source.get('DAYTONA_DATA_API_KEY') else 'ABSENT'} in the worker environment"
         )
     return capabilities
 

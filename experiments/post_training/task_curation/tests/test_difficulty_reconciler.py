@@ -206,12 +206,12 @@ def test_rl_cutover_preserves_inflight_results_and_reroutes_every_backend():
     ended = replace(running, attempt_id="finished", outcome=Outcome.FINISHED)
     rows = [running, ended]
     assert plan([cell_state(rows, source, Solver.SMALL, CoveragePolicy())], rows) == [current]
-    assert current.daytona_account == "rl" and action_id(current) != action_id(previous)
+    assert current.daytona_account == "data" and action_id(current) != action_id(previous)
     # The 2026-12-04 ruling routes every backend to Daytona in the RL organization:
     # a source frozen as LOCAL-backend re-routes too, so its umoci-era attempts under
     # the old identity re-dispatch fresh instead of being suppressed.
     (local,) = plan([cell_state([], SOURCE, Solver.SMALL, CoveragePolicy())], [])
-    assert local.daytona_account == "rl"
+    assert local.daytona_account == "data"
     assert action_id(local) != action_id(previous)
 
 
@@ -341,7 +341,7 @@ def test_invalid_task_receipt_imports_with_the_typed_reason(tmp_path):
 def test_data_declarative_attempts_bypass_snapshots_without_bypassing_network_policy():
     cell = replace(blocked(Gap(GapReason.DAYTONA_SNAPSHOT_PREFLIGHT_PENDING)), source=replace(SOURCE, backend="daytona"))
     (attempt,) = plan([cell], [])
-    assert isinstance(attempt, AttemptBatch) and attempt.daytona_account == "rl"
+    assert isinstance(attempt, AttemptBatch) and attempt.daytona_account == "data"
     assert attempt.sources[0].tasks == (("a", "a" * 64, 1), ("b", "b" * 64, 1))
     compound = replace(cell, gaps=(*cell.gaps, Gap(GapReason.NETWORK_POLICY_VIOLATION)))
     (escalation,) = plan([compound], [])

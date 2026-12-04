@@ -16,15 +16,17 @@ GRADING_ADMISSION_COMMAND = (
     "-m",
     "shellbox.backends.daytona.usage_cli",
     "--api-key-env",
-    "DAYTONA_RL_API_KEY",
+    "DAYTONA_DATA_API_KEY",
     "--limits",
-    "rl",
+    "data",
     "--target",
     DAYTONA_TARGET,
-    # The RL organization carries 6000 vCPU (2026-12-04 ruling: difficulty
-    # grading is sized to 1500-2000 vCPU of it). A two-thirds headroom reserve
-    # leaves one-third of the quota — 2000 vCPU — for difficulty grader
-    # sandboxes; the eval organization is overflow only and never routed.
+    # The DATA organization carries 2000 vCPU (2026-12-04 coordinator ruling:
+    # difficulty grading runs there because it permits the declarative builds
+    # the waves use; the RL organization rejects them and keeps its snapshot
+    # budget for the training relaunch). A two-thirds headroom reserve leaves
+    # one-third of the quota — ~667 vCPU — for difficulty grader sandboxes; the
+    # eval organization is overflow only and never routed.
     "--headroom",
     "0.6666666666666667",
 )

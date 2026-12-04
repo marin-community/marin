@@ -55,7 +55,7 @@ async def build_snapshots(action: BuildSnapshot, local: Path) -> dict:
             }
         requests[request.name] = request
     connection = DaytonaConnection(
-        api_key=require_secret("DAYTONA_RL_API_KEY"), api_url=DAYTONA_API_URL, target=DAYTONA_TARGET
+        api_key=require_secret("DAYTONA_DATA_API_KEY"), api_url=DAYTONA_API_URL, target=DAYTONA_TARGET
     )
     async with connection.client_factory()() as client:
         inventory = await list_snapshots(client)
@@ -69,7 +69,7 @@ async def build_snapshots(action: BuildSnapshot, local: Path) -> dict:
                 "missing": sorted(missing),
             }
         ready = [await ensure_snapshot(client, request) for request in requests.values()]
-    return {"status": "ready", "snapshots": ready, "account": "rl"}
+    return {"status": "ready", "snapshots": ready, "account": "data"}
 
 
 def main() -> None:

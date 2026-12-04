@@ -84,7 +84,7 @@ def test_bundle_credential_templates_are_detected(judged_bundle):
 def test_trial_keeps_daytona_authority_during_another_trials_sdk_upload(tmp_path, monkeypatch):
     sdk = pytest.importorskip("daytona._utils.environment")
     environment = {
-        "DAYTONA_RL_API_KEY": "fixture-rl",
+        "DAYTONA_DATA_API_KEY": "fixture-data",
         "DAYTONA_API_KEY": "fixture-other-account",
         "DAYTONA_API_URL": "https://app.daytona.io/api",
         "DAYTONA_TARGET": "us",
@@ -107,7 +107,7 @@ def test_trial_keeps_daytona_authority_during_another_trials_sdk_upload(tmp_path
 
     async def run_without_provider_io(trial):
         connection = trial.host_capabilities.daytona
-        assert connection.api_key == "fixture-rl"
+        assert connection.api_key == "fixture-data"
         assert connection.api_url == environment["DAYTONA_API_URL"]
         assert connection.target == "us"
         assert trial.host_capabilities.model_authentication == {"http://relay/v1": "EMPTY"}

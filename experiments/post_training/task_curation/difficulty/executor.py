@@ -58,7 +58,7 @@ from experiments.post_training.task_curation.difficulty.state import (
     LedgerRow,
     Outcome,
 )
-from experiments.post_training.task_curation.difficulty_config import GRADING_ACCOUNT, SELF_HOSTED_SOLVERS
+from experiments.post_training.task_curation.difficulty_config import DAYTONA_GRADING_ACCOUNTS, SELF_HOSTED_SOLVERS
 
 CONCURRENT_JOB_CAP = 64
 REPAIR_JOB_SLOT_CAP = 8
@@ -325,14 +325,15 @@ def reconcile_once(
             budget = campaign_budget(ledger, budget_limit_gpu_hours)
             cells = cells_for_catalog(rows, catalog, policy)
             actions = plan(cells, rows, available_providers, available_artifacts, ledger_root=ledger)
-            misrouted = [a for a in actions if isinstance(a, AttemptBatch) and a.daytona_account != GRADING_ACCOUNT]
+            misrouted = [a for a in actions if isinstance(a, AttemptBatch) and a.daytona_account not in DAYTONA_GRADING_ACCOUNTS]
             if misrouted:
-                # The 2026-12-04 ruling: every difficulty grader runs on Daytona in the
-                # RL organization. A planned attempt batch carrying any other account (or
-                # none) is a routing regression; fail the reconcile cycle rather than
-                # dispatching a wave that would grade on the LOCAL tier or the wrong org.
+                # The 2026-12-04 ruling: every difficulty grader runs on Daytona,
+                # never the LOCAL tier. A planned attempt batch carrying an
+                # account outside DAYTONA_GRADING_ACCOUNTS (or none) is a routing
+                # regression; fail the reconcile cycle rather than dispatching a
+                # wave that would grade off Daytona.
                 raise ValueError(
-                    f"{len(misrouted)} planned attempt batch(es) are not routed to the RL grading account"
+                    f"{len(misrouted)} planned attempt batch(es) are not routed to a Daytona grading account"
                 )
             if serving_pool is not None:
                 if tpu_campaign:
