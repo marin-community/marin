@@ -17,6 +17,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -208,12 +209,16 @@ def reflink_supported(source: Path, target: Path) -> bool:
     The probe copies a single file with ``cp --reflink=always`` in the real
     source-to-target direction, because ``cp --reflink=auto`` silently falls
     back to a full copy when the two directories sit on filesystems that cannot
-    share extents. Both directories are created when missing.
+    share extents. Both directories are created when missing. The filenames are
+    per-call unique: workers on one node probe concurrently, and a fixed name
+    would have one worker's cleanup unlink another's probe mid-copy, failing
+    the shared node for everyone.
     """
     source.mkdir(parents=True, exist_ok=True)
     target.mkdir(parents=True, exist_ok=True)
-    probe_source = source / "reflink-probe"
-    probe_target = target / "reflink-probe-copy"
+    token = f"{os.getpid()}-{uuid.uuid4().hex}"
+    probe_source = source / f"reflink-probe-{token}"
+    probe_target = target / f"reflink-probe-copy-{token}"
     probe_source.write_text("reflink probe")
     try:
         result = subprocess.run(
