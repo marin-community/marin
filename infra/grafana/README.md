@@ -32,6 +32,7 @@ fetch server-side, so nothing outside the container reaches it.
 GET /finelog/{cluster}/query?sql=&from=&to=      finelog SQL
 GET /finelog/{cluster}/v1/{node,training,runs,rl,accelerator,jobs}/overview
                                                     bounded shared dashboard datasets
+GET /finelog/marin/v1/fleet/allocated            fleet accelerator chips allocated, by cluster, chip type, band and user
 GET /finelog/{cluster}/v1/zephyr/overview        bounded ranked shuffle snapshot
 GET /finelog/{cluster}/v1/rl/recent              bounded recent RL runs
 GET /finelog/{cluster}/v1/rl/execution           selected job's executions
@@ -364,6 +365,7 @@ of repeating the Kubernetes object name.
 | Fleet | Home | `home.json` | Is anything wrong right now? | none |
 | Fleet | Fleet health | `clusters.json` | Are the cluster control planes, nodes, racks, and telemetry paths healthy? | cluster |
 | Fleet | Fleet accelerators | `accelerators.json` | Where is GPU power going, and are the GPUs doing work? | cluster |
+| Fleet | Fleet utilization | `utilization.json` | Who are the fleet's accelerators allocated to, in which priority band? | cluster, chip type |
 | Cluster | Cluster capacity | `cluster_capacity.json` | What jobs and requests occupy one cluster and its nodes? | cluster |
 | Cluster | Node pools | `node_pools.json` | Is CoreWeave capacity at target? | cluster |
 | Node | Node details | `nodes.json` | What is happening on one physical GPU node? | cluster, node |
@@ -432,6 +434,29 @@ TPU hosts report no power, so this dashboard covers the GPU clusters only.
 Power is attributed to a run by joining the node agent's `node_name` to the
 `node_name` on Levanter's resource attributes, per time bucket — the residue is
 `(idle / unattributed)`, which is the number worth driving down.
+
+`utilization.json` shows who the fleet's accelerators are allocated to: chips allocated by priority
+band and by user, one row per cluster and chip type that has chips allocated somewhere in the range;
+within a row, buckets with no chips draw as zero. Allocated means chips of running Iris task
+attempts; chips present on nodes (held) and chips doing work (busy) are not shown here. Both charts are
+`marin-infra-panel` views (`allocation`) reading `/v1/fleet/allocated`, one hub scan shared by the page. An attempt is allocated its job's chips
+from its `started_at` to its `finished_at` in the controller's attempt rows, or to the end of the
+range if an unfinished attempt wrote an `iris.task` usage sample in the preceding 10 minutes.
+A worker that dies can leave an attempt with no finish time. Unfinished attempts without a recent
+sample are excluded from chip totals for the entire range, including during gaps in cluster sample
+forwarding. Each attempt's newest
+row, and its job's newest config and job rows, must lie within 14 days of the range, so an attempt
+unchanged for longer than that is missed. Tasks whose chips are not known are left out:
+a job without a config row, or an accelerator job whose config stores 0 chips per task. The charts
+drop buckets the range covers only in part, and a newest bucket ending within 2 minutes of the range
+end, so attempts not yet forwarded to the hub do not draw a drop; a cluster further behind in
+forwarding attempt rows still reads wrong at the right edge. The route rejects a range over 14 days, and the dashboard opens on 6
+hours with auto-refresh off. The dashboard has no cluster or chip-type dropdown: both charts always
+show every configured cluster and every chip type the route knows (a GPU type, or a TPU slice's
+generation), so they keep the same rows and height. Each cluster and chip type is its own row with its
+own scale, so chips of different types are never added together. The user chart names the nineteen
+users with the most chip-hours across all rows, each in a colour it keeps on every row, and groups
+the rest.
 
 `cluster_capacity.json` is the quick occupancy view for one cluster. It combines
 live `/k8s/workloads` placement and scheduler requests with `/k8s/nodes`
@@ -825,7 +850,7 @@ Creating the secrets:
 ## Develop
 
 ```bash
-uv run pytest                     # bridge unit tests
+TZ=UTC uv run pytest              # bridge unit tests; time buckets assume UTC, as on CI
 cd marin-infra-panel
 npm ci
 npm run typecheck && npm run lint && npm run test:ci && npm run build
