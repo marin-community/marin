@@ -20,7 +20,7 @@ use arrow::datatypes::{DataType, Schema as ArrowSchema, SchemaRef};
 use arrow::error::ArrowError;
 use arrow::row::{Row, RowConverter, Rows, SortField};
 
-/// Rows per output batch from the k-way merge.
+/// The most rows one k-way merge output batch holds.
 const MERGE_CHUNK_ROWS: usize = 16_384;
 
 /// String and binary value bytes per merge chunk. The segment writer starts a
