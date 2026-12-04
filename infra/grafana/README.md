@@ -680,15 +680,10 @@ window suppresses storage notifications outside 15:00–16:00 Pacific.
 GPUs stay idle for 30 minutes; the thresholds are the constants in
 `src/b200_utilization_alert.py`. A cluster with incomplete telemetry or an
 unreadable node inventory does not fire, and its `state` label says why.
-`IrisPreemptibleCapacityHigh` checks Iris federation capacity every five
-minutes. Each Kubernetes peer and chip type fires when the counted share
-exceeds 40% of allocatable GPUs for 30 minutes. The `capacity-daily` policy
-groups firing instances into one Slack digest during the daily 15:00–16:00
-`America/Los_Angeles` window. The digest shows each firing cluster and chip type
-with its idle, Batch, and Scavenger counts and cluster dashboard link.
-Every peer counts idle and Scavenger-held GPUs. Peers other than `cw-rno2a`
-and `cw-us-east-02a` also count Batch-held GPUs. The total includes GPUs on
-cordoned nodes. Iris subtracts admitted GPU requests to estimate idle capacity.
+`IrisPreemptibleCapacityHigh` sends one daily Slack digest from 15:00–16:00
+Pacific, with one row per cluster and chip type above 40% of allocatable
+capacity for 30 minutes. The threshold counts idle, Batch, and Scavenger GPUs,
+with Batch excluded on `cw-rno2a` and `cw-us-east-02a`.
 Other workload-tier signals (gated pods, Kueue backlog, workload crashloops) are
 dashboard panels rather than alert rules because they have expected benign
 causes. `severity=critical` routes to `ops-critical` (email
