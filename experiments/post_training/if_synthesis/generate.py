@@ -36,11 +36,11 @@ class RelayError(RuntimeError):
 class Relay:
     """OpenAI-compatible chat client over the pinned relay endpoints, with per-endpoint slots."""
 
-    def __init__(self, urls: list[str], token: str, slots_per_endpoint: int = 2) -> None:
+    def __init__(self, urls: list[str], token: str, slots_per_endpoint: int = 2, call_cap: int | None = None) -> None:
         if not urls or not token:
             raise RuntimeError("relay endpoints and token are required")
         self.urls, self.token = list(urls), token
-        self.calls, self.lock = 0, threading.Lock()
+        self.calls, self.lock, self.call_cap = 0, threading.Lock(), call_cap
         self.slots = [threading.BoundedSemaphore(slots_per_endpoint) for _ in self.urls]
 
     def chat(
@@ -51,6 +51,8 @@ class Relay:
         body = {"model": model, "temperature": temperature, "max_tokens": max_tokens, "messages": messages}
         for _ in range(4):
             with self.lock:
+                if self.call_cap is not None and self.calls >= self.call_cap:
+                    raise RelayError("call cap")  # every HTTP request, retries included, counts against the cap
                 i = self.calls % len(self.urls)
                 self.calls += 1
             try:
