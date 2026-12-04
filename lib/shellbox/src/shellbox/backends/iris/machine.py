@@ -400,8 +400,9 @@ def _timed_script(
         "_sb_no_launcher_marker": no_launcher_marker,
         "_sb_session_entry": (
             'printf "%s\\n" "$$" > "$1" || exit 1\n'
+            "_in=$2; _out=$3; _err=$4; shift 4; (\n"
             f"{exports}\n"
-            '_in=$2; _out=$3; _err=$4; shift 4; ("$@") < "$_in" > "$_out" 2> "$_err"'
+            '"$@"\n) < "$_in" > "$_out" 2> "$_err"'
         ),
         "_sb_group_probe": PROBE_PROCESS_GROUP_COMMAND,
         "_sb_absent_rc": str(PROCESS_GROUP_ABSENT_EXIT_CODE),
@@ -426,12 +427,17 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
     launch_failed_marker = f"SHELLBOX_LAUNCH_FAILED_{run_id}"
     no_launcher_marker = f"SHELLBOX_NO_LAUNCHER_{run_id}"
     cwd = command.cwd or workdir
-    direct_script = (
-        f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n"
+    command_line = (
         f"{shlex.join(command.argv)} < {shlex.quote(stdin_path) if command.stdin else '/dev/null'} "
         f"> {shlex.quote(stdout_path)} 2> {shlex.quote(stderr_path)}"
     )
+    direct_script = f"{exports}\ncd {shlex.quote(cwd)} || exit 1\n"
     if command.timeout is not None:
+        direct_script += (
+            f"({command_line})\n_sb_rc=$?\n"
+            f"printf '%s %s %s\\n' {exited_marker} \"$_sb_rc\" {EXIT_STATUS_TERMINATOR}\n"
+            'exit "$_sb_rc"'
+        )
         script = _timed_script(
             exports=exports,
             cwd=cwd,
@@ -451,6 +457,7 @@ def _build_command_exec(command: Command, spec_env: Mapping[str, str], workdir: 
         exec_timeout: float | None = command.timeout + TIMEOUT_BACKSTOP
         cleanup_paths = (stdin_path, stdout_path, stderr_path, pgid_path, timed_out_path)
     else:
+        direct_script += command_line
         script = direct_script
         exec_timeout = None
         cleanup_paths = (stdin_path, stdout_path, stderr_path)
@@ -777,7 +784,6 @@ class IrisMachine:
         #   cleanup   any error or nonzero exit              -> logged; outcome unchanged
         # An unattributed outcome is CommandOutcomeUnknown, or MachineTerminated once the sandbox is gone.
         try:
-            has_guest_timer = command.timeout is not None
             try:
                 # An exec without a positive deadline falls back to the controller's short Kubernetes default.
                 response = await asyncio.to_thread(
@@ -788,7 +794,6 @@ class IrisMachine:
                     and command_exec.no_launcher_marker in response.stdout.splitlines()
                     and _command_failure(response) is None
                 ):
-                    has_guest_timer = False
                     response = await asyncio.to_thread(
                         self._send,
                         ["sh", "-c", command_exec.direct_script],
@@ -812,7 +817,7 @@ class IrisMachine:
                 raise await asyncio.to_thread(self._unattributed_outcome, failure, gone)
             outcome = ExitReason.EXITED
             exit_code: int | None = response.exit_code
-            if has_guest_timer:
+            if command.timeout is not None:
                 classified = _classify_timed_outcome(response, command_exec)
                 if classified is None:
                     interrupted = await asyncio.to_thread(

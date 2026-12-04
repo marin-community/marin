@@ -1149,12 +1149,18 @@ def test_iris_command_backstop_timeout_closes_machine(tmp_path: Path, source: st
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("source", ["upstream-deadline", "missing-marker", "truncated-exited-marker"])
+@pytest.mark.parametrize(
+    "source", ["upstream-deadline", "missing-marker", "truncated-exited-marker", "fallback-stream-cut"]
+)
 def test_iris_unconfirmed_outcome_closes_machine_without_reporting_timeout(tmp_path: Path, source: str) -> None:
     def exec_in_container(request, timeout_ms):
         del timeout_ms
         if source == "upstream-deadline":
             raise ConnectError(Code.DEADLINE_EXCEEDED, "upstream deadline exceeded")
+        if source == "fallback-stream-cut":
+            no_launcher = re.search(r"_sb_no_launcher_marker=(\S+)", request.command[-1])
+            if no_launcher is not None:
+                return SimpleNamespace(exit_code=0, stdout=no_launcher[1] + "\n", stderr="", error="")
         stdout = ""
         if source == "truncated-exited-marker":
             match = re.search(r"SHELLBOX_EXITED_[0-9a-f]+", request.command[-1])
