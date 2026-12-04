@@ -133,17 +133,56 @@ async def _acquire_machine(
     factories: Mapping[str, MachineFactory],
     cleanup: _Cleanup,
     owned: AsyncExitStack,
+    *,
+    queue_timeout: float | None = None,
 ) -> Machine:
-    """Create a machine closed by ``owned``, retaining ownership if creation outlives cancellation."""
+    """Create a machine closed by ``owned``, retaining ownership if creation outlives cancellation.
+
+    A factory that queues starts at a node boundary (the local backend's machine
+    admission) has ``queues_starts`` set: its queue wait runs outside
+    ``queue_timeout``, so a start queued behind the node's machine cap keeps its
+    full startup budget for the work after the queue. Factories without the
+    attribute keep the previous behavior — the whole creation runs inside the
+    budget — because their queue, if any, is not observable from here.
+    """
     machine_cleanup = cleanup
     if runtime.cleanup_timeout is not None:
         machine_cleanup = _Cleanup(runtime.cleanup_timeout, cleanup.errors)
     factory = factories[runtime.backend]
+    queues = getattr(factory, "queues_starts", False)
+    queue_released = asyncio.get_running_loop().create_future()
     creation = asyncio.create_task(factory.create(spec))
-    try:
-        machine = await asyncio.shield(creation)
-    except asyncio.CancelledError:
+    # The factory's create resolves this future when its start leaves the node's
+    # admission queue. It is armed before the task runs so the factory sees it
+    # even if its first step precedes the wait below.
+    creation.queue_released = queue_released  # type: ignore[attr-defined]
+
+    def discard() -> None:
         _retain_task(asyncio.create_task(_discard_machine(creation, machine_cleanup)))
+
+    try:
+        if queue_timeout is None:
+            machine = await asyncio.shield(creation)
+        elif queues:
+            # Wait out the queue untimed, then bound the machine's own startup work.
+            try:
+                machine = await _start_within_budget(creation, queue_released, queue_timeout)
+            except TimeoutError:
+                # The start left the queue but missed its budget. The creation
+                # keeps running shielded, so ownership of its eventual machine
+                # must transfer exactly as on cancellation.
+                discard()
+                raise
+        else:
+            # No observable queue: the whole creation is startup work, as before.
+            try:
+                async with asyncio.timeout(queue_timeout):
+                    machine = await asyncio.shield(creation)
+            except TimeoutError:
+                discard()
+                raise
+    except asyncio.CancelledError:
+        discard()
         raise
     owned.push_async_callback(machine_cleanup.run, "machine_close", machine.close)
     if runtime.user is None:
@@ -151,6 +190,35 @@ async def _acquire_machine(
     if isinstance(machine, ProcessMachine):
         return _UserProcessMachine(machine, runtime.user)
     return _UserMachine(machine, runtime.user)
+
+
+async def _start_within_budget(
+    creation: asyncio.Task[Machine], queue_released: asyncio.Future, timeout: float
+) -> Machine:
+    """Bound the creation's own startup work while its admission-queue wait stays untimed.
+
+    ``queue_released`` is armed on the creation task before the factory runs, and the
+    factory resolves it when its start leaves the node's admission queue. Until then
+    the wait is unbounded on purpose, because queue time is not startup work. From
+    the moment the queue releases — or the task's end if it never does — the
+    remaining wait runs under ``timeout``, so a genuinely stuck start fails with
+    ``TimeoutError``, labeled EnvironmentStartTimeoutError by the recorder,
+    instead of blocking a rollout forever.
+    """
+
+    def resolve(_):
+        if not queue_released.done():
+            queue_released.set_result(None)
+
+    if creation.done():
+        resolve(None)
+    else:
+        creation.add_done_callback(resolve)
+    await asyncio.wait({creation, queue_released}, return_when=asyncio.FIRST_COMPLETED)
+    if creation.done():
+        return creation.result()
+    async with asyncio.timeout(timeout):
+        return await asyncio.shield(creation)
 
 
 def _output_tail(output: bytes) -> str:
@@ -195,16 +263,27 @@ async def _prepare_machine(
     cleanup: _Cleanup,
     owned: AsyncExitStack,
 ) -> Machine | None:
-    """Prepare a task machine with its resources and setup commands."""
+    """Prepare a task machine with its resources and setup commands.
+
+    The machine's admission-queue wait runs outside ``startup_timeout``:
+    ``_acquire_machine`` waits for the factory's queue untimed and applies
+    ``startup_timeout`` only to the machine's own startup work, so a start
+    queued behind the node's machine cap keeps its full budget. Spec
+    preparation, resource installs, and setup commands share the same
+    budget as before.
+    """
     if runtime is None:
         return None
-    async with asyncio.timeout(runtime.startup_timeout):
-        # A Docker build context exists only while the machine is created; the built machine no longer reads it.
-        with _machine_spec(requirements, runtime) as spec:
+    # A Docker build context exists only while the machine is created; the built machine no longer reads it.
+    with _machine_spec(requirements, runtime) as spec:
+        async with asyncio.timeout(runtime.startup_timeout):
             prepared = await asyncio.to_thread(
                 prepare_machine_spec, requirements, factories[runtime.backend], spec, dict(os.environ)
             )
-            machine = await _acquire_machine(runtime, prepared, factories, cleanup, owned)
+        machine = await _acquire_machine(
+            runtime, prepared, factories, cleanup, owned, queue_timeout=runtime.startup_timeout
+        )
+    async with asyncio.timeout(runtime.startup_timeout):
         await _install_resources(machine, resources)
         for command in requirements.setup_commands:
             result = await machine.run(Command(("sh", "-c", command), timeout=runtime.startup_timeout, user="0"))
@@ -266,11 +345,16 @@ class _AttemptMachineFactory:
         self.factories[self.runtime.backend].check_environment(requirements, spec)
 
     async def create(self, spec: MachineSpec) -> Machine:
-        async with asyncio.timeout(self.runtime.startup_timeout):
-            if self.verifier is not None:
+        if self.verifier is not None:
+            # The verifier is an external callback: its machine creation is all
+            # startup work to us, so it keeps the bound the acquire path applies
+            # internally. There is no observable admission queue to exclude.
+            async with asyncio.timeout(self.runtime.startup_timeout):
                 machine = await self.verifier(spec)
-            else:
-                machine = await _acquire_machine(self.runtime, spec, self.factories, self.cleanup, self.owned)
+        else:
+            machine = await _acquire_machine(
+                self.runtime, spec, self.factories, self.cleanup, self.owned, queue_timeout=self.runtime.startup_timeout
+            )
         if isinstance(machine, ProcessMachine):
             return _OwnedProcessMachine(machine)
         return _OwnedMachine(machine)

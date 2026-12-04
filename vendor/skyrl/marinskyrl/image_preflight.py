@@ -35,16 +35,19 @@ import fcntl
 import hashlib
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 from loguru import logger
 from omegaconf import OmegaConf
+from shellbox.backends.local.images import unpack_cached_rootfs
 from shellbox.image import ImageCache, RegistryImage, image_source_key
 
 PREFLIGHT_SETTINGS_KEY = "image_preflight"
 PROGRESS_POLL_SECONDS = 5.0
 DEFAULT_CACHE = Path.home() / ".cache/shellbox/images"
+DEFAULT_UMOCI = "umoci"
 _PINNED_REFERENCE = re.compile(r".+@(sha256:[0-9a-f]{64})")
 
 
@@ -67,6 +70,21 @@ class PreflightSettings:
             max_pull_attempts=int(document.get("max_pull_attempts", 3)),
             stall_seconds=float(document.get("stall_seconds", 300.0)),
         )
+
+
+def resolve_umoci() -> Path:
+    """The umoci executable local machines unpack with, or raise when absent.
+
+    The preflight and the factories must agree on the same tool; the task path
+    uses the factory default (``umoci`` on ``PATH``), so the preflight resolves
+    the same way and fails at the barrier when it is missing.
+    """
+    found = shutil.which(DEFAULT_UMOCI)
+    if found is None:
+        raise RuntimeError(
+            f"The local image preflight requires {DEFAULT_UMOCI} on PATH; install it on every rollout node"
+        )
+    return Path(found)
 
 
 def present_image(source: str) -> str:
@@ -147,8 +165,8 @@ async def pull_image_with_liveness(
     cache: ImageCache,
     stall_seconds: float,
     max_attempts: int,
-) -> None:
-    """Pull once with progress-based liveness: fail closed on repeated error or stalled bytes.
+):
+    """Pull once with progress-based liveness, returning the prepared image; fail closed on stalls.
 
     The pull is the blocking ``ImageCache.prepare`` (skopeo under the digest-keyed on-disk
     cache), run off-thread. Liveness watches the cache directory's byte growth: a slow link is
@@ -175,8 +193,7 @@ async def pull_image_with_liveness(
                     f"(stalled at {last_bytes} bytes)"
                 )
         try:
-            await pull_task
-            return
+            return await pull_task
         except Exception as error:
             if attempt == max_attempts:
                 raise RuntimeError(
@@ -220,6 +237,7 @@ async def preflight_images(
         cache_directory,
     )
     cache = image_cache(cache_directory, authfile)
+    umoci = resolve_umoci()
     for source in images:
         pinned_digest(source)  # Fail at the barrier, not mid-pull, on an unpinned reference.
         lock_path = cache_lock_path(cache_directory, source)
@@ -239,7 +257,7 @@ async def preflight_images(
                 present_image(source),
             )
             started = asyncio.get_running_loop().time()
-            await pull_image_with_liveness(
+            prepared = await pull_image_with_liveness(
                 source, cache, settings.stall_seconds, settings.max_pull_attempts
             )
             logger.info(
@@ -251,6 +269,18 @@ async def preflight_images(
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             handle.close()
+        # The unpack cache is shared per digest, not per pull: one owner per node
+        # unpacks the verified layout into a read-only cached rootfs, so rollout-time
+        # starts never unpack and no start budget pays for another's unpack.
+        unpacked = await asyncio.to_thread(
+            unpack_cached_rootfs, prepared, cache_directory / "rootfs-cache", umoci
+        )
+        logger.info(
+            "image preflight: unpacked {} on node {} at {}",
+            present_image(source),
+            node,
+            unpacked.root,
+        )
 
 
 def preflight_authfile(task_sessions) -> Path | None:

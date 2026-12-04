@@ -143,13 +143,6 @@ def test_admission_slots_are_distinct_files(tmp_path):
     assert len(set(paths)) == 3
 
 
-def test_admission_unpack_slots_do_not_collide_with_machine_slots(tmp_path):
-    """The unpack gate shares the cache directory but not slot files with machine admission."""
-    machines = MachineAdmission(3, tmp_path)
-    unpacks = MachineAdmission(4, tmp_path, slot_prefix="unpack-")
-    assert set(machines.slots()).isdisjoint(unpacks.slots())
-
-
 def test_admission_limit_sizes_from_node_memory_and_reservation():
     """Half the node (trainer headroom) divided by one machine's reservation, floored at one."""
     assert admission_limit(704 * 1024, 8192) == 44
