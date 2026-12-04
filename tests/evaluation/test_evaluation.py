@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import click
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from connectrpc.code import Code
@@ -84,11 +86,44 @@ from experiments.evaluation.pipeline import (
     EvalStepConfig,
     run_eval_pipeline_step,
 )
+from experiments.post_training.task_curation import pipeline as corpus_pipeline
 
 # Stand-in agent limits the fake driver reports back. They match neither Harbor's defaults nor any
 # model in these tests, so an assertion on them can only be satisfied by the preflight result.
 _PREFLIGHT_MAX_INPUT_TOKENS = 262144
 _PREFLIGHT_MAX_OUTPUT_TOKENS = 65536
+
+
+@pytest.fixture
+def local_smoke_corpora(tmp_path, monkeypatch):
+    """Replace Hub file transfers while retaining the real corpus artifact graph."""
+    remote = tmp_path / "remote"
+    mmlu = remote / "cais/mmlu/abstract_algebra"
+    mmlu.mkdir(parents=True)
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"question": f"Fixture choice {index}", "choices": ["a", "b", "c", "d"], "answer": 0}
+                for index in range(100)
+            ]
+        ),
+        mmlu / "test-00000-of-00001.parquet",
+    )
+    gsm8k = remote / "openai/gsm8k/main"
+    gsm8k.mkdir(parents=True)
+    for split, count in (("test", 1319), ("train", 8)):
+        pq.write_table(
+            pa.Table.from_pylist(
+                [{"question": f"Fixture arithmetic {index}", "answer": "#### 2"} for index in range(count)]
+            ),
+            gsm8k / f"{split}-00000-of-00001.parquet",
+        )
+    original_plan = corpus_pipeline.plan_download
+
+    def local_plan(config):
+        return original_plan(replace(config, source_url_override=str(remote / config.hf_dataset_id)))
+
+    monkeypatch.setattr(corpus_pipeline, "plan_download", local_plan)
 
 
 def _install_fake_harbor_preflight(
@@ -790,6 +825,7 @@ def test_speculative_pipeline_launch_selects_gpu(tmp_path, monkeypatch):
     assert submitted_batches[1].accelerator.platform is Platform.GPU
 
 
+@pytest.mark.usefixtures("local_smoke_corpora")
 @pytest.mark.parametrize(
     ("version", "retry_limit", "reuse_completed"),
     [("test", 1, True), ("dev", 1, False), ("test", 2, False)],
@@ -1478,6 +1514,7 @@ def test_build_evaluation_batch_defaults_results_to_eval_root(monkeypatch):
     assert evaluation.identity.output_dir == f"{batch.records_prefix}/{evaluation.identity.run_id}/results"
 
 
+@pytest.mark.usefixtures("local_smoke_corpora")
 def test_final_batch_configuration_binds_step_execution(tmp_path, monkeypatch):
     executed: list[str] = []
     priorities: list[int] = []
