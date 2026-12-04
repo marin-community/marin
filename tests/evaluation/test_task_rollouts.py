@@ -3,14 +3,16 @@
 
 import asyncio
 import json
+import os
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import openai
@@ -60,7 +62,7 @@ from rolloutengine.likelihood import VllmLikelihood
 from rolloutengine.models import ModelRequest, ModelTurn, Prompt, RolloutLimits, TokenUsage
 from rolloutengine.test_support import machine_runtime
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
-from shellbox.machine import CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
+from shellbox.machine import Command, CommandOutputLost, MachineDiskFull, MachineSpec, NetworkPolicy, PackageSpec
 from taskcompendium.convert.answers import answer_task, exact_answer_task, source_evidence
 from taskcompendium.evaluation.corpus import chat_item, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE
@@ -197,7 +199,14 @@ def published_corpora(tmp_path):
                     summary=SummaryKind.MEAN,
                 )
                 output = tmp_path / (benchmark + "-published")
-                publish_evaluation_corpus(recipe, protocol, chat_item, context, str(source), str(output))
+                publish_evaluation_corpus(
+                    recipe,
+                    protocol,
+                    partial(chat_item, response_selection="final_only"),
+                    context,
+                    str(source),
+                    str(output),
+                )
                 roots.append(str(output))
         return tuple(roots)
     finally:
@@ -585,9 +594,10 @@ class CharacterTokenizer:
 
 def policy_item(task):
     source = source_evidence(task)
-    operation = ChatGeneration()
+    operation = ChatGeneration(response_selection="final_only")
     if "zero_shot" in source:
         operation = ChatGeneration(
+            response_selection="final_only",
             variants=(
                 ChatPromptVariant(
                     context=ConversationInput(events=(TextMessage(role="user", content=source["zero_shot"]),)),
@@ -1167,7 +1177,13 @@ async def test_mixed_http_driver_preserves_wire_channels_metrics_failures_and_re
         "acc,none": 1,
         "perplexity,none": -0.5,
     }
-    wire = next(body for path, body in endpoint.requests if path.endswith("/chat/completions") and body.get("seed") == 7)
+    wire = next(
+        body
+        for path, body in endpoint.requests
+        if path.endswith("/chat/completions")
+        and body.get("seed") == 7
+        and body["messages"][-1]["content"] == "chat/final"
+    )
     assert wire == {
         "model": "fixture",
         "messages": [
@@ -1677,6 +1693,154 @@ async def test_harness_infrastructure_failures_are_retried_on_resume_instead_of_
     assert outcomes == ["infra_error", "graded"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error_type", "message", "status_code"),
+    [
+        ("DaytonaError", "Failed to execute command: <!doctype html><title>Example Domain</title>", 405),
+        ("DaytonaAuthenticationError", "Failed to execute command: ", 401),
+    ],
+    ids=["web-page", "unauthenticated"],
+)
+async def test_a_daytona_toolbox_lost_during_an_episode_fails_only_that_attempt(
+    tmp_path, run_config, error_type, message, status_code
+):
+    daytona = pytest.importorskip("daytona")
+    daytona_machine = pytest.importorskip("shellbox.backends.daytona.machine")
+    corpus = publish_episodes(tmp_path, ("episode/solve",), PiAgent())
+    toolbox_error = getattr(daytona, error_type)(message, status_code=status_code)
+
+    class Toolbox:
+        async def exec(self, command, **kwargs):
+            raise toolbox_error
+
+    async def refresh_data(request_timeout=None):
+        pass
+
+    class DaytonaFactory(ShellSimMachineFactory):
+        async def create(self, spec):
+            sandbox = SimpleNamespace(
+                id="sandbox", state=daytona.SandboxState.STARTED, process=Toolbox(), refresh_data=refresh_data
+            )
+            return daytona_machine.DaytonaMachine(sandbox, spec, AsyncExitStack())
+
+    episodes = []
+
+    async def run_pi(context, complete):
+        episodes.append(context.rollout_id)
+        if len(episodes) == 1:
+            # Like a terminal session, the agent's cleanup runs a command on the machine after the failure.
+            context.cleanup.push("agent_session", lambda: context.machine.run(Command(("tmux", "kill-server"))))
+            await context.machine.run(Command(("tmux", "send-keys", "ls")))
+        await complete(Prompt(({"role": "user", "content": "Solve."},), {}))
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    config = run_config.model_copy(
+        update={"concurrency": 1, "source_limit": None, "task_machine": machine_runtime(backend="shellsim")}
+    )
+    arguments = {
+        "machine_factories": {"shellsim": DaytonaFactory()},
+        "harnesses": {"pi": lambda _agent, _budget: AgentHarness(run_pi)},
+    }
+    output = str(tmp_path / "results")
+    with pytest.raises(EvaluationInfrastructureError):
+        await run_evaluation((corpus,), output, config, model, **arguments)
+    await run_evaluation((corpus,), output, config, model, **arguments)
+
+    outcomes = [row["outcome"] for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert outcomes == ["infra_error", "graded"]
+
+
+@pytest.mark.asyncio
+async def test_a_fixed_item_subset_spans_corpora_and_rejects_rows_no_corpus_has(tmp_path, published_corpora, run_config):
+    requests = []
+
+    async def model(request):
+        requests.append(request)
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(3, 1))
+
+    colors, paints = published_corpora
+    config = run_config.model_copy(update={"source_limit": None, "source_rows": ("rows.jsonl:1",)})
+    output = str(tmp_path / "subset")
+    await run_evaluation((colors, paints), output, config, model, machine_factories={})
+    rows = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert {row["source_row"] for row in rows} == {"rows.jsonl:1"}
+    assert len({row["dataset"] for row in rows}) == 2
+
+    # A listed row that no corpus holds stops the run before any of the listed rows that exist is sent.
+    requests.clear()
+    unknown = config.model_copy(update={"source_rows": ("rows.jsonl:1", "rows.jsonl:9")})
+    with pytest.raises(ExceptionGroup) as failure:
+        await run_evaluation((colors, paints), str(tmp_path / "unknown"), unknown, model, machine_factories={})
+    assert failure.group_contains(KeyError, match="rows.jsonl:9")
+    assert requests == []
+    assert not os.path.exists(tmp_path / "unknown") or not list(
+        ReadView(str(tmp_path / "unknown")).iter_rows(SELECTIONS_TABLE)
+    )
+
+
+class RecordingFactory(ShellSimMachineFactory):
+    """ShellSim machines that record the spec each was created with."""
+
+    def __init__(self):
+        super().__init__()
+        self.created: list[MachineSpec] = []
+
+    async def create(self, spec):
+        self.created.append(spec)
+        return await super().create(spec)
+
+
+def convert_separately_graded_episode_row(row: RawRow, context: ConversionContext):
+    task = convert_episode_row(row, context)
+    grader = ScriptGrader(
+        argv=("sh", "-c", "true"),
+        reward=ExitCodeReward(),
+        placement=GraderMachine(
+            environment=EnvironmentRequirements(
+                command_semantics=CommandSemantics.SHELL_SIMULATOR, package_spec=PackageSpec()
+            )
+        ),
+    )
+    return task.model_copy(update={"grader": grader})
+
+
+@pytest.mark.asyncio
+async def test_a_separate_grader_gets_the_task_s_resources(tmp_path, run_config):
+    corpus = publish_episodes(tmp_path, ("episode/solve",), ShellAgent(), convert=convert_separately_graded_episode_row)
+
+    async def model(request):
+        return ModelTurn({"role": "assistant", "content": "red"}, (), (), None, "stop", usage=TokenUsage(5, 2))
+
+    factory = RecordingFactory()
+    config = run_config.model_copy(
+        update={
+            "source_limit": None,
+            "task_machine": machine_runtime(backend="shellsim"),
+            "verifier_machine": machine_runtime(backend="shellsim"),
+        }
+    )
+    output = str(tmp_path / "results")
+    await run_evaluation(
+        (corpus,),
+        output,
+        config,
+        model,
+        machine_factories={"shellsim": factory},
+        harnesses={"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
+    )
+
+    finished = [row for row in ReadView(output).iter_rows(ATTEMPTS_TABLE) if row["phase"] == "finished"]
+    assert [row["outcome"] for row in finished] == ["graded"]
+    # The episode sets 512 MB; the agent's machine denies network as the task does, the grader as the run does.
+    assert [(spec.memory_mb, spec.network) for spec in factory.created] == [
+        (512, NetworkPolicy.DENY),
+        (512, config.verifier_machine.network),
+    ]
+
+
 class FullDiskFactory(ShellSimMachineFactory):
     """ShellSim machines whose first creation finds the disk full."""
 
@@ -1754,7 +1918,15 @@ def convert_ignoring_case(row: RawRow, _context: ConversionContext):
 COLORS = ("colors/0", "colors/1", "colors/2")
 
 
-def publish_colors_corpus(tmp_path, name, *, converter=convert, questions=COLORS, trials=None, item=chat_item):
+def publish_colors_corpus(
+    tmp_path,
+    name,
+    *,
+    converter=convert,
+    questions=COLORS,
+    trials=None,
+    item=partial(chat_item, response_selection="combine"),
+):
     """A colors corpus; trials default to three unseeded greedy trials, which send identical requests."""
     source = tmp_path / (name + "-source")
     source.mkdir()

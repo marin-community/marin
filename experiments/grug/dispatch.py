@@ -57,7 +57,7 @@ def dispatch_grug_training_run(
     processes_per_task: int = 1,
     priority: int = INHERIT_PRIORITY,
     extras: list[str] | None = None,
-    termination_grace: Duration = Duration.from_seconds(60),
+    termination_grace: Duration | None = None,
 ) -> None:
     """Submit a grug train entrypoint through Fray, tagged ``training``, and wait for completion.
 
@@ -84,7 +84,7 @@ def dispatch_grug_training_run(
         max_task_failures=max_task_failures,
         processes_per_task=processes_per_task,
         priority=priority,
-        termination_grace=termination_grace,
+        termination_grace=termination_grace if termination_grace is not None else Duration.from_seconds(60),
         tags=JobTags(category=JobCategory.TRAINING),
     )
     logger.info("Dispatching grug training via Fray: %s", request.name)
