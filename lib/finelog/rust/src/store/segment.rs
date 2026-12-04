@@ -59,8 +59,8 @@ pub const MAX_ROW_GROUP_ROWS: usize = 1_048_576;
 /// Value bytes one decoded batch may hold across its `Utf8` and `Binary`
 /// columns. Arrow addresses each such column with i32 offsets, so a single
 /// column past 2 GiB cannot be built; summing every column against half the
-/// limit keeps each one under it. Merge chunks and segment reads share it.
-pub const BATCH_VALUE_BYTES: usize = 1 << 30;
+/// limit keeps each one under it. Segment reads size their batches to it.
+const BATCH_VALUE_BYTES: usize = 1 << 30;
 
 /// Project `builder` onto the columns named in `columns` (`None` keeps every
 /// column; a name the file lacks is skipped) and size its batches to at most

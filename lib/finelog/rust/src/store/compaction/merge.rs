@@ -20,13 +20,15 @@ use arrow::datatypes::{DataType, Schema as ArrowSchema, SchemaRef};
 use arrow::error::ArrowError;
 use arrow::row::{Row, RowConverter, Rows, SortField};
 
-use crate::store::segment::BATCH_VALUE_BYTES;
-
-/// Rows per output batch from the k-way merge. This is a batching decision only:
-/// the writer accumulates across batches and cuts row groups at its own
-/// byte-derived stride (see
-/// [`crate::store::segment::segment_writer_properties_with_max_rows`]).
+/// Rows per output batch from the k-way merge.
 const MERGE_CHUNK_ROWS: usize = 16_384;
+
+/// String and binary value bytes per merge chunk. The segment writer starts a
+/// row group with a whole chunk, so this caps a wide table's row groups: small
+/// enough that a reader's batch budget leaves room for many rows after two row
+/// groups, and that queries keep row groups to prune; far above a 16,384-row
+/// chunk of ordinary rows, so they still chunk by row count.
+const MERGE_CHUNK_VALUE_BYTES: usize = 64 << 20;
 
 /// Project `batch` onto `target_schema`, additive-null-filling any target column
 /// absent from the batch.
@@ -195,7 +197,7 @@ impl Ord for HeapEntry<'_> {
 
 /// Merge `runs` into globally sorted `RecordBatch` chunks.
 ///
-/// Each chunk holds up to 16,384 rows and 1 GiB of values across `Utf8` and
+/// Each chunk holds up to 16,384 rows and 64 MiB of values across `Utf8` and
 /// `Binary` columns. A row that exceeds the byte budget gets its own chunk.
 ///
 /// All runs must share the same schema (project via `project_to_schema` first)
@@ -204,7 +206,7 @@ impl Ord for HeapEntry<'_> {
 /// The implicit `seq` sort key makes every row's key unique, so the merge is
 /// order-independent regardless of input order.
 pub fn merge_runs(runs: &[SortedRun]) -> Result<Vec<RecordBatch>, ArrowError> {
-    merge_runs_in_chunks(runs, MERGE_CHUNK_ROWS, BATCH_VALUE_BYTES)
+    merge_runs_in_chunks(runs, MERGE_CHUNK_ROWS, MERGE_CHUNK_VALUE_BYTES)
 }
 
 /// The value bytes of each row in `batch`'s i32-offset string and binary
