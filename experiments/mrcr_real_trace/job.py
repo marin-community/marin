@@ -18,7 +18,7 @@ BATCH = "mrcr-real-trace-run4"
 SLOTS_PER_ENDPOINT = 2  # 12 in flight; chukar's #694 r3b adds 1 per endpoint (peak 3), per shoveler's relay queue
 WORKERS = 12
 KEPT_TARGET = 100000  # no early stop: the HOURS cap ends the run (items interleave A and B, so both modes stay)
-HOURS = 20.0  # ~20k items at ~1,250 items/h needs ~16 h; the Iris timeout is 21 h
+HOURS = 20.0  # 21,919 planned items at ~1,250 items/h needs ~17.5 h; the Iris timeout is 21 h
 
 
 def digest_file(path):
