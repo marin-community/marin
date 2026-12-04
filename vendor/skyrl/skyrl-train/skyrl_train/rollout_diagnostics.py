@@ -50,6 +50,15 @@ def prompt_data_source(prompt: dict) -> str | None:
     return task_input.metadata.data_source if task_input is not None else None
 
 
+def _optional(value: str | None) -> str | None:
+    """Map empty strings to None so record_event keeps the summary row.
+
+    Rigging's telemetry drops ``None`` attributes but rejects empty strings, and a rejected
+    attribute drops the whole ``rollout_rejected_trajectory`` event.
+    """
+    return value or None
+
+
 def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | None) -> tuple[TrajectorySummary, ...]:
     """Keep verdict metadata without retaining prompts, responses, or logprob arrays."""
     task_ids = batch.get("task_ids")
@@ -69,14 +78,14 @@ def summarize_trajectories(batch: TrajectoryBatch, *, uid: str, source: str | No
             TrajectorySummary(
                 uid=uid,
                 row_index=index,
-                task_id=task_ids[index] if task_ids is not None else None,
+                task_id=_optional(task_ids[index]) if task_ids is not None else None,
                 source=source,
-                exception_type=exceptions[index] if exceptions is not None else None,
+                exception_type=_optional(exceptions[index]) if exceptions is not None else None,
                 grade_reason=reason_bytes[:MAX_STRING_LENGTH].decode(errors="ignore") or None,
                 grade_reason_truncated=len(reason_bytes) > MAX_STRING_LENGTH,
-                grade_status=outcomes[index].value if outcomes is not None else None,
-                verifier_status=verification.status.value if verification is not None else None,
-                stop_reason=stops[index] if stops is not None else None,
+                grade_status=_optional(outcomes[index].value) if outcomes is not None else None,
+                verifier_status=_optional(verification.status.value) if verification is not None else None,
+                stop_reason=_optional(stops[index]) if stops is not None else None,
                 has_loss_tokens=any(mask),
                 baseline_eligible=not excluded[index] if excluded is not None else True,
                 is_last_step=final_rows[index] if final_rows is not None else True,

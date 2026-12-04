@@ -144,3 +144,74 @@ async def test_rejected_payload_keeps_trajectory_diagnostics_and_assigned_batch(
     assert bodies[1]["baseline_eligible"] is (not fully_masked)
     assert bodies[1]["stop_reason"] == ("error" if fully_masked else "total_turn_timeout")
     assert all(body["batch_id"] == assigned_batch and body["primary_rejection"] == rejection for body in bodies)
+
+
+@pytest.mark.asyncio
+async def test_rejected_trajectory_event_survives_empty_string_fields(delivered_telemetry):
+    """Empty optional fields must not drop the whole trajectory event.
+
+    Rigging's telemetry drops ``None`` attributes but rejects empty strings, and a rejected
+    attribute drops the entire ``rollout_rejected_trajectory`` event through ``_emit``.
+    """
+    config = RolloutBufferConfig(1, 2, 1, BatchPolicy.ROLLING, None, None)
+    buffer = RolloutBuffer(config)
+
+    async def commit(lease_id, prompt, verdict, payload):
+        await buffer.commit(lease_id, prompt, verdict, payload)
+
+    actor = SimpleNamespace(
+        commit=SimpleNamespace(remote=commit),
+        publish=SimpleNamespace(remote=buffer.publish),
+        admit=SimpleNamespace(remote=buffer.admit),
+    )
+    policy = RolloutContentPolicy(
+        GroupAdmissionPolicy(
+            GroupAdvantageInvariant.minimum_baseline_eligible(physical_group_size=2, minimum_group_size=2),
+            rollout_logprobs_required=False,
+        ),
+        GroupSelectionPolicy(None),
+        record_diagnostics=True,
+    )
+    loader = SimpleNamespace(record_disposition=lambda *args: None, observe=lambda judged: {})
+    context = TrainingContext(loader, config, actor, policy, None, None, MemoryPayloads(), rollout_spans=True)
+    context._failure = asyncio.get_running_loop().create_future()
+    await context.publish(1)
+    first, rejected = [await buffer.acquire_lease() for _ in range(2)]
+    batch = TrajectoryBatch(
+        prompt_token_ids=[[1], [1]],
+        response_ids=[[2], [3]],
+        loss_masks=[[0], [0]],
+        rewards=[0.0, 0.0],
+        exclude_from_baseline=[True, True],
+        is_last_step=[True, True],
+        task_ids=["", ""],
+        exception_types=["", ""],
+        verification_results=[VerificationResult.error("grader unavailable"), VerificationResult.error("ditto")],
+        task_outcomes=[Outcome.INFRA_ERROR, Outcome.INFRA_ERROR],
+        stop_reasons=["", ""],
+    )
+    group = RolloutGroup(
+        batch,
+        "rejected-uid",
+        1,
+        {"input": task_input(lowered_task(text_task(source="calibforge-fixture")))},
+    )
+    await MemoryPayloads().writer(actor, policy).write_rollout(rejected, group)
+    await buffer.commit(
+        first.lease_id,
+        {},
+        RolloutVerdict(
+            "accepted-uid", (), GroupSelectionResult.KEEP, GroupRewards((0, 1), (0, 1), True), GeneratedWork(2, 2, 2)
+        ),
+        PayloadReference("accepted-payload"),
+    )
+    metadata = await context.next_batch_metadata(stall_timeout=1)
+    assert [group.uid for group in metadata.groups] == ["accepted-uid"]
+    summaries = delivered_telemetry.select("rollout_rejected_trajectory")
+    assert len(summaries) == 2
+    for row in summaries:
+        # Empty strings arrive as None and record_event omits them, instead of Rigging
+        # rejecting the whole record.
+        assert "task_id" not in row["body"]
+        assert "exception_type" not in row["body"]
+        assert "stop_reason" not in row["body"]
