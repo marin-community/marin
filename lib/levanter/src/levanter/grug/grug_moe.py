@@ -373,8 +373,8 @@ def validate_ragged_transport_options(
     implementation: MoeImplementation | None, *, shadow_experts: ShadowExperts | None, overflow_rounds: bool
 ) -> None:
     """Validate ragged transport settings that are independent of the mesh."""
-    if overflow_rounds and shadow_experts is None:
-        raise ValueError("overflow_rounds requires shadow_experts")
+    if overflow_rounds and implementation != "ragged_all_to_all":
+        raise ValueError(f"overflow_rounds requires ragged_all_to_all, got {implementation!r}")
     if shadow_experts is not None and implementation != "ragged_all_to_all":
         raise ValueError(f"shadow_experts requires ragged_all_to_all, got {implementation!r}")
 
@@ -533,9 +533,9 @@ def moe_mlp(
     group, outside the transport and its capacity (`ShadowExperts`). It requires `ragged_all_to_all` on an
     expert axis of size two or more; callers that leave expert parallelism must clear it.
 
-    `overflow_rounds` requires `shadow_experts` and transports all remaining assignments in
-    additional rounds. Each receiver takes up to `max(local_experts, tokens_per_shard)` rows per
-    round. When reporting dispatch counts, `overflow_round_count` is shared by all
+    `overflow_rounds` requires `ragged_all_to_all` and transports all remaining assignments in
+    additional rounds. Each shard sends and receives up to `max(local_experts, tokens_per_shard)`
+    rows per round. When reporting dispatch counts, `overflow_round_count` is shared by all
     expert-parallel groups.
     """
     resolved_implementation = resolve_moe_implementation(implementation)

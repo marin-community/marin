@@ -370,7 +370,7 @@ def build_sft_run(
     ``eval_every`` counts absolute steps, so the first eval lands on the first multiple after ``start_step``;
     the trainer's first-step eval never fires on a restored run. ``capacity_factor`` replaces the hero's routed
     expert capacity; with a frozen bias, SFT data overflows the hero's 1.5. ``shadow_experts`` takes each EP
-    group's most-loaded experts out of that capacity. ``overflow_rounds`` requires shadow experts and carries
+    group's most-loaded experts out of that capacity. ``overflow_rounds`` carries
     the remaining assignments in additional rounds. ``expert_placement`` renumbers the
     routed experts of ``initialize_from`` so each capacity block carries a similar load.
     """

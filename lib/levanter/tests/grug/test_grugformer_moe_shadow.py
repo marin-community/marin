@@ -154,8 +154,17 @@ def _relative_error(actual, expected) -> float:
         (1.0, ShadowExperts(count=2, rows_per_token=0.25), True, False, 77, None),
         # CF 0.5 forces one receiver to fill more than two overflow buffers.
         (0.5, ShadowExperts(count=2, rows_per_token=0.25), True, True, 0, 3),
+        # Without shadow experts the rounds also carry the hot experts' rows.
+        (0.5, None, True, True, 0, 4),
     ],
-    ids=["transport_only_drops", "zero_rounds", "shadow_keeps_hot_tails", "spill_is_clipped", "spill_replayed"],
+    ids=[
+        "transport_only_drops",
+        "zero_rounds",
+        "shadow_keeps_hot_tails",
+        "spill_is_clipped",
+        "spill_replayed",
+        "overflow_without_shadow",
+    ],
 )
 def test_ragged_shadow_experts_keep_the_modelled_assignments_with_their_function(
     expert_mesh: Mesh,
