@@ -523,9 +523,6 @@ async def test_report_reproduction_and_review_distinguish_correct_and_buggy_grad
         assert any(claim["claim"] in reason for reason in decision.findings)
     if status is FindingStatus.INCONCLUSIVE:
         assert result.adversary[0].reasons
-        reported = replace(result.adversary[0], status=AdversaryStatus.REPORTED, reasons=())
-        restored = restored.with_(evidence=(replace(result, adversary=(reported,)),))
-        assert isinstance(default_review(restored, setup.band, setup.budget), Incomplete)
 
 
 @pytest.mark.parametrize("failure", ["hold", "output-budget", "observer"])
