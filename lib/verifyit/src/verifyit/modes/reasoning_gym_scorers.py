@@ -1,7 +1,12 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Targeted repairs for Reasoning Gym 0.1.25 scorers."""
+"""Targeted repairs for Reasoning Gym 0.1.25 scorers.
+
+Repairs beyond the eval-gated set (issue #12693): propositional_logic grades by entailment,
+numeric-reference datasets compare exact values, trailing punctuation does not fail emoji_mystery,
+and datasets whose pinned scorers pay wrong-answer floors score wrong replies 0.
+"""
 
 import ast
 import builtins
@@ -17,12 +22,55 @@ from fractions import Fraction
 import sympy
 
 from verifyit.grade import InvalidTask
+from verifyit.numeric import NumericCandidateError, extract_numeric_candidate, numeric_literal
 
 MAX_EXPRESSION_LENGTH = 256
 GAME_OF_LIFE = "game_of_life"
 # A coin_flip reply within this fraction of the reference probability is correct: the question asks for no precision,
 # and a reply rounded to four significant figures is within it.
 COIN_FLIP_RELATIVE_DENOMINATOR = 1_000
+# Datasets whose references are single numeric values but whose pinned scorers compare strings or
+# substrings, so an equal value in another notation ('4.0' for '4') scores below 1.
+NUMERIC_EQUIVALENCE_DATASETS = frozenset(
+    {
+        "aiw",
+        "base_conversion",
+        "basic_arithmetic",
+        "binary_alternation",
+        "count_bits",
+        "count_primes",
+        "gcd",
+        "largest_island",
+        "lcm",
+        "leg_counting",
+        "maze",
+        "number_sequence",
+        "rotten_oranges",
+        "simple_equations",
+        "simple_geometry",
+    }
+)
+# Datasets whose pinned scorers pay a small positive reward for answers they judge wrong. Graders
+# fail closed, so a reply the scorer does not accept scores 0.
+WRONG_ANSWER_FLOOR_DATASETS = frozenset(
+    {
+        "advanced_geometry",
+        "calendar_arithmetic",
+        "countdown",
+        "cryptarithm",
+        "gsm_symbolic",
+        "graph_color",
+        "power_function",
+        "rubiks_cube",
+        "rush_hour",
+        "tsumego",
+    }
+)
+# Trailing characters the emoji_mystery decoder's sentence never depends on (item: punctuation).
+TRAILING_PUNCTUATION = " \t\r\n.,;:!?'\u201d\u2019\uff09)]}"
+# A numeric-equivalence dataset whose reference is not a decimal literal (base_conversion hex).
+NOT_A_NUMERIC_REFERENCE = -1.0
+"""Signals the caller to keep the pinned scorer for a non-decimal reference."""
 
 # The scorers of these tasks pass a reply that is not the exact answer to ``eval``, and give partial credit when it
 # is a Python list of the answer's cells. A reply reaches them only in the answer's own form or as a Python literal.
@@ -121,6 +169,82 @@ def _score_coin_flip(answer: str, entry: dict) -> float:
     return float(abs(candidate - expected) <= abs(expected) / COIN_FLIP_RELATIVE_DENOMINATOR)
 
 
+def _score_numeric_equivalence(answer: str, entry: dict) -> float:
+    """Compare one exact numeric value; a reference that is not numeric keeps its pinned scorer."""
+    reference = entry["answer"]
+    if not isinstance(reference, str):
+        raise InvalidTask(f"{entry['metadata']['source_dataset']} entry requires a string reference answer")
+    try:
+        expected = numeric_literal(reference.strip())
+    except ValueError:
+        # A reference like base_conversion's hexadecimal '35b' is not a decimal literal.
+        return NOT_A_NUMERIC_REFERENCE
+    try:
+        return float(extract_numeric_candidate(answer) == expected)
+    except NumericCandidateError:
+        return 0.0
+
+
+def _propositional_formula(text: str):
+    """Parse one propositional formula into sympy logic, rejecting unknown grammar."""
+    from reasoning_gym.logic.propositional_logic import Expression, Operator  # noqa: PLC0415
+    from sympy import Symbol  # noqa: PLC0415
+    from sympy.logic.boolalg import And, Equivalent, Implies, Not, Or  # noqa: PLC0415
+
+    def convert(expression) -> object:
+        if expression.operator is None:
+            # The pinned parser leaves free text as a bare operand; only variables are formulas.
+            name = expression.left
+            if not isinstance(name, str) or not re.fullmatch(r"[A-Z]", name):
+                raise ValueError("propositional formulas require single uppercase variables")
+            return Symbol(name)
+        left = convert(expression.left)
+        if expression.operator is Operator.NOT:
+            return Not(left)
+        right = convert(expression.right)
+        if expression.operator is Operator.AND:
+            return And(left, right)
+        if expression.operator is Operator.OR:
+            return Or(left, right)
+        if expression.operator is Operator.IMPLIES:
+            return Implies(left, right)
+        if expression.operator is Operator.IFF:
+            return Equivalent(left, right)
+        raise ValueError(f"unknown propositional operator {expression.operator}")
+
+    return convert(Expression.from_string(text))
+
+
+def _score_propositional_logic(answer: str, entry: dict) -> float:
+    """Pass iff the premises entail a non-trivial conclusion (issue marin#12693).
+
+    The task asks to infer a correct conclusion, so any entailed formula passes — not only the
+    recorded example. A tautology (true under every assignment) and a bare restatement of the
+    full premise conjunction are trivial and fail. Vacuous entailment from contradictory premises
+    is sound and stands.
+    """
+    from sympy import S, simplify  # noqa: PLC0415
+    from sympy.logic.boolalg import And, Not  # noqa: PLC0415
+    from sympy.logic.inference import satisfiable  # noqa: PLC0415
+
+    metadata = entry["metadata"]
+    premises = metadata.get("premises")
+    if not isinstance(premises, list) or not premises or not all(isinstance(p, str) and p.strip() for p in premises):
+        raise InvalidTask("propositional_logic entry requires premise formulas")
+    if len(answer) > MAX_EXPRESSION_LENGTH or not answer.strip():
+        return 0.0
+    try:
+        parsed_premises = [_propositional_formula(premise) for premise in premises]
+        candidate = _propositional_formula(answer)
+    except (ValueError, AttributeError, IndexError, RecursionError, TypeError):
+        return 0.0
+    conjunction = And(*parsed_premises)
+    if satisfiable(And(conjunction, Not(candidate))) is not False:
+        # Some model of the premises falsifies the conclusion, so it is not entailed.
+        return 0.0
+    return float(simplify(candidate) is not S.true and simplify(candidate) != simplify(conjunction))
+
+
 def _sentence_content(answer: str) -> str:
     return answer.strip().rstrip(".!?").rstrip()
 
@@ -184,21 +308,6 @@ REPAIRED_SCORERS = types.MappingProxyType(
 )
 
 
-def _formula_text(formula: str) -> str:
-    """Ignore spaces and redundant outer parentheses, preserving operator and operand order."""
-    formula = re.sub(r"\s+", "", formula)
-    while formula.startswith("(") and formula.endswith(")"):
-        depth = 0
-        for position, character in enumerate(formula):
-            depth += (character == "(") - (character == ")")
-            if depth == 0 and position != len(formula) - 1:
-                return formula
-        if depth != 0:
-            return formula
-        formula = formula[1:-1]
-    return formula
-
-
 def _is_literal(answer: str) -> bool:
     try:
         ast.literal_eval(answer)
@@ -247,6 +356,23 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
             return 0.0
         score = upstream(answer, entry)
         return score if math.isfinite(score) else 0.0
+    if dataset == "emoji_mystery":
+        reference = entry["answer"]
+        if not isinstance(reference, str) or not reference:
+            raise InvalidTask("emoji_mystery entry requires a reference answer")
+        # The pinned scorer pays 0.01 for any length mismatch, including a missing trailing period;
+        # the sentence's content never depends on trailing punctuation.
+        trimmed = answer.rstrip(TRAILING_PUNCTUATION)
+        expected = reference.rstrip(TRAILING_PUNCTUATION)
+        if not trimmed:
+            return 0.0
+        if trimmed == expected:
+            return 1.0
+        if len(trimmed) != len(expected):
+            return 0.0
+        # Same length after trimming: keep the scorer's per-character partial credit.
+        score = upstream(trimmed, {**entry, "answer": expected})
+        return min(score, 1.0)
     if dataset == "game_of_life_halting":
         reference = entry["answer"]
         if not isinstance(reference, str) or reference.strip().casefold() not in {"true", "false"}:
@@ -255,12 +381,11 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         candidate = answer.strip().casefold()
         return float(candidate in {"true", "false"} and candidate == expected)
     if dataset == "propositional_logic":
-        expected = entry["metadata"].get("example_answer")
-        if not isinstance(expected, str) or not expected.strip():
-            raise InvalidTask("propositional_logic entry requires an example answer")
-        if len(answer) > MAX_EXPRESSION_LENGTH:
-            return 0.0
-        return float(bool(answer.strip()) and _formula_text(answer) == _formula_text(expected))
+        return _score_propositional_logic(answer, entry)
+    if dataset in NUMERIC_EQUIVALENCE_DATASETS:
+        score = _score_numeric_equivalence(answer, entry)
+        if score != NOT_A_NUMERIC_REFERENCE:
+            return score
     if dataset in EXPRESSION_TASKS:
         # ``sympy.parse_expr`` skips comments, so the gate and the scorer see the reply without them.
         answer = PYTHON_COMMENT.sub("", answer)
@@ -268,4 +393,7 @@ def score_reasoning_gym_reply(dataset: str, answer: str, entry: dict, upstream: 
         # Scored as the empty reply, which none of these scorers parses: 0.0, or the 0.01 that countdown gives any
         # reply it cannot parse.
         answer = ""
+    if dataset in WRONG_ANSWER_FLOOR_DATASETS:
+        # The pinned scorers pay small positive floors for replies they judge wrong; graders fail closed.
+        return float(upstream(answer, entry) == 1.0)
     return upstream(answer, entry)

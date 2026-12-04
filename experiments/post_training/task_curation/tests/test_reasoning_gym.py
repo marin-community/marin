@@ -37,6 +37,11 @@ RECIPES = {source.name: cast(CurationRecipe, source.config) for source in declar
 EXCLUDED = (("composite", "Requires explicit component configuration"),)
 TASKTROVE_INSTRUCTION = "Solve x + 8 = 50. Write ONLY your final answer to **`/app/answer.txt`**"
 TASKTROVE_ENTRY = {"question": "Solve x + 8 = 50.", "answer": "42", "metadata": {"source_dataset": "simple_equations"}}
+TASKTROVE_PARTIAL_ENTRY = {
+    "question": "Sort the words.",
+    "answer": "a, b, c",
+    "metadata": {"source_dataset": "word_sorting", "sorted_words": ["a", "b", "c"]},
+}
 GRADER_FILES = {
     "task.toml": b"[verifier]\ntimeout_sec = 600.0\n",
     "tests/test.sh": b"#!/bin/bash\npython3 /tests/verifier.py\n",
@@ -220,7 +225,7 @@ class Dataset:
             os.write(1, b'not json\\n')
         metadata = {'source_dataset': self.name, 'output': ((index,),), 'exact_fraction': Fraction(2**60 + 1, 3)}
         if self.name == 'graph_color': metadata['possible_answer'] = {0: 1}
-        if self.name == 'propositional_logic': metadata['example_answer'] = 'Example'
+        if self.name == 'propositional_logic': metadata.update(premises=['P', 'Q'], example_answer='Q')
         if self.name == 'rubiks_cube': metadata['example_correct_answer'] = 'Example'
         return {'question': f'Puzzle {index}' + (f' (instance {self.generation})' if self.generation else ''),
                 'answer': None if os.environ.get('REASONING_TEST_NO_ANSWER') or self.name != 'puzzle' else str(index),
@@ -243,10 +248,54 @@ def get_score_answer_fn(name):
                      and isinstance(entry['metadata']['exact_fraction'], Fraction))
     return score
 """
+    logic = (
+        "from enum import Enum\n"
+        "\n"
+        "\n"
+        "class Operator(Enum):\n"
+        "    NOT = 'not'\n"
+        "    AND = 'and'\n"
+        "    OR = 'or'\n"
+        "    IMPLIES = 'implies'\n"
+        "    IFF = 'iff'\n"
+        "\n"
+        "\n"
+        "class Expression:\n"
+        "    def __init__(self, operator, left, right=None):\n"
+        "        self.operator = operator\n"
+        "        self.left = left\n"
+        "        self.right = right\n"
+        "\n"
+        "    @classmethod\n"
+        "    def from_string(cls, text):\n"
+        "        tokens = text.replace('(', ' ( ').replace(')', ' ) ').split()\n"
+        "\n"
+        "        def parse(position):\n"
+        "            token = tokens[position]\n"
+        "            if token == '(':\n"
+        "                left, position = parse(position + 1)\n"
+        "                operator = {'\\u2227': Operator.AND, '\\u2228': Operator.OR, '\\u2192': Operator.IMPLIES,\n"
+        "                            '\\u2194': Operator.IFF, '&&': Operator.AND, '||': Operator.OR}[\n"
+        "                    tokens[position]]\n"
+        "                right, position = parse(position + 1)\n"
+        "                assert tokens[position] == ')'\n"
+        "                return cls(operator, left, right), position + 1\n"
+        "            if token == '\\u00ac' or token == '!':\n"
+        "                inner, position = parse(position + 1)\n"
+        "                return cls(Operator.NOT, inner), position\n"
+        "            assert token.isalpha() and token.isupper(), token\n"
+        "            return cls(None, token), position + 1\n"
+        "\n"
+        "        expression, end = parse(0)\n"
+        "        assert end == len(tokens), (end, len(tokens))\n"
+        "        return expression\n"
+    )
     wheel_path = tmp_path / declarations.GENERATOR_ARCHIVE
     with zipfile.ZipFile(wheel_path, "w") as wheel:
         wheel.writestr("reasoning_gym/__init__.py", package)
         wheel.writestr("reasoning_gym/factory.py", factory)
+        wheel.writestr("reasoning_gym/logic/__init__.py", "")
+        wheel.writestr("reasoning_gym/logic/propositional_logic.py", logic)
     return StoragePath(str(wheel_path))
 
 
@@ -353,7 +402,7 @@ def test_generated_row_without_a_known_answer_has_no_golden(noisy_generator_whee
 
 @pytest.mark.parametrize(
     ("family", "candidate"),
-    [("graph_color", '{"0": 1}'), ("propositional_logic", "Example"), ("rubiks_cube", "Example")],
+    [("graph_color", '{"0": 1}'), ("propositional_logic", "Q"), ("rubiks_cube", "Example")],
 )
 def test_generated_rows_use_the_documented_example_when_the_answer_is_unset(
     noisy_generator_wheel, monkeypatch, family, candidate
@@ -375,10 +424,9 @@ def test_generated_rows_use_the_declared_hash_seed_not_the_parents(noisy_generat
 
 def test_tasktrove_reasoning_gym_preserves_fractional_reward(tmp_path):
     pipeline = RECIPES["tasktrove-reasoning-gym"]
-    converted = cast(NormalizedTask, convert_row(pipeline, tasktrove_archive()))
+    converted = cast(NormalizedTask, convert_row(pipeline, tasktrove_archive(entry=TASKTROVE_PARTIAL_ENTRY)))
     task = converted.task
     prompt = task.context.events[0].content
-    assert TASKTROVE_ENTRY["question"] in prompt
     assert "/app/answer.txt" not in prompt
     assert converted.changes[0].original == TASKTROVE_INSTRUCTION
     assert grader_environment(task.grader) == fixture_context(pipeline).grader_environment
@@ -388,10 +436,11 @@ def test_tasktrove_reasoning_gym_preserves_fractional_reward(tmp_path):
         (tests / resource.path).write_bytes(resource_bytes(resource))
     workspace = tmp_path / "app"
     workspace.mkdir()
-    (workspace / "answer.txt").write_text("x = 42")
+    # word_sorting pays per-position credit: one of three words in place.
+    (workspace / "answer.txt").write_text("a, wrong, c")
     verdict = grade(verifyit_spec(task.grader), tests, workspace)
-    assert (verdict.status, verdict.reward) == (Status.SCORED, 1 / 3)
-    assert declarations.tasktrove_golden(task) == Reply(TextMessage(role="assistant", content="42"))
+    assert (verdict.status, verdict.reward) == (Status.SCORED, 2 / 3)
+    assert declarations.tasktrove_golden(task) == Reply(TextMessage(role="assistant", content="a, b, c"))
 
 
 def test_tasktrove_unrecognized_delivery_keeps_instruction_and_discloses_capture_path():

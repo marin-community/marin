@@ -44,7 +44,7 @@ real_score = grader.score_reasoning_gym_answer
 def score(dataset, entry, candidate):
     if candidate == bad_reply:
         if failure == "invalid_task":
-            entry["metadata"].pop("example_answer", None)
+            entry["metadata"].pop("premises", None)
             return real_score(dataset, entry, candidate)
         raise RuntimeError("scorer could not parse candidate")
     if bad_reference and candidate == entry["answer"]:
