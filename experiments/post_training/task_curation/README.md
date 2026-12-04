@@ -17,6 +17,19 @@ See [task selection](../../../docs/references/task-curation.md#final-task-select
 resume commands, and [train on a Snowball selection](../../../docs/references/task-curation.md#train-on-a-snowball-selection)
 for the handoff to [Snowball RL experiments](../../../docs/recipes/rl-experiments.md).
 
+The repaired #105 mix and #115 protocol panel build together on a CPU worker in
+`cw-us-east-02a`:
+
+```bash
+python -m experiments.post_training.structure_closure.mix_v2 \
+  --recipe experiments/post_training/task_curation/recipes/mochi-loop-judge-105-mix-v2.json
+```
+
+This builds all eligible candidates, freezes 64 tasks per family (with 16 nested
+monitor tasks), then builds the final selection with the frozen panel in
+`exclusions`. The publication receipt records actual family counts and verifies
+zero task-ID and digest overlap. Both selection and panel versions are immutable.
+
 ## EvalLite
 
 `--corpus <converted-corpus.json> --eval-lite

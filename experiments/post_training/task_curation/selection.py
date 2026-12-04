@@ -105,6 +105,7 @@ AAII_CATEGORIES = MappingProxyType(
         "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
+        "swe_rebench": "coding",
         "terminal_pivot": "agents",
         STRUCTURAL_FAMILY: "format",
     }
@@ -181,7 +182,8 @@ class SelectionRecipe(BaseModel):
     name: str
     version: str
     sources: dict[str, str]
-    family_limits: dict[str, PositiveInt]
+    # None retains every eligible task after exclusions and deduplication.
+    family_limits: dict[str, PositiveInt | None]
     source_limits: dict[str, PositiveInt] | None = None
     heldout: tuple[HeldoutSource, ...]
     exclusions: tuple[HeldoutSource, ...] = ()
@@ -730,11 +732,14 @@ def write_training(
             ]
         )
         for group, limit, sources in groups:
-            count, sample = seeded_sample(
-                candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
-            )
-            if count < limit:
-                raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
+            if limit is None:
+                sample = sorted(candidates(sources), key=lambda row: seeded_order(row.task_id, config.recipe.seed))
+            else:
+                count, sample = seeded_sample(
+                    candidates(sources), size=limit, key=lambda row: seeded_order(row.task_id, config.recipe.seed)
+                )
+                if count < limit:
+                    raise ValueError(f"Selection shortfall for {group}: requested {limit}, eligible {count}")
             for row in sample:
                 selected_ids.add(row.task_id)
                 selected_contracts.add(row.contract)
@@ -789,6 +794,7 @@ def prepare(config: SelectionConfig) -> None:
         )
 
         harness_datasets: set[str] = set()
+        training_family_counts: Counter[str] = Counter(dict.fromkeys(config.recipe.family_limits, 0))
 
         def manifest_rows():
             yield from annotations
@@ -796,6 +802,7 @@ def prepare(config: SelectionConfig) -> None:
                 for value in batch.to_pylist():
                     task = TaskSpec.model_validate_json(value[TASK_SPEC_COLUMN])
                     tags = TaskStrata.model_validate({key: value[key] for key in TaskStrata.model_fields})
+                    training_family_counts[tags.family] += 1
                     row = _selection_row(task, tags, state=MembershipState.ACTIVE)
                     if row.grader_kind == GraderKind.HARNESS:
                         harness_datasets.add(task.source.dataset)
@@ -827,7 +834,7 @@ def prepare(config: SelectionConfig) -> None:
             "sources": [asdict(source) for source in config.sources],
             "source_counts": {source: asdict(count) for source, count in counts.items()},
             "training_rows": sum(count.selected for count in counts.values()),
-            "training_family_counts": dict(sorted(config.recipe.family_limits.items())),
+            "training_family_counts": dict(sorted(training_family_counts.items())),
             "validation_rows": len(selection.sample),
             "full_validation_rows": len(selection.full),
             "validation_family_counts": selection.family_counts,
