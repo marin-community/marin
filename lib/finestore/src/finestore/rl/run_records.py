@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Any, Literal
@@ -183,8 +183,20 @@ _LEGACY_VERIFICATION_STATUS = {
 }
 
 
-def _normalize_verification_status(value: str) -> str:
+def normalize_verification_status(value: str) -> str:
+    """Normalize legacy persisted verification status strings to canonical Outcome values."""
     return _LEGACY_VERIFICATION_STATUS.get(value, value)
+
+
+def normalize_verification_record(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize both canonical GradeResult and legacy verification dicts on ingestion."""
+    status = raw.get("status")
+    return {
+        **raw,
+        "status": normalize_verification_status(status) if isinstance(status, str) else status,
+        "reason": raw.get("reason") if "reason" in raw else raw.get("error"),
+        "score": raw.get("score") if "score" in raw else raw.get("reward"),
+    }
 
 
 class EvaluationAnswerRow(BaseModel):
@@ -206,7 +218,7 @@ class EvaluationAnswerRow(BaseModel):
     @field_validator("verification_status", mode="before")
     @classmethod
     def _normalize_legacy_status(cls, value: Any) -> Any:
-        return _normalize_verification_status(value) if isinstance(value, str) else value
+        return normalize_verification_status(value) if isinstance(value, str) else value
 
 
 class EvaluationTaskRow(BaseModel):
@@ -250,15 +262,7 @@ class EvaluationTraceVerification(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _normalize_legacy_verification(cls, value: Any) -> Any:
-        if not isinstance(value, dict):
-            return value
-        status = value.get("status")
-        return {
-            **value,
-            "status": _normalize_verification_status(status) if isinstance(status, str) else status,
-            "reason": value.get("reason") if "reason" in value else value.get("error"),
-            "score": value.get("score") if "score" in value else value.get("reward"),
-        }
+        return normalize_verification_record(value) if isinstance(value, Mapping) else value
 
 
 class EvaluationTraceFailure(BaseModel):

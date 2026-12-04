@@ -90,7 +90,10 @@ class GradeResult:
     @property
     def is_scored(self) -> bool:
         """Whether grading produced a usable score (either GRADED or SUBMISSION_FAILURE)."""
-        return self.status in {Outcome.GRADED, Outcome.SUBMISSION_FAILURE}
+        return self.status in SCORED_OUTCOMES
+
+
+SCORED_OUTCOMES = frozenset({Outcome.GRADED, Outcome.SUBMISSION_FAILURE})
 
 
 _GRADING_ERROR_TYPES = MappingProxyType(
