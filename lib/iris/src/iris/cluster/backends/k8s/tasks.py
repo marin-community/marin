@@ -98,6 +98,7 @@ from iris.cluster.platforms.k8s.kueue_manifests import WorkloadPriorityKind, wor
 from iris.cluster.platforms.k8s.service import K8sService
 from iris.cluster.platforms.k8s.types import (
     IRIS_ATTEMPT_ID_LABEL,
+    IRIS_ATTEMPT_UID_LABEL,
     IRIS_KUBERNETES_RUNTIME,
     IRIS_MANAGED_LABEL,
     IRIS_PRIORITY_CLASS_BATCH,
@@ -237,7 +238,7 @@ _LABEL_ATTEMPT_ID = IRIS_ATTEMPT_ID_LABEL
 _LABEL_TASK_HASH = "iris.task_hash"
 _LABEL_JOB_ID = "iris.job_id"
 # Unique per attempt, even when a resubmitted job reuses the task ID and attempt number.
-_LABEL_ATTEMPT_UID = "iris.attempt_uid"
+_LABEL_ATTEMPT_UID = IRIS_ATTEMPT_UID_LABEL
 _SANDBOX_STORAGE_LIMIT_ANNOTATION = "iris.sandbox_storage_limit_bytes"
 
 # Runtime identifier for pods created by K8sTaskProvider.
