@@ -41,7 +41,7 @@ def _scored_answer(answer: EvaluationAnswerRow) -> bool:
     return _has_verified_score(answer) and not answer.error_type and not answer.error_treatment
 
 
-def _normalized_rollout_score(attempt: RolloutAttempt) -> float | None:
+def _rollout_score(attempt: RolloutAttempt) -> float | None:
     if attempt.grades:
         grade = attempt.grades[-1]
         if grade.score is not None:
@@ -70,7 +70,7 @@ def answer_table_from_rollouts(evaluation_name: str, attempts: Sequence[RolloutA
         ),
     ):
         step = attempt.evaluation_step if attempt.evaluation_step is not None else -1
-        score = _normalized_rollout_score(attempt)
+        score = _rollout_score(attempt)
         verified = attempt.outcome.status in SCORED_OUTCOMES and score is not None
         scored = verified and attempt.failure is None and not attempt.error_treatment
         strata = attempt.task_identity.strata if attempt.task_identity is not None else TaskStrata()

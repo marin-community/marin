@@ -482,18 +482,24 @@ def attempt_evidence_digest(export_root: str, attempt_id: str) -> str:
     metrics = read_attempt_metrics(export_root, attempt_id)
     view = ReadView(run_records_root(export_root))
     eval_records: list[dict[str, Any]] = []
+    covered_evaluations: set[str] = set()
     if ROLLOUT_ATTEMPTS_TABLE in view.table_names():
         rollouts = sorted(
             read_rollout_attempts(view, attempt_id=attempt_id, phase="eval"),
             key=lambda row: (row.evaluation or "", row.evaluation_step or -1, row.task_id, row.rollout_id),
         )
-        if rollouts:
-            eval_records = [row.model_dump(mode="json") for row in rollouts]
-    if not eval_records:
-        evaluations = sorted(
-            read_evaluations(export_root, attempt_id=attempt_id),
-            key=lambda row: (row.evaluation, row.step, row.task_id),
-        )
-        eval_records = [row.model_dump(mode="json") for row in evaluations]
+        for row in rollouts:
+            if row.evaluation is not None:
+                covered_evaluations.add(row.evaluation)
+        eval_records.extend(row.model_dump(mode="json") for row in rollouts)
+    legacy_evaluations = sorted(
+        (
+            row
+            for row in read_evaluations(export_root, attempt_id=attempt_id)
+            if row.evaluation not in covered_evaluations
+        ),
+        key=lambda row: (row.evaluation, row.step, row.task_id),
+    )
+    eval_records.extend(row.model_dump(mode="json") for row in legacy_evaluations)
     evidence = (metrics, eval_records)
     return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()

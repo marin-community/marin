@@ -390,7 +390,7 @@ def _sample_row_from_rollout(
             stdout=artifact_by_path.get("verifier/test-stdout.txt", ""),
             stderr=artifact_by_path.get("verifier/test-stderr.txt", ""),
         )
-    summary_uri = artifact_by_path.get("agent/sotopia-summary.json")
+    summary_uri = artifact_by_path.get(_SOTOPIA_SUMMARY_RELPATH)
     trajectory_uri = f"{_ROLLOUT_URI_PREFIX}{attempt.attempt_id}/{attempt.rollout_id}" if conversations else None
     doc: dict[str, object] = {"source": attempt.native_uid}
     if attempt.groups:
@@ -893,7 +893,7 @@ def _resolve_rollout_trajectory(results_path: str, uri: str, max_bytes: int) -> 
         if not conversations:
             return _unavailable_artifact(uri, "rollout conversation is not present in the archive")
         text = json.dumps(conversations_trajectory(conversations))
-    except Exception as exc:
+    except (OSError, KeyError, ValueError, TypeError) as exc:
         logger.info("rollout conversation resolve failed for %s: %s", uri, exc)
         return _unavailable_artifact(uri, f"{type(exc).__name__}: {exc}"[:400])
     size = len(text.encode())

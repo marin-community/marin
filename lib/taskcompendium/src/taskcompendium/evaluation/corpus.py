@@ -211,7 +211,7 @@ def validate_task_item(task: TaskSpec, item: EvaluationItem) -> None:
     if isinstance(item.operation, TextGeneration):
         text_prompt(task)
     elif isinstance(item.operation, AgentEpisode):
-        # Rejects a task timeout that leaves no attempt backstop.
+        # Rejects task timeouts that leave no attempt backstop when agent, verifier, and attempt timeouts are set.
         item.operation.limits_for(task.default_limits)
 
 

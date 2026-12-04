@@ -377,7 +377,6 @@ class MachineRuntimeSpec(BaseModel):
 
 
 def effective_cleanup_timeout(limits: ExecutionLimits) -> float:
-    """Return ``limits.cleanup_timeout`` or ``DEFAULT_CLEANUP_TIMEOUT`` when unset."""
     return DEFAULT_CLEANUP_TIMEOUT if limits.cleanup_timeout is None else limits.cleanup_timeout
 
 
