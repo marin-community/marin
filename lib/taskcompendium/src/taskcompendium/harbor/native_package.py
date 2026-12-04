@@ -17,14 +17,7 @@ NATIVE_HARBOR_PACKAGE_FILES = frozenset({"task.toml", "instruction.md", "tests/t
 
 
 def is_native_harbor_task(task: TaskSpec) -> bool:
-    """Whether ``task`` is an original native Harbor package.
-
-    The retired ``harbor`` tag marked tasks whose grading lives in the package's
-    own verifier. The computed rule is the same fact: the grader delegates to the
-    package (:class:`NoGrader`) and the verifier resources retain the complete
-    original Harbor task-directory layout. Converted or rebuilt tasks never carry
-    that layout behind a ``NoGrader``.
-    """
+    """Check for package-delegated grading and the required Harbor verifier files."""
     if not isinstance(task.grader, NoGrader):
         return False
     return NATIVE_HARBOR_PACKAGE_FILES <= {resource.path for resource in task.resources.verifier}

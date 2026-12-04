@@ -362,11 +362,6 @@ class SourceInfo:
         if self.id and canonical_source_id(self.id) != expected_id:
             raise ValueError("Source ID differs from generated identity")
         object.__setattr__(self, "id", expected_id)
-        # The tag policy strips at construction: registry documents and archived
-        # receipts keep their historical tags, but the live declaration binds
-        # with only the policy set. Shape tags are exempt — the derived-contract
-        # binder assigns the measured ones after construction, and every stored
-        # copy of them is dropped by the binder itself.
         object.__setattr__(self, "tags", retained_tags(self.tags))
         title = source_display_name(expected_id)
         if self.title is not None and self.title != title:

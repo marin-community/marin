@@ -497,11 +497,7 @@ def harbor_payload(
         if VERIFIER_SPEC_PATH not in files:
             raise UnsupportedHarborTask("Shared repository lowering requires a legacy SWE verifier spec")
         spec = parse_spec(files[VERIFIER_SPEC_PATH].decode())
-        # The legacy shared-repository converters are the only SWE repo lowerings
-        # this path preserves: the patched pytest converter renders a PytestSpec
-        # and the retained non-Python script mode keeps its normalized grader
-        # behind tests/legacy_test.sh. The retired swe-repo/patched/script-fallback
-        # tags marked the same tasks.
+        # The legacy non-Python SWE converter normalizes its grader to tests/legacy_test.sh.
         if not (isinstance(spec, PytestSpec) or (isinstance(spec, ScriptSpec) and spec.path == LEGACY_SCRIPT_GRADER)):
             raise UnsupportedHarborTask(
                 "Shared repository lowering requires the legacy SWE pytest or patched script contract"

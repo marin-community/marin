@@ -82,7 +82,6 @@ def test_pending_intake_requires_explicit_selection(monkeypatch, tmp_path):
 
 
 def test_default_selection_is_training_and_drops_eval_use_sources(monkeypatch, tmp_path):
-    """TRAIN data is the goal: the default selection carries no eval-use source."""
     train = number_source(tmp_path / "train", name="train-source")
     eval_source = replace(
         number_source(tmp_path / "eval-input", name="eval-use"),
@@ -95,7 +94,6 @@ def test_default_selection_is_training_and_drops_eval_use_sources(monkeypatch, t
 
 
 def math500() -> CurationRecipe:
-    """A TRAIN-use math500-shaped recipe: the campaign mechanics, not eval policy, are under test."""
     recipe = cast(CurationRecipe, next(source.config for source in skyrl_math.sources() if source.name == "math500"))
     return resource_recipe(
         replace(
