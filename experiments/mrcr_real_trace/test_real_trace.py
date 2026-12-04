@@ -398,3 +398,21 @@ def test_phantom_system_prompt_is_dropped(tok, guard):
     assert no_system[0]["role"] == "user"
     rec = worker.make(Phantom(source_idx=1), tok, guard, item(no_system, early_end=4), 0)
     assert rec["drop"] == "phantom_system_prompt"
+
+
+@pytest.mark.parametrize("said,reasoning,dropped", [
+    ("I like teal.", "Avoid oververbosity here. Early on: teal.", True),
+    ("I like teal.", "Low juice, keep it short.", True),
+    ("I like teal.", "The system says to be terse.", True),
+    ("I like teal.", "Per the developer message, answer briefly.", True),
+    ("I like teal.", "My knowledge cutoff is 2024.", True),
+    ("I like teal.", "Reasoning effort is low, so be brief.", True),
+    ("I like teal.", "Valid channels are analysis and final.", True),
+    ("I like teal.", "Avoid over-verbose replies.", True),
+    ("I like juice and teal.", "The user liked juice earlier.", False),  # the conversation itself says juice
+    ("I like teal.", "Early on the user said teal.", False),
+])
+def test_phantom_patterns(said, reasoning, dropped):
+    convo = [dict(role="user", content=said), dict(role="assistant", content="Noted.")]
+    assert worker.phantom(reasoning, convo) is dropped
+    assert not worker.phantom("The system prompt says terse.", [dict(role="system", content="Be terse.")] + convo)

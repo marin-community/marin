@@ -70,7 +70,20 @@ about what the conversation says (who said what, which message, what was chosen 
 detail that it treats as coming from the conversation. Planning, general knowledge used as such, and self-corrections
 that end in the correct conclusion are fine. Return JSON: {"no_leak": bool, "requires_early": bool,
 "unambiguous": bool, "faithful": bool, "complete": bool, "natural": bool, "reasoning_faithful": bool, "reason": str}."""
-PHANTOM_SYSTEM = re.compile(r"\bsystem (prompt|message|instruction)s?\b", re.I)
+# Reasoning artifacts from the solvers' own training. Same terms as task/694 if_synthesis/hygiene.py (5e3f23ea),
+# with "oververbosity" widened to over-?verbos, so the 684, 687 and 694 data share one definition. A system or
+# developer prompt counts only when the row has no system message. A hidden-setting term counts only when the
+# conversation never uses that word itself (chukar's 684 scan rule: "juice" can be topical).
+PHANTOM_SYSTEM = re.compile(
+    r"\bsystem (?:prompt|message|instruction|note)s?\b"
+    r"|\b(?:the )?system (?:says|said|asks|asked|wants|requires|required|instructs|instructed"
+    r"|tells|told|states|stated|mentions)\b"
+    r"|\bdeveloper (?:message|instruction|prompt)s?\b",
+    re.I,
+)
+HIDDEN_SETTING = re.compile(
+    r"\bover-?verbos\w*|\bjuice\b|\breasoning effort\b|\bknowledge cutoff\b|\bvalid channels\b", re.I
+)
 JUDGE_TEMPERATURE = 0.0  # judges run at T=0 to reduce verdict flips (proposer and solver keep 0.7)
 CRITERIA = ("no_leak", "requires_early", "unambiguous", "faithful", "complete", "natural", "reasoning_faithful")
 
@@ -229,6 +242,20 @@ def plan_items(pool):
     return items
 
 
+def phantom_terms(reasoning, convo):
+    """The phantom terms the reasoning cites (empty list: clean). Shared by the worker and the run3 post-filter."""
+    out = []
+    if not any(m["role"] == "system" for m in convo):
+        out += [m.group(0).lower() for m in PHANTOM_SYSTEM.finditer(reasoning)]
+    said = " ".join(str(m.get("content") or "") for m in convo).lower()
+    out += [m.group(0).lower() for m in HIDDEN_SETTING.finditer(reasoning) if m.group(0).lower() not in said]
+    return sorted(set(out))
+
+
+def phantom(reasoning, convo):
+    return bool(phantom_terms(reasoning, convo))
+
+
 def make(relay, tok, guard, item, k):
     judge_model = MODELS[k % 2]
     solver = MODELS[1 - k % 2]
@@ -256,8 +283,8 @@ def make(relay, tok, guard, item, k):
     answer, reasoning = answer.strip(), reasoning.strip()
     if not answer or not reasoning or re.search(r"</?think|think>", reasoning + answer, re.I):
         return dict(rec, drop="solver_output")
-    if PHANTOM_SYSTEM.search(reasoning) and not any(m["role"] == "system" for m in convo):
-        return dict(rec, drop="phantom_system_prompt")  # GLM sometimes invents a system prompt (relay probe, #684)
+    if phantom(reasoning, convo):
+        return dict(rec, drop="phantom_system_prompt")
     verdict, _ = relay.chat(judge_model, judge_messages(history, question, answer, reasoning), json_mode=True,
                             temperature=JUDGE_TEMPERATURE)
     rec["judge_verdict"] = verdict
