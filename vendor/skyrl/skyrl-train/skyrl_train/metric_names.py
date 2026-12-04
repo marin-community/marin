@@ -7,6 +7,7 @@ ENVIRONMENT_METRIC_PREFIX = "environment/"
 GENERATE_OUTCOME_METRIC_PREFIX = "generate/outcome/"
 EVAL_OUTCOME_METRIC_PREFIX = "eval/all/outcome/"
 IDENTITY_AWARE_REWARD_METRIC_PREFIX = "generate/reward_shaping/identity_aware"
+LOOP_JUDGE_METRIC_PREFIX = "generate/loop_judge/"
 TASK_ROLLOUT_METRIC_PREFIX = "generate/task_rollout/"
 TIS_ALIGNED_TOKENS_METRIC = "generate/tis/aligned_tokens"
 TIS_METRIC_PREFIX = TIS_ALIGNED_TOKENS_METRIC.removesuffix("aligned_tokens")

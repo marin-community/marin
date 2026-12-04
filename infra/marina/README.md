@@ -49,6 +49,10 @@ build_command = "cd web && npm ci && npm run build"  # omit for tracked static f
 connect_src = []
 ```
 
+`marina release` sets `MARINA_PRODUCTION_RELEASE=1` for `build_command` when
+publishing. A build can use it to enforce inputs required for a published app.
+Local builds and `marina release --dry-run` run without this flag.
+
 The archive contains `applet.toml`, files below `dist/`, and application Python
 modules. Python files below tests, journeys, web, dependencies and caches are
 excluded. Only `dist/` is browser-readable. Limits are 25 MiB total, 8 MiB per file,

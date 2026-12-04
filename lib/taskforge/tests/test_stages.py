@@ -871,6 +871,7 @@ def test_review_budget_precedence(workpiece: Workpiece, exhausted: bool) -> None
     [
         (GradingFailure.GRADER_EXIT, Cause.GRADER_EXECUTION),
         (GradingFailure.GRADER_TIMEOUT, Cause.GRADER_TIMEOUT),
+        (GradingFailure.VERIFIER_DEADLINE, Cause.GRADER_TIMEOUT),
         (GradingFailure.EXECUTION, Cause.GRADER_INFRA),
         (GradingFailure.TIMEOUT, Cause.GRADER_INFRA),
     ],

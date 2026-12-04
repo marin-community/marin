@@ -13,7 +13,7 @@ from evalrecords.records import PromptFormat
 from finestore.rl.curation import CurationCatalog
 from fray.local_backend import LocalClient
 from shellbox.machine import PackageSpec
-from taskcompendium.evaluation.corpus import evaluation_cases, evaluation_protocol
+from taskcompendium.evaluation.corpus import EvaluationCorpus, evaluation_cases, evaluation_protocol
 from taskcompendium.evaluation.selection import select_cases
 from taskcompendium.models import CommandSemantics, EnvironmentRequirements
 from taskcompendium.pipeline.evaluation import publish_evaluation_corpus
@@ -168,7 +168,7 @@ def test_generation_selection_preserves_context_derived_or_explicit_budget(tmp_p
     finally:
         client.shutdown()
     (decision,) = select_cases(
-        root,
+        EvaluationCorpus(root),
         protocol,
         dataset_id="budget-regression",
         context_window=16384,

@@ -35,9 +35,11 @@ from rolloutengine.models import (
     LimitReached,
     Model,
     ModelRequest,
+    ModelRequestError,
     ModelTurn,
     ModelTurnCompleted,
     Prompt,
+    RenderedRequestFailure,
     Rollout,
     RolloutContractError,
     RolloutEnded,
@@ -90,6 +92,7 @@ class _Conversation:
         self.pending: RolloutStep | None = None
         self.assistant_index: int | None = None
         self.unserved_prompt: tuple[int, ...] | None = None
+        self.unanswered_request: ModelRequest | None = None
 
     @property
     def has_turn(self) -> bool:
@@ -104,7 +107,7 @@ class _Conversation:
             return ModelRequest(messages, self.options)
         return ModelRequest(messages, self.options, Continuation(self.trace.prefix, self.assistant_index))
 
-    def add_turn(self, turn: ModelTurn) -> None:
+    def add_turn(self, turn: ModelTurn, request_options: dict[str, Any]) -> None:
         # The last step's transition holds the observations and the pinned tokens of the request that this turn answers.
         last = self.steps[-1].transition if self.steps else None
         pinned = self.prompt_token_ids if last is None else last.token_ids
@@ -115,7 +118,9 @@ class _Conversation:
             self.messages.extend(last.observations)
         self.assistant_index = len(self.messages)
         self.messages.append(turn.message)
-        self.pending = RolloutStep(turn, Transition(done=True), self.trace.response_end, tuple(self.messages))
+        self.pending = RolloutStep(
+            turn, Transition(done=True), self.trace.response_end, self.assistant_index, request_options
+        )
 
     def complete(self, transition: Transition) -> None:
         assert self.pending is not None
@@ -129,7 +134,13 @@ class _Conversation:
             steps = (*steps, replace(self.pending, transition=incomplete))
         prompt = self.trace.prompt if self.unserved_prompt is None else self.unserved_prompt
         return ConversationRecord(
-            tuple(self.messages), prompt, self.trace.response, self.trace.loss_mask, self.trace.logprobs, steps
+            tuple(self.messages),
+            prompt,
+            self.trace.response,
+            self.trace.loss_mask,
+            self.trace.logprobs,
+            steps,
+            self.unanswered_request,
         )
 
 
@@ -201,7 +212,7 @@ class _Recorder:
         self.context_recovery = context_recovery
         self.earlier: list[ConversationRecord] = []
         self.conversation: _Conversation | None = None
-        self.request: _Request | None = None
+        self.request: tuple[_Request, ModelRequest] | None = None
         self.turns = 0
         self.spent_tokens = 0
         self.budget_reached = False
@@ -209,7 +220,7 @@ class _Recorder:
         self.stopped = False
         self.model_error: Exception | None = None
         self.no_response_reason = "The attempt ended before the first response"
-        self.context_rejected = False
+        self.rejected_request: ModelRequest | None = None
         self.model_call: asyncio.Timeout | None = None
         self.step_observations: tuple[dict[str, Any], ...] = ()
         self.step_data: object = None
@@ -371,7 +382,8 @@ class _Recorder:
         raise LimitReached(self.stop_reason)
 
     async def _send(self, request: _Request, model_request: ModelRequest) -> ModelTurn:
-        self.request = request
+        self.request = (request, model_request)
+        self.rejected_request = None
         self._set_tool_deadline(None)
         started = time.monotonic()
         task = asyncio.current_task()
@@ -399,12 +411,18 @@ class _Recorder:
             outcome = TimeoutError("The model turn deadline expired")
         if self._ended():
             raise RolloutEnded("The harness ended, or a deadline expired, while the model generated")
+        cause = outcome.error if isinstance(outcome, ContextRejected) else outcome
+        if isinstance(cause, (GenerationLimitReached, ModelRequestError)) and cause.prompt_token_ids:
+            model_request = replace(model_request, continuation=None, prompt_token_ids=cause.prompt_token_ids)
+            self.request = (request, model_request)
+        if isinstance(outcome, RenderedRequestFailure):
+            outcome = outcome.error
         if isinstance(outcome, ContextRejected):
             if self.context_recovery == ContextRecovery.ALWAYS or (
                 self.context_recovery == ContextRecovery.AFTER_TURN and self.has_response
             ):
                 self.request = None
-                self.context_rejected = True
+                self.rejected_request = model_request
                 if not self.has_response:
                     self.no_response_reason = "The model rejected the first request for its context"
                 self._set_tool_deadline(self.limits.tool_turn_timeout)
@@ -414,6 +432,7 @@ class _Recorder:
         conversation = self.conversation
         assert conversation is not None
         if isinstance(outcome, GenerationLimitReached):
+            conversation.unanswered_request = model_request
             if not conversation.has_turn:
                 conversation.unserved_prompt = outcome.prompt_token_ids
             if not self.has_response:
@@ -422,14 +441,16 @@ class _Recorder:
             self.stopped = True
             raise LimitReached(LENGTH_STOP_REASON) from outcome
         if isinstance(outcome, Exception):
+            conversation.unanswered_request = model_request
             self.model_error = outcome
             raise RolloutEnded("The model request failed") from outcome
         turn = outcome
         try:
             if self.limits.max_total_tokens is not None and turn.usage is None and not turn.prompt_token_ids:
                 raise RolloutContractError("A token budget needs ModelTurn.usage or prompt token IDs from the model")
-            conversation.add_turn(turn)
+            conversation.add_turn(turn, model_request.options)
         except RolloutContractError as error:
+            conversation.unanswered_request = model_request
             self.model_error = error
             raise RolloutEnded("The model turn broke the token contract") from error
         self.spent_tokens += turn.request_tokens
@@ -502,7 +523,10 @@ class _Recorder:
             # Another task, such as an agent's HTTP handler, waits for the model. The record does not take its answer.
             call.reschedule(asyncio.get_running_loop().time())
         if self.request is not None:
-            self._record_request(self.request)
+            request, model_request = self.request
+            self._record_request(request)
+            assert self.conversation is not None
+            self.conversation.unanswered_request = model_request
 
     def finish(self) -> None:
         self._end_step(done=True, observations=self.step_observations, token_ids=None, waited=self._waited())
@@ -523,13 +547,15 @@ class _Recorder:
         metrics = dict(steps[-1].transition.metrics) if steps else {}
         if self.mode == TraceMode.MESSAGES:
             metrics[TRACE_METRIC] = TraceMode.MESSAGES.value
-        return Rollout(rollout_id, tuple(conversations), self.stop_reason, metrics, outputs)
+        return Rollout(
+            rollout_id, tuple(conversations), self.stop_reason, metrics, outputs, rejected_request=self.rejected_request
+        )
 
 
 async def _run_harness(
     harness: Harness, context: HarnessContext, recorder: _Recorder, *, attempt_deadline: asyncio.Timeout | None
 ) -> tuple[RolloutOperation, BaseException] | None:
-    """Run the harness under the turn deadlines, and return its failure. A token-contract violation propagates.
+    """Run the harness under the turn deadlines, and return its failure.
 
     After the engine's ``attempt_deadline`` expires, the session refuses requests, and the attempt fails also
     when the harness caught the cancellation.
@@ -555,9 +581,9 @@ async def _run_harness(
     if tool.expired() and refused:
         failure, refused = TimeoutError("Tool-turn deadline expired"), False
     if isinstance(recorder.model_error, RolloutContractError):
-        raise recorder.model_error
+        return RolloutOperation.MODEL, recorder.model_error
     if isinstance(failure, RolloutContractError):
-        raise failure
+        return (RolloutOperation.ADVANCE if recorder.turns else RolloutOperation.PREPARE), failure
     if refused and attempt_deadline is not None and attempt_deadline.expired():
         return RolloutOperation.ATTEMPT, TimeoutError("Attempt deadline expired")
     if recorder.model_error is not None and refused:
@@ -568,7 +594,7 @@ async def _run_harness(
     if failure is None or (refused and recorder.stopped):
         # A limit, or a model that rejected a request for its context, can end the attempt before the first turn.
         # Otherwise the harness returned too early.
-        if not recorder.has_response and not recorder.stopped and not recorder.context_rejected:
+        if not recorder.has_response and not recorder.stopped and recorder.rejected_request is None:
             return RolloutOperation.PREPARE, RuntimeError("The harness returned before its first model turn")
         recorder.finish()
         return None
@@ -614,5 +640,7 @@ async def harness_rollout(
     if failure is None:
         return rollout
     operation, cause = failure
+    if isinstance(cause, RolloutContractError):
+        raise cause
     rollout = replace(rollout, failure=_failure_record(operation, cause))
     raise RolloutInterrupted(rollout, operation) from cause
