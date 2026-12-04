@@ -13,7 +13,7 @@ import pytest
 from fray.current_client import set_current_client
 from haliax import Axis
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, dataset_for_component
-from levanter.data.text.formats import PrebuiltLmDatasetFormat, TextLmDatasetFormat
+from levanter.data.text.formats import PrebuiltLmDatasetFormat, SerializedChatLmDatasetFormat, TextLmDatasetFormat
 from levanter.store.cache import SerialCacheWriter
 from levanter.utils.thread_utils import blocking_wait
 from marin.execution.artifact import Artifact
@@ -25,7 +25,7 @@ from rigging.timing import Duration
 
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.sft_launch import GrugModel
-from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, packed_text_manifest
+from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, packed_manifest
 from experiments.post_training.snowball_sft import (
     HF_MODEL,
     HF_REVISION,
@@ -226,16 +226,20 @@ def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, mon
         MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
 
 
-def test_packed_text_manifest_repacks_prebuilt_components():
+def test_packed_manifest_packs_chat_sources_with_assistant_masks_and_the_rest_as_text():
     component = DatasetComponent(
         format=PrebuiltLmDatasetFormat(loss_weights_key="loss_weights"), cache_dir="s3://bucket/cache", flat_cache=True
     )
-    release = LmDataConfig(components={"sft/a": component}, tokenizer="tokenizer", auto_build_caches=False)
+    release = LmDataConfig(
+        components={"sft/a": component, "pretrain/b": component}, tokenizer="tokenizer", auto_build_caches=False
+    )
 
-    manifest = packed_text_manifest(draccus.encode(release), pack=256, pack_lookahead_window=128)
-    packed = draccus.decode(LmDataConfig, manifest).components["sft/a"]
+    manifest = packed_manifest(draccus.encode(release), pack=256, pack_lookahead_window=128)
+    packed = draccus.decode(LmDataConfig, manifest).components
 
-    assert packed == replace(component, format=TextLmDatasetFormat(), pack=256, pack_lookahead_window=128)
+    chat = SerializedChatLmDatasetFormat(message_start_id=128006, assistant_prefix=(128006, 78191, 128007, 198))
+    assert packed["sft/a"] == replace(component, format=chat, pack=256, pack_lookahead_window=128)
+    assert packed["pretrain/b"] == replace(component, format=TextLmDatasetFormat(), pack=256, pack_lookahead_window=128)
 
     with pytest.raises(ValueError, match="only cached components"):
-        packed_text_manifest({"components": {"sft/a": {"type": "concat"}}}, pack=256, pack_lookahead_window=128)
+        packed_manifest({"components": {"sft/a": {"type": "concat"}}}, pack=256, pack_lookahead_window=128)

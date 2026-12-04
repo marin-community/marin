@@ -22,22 +22,31 @@ from experiments.sft.launcher import PreparedData
 SFT_MIX_TOKENIZER = "s3://marin-us-east-02a/marin/grug_sft/tokenizer/2026.09.18"
 
 _MANIFEST = "data.json"
+SFT_COMPONENT_PREFIX = "sft/"
+# Llama-3 chat framing in the SFT tokenizer: the header-start token, then an assistant header.
+SERIALIZED_CHAT_FORMAT = {
+    "type": "serialized_chat",
+    "message_start_id": 128006,
+    "assistant_prefix": [128006, 78191, 128007, 198],
+}
 
 
-def packed_text_manifest(manifest: dict[str, Any], *, pack: int, pack_lookahead_window: int) -> dict[str, Any]:
-    """Return ``manifest`` with every component read as packed text.
+def packed_manifest(manifest: dict[str, Any], *, pack: int, pack_lookahead_window: int) -> dict[str, Any]:
+    """Return ``manifest`` with every component packed into full sequences.
 
     The exp3-data-mix releases store one document per cache row in the prebuilt format, which
-    Levanter serves one row per sequence. Text format packs up to ``pack`` documents into each
-    sequence and scores every token, so the caches' stored loss weights are not used.
+    Levanter serves one row per sequence. Chat sources become serialized chat, which packs up to
+    ``pack`` documents per sequence and scores assistant turns only; the other sources become
+    text, which scores every token.
     """
     components = {}
     for name, component in manifest["components"].items():
         if component.get("type") != "cached":
             raise ValueError(f"{name} is a {component.get('type')!r} component; only cached components are repacked")
+        chat = name.startswith(SFT_COMPONENT_PREFIX)
         components[name] = {
             **component,
-            "format": {"type": "text"},
+            "format": SERIALIZED_CHAT_FORMAT if chat else {"type": "text"},
             "pack": pack,
             "pack_lookahead_window": pack_lookahead_window,
         }
@@ -46,7 +55,7 @@ def packed_text_manifest(manifest: dict[str, Any], *, pack: int, pack_lookahead_
 
 def _write_packed_manifest(*, output: str, release: str, pack: int, pack_lookahead_window: int) -> None:
     manifest = json.loads((StoragePath(release) / _MANIFEST).read_text())
-    packed = packed_text_manifest(manifest, pack=pack, pack_lookahead_window=pack_lookahead_window)
+    packed = packed_manifest(manifest, pack=pack, pack_lookahead_window=pack_lookahead_window)
     directory = StoragePath(output)
     directory.mkdirs()
     (directory / _MANIFEST).write_text(json.dumps(packed, sort_keys=True))

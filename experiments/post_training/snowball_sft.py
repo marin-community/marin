@@ -17,7 +17,7 @@ from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
-from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, V10_1
+from experiments.post_training.sft_mixes import SERIALIZED_CHAT_FORMAT, SFT_MIX_TOKENIZER, V10_1
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
 
 HF_MODEL = "open-athena/snowball-67b-a2b-base-262k-qk175-skew8"
@@ -98,11 +98,6 @@ _MIXTURE_NAME = "mixture-262k-32node"
 _MANIFEST = f"{_MIXTURE_NAME}-data.json"
 _MANIFEST_SHA256 = "cba9684f56fcaa686ee4d1832701ef20ebf343aeb0cf9a8963a85cc7bb535c0b"
 _SFT_PACK = 256
-_SFT_FORMAT = {
-    "type": "serialized_chat",
-    "message_start_id": 128006,
-    "assistant_prefix": [128006, 78191, 128007, 198],
-}
 
 
 def _publish_data_manifest(*, output: str, sha256: str) -> None:
@@ -114,7 +109,7 @@ def _publish_data_manifest(*, output: str, sha256: str) -> None:
         if name.startswith("sft/"):
             children = component["children"].values() if component["type"] == "concat" else (component,)
             for child in children:
-                child["format"] = _SFT_FORMAT
+                child["format"] = SERIALIZED_CHAT_FORMAT
                 child["pack"] = _SFT_PACK
     contents = (json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n").encode()
     if hashlib.sha256(contents).hexdigest() != sha256:
