@@ -90,7 +90,7 @@ ones stay out of `final/`.
 
 ## RL data for BixBench artifact-completion failures
 
-[RL data for BixBench artifact-completion failures](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/8c031fe9f495fd251b2f25c83a8c04c0f6163542)
+[RL data for BixBench artifact-completion failures](https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion/tree/2c3f0114edf9a5d4bae9bc00bc720f24137211dd)
 is registered in `pending_measurement_sources()` for the Atlas on
 `atlas-env-audit`. It has three separately selectable sources: `train` (5,000,
 TRAIN), `calibration` (6, EVAL), and `evaluation` (60, EVAL). The
@@ -103,21 +103,31 @@ oracle resource. Neither `case_json` nor its answers enter the policy workspace.
 These synthetic tasks target missing answer-file submissions and related tool-use
 and stopping problems observed in Mochi's BixBench traces. They contain no BixBench
 benchmark examples. Improvement on BixBench after RL has not been measured.
-The published repository ID, source IDs and data revision retain their original
-`taskforge-artifact-completion` identity so existing runs remain reproducible.
+The repository and Atlas source IDs retain their `taskforge-artifact-completion`
+identity. This revision replaces the original training descriptions; the original
+release remains available at `8c031fe9f495fd251b2f25c83a8c04c0f6163542`.
 
 DeepSeek V4.1 Flash authored six generators through Taskforge's staged SDK. The
-5,000-task expansion reused their seeded generation programs without more model
-calls. The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/1c954337f53da067fab00fc41207c80d381515ac/experiments/2026-12-02-taskforge-artifact-completion/README.md)
-describes the proposals, generation and validation. Each of the 5,066 tasks passed
-its reference program in Docker and rejected six invalid-answer checker inputs
-(30,396 calls). Missing-file and chat-only/wrong-path controls share the same
-absent-file input. Scripted full-rollout controls cover 12 training and 6 calibration
-tasks; these do not measure model accuracy. DeepSeek V4.1 Flash saved the correct
-artifact and stopped cleanly on 60/60 evaluation tasks. No model accuracy was
-measured on train. Splits have disjoint seeds and generated input files but share
-templates. Small answer spaces and fixed paths limit diversity, and reward does not penalize continued
-looping after the correct artifact is saved.
+5,000-task expansion reused their seeded generation programs. DeepSeek then wrote
+new descriptions for all 5,000 training tasks, and GLM 5.3 independently reviewed
+each rewrite. Normalizing paths and numbers now leaves 5,000 distinct descriptions,
+up from six, with 4,711 distinct first-12-word openings. All executable requirements
+remain identical; the calibration and evaluation files are byte-identical to the
+original release. The [experiment record](https://github.com/timodonnell/post-training-data-experiments/blob/682a74a15d2823848b1f04c7c6d2b2bceb127406/experiments/2026-12-03-bixbench-description-diversity/README.md)
+contains the prompts, model provenance, validation and reproduction commands.
+
+The original 5,066 tasks passed their reference programs in Docker and rejected
+six invalid-answer checker inputs each (30,396 calls). That evidence is reused
+for the unchanged executable components; all 5,000 rewrites also passed independent
+answer checks and executable-contract identity checks. Scripted full-rollout
+controls cover 12 original training and 6 calibration tasks, separately from model
+accuracy. DeepSeek saved the correct artifact and stopped cleanly on a fixed,
+balanced sample of 60/60 rewritten training tasks. It used fresh solver contexts,
+but also authored the descriptions. No model has solved the full rewritten set.
+The unchanged evaluation split retains DeepSeek's 60/60 artifact and clean-stop
+result. Splits have disjoint seeds and input files but share six computational
+templates. Small answer spaces and fixed paths limit problem diversity, and reward
+does not penalize continued looping after the correct artifact is saved.
 
 To reproduce conversion locally, generate the exact-pin license receipt and run
 the normal QUICK path. These commands also require read access to the Atlas
@@ -125,7 +135,7 @@ catalog's referenced storage artifacts:
 
 ```bash
 uv run python -m experiments.post_training.task_curation.license_check \
-  'https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion@8c031fe9f495fd251b2f25c83a8c04c0f6163542' \
+  'https://huggingface.co/datasets/timodonnell/taskforge-artifact-completion@2c3f0114edf9a5d4bae9bc00bc720f24137211dd' \
   --source-id 'timodonnell:taskforge-artifact-completion/train' \
   --output /tmp/taskforge-license-check.json \
   --receipts-output /tmp/taskforge-license-receipts.json
