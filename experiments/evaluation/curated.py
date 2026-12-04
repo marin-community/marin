@@ -26,6 +26,7 @@ from marin.evaluation.dataset_evaluator import pi_thinking_format, run_max_token
 from marin.evaluation.model_config import ModelConfig
 from marin.evaluation.task_worker import EPISODE_HARNESS_REVISIONS
 from marin.execution.lazy import ArtifactStep
+from marin.rollouts.evaluation import EVALUATION_EXECUTION_REVISION
 from rigging.secrets import is_secret_reference
 from shellbox.machine import Backend
 from taskcompendium.evaluation.spec import OperationKind, PiAgent
@@ -40,6 +41,7 @@ from experiments.post_training.task_curation.source import RlDataSource
 
 # The standard flow seeds every run alike, so runs of different models draw the same samples.
 DEFAULT_RUN_SEED = 0
+CURATED_EVAL_RUNTIME = "taskspec:" + EVALUATION_EXECUTION_REVISION
 
 
 def pinned_model(model: ModelConfig) -> ModelConfig:
@@ -60,8 +62,25 @@ def pinned_model(model: ModelConfig) -> ModelConfig:
     return replace(model, revision=revision, tokenizer=tokenizer, tokenizer_revision=tokenizer_revision)
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """Safe YAML loader that rejects duplicate mapping keys."""
+
+    def construct_mapping(self, node, deep=False):
+        seen: set[object] = set()
+        duplicates: set[str] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if key in seen:
+                duplicates.add(str(key))
+            seen.add(key)
+        if duplicates:
+            raise ValueError(f"{node.start_mark}: repeated keys {sorted(duplicates)}")
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_evaluations(path: Path) -> tuple[EvaluationSelection, ...]:
-    document = yaml.safe_load(path.read_text())
+    """Load named evaluations from a YAML file, labelling each with its mapping key."""
+    document = yaml.load(path.read_text(), Loader=_UniqueKeyLoader)
     entries = document["evaluations"]
     return tuple(EvaluationSelection.model_validate({"label": name, **entry}) for name, entry in entries.items())
 

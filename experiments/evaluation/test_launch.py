@@ -712,7 +712,7 @@ def test_changed_runtime_creates_new_steps_and_preserves_partial_archive(tmp_pat
     partial.write_text('{"response":"already generated"}')
     executed.clear()
 
-    monkeypatch.setattr(launch_module, "EVALUATION_EXECUTION_REVISION", "changed-execution")
+    monkeypatch.setattr(launch_module, "CURATED_EVAL_RUNTIME", "taskspec:changed-execution")
     after = prepare_evaluation_batch(spec)
     if cache_key is None:
         # A previous launcher can stamp the new runtime onto a record under its old run ID.
