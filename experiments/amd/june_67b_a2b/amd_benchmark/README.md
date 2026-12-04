@@ -11,7 +11,7 @@ The full training step of the 67B model at its production shape, with the same m
 | Model | 26 layers, hidden size 2,560, 20 query heads and 5 KV heads of dimension 128, vocabulary 128,256 |
 | Attention | sliding window of 2,048 tokens on most layers, full causal on the long layers; Pallas-Triton flash attention (`gpu_pallas_triton_flash`) |
 | Mixture of experts | 256 routed experts of width 1,280, 4 per token, plus a shared expert of width 2,560; about 67B parameters, about 2B active per token |
-| MoE dispatch | Levanter's `ring_filtered` expert-parallel all-to-all; expert capacity factor 1.0, transport capacity factor 1.1 (about 1.5% of assignments are dropped) |
+| MoE dispatch | Levanter's `ring_filtered` expert-parallel all-to-all; expert capacity factor 1.0, transport capacity factor 1.1 (on the synthetic tokens 0.14% of assignments are dropped) |
 | Sequence length | 8,192 tokens |
 | Global batch | 1,024 sequences (8.4M tokens) per step on 2 nodes: 64 sequences per GPU |
 | Microbatching | 16 microbatches of 4 sequences per GPU; gradients summed in float32 and reduced once per step |
@@ -20,7 +20,7 @@ The full training step of the 67B model at its production shape, with the same m
 | Optimiser | MuonH (Muon for the weight matrices, Adam for the rest), the production schedule |
 | Data | uniform-random token ids, fresh for every sequence |
 
-Each run is 15 steps from a random initialisation. Steps 0–2 include compilation and autotuning, so the reported numbers are over steps 3–14.
+Each run is 15 steps from a random initialisation. Steps 0–2 include compilation and autotuning, and the last step logs a duration of about 0.1 s rather than a full step, so the reported numbers are over steps 3–13.
 
 ## Software stack
 
@@ -73,26 +73,27 @@ With the ANP plugin, RCCL communicator setup occasionally never completes at sta
 
 Each node's process writes `<output dir>/june67b-mi355x-benchmark-<job id>-<node index>.log`, and the Slurm output file repeats the summary lines from node 0. At the end process 0 logs:
 
-- `median step over steps 3-14: <s> s  <tokens/s> tokens/s  <TFLOP/s> model TFLOP/s  MFU <%>%`
+- `median step over steps 3-13: <s> s  <tokens/s> tokens/s  <TFLOP/s> model TFLOP/s  MFU <%>%`
 - one line per local device with its peak memory.
 
 Every step's metrics are also in the JSON log under `<output dir>/june67b-mi355x-benchmark-<job id>/`: `throughput/duration` (s/step), `throughput/mfu` and `memory/peak_gib_max`.
 
 How the numbers are computed:
 
-- s/step is `throughput/duration`, the device time of one step as the training loop measures it, and the reported value is its median over steps 3 to the last.
+- s/step is `throughput/duration`, the device time of one step as the training loop measures it, and the reported value is its median over steps 3 to the second-to-last.
 - Model FLOPs per sequence are computed analytically from the model shape (forward and backward of the active parameters and attention): 1.3766e14 FLOPs per 8,192-token sequence.
 - MFU = (model FLOPs per sequence × 1,024 sequences / s/step) / (16 GPUs × 2.5166e15 FLOP/s), the dense bfloat16 peak of one MI355X from AMD's product brief.
 
 ## Reference results
 
-Two nodes of 8 MI355X GPUs, the stack above, `NCCL_PROTO=Simple` with the ANP plugin, deterministic ops, 15 steps per run with steps 3–14 timed.
+Two nodes of 8 MI355X GPUs, the stack above, `NCCL_PROTO=Simple` with the ANP plugin, deterministic ops, 15 steps per run with steps 3–13 timed. The real-data rows are the same model, optimiser and settings on our pretraining data.
 
 | Configuration | Data | Job | s/step | MFU % | Peak memory per GPU, GiB |
 |---|---|---|---|---|---|
-| This benchmark | synthetic | PACKAGED_JOB | PACKAGED_STEP | PACKAGED_MFU | PACKAGED_PEAK |
-| Current best recipe (this code) | real | 12646 | 20.03 | 17.48 | 175.8 |
-| Current best recipe, fresh rerun | real | 12647 | 20.03 | 17.48 | 175.8 |
-| Same model without the MI355X ragged-dot tiles and with the attention forward recomputed in the backward | real | 12646 | 22.98 | 15.24 | 166.3 |
+| This benchmark | synthetic | 12652 | 19.46 | 17.99 | 175.4 |
+| Same configuration | real | 12646 | 20.04 | 17.47 | 175.8 |
+| Same configuration | real | 12647 | 20.04 | 17.47 | 175.8 |
+| Same configuration | real | 12651 | 19.98 | 17.52 | 175.8 |
+| Same model without the MI355X ragged-dot tiles and with the attention forward recomputed in the backward | real | 12646 | 23.00 | 15.22 | 166.3 |
 
-Runs of the same code agreed to within 0.02 s/step across these jobs.
+Uniform-random tokens route almost evenly: 0.14% of assignments are dropped and every step takes 19.43–19.49 s. On real data the router skews as training proceeds, drops rise to about 2.9% by step 13 and steps slow from about 19.6 s to 20.6 s, so the synthetic step is the faster number, 2.6–2.9% faster than real data over the same steps.

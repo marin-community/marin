@@ -8,9 +8,9 @@ tokens, 64 sequences per GPU per step as 16 microbatches of 4, expert parallelis
 replica per node, ZeRO-1. Every sequence is fresh uniform-random tokens, so no dataset is needed. Nothing is saved
 and nothing is evaluated.
 
-At the end process 0 logs the median of ``throughput/duration`` over steps ``FIRST_TIMED_STEP`` to the last, the
-model TFLOP/s and MFU at that median, and each device's peak memory. Every step's metrics are also in the JSON log
-under ``<log-dir>/<run-id>``.
+At the end process 0 logs the median of ``throughput/duration`` over steps ``FIRST_TIMED_STEP`` to the second-to-last
+(the last step's duration is not a full step), the model TFLOP/s and MFU at that median, and each device's peak
+memory. Every step's metrics are also in the JSON log under ``<log-dir>/<run-id>``.
 
 Launch one process per node from the repository root (see ``benchmark.sbatch``)::
 
@@ -117,8 +117,10 @@ def main() -> None:
     parser.add_argument("--run-id", default="june67b-mi355x-benchmark")
     parser.add_argument("--log-dir", default="logs")
     args = parser.parse_args()
-    if args.steps <= FIRST_TIMED_STEP:
-        raise ValueError(f"--steps must exceed {FIRST_TIMED_STEP}, the first timed step")
+    if args.steps <= FIRST_TIMED_STEP + 1:
+        raise ValueError(
+            f"--steps must exceed {FIRST_TIMED_STEP + 1}: steps {FIRST_TIMED_STEP} to the second-to-last are timed"
+        )
 
     configure_logging(logging.INFO)
     # Before any JAX call that starts the backend; without explicit ids JAX gives each process one GPU.
@@ -144,7 +146,9 @@ def main() -> None:
         _run_grug_local(config)
     finally:
         tracker_log.removeHandler(step_times)
-    timed = {step: d for step, d in step_times.durations.items() if step >= FIRST_TIMED_STEP}
+    # The last step logs a duration of about 0.1 s, not a full step, so the median ends before it.
+    last_timed_step = args.steps - 2
+    timed = {step: d for step, d in step_times.durations.items() if FIRST_TIMED_STEP <= step <= last_timed_step}
     if timed:
         log_throughput_summary(
             list(timed.values()),
