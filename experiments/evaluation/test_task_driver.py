@@ -35,6 +35,7 @@ from taskcompendium.evaluation.spec import (
     AgentEpisode,
     EpisodeInputs,
     EpisodeLimits,
+    EvaluationItem,
     EvaluationProtocol,
     Metric,
     MetricKind,
@@ -418,11 +419,11 @@ def shell_episode(task):
         verifier_timeout=10,
         attempt_timeout=30,
     )
-    return chat_item(task).model_copy(
-        update={
-            "operation": AgentEpisode(harness=ShellAgent(), limits=limits),
-            "episode": EpisodeInputs(network=NetworkPolicy.DENY),
-        }
+    return EvaluationItem(
+        task_id=task.id,
+        source_row=task.source.row,
+        operation=AgentEpisode(harness=ShellAgent(), limits=limits),
+        episode=EpisodeInputs(network=NetworkPolicy.DENY),
     )
 
 
