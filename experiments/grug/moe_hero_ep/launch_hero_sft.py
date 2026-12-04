@@ -637,7 +637,7 @@ def _grad_norm(value: str) -> float | None:
 @click.option(
     "--overflow-rounds",
     is_flag=True,
-    help="Carry assignments above ragged receiver capacity in extra rounds. Requires a positive shadow count.",
+    help="Carry assignments above ragged receiver capacity in extra rounds.",
 )
 @click.option(
     "--eval-every",

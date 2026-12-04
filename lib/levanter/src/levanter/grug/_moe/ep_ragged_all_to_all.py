@@ -465,12 +465,6 @@ class _ExpertRouting(NamedTuple):
     overflow: _OverflowSchedule | None
 
 
-def _sorted_dispatch_rows(
-    x_local: Float[Array, "Tlocal H"], routing: _ExpertRouting, topk: int
-) -> Float[Array, "TK H"]:
-    return _gather_dispatch_rows(x_local, routing.sorted_indices, routing.accepted.astype(jnp.float32), topk)
-
-
 @dataclasses.dataclass(frozen=True)
 class _ExpertLayout:
     """Static shapes of the chunked expert pipeline on one shard."""
@@ -612,23 +606,25 @@ def _overflow_schedule(
     return _OverflowSchedule(transport_group_sizes, first_pass_sent, jax.lax.pmax(rounds, token_sharding_axes))
 
 
-class _OverflowRows(NamedTuple):
-    """The assignments this shard sends in one overflow round.
+class _OverflowRound(NamedTuple):
+    """One overflow round's transfers and the assignments this shard sends in it.
 
     Slot ``j`` of the round's send buffer holds assignment ``assignments[j]``, a flat ``token * K + slot``
     index, expert-major. An inactive slot ``j`` holds ``Tlocal * K + j``. ``positions`` is the inverse
     map, with ``C`` for assignments the round does not carry.
     """
 
+    plan: _TransportPlan
     assignments: Int[Array, "C"]
     positions: Int[Array, "Tlocal K"]
+    sent: Int[Array, "S E"]  # every pass's rows through this round
 
 
-def _overflow_round_plan(
+def _overflow_round(
     sent: Int[Array, "S E"],
     routing: _ExpertRouting,
     layout: _ExpertLayout,
-) -> tuple[_TransportPlan, _OverflowRows, Int[Array, "S E"]]:
+) -> _OverflowRound:
     """Plan one round between compact buffers: each sender packs only the rows it sends this round."""
     assert routing.overflow is not None
     capacity = layout.overflow_capacity
@@ -662,7 +658,7 @@ def _overflow_round_plan(
         .at[assignments]
         .set(slot, mode="drop", unique_indices=True)
     )
-    return plan, _OverflowRows(assignments, positions.reshape(-1, layout.topk)), sent + sizes
+    return _OverflowRound(plan, assignments, positions.reshape(-1, layout.topk), sent + sizes)
 
 
 def _overflow_forward(
@@ -684,7 +680,8 @@ def _overflow_forward(
 
     def body(carry):
         rounds_left, sent, out = carry
-        plan, rows, sent = _overflow_round_plan(sent, routing, layout)
+        rows = _overflow_round(sent, routing, layout)
+        plan = rows.plan
         tokens = jnp.minimum(rows.assignments // layout.topk, layout.tokens_per_shard - 1)
         x_dispatch = _dispatch_rows(
             jnp.take(x_local, tokens, axis=0),
@@ -696,7 +693,7 @@ def _overflow_forward(
             x_dispatch, w13, w2, plan.physical_group_sizes, plan.active_group_sizes
         )
         out_rows = _return_rows(out_dispatch, plan, site=_TransportBufferSite.OVERFLOW_RETURN_OUTPUT)
-        return rounds_left - 1, sent, out + _shadow_combine(out_rows, rows.positions, weights).astype(out.dtype)
+        return rounds_left - 1, rows.sent, out + _shadow_combine(out_rows, rows.positions, weights).astype(out.dtype)
 
     with jax.named_scope("moe_overflow"):
         _, _, out = jax.lax.while_loop(
@@ -726,7 +723,8 @@ def _overflow_backward(
 
     def body(carry):
         rounds_left, sent, x_cotangent, weights_cotangent, dw13, dw2 = carry
-        plan, rows, sent = _overflow_round_plan(sent, routing, layout)
+        rows = _overflow_round(sent, routing, layout)
+        plan = rows.plan
         active = rows.assignments < assignments_per_shard
         assignment = jnp.where(active, rows.assignments, 0)
         row_tokens = assignment // layout.topk
@@ -775,7 +773,7 @@ def _overflow_backward(
         )
         return (
             rounds_left - 1,
-            sent,
+            rows.sent,
             x_cotangent,
             weights_cotangent,
             dw13 + round_dw13.astype(dw13.dtype),
@@ -1360,7 +1358,7 @@ def _moe_mlp_ep_ragged_a2a_local(
             shard_id=shard_id,
             overflow=overflow,
         )
-        sorted_x = _sorted_dispatch_rows(x_local, routing, topk)
+        sorted_x = _gather_dispatch_rows(x_local, sorted_indices, accepted.astype(jnp.float32), topk)
 
     layout = _ExpertLayout(
         tokens_per_shard=tokens_per_shard,
