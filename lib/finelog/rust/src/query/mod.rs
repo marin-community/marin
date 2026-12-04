@@ -41,12 +41,13 @@ use datafusion::execution::cache::cache_manager::{
     CacheManagerConfig, CachedFileMetadataEntry, DEFAULT_METADATA_CACHE_LIMIT,
 };
 use datafusion::execution::cache::default_cache::DefaultCache;
-use datafusion::execution::cache::Cache;
+use datafusion::execution::cache::{Cache, CacheEntryInfo};
 use datafusion::execution::memory_pool::GreedyMemoryPool;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::execution::session_state::SessionStateBuilder;
 use datafusion::prelude::{DataFrame, SQLOptions, SessionConfig, SessionContext};
 use futures::TryStreamExt;
+use object_store::path::Path;
 
 use crate::query::provider::NamespaceProvider;
 use crate::query::string_values::StringValues;
@@ -177,13 +178,96 @@ fn query_pool_bytes() -> usize {
     }
 }
 
-type ParquetMetadataCache = DefaultCache<object_store::path::Path, CachedFileMetadataEntry>;
+/// DataFusion's Parquet metadata cache, with the totals a status read needs.
+///
+/// Every scan path reaches the cache through the [`Cache`] trait, so the hit
+/// count kept here covers Finelog's own reader and DataFusion's listing scan
+/// alike. `memory_used` exists only on the concrete [`DefaultCache`], which is
+/// why Finelog builds the cache and keeps this type.
+struct ParquetMetadataCache {
+    entries: DefaultCache<Path, CachedFileMetadataEntry>,
+    hits: AtomicUsize,
+}
+
+impl ParquetMetadataCache {
+    fn new(limit_bytes: usize) -> Self {
+        Self {
+            entries: DefaultCache::new(limit_bytes).with_name("FinelogMetadataCache"),
+            hits: AtomicUsize::new(0),
+        }
+    }
+
+    fn stats(&self) -> MetadataCacheStats {
+        MetadataCacheStats {
+            limit_bytes: self.entries.cache_limit(),
+            size_bytes: self.entries.memory_used(),
+            entries: self.entries.len(),
+            hits: self.hits.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Cache<Path, CachedFileMetadataEntry> for ParquetMetadataCache {
+    fn get(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
+        let entry = self.entries.get(key);
+        if entry.is_some() {
+            self.hits.fetch_add(1, Ordering::Relaxed);
+        }
+        entry
+    }
+
+    fn put(&self, key: &Path, value: CachedFileMetadataEntry) -> Option<CachedFileMetadataEntry> {
+        self.entries.put(key, value)
+    }
+
+    fn remove(&self, key: &Path) -> Option<CachedFileMetadataEntry> {
+        self.entries.remove(key)
+    }
+
+    fn contains_key(&self, key: &Path) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn clear(&self) {
+        self.entries.clear();
+    }
+
+    fn name(&self) -> String {
+        self.entries.name()
+    }
+
+    fn cache_limit(&self) -> usize {
+        self.entries.cache_limit()
+    }
+
+    fn update_cache_limit(&self, limit: usize) {
+        self.entries.update_cache_limit(limit);
+    }
+
+    fn cache_ttl(&self) -> Option<Duration> {
+        self.entries.cache_ttl()
+    }
+
+    fn update_cache_ttl(&self, ttl: Option<Duration>) {
+        self.entries.update_cache_ttl(ttl);
+    }
+
+    fn drop_table_entries(&self, table_ref: &TableReference) -> DFResult<()> {
+        self.entries.drop_table_entries(table_ref)
+    }
+
+    fn list_entries(
+        &self,
+    ) -> datafusion::common::HashMap<Path, CacheEntryInfo<CachedFileMetadataEntry>> {
+        self.entries.list_entries()
+    }
+}
 
 /// The process-wide DataFusion runtime and the Parquet metadata cache it uses.
-///
-/// Finelog builds the cache itself so that it keeps the concrete type: the byte
-/// total DataFusion maintains is only readable there, not through the
-/// `FileMetadataCache` trait object the runtime hands out.
 struct QueryRuntime {
     env: Arc<RuntimeEnv>,
     metadata_cache: Arc<ParquetMetadataCache>,
@@ -191,8 +275,7 @@ struct QueryRuntime {
 
 fn build_runtime(memory_pool_bytes: usize, metadata_cache_bytes: Option<usize>) -> QueryRuntime {
     let metadata_cache_bytes = metadata_cache_bytes.unwrap_or(DEFAULT_METADATA_CACHE_LIMIT);
-    let metadata_cache =
-        Arc::new(ParquetMetadataCache::new(metadata_cache_bytes).with_name("FinelogMetadataCache"));
+    let metadata_cache = Arc::new(ParquetMetadataCache::new(metadata_cache_bytes));
     let cache_manager = CacheManagerConfig::default()
         .with_file_metadata_cache(Some(Arc::clone(&metadata_cache) as _))
         .with_metadata_cache_limit(metadata_cache_bytes);
@@ -266,8 +349,8 @@ pub fn register_scan_object_store(
 ///
 /// The cache holds decoded footers, so it is what stands between a query and a
 /// re-parse of every segment's row-group statistics. `size_bytes` is what the
-/// cache charges against `limit_bytes`, keys included. `hits` counts scans that
-/// found their footer cached since the process started. `size_bytes` at the
+/// cache charges against `limit_bytes`, keys included. `hits` counts lookups
+/// that found a footer cached since the process started. `size_bytes` at the
 /// limit with a hit count that barely moves says the working set of footers no
 /// longer fits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,31 +361,9 @@ pub struct MetadataCacheStats {
     pub hits: usize,
 }
 
-/// Cached footers served to a scan since the process started.
-static METADATA_CACHE_HITS: AtomicUsize = AtomicUsize::new(0);
-
-/// Count one scan that found its footer in the metadata cache.
-pub(crate) fn record_metadata_cache_hit() {
-    METADATA_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-}
-
-/// Read the shared metadata cache's occupancy.
-///
-/// Every number is one the cache or Finelog already keeps, so the read is
-/// constant-time. Listing the cache's entries instead recomputes each footer's
-/// heap size under the lock that every scan's footer lookup also takes.
+/// Read the shared metadata cache's occupancy. Constant-time.
 pub fn metadata_cache_stats() -> MetadataCacheStats {
-    cache_stats_of(shared_runtime())
-}
-
-fn cache_stats_of(runtime: &QueryRuntime) -> MetadataCacheStats {
-    let cache = &runtime.metadata_cache;
-    MetadataCacheStats {
-        limit_bytes: cache.cache_limit(),
-        size_bytes: cache.memory_used(),
-        entries: cache.len(),
-        hits: METADATA_CACHE_HITS.load(Ordering::Relaxed),
-    }
+    shared_runtime().metadata_cache.stats()
 }
 
 /// Build a read-only `SessionContext` matching DuckDB's externally-observable
@@ -880,16 +941,14 @@ mod tests {
     use super::*;
     use crate::store::ipc::{decode_one_record_batch, encode_ipc};
     use crate::test_support::unique_dir;
-    use datafusion::arrow::array::Int64Array;
+    use datafusion::arrow::array::{Int64Array, RecordBatch};
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion_datasource_parquet::CachedParquetMetaData;
+    use parquet::arrow::ArrowWriter;
+    use parquet::file::metadata::ParquetMetaDataReader;
 
     #[test]
     fn metadata_cache_stats_report_what_the_runtime_caches() {
-        use datafusion::arrow::array::RecordBatch;
-        use datafusion::arrow::datatypes::{DataType, Field, Schema};
-        use datafusion_datasource_parquet::CachedParquetMetaData;
-        use parquet::arrow::ArrowWriter;
-        use parquet::file::metadata::ParquetMetaDataReader;
-
         let limit_bytes = 8 * MEBIBYTE;
         let runtime = build_runtime(MIN_QUERY_POOL_BYTES, Some(limit_bytes));
         let schema = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, false)]));
@@ -904,7 +963,7 @@ mod tests {
             .parse_and_finish(&bytes::Bytes::from(file))
             .unwrap();
         let footer_bytes = footer.memory_size();
-        let location = object_store::path::Path::from("table/seg_L0_000000000001.parquet");
+        let location = Path::from("table/seg_L0_000000000001.parquet");
         let meta = object_store::ObjectMeta {
             location: location.clone(),
             last_modified: Default::default(),
@@ -922,9 +981,16 @@ mod tests {
             ),
         );
 
-        let stats = cache_stats_of(&runtime);
+        let scan_cache = runtime.env.cache_manager.get_file_metadata_cache();
+        assert!(scan_cache.get(&location).is_some());
+        assert!(scan_cache
+            .get(&Path::from("table/absent.parquet"))
+            .is_none());
+
+        let stats = runtime.metadata_cache.stats();
         assert_eq!(stats.limit_bytes, limit_bytes);
         assert_eq!(stats.entries, 1);
+        assert_eq!(stats.hits, 1);
         assert!(stats.size_bytes >= footer_bytes, "{stats:?}");
     }
 

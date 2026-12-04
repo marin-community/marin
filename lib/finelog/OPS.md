@@ -551,7 +551,7 @@ query warning also includes `metadata_cache_limit_bytes`,
 `metadata_cache_hits`, and `GET /api/server` returns the same four. They are
 counters the cache and Finelog already keep, so reading them is constant-time.
 `metadata_cache_size_bytes` is what the cache charges against the limit, keys
-included. `metadata_cache_hits` counts scans that found their footer cached
+included. `metadata_cache_hits` counts lookups that found a footer cached
 since the process started; it does not drop when an entry is evicted. Compare
 warm-query latency and those fields before retaining or increasing an override.
 
