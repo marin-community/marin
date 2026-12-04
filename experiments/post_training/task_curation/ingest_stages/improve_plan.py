@@ -35,6 +35,7 @@ ALLOWED_FIELD_PREFIXES: dict[ImprovementChange, tuple[str, ...]] = {
         "environment_requirements.docker_image",
         "grader.environment.docker_build",
         "grader.environment.docker_image",
+        "grader.environment.packages_lock",
         "labels",
         "resources.oracle",
     ),
