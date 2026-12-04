@@ -48,6 +48,10 @@ def task_with(prompt: str, answer_format=PlainText()) -> TaskSpec:
         ("Write the program. Wrap code in: ```python ...```", ("fenced_code",)),
         ("List every prime under twenty as a comma-separated list.", ("list",)),
         ("Answer the following question about European history.", ()),
+        ("The answer is a positive integer.", ()),
+        ("Answer: yes", ()),
+        ("of the form Answer: $Answer ... where $Answer is the answer", ()),
+        ("The answer is an integer between 6 and 9.", ()),
     ],
 )
 def test_demanded_formats_name_the_families_the_prompt_states(prompt, demands):

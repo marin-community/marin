@@ -36,21 +36,23 @@ _JSON_DEMAND = re.compile(
     re.IGNORECASE,
 )
 _LETTER_MARKER_DEMAND = re.compile(
-    r"answer\s*:\s*(?:\\boxed\{)?\s*[A-Z](?:\s*/\s*[A-Z])*\s*\}?"
-    r"|answer\s*:\s*[`*_\\<{(\[]?\s*[A-Z]\s*[`*_\\>})\]]?"
-    r"|answer is \[?\s*[A-Z]\s*\]?"
-    r"|answer choice\s*:?\s*\{?\s*[A-Z]\s*\}?"
-    r"|(?:correct|chosen|selected)\s+(?:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z]\s*[>\]})]?"
-    r"|option selected\s*:\s*[A-Z]"
-    r"|<Answer:\s*[A-Z]\s*>"
+    r"(?i:answer)\s*:\s*(?:\\boxed\{)?\s*[A-Z](?:\s*/\s*[A-Z])*\s*\}?"
+    r"|(?i:answer)\s*:\s*[`*_\\<{(\[]?\s*[A-Z]\s*[`*_\\>})\]]?"
+    r"|(?i:answer) is \[?\s*[A-Z]\s*\]?"
+    r"|(?i:answer) choice\s*:?\s*\{?\s*[A-Z]\s*\}?"
+    r"|(?i:correct|chosen|selected)\s+(?i:option|answer)\s*(?::|=|->)\s*[<\[{(]?\s*[A-Z]\s*[>\]})]?"
+    r"|(?i:option) selected\s*:\s*[A-Z]"
+    r"|<(?i:Answer):\s*[A-Z]\s*>"
     r"|<<\s*[A-Z]\s*>>"
     r"|\[\[\s*[A-Z](?:\s*,\s*[A-Z])*\s*\]\]"
-    r"|(?:option|answer) identifier"
+    r"|(?i:option|answer) identifier"
     r"|single angle brackets:?\s*<X>"
     r"|put your final answer.*inside .*angle brackets"
-    r"|enclosed in single angle brackets",
-    re.IGNORECASE,
+    r"|enclosed in single angle brackets"
 )
+"""A demand for an option letter, not a word after "answer". The letter tokens stay
+case-sensitive: an ``IGNORECASE`` whole-pattern flag would let ``[A-Z]`` match any letter,
+so "The answer is a positive integer." reads as a letter demand and rejects a good row."""
 _FENCED_CODE_DEMAND = re.compile(
     r"wrap (?:the|your|it in a|code|solution|program)[^.\n]{0,32}(?:```|fenced|code block)"
     r"|(?:return|submit|provide|place|put).{0,24}(?:final answer|answer|solution|code|program).{0,40}"

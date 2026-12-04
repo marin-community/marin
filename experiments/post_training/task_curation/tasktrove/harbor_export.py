@@ -34,6 +34,7 @@ from taskcompendium.models import (
     MissingArtifactPolicy,
     PlainText,
     ScriptGrader,
+    StatedFormat,
     StdoutReward,
     TaskSpec,
     TextMessage,
@@ -252,7 +253,7 @@ def _validate_harbor_task(task: TaskSpec, environment_mode: VerifierEnvironmentM
         raise UnsupportedHarborTask("Only a single public text instruction is supported")
     if task.answer_type not in (AnswerType.TEXT, AnswerType.FILE, AnswerType.WORKSPACE_STATE):
         raise UnsupportedHarborTask(f"Unsupported answer type: {task.answer_type}")
-    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText):
+    if task.answer_type == AnswerType.TEXT and not isinstance(task.answer_format, PlainText | StatedFormat):
         raise UnsupportedHarborTask("Text extraction beyond plain text requires dedicated Harbor lowering")
     if task.final_tools:
         raise UnsupportedHarborTask("Final tool calls require dedicated Harbor lowering")

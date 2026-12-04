@@ -438,7 +438,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
     )
     package = verifyit_package(spec, placement=GraderMachine(environment=required_grader_environment(context)))
     # The source system prompt demands \boxed{...}; Boxed appends an instruction that agrees and
-    # unwraps boxed replies, so the judge always receives clean text (marin#12712).
+    # unwraps boxed replies, so the judge always receives clean text.
     normalized = blend_task(row, request, package, answer_format=Boxed())
     task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
     return NormalizedTask(task, normalized.changes)

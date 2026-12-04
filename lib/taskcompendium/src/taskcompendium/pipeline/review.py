@@ -39,7 +39,6 @@ TOOL_NAME = "review_task"
 CHAT_ENDPOINT = "/v1/chat/completions"
 DEFAULT_REVIEW_MAX_TOKENS = 4096
 DEFAULT_REVIEW_MAX_ATTEMPTS = 3
-# Exponential backoff between retry attempts; rate-limited endpoints need the gap.
 DEFAULT_RETRY_BACKOFF_SECONDS = 8.0
 MAX_RETRY_BACKOFF_SECONDS = 120.0
 
@@ -47,7 +46,6 @@ MAX_RETRY_BACKOFF_SECONDS = 120.0
 def sleep_retry_backoff(retry_backoff_seconds: float, attempt: int) -> None:
     """Sleep before retry ``attempt`` (1-based); the backoff doubles and is capped."""
     if retry_backoff_seconds > 0:
-        # Exponential backoff before retrying; rate-limited endpoints reject immediate re-bursts.
         time.sleep(min(retry_backoff_seconds * 2 ** (attempt - 1), MAX_RETRY_BACKOFF_SECONDS))
 
 
@@ -702,7 +700,9 @@ def _review_with_retries(
     for attempt in range(reviewer.max_attempts):
         if not remaining:
             break
-        if attempt > 0:
+        # Backoff is for rate-limited transports: an UNAVAILABLE record means the request
+        # itself failed, while INVALID judgments retry for truncation, not throttling.
+        if attempt > 0 and any(records[task.id].status == ReviewStatus.UNAVAILABLE for task in remaining):
             sleep_retry_backoff(reviewer.retry_backoff_seconds, attempt)
         groups: dict[tuple[int, int], list[TaskSpec]] = {}
         for task in remaining:

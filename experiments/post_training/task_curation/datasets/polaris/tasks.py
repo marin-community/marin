@@ -5,8 +5,8 @@
 
 Each row's reference answer selects its contract at conversion (marin#12792): a choice
 reference grades its option letter, a word reference grades normalized exact text, several
-independent values grade a JSON list, and every other mathematical reference grades through
-the verifyit math comparator with the answer boxed. References a stock grader cannot carry —
+independent values grade as one unordered set through the verifyit math comparator, and every
+other mathematical reference grades as a boxed value. References a stock grader cannot carry —
 proof requests, piecewise ``cases`` answers, choice references without a usable option list,
 and references the math parser rejects — drop with their counts recorded by rejection reason.
 """
@@ -21,12 +21,12 @@ from taskcompendium.convert.answers import (
     source_defect,
     unsupported,
 )
-from taskcompendium.models import AnswerType, Boxed, JsonValueAnswer, TaskSpec
+from taskcompendium.models import Boxed, TaskSpec
 from taskcompendium.pipeline.controls import reference_reply
 from taskcompendium.pipeline.inputs import ConversionContext, SourceFormat
 from taskcompendium.pipeline.models import Controls, ImportRejection, IntendedUse, RawRow
 from verifyit.modes.grade_math import math_reference_choice
-from verifyit.spec import ExactSpec, McqExtraction, McqSpec, StructuredExactSpec
+from verifyit.spec import ExactSpec, MathType, McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin, TaskFormat
@@ -125,8 +125,8 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
         return _choice_task(row, prompt=prompt, choice=choice, evidence=evidence)
     members = _several_members(reference)
     if len(members) >= 2:
-        return _several_task(row, prompt=prompt, members=members, evidence=evidence)
-    return _math_task(row, prompt=prompt, reference=reference, evidence=evidence)
+        return _several_task(row, prompt=prompt, reference=reference, evidence=evidence)
+    return math_answer_task(row, prompt=prompt, answer=reference, answer_format=Boxed(), evidence=evidence)
 
 
 def _is_word(reference: str) -> bool:
@@ -163,25 +163,22 @@ def _choice_task(
     )
 
 
-def _several_task(
-    row: RawRow, *, prompt: str, members: list[str], evidence: dict[str, Any]
-) -> TaskSpec | ImportRejection:
-    """Grade several independent values as one JSON list."""
-    if any(math_reference_choice(member) is not None for member in members):
-        return unsupported("unsupported_several_reference", "A choice reference inside several values")
-    return answer_task(
+def _several_task(row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]) -> TaskSpec | ImportRejection:
+    """Grade several independent values as one unordered set, boxed by contract.
+
+    The math comparator's set comparison accepts any member order, numeric equivalents and
+    prose joins, so the model answers exactly as the problem is phrased while a reordered
+    answer stays correct and a wrong value still scores zero. References the set parser cannot
+    carry are prose statements, which drop as source defects.
+    """
+    return math_answer_task(
         row,
         prompt=prompt,
-        spec=StructuredExactSpec(expected=list(members)),
-        answer_type=AnswerType.JSON,
-        answer_format=JsonValueAnswer(),
+        answer=reference,
+        answer_format=Boxed(),
         evidence=evidence,
+        math_override=MathType.SET,
     )
-
-
-def _math_task(row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]) -> TaskSpec | ImportRejection:
-    """Grade a mathematical reference through the shared math converter, boxed by contract."""
-    return math_answer_task(row, prompt=prompt, answer=reference, answer_format=Boxed(), evidence=evidence)
 
 
 def sources() -> list[RlDataSource[CurationRecipe]]:
@@ -208,7 +205,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "POLARIS-Project/Polaris-Dataset-53K", REVISION, ("polaris-data-53K.jsonl",), SourceFormat.JSONL
                 ),
                 convert=convert,
-                version="2026.12.02.1",
+                version="2026.12.03.1",
                 intended_use=IntendedUse.TRAIN,
                 rubric=RUBRIC,
                 controls=Controls(golden=reference_reply),

@@ -9,7 +9,6 @@ from taskcompendium.models import (
     Boxed,
     ConversationTrace,
     GradingAttempt,
-    JsonValueAnswer,
     PlainText,
     TaskSpec,
     TextMessage,
@@ -96,12 +95,24 @@ def test_choice_reference_grades_option_letters_and_option_text():
     assert reply_reward(task, "93") == 0.0
 
 
-def test_several_values_grades_a_json_list():
+def test_several_values_grade_as_an_unordered_boxed_set():
     task = task_of({"problem": "Find both primes.", "answer": "31 and 43"})
-    assert isinstance(task.answer_format, JsonValueAnswer)
-    assert reply_reward(task, '["31", "43"]') == 1.0
-    assert reply_reward(task, '["43", "31"]') == 0.0
-    assert reply_reward(task, '["31", "47"]') == 0.0
+    assert isinstance(task.answer_format, Boxed)
+    assert reply_reward(task, r"\boxed{31, 43}") == 1.0
+    assert reply_reward(task, r"\boxed{43, 31}") == 1.0
+    assert reply_reward(task, r"The primes are $43$ and $31$: $\boxed{43, 31}$") == 1.0
+    assert reply_reward(task, r"\boxed{31, 47}") == 0.0
+
+
+def test_several_values_with_numeric_equivalents_stay_correct():
+    task = task_of({"problem": "Solve for x.", "answer": r"\frac{1}{2} or x=3"})
+    assert reply_reward(task, r"\boxed{0.5, 3}") == 1.0
+    assert reply_reward(task, r"\boxed{3, \frac{1}{2}}") == 1.0
+
+
+def test_prose_several_values_reference_drops_as_a_source_defect():
+    kind, reason = rejection_of({"problem": "Describe.", "answer": r"KL = MN \text{ and } KL \perp MN"})
+    assert (kind, reason) == ("source_defect", "invalid_reference")
 
 
 @pytest.mark.parametrize(
