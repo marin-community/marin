@@ -14,6 +14,7 @@ and references the math parser rejects — drop with their counts recorded by re
 import re
 from typing import Any
 
+from finestore.rl.curation import TaskFormat
 from finestore.rl.status_taxonomy import DataRestriction
 from taskcompendium.convert.answers import (
     answer_task,
@@ -30,7 +31,6 @@ from verifyit.spec import ExactSpec, MathType, McqExtraction, McqSpec
 
 from experiments.post_training.task_curation.pipeline import CurationRecipe, HfSource, process_rows
 from experiments.post_training.task_curation.source import RlDataSource, SourceInfo, SourceOrigin
-from finestore.rl.curation import TaskFormat
 
 REVISION = "296f8e34132e63f4a1d70e0dcc8bddebb43f03e4"
 UPSTREAM = "https://github.com/ChenxinAn-fdu/POLARIS"

@@ -807,7 +807,6 @@ def grade_math_text_candidate(spec: MathSpec, text: str) -> Reward:
     return _grade_extracted_math(spec, final_math_claim(line), _parse_unboxed_candidate)
 
 
-
 def _numeric_rows(value: object) -> list[list[float]]:
     if not isinstance(value, (list, tuple)) or not value:
         raise ValueError("numeric rows must be a nonempty matrix")
@@ -879,6 +878,7 @@ def grade_regression_candidate(expected: object, candidate: object, *, variance_
     except (ValueError, OverflowError, ZeroDivisionError) as error:
         return scored(0, reason="invalid_predictions", error=str(error))
     return scored(max(0.0, r2), nmse=nmse, nmae=nmae, r2=r2)
+
 
 def grade_numeric_candidate_float(expected: float, value: float | None, *, tolerance_abs: float) -> Reward:
     """Compare source-normalized binary floats with an absolute tolerance."""
