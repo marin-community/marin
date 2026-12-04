@@ -65,7 +65,11 @@ from harbor.trial.errors import (
     VerificationNotCompletedError,
 )
 from harbor.trial.hooks import TrialEvent, TrialHookEvent, emit_trial_hooks
-from harbor.utils.artifact_writer import ArtifactPersistenceError, get_artifact_writer
+from harbor.utils.artifact_writer import (
+    ArtifactPersistenceError,
+    get_artifact_writer,
+    write_required,
+)
 from harbor.utils.artifact_authority import validate_artifact_authority
 from harbor.utils.logger import logger as global_logger
 from harbor.utils.scripts import quote_shell_arg
@@ -496,12 +500,12 @@ class Trial(ABC):
             if self._attempt_index is None
             else self.paths.lifecycle_result_path
         )
-        result_future = await writer.submit_required(
+        await write_required(
             result_path,
             lambda: result_json,
             description="trial result.json",
+            writer=writer,
         )
-        await writer.await_write(result_future)
         await self._emit(TrialEvent.RESULT_PERSISTENCE_START)
         await self._emit(TrialEvent.END)
 

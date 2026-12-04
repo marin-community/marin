@@ -1,12 +1,17 @@
 import functools
+import json
 import shlex
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Literal
+from uuid import uuid4
 
+from rigging.redaction import redact_prefixed_secrets
 from harbor.agents.base import BaseAgent
 from harbor.environments.base import BaseEnvironment, ExecResult
+from harbor.utils.artifact_writer import write_required
 from harbor.utils.env import (
     parse_bool_env_value,
     validate_task_environment,
@@ -16,6 +21,53 @@ from harbor.utils.templating import render_prompt_template
 REQUIRED_MODEL_PRICE_FIELDS = frozenset(
     {"input_cost_per_token", "output_cost_per_token"}
 )
+
+COMMAND_ERROR_TAIL = 2000
+
+
+@dataclass(frozen=True)
+class CommandFailureEvidence:
+    return_code: int
+    command: str
+    stdout: str
+    stderr: str
+
+
+def _redact_diagnostic_text(
+    text: str | None, *, protected_values: frozenset[str]
+) -> str:
+    """Redact protected values and prefixed secrets in command diagnostics."""
+    value = text or ""
+    for secret in protected_values:
+        if secret:
+            value = value.replace(secret, "<redacted>")
+    return redact_prefixed_secrets(value)
+
+
+def _command_output_tail(text: str | None, max_chars: int = COMMAND_ERROR_TAIL) -> str:
+    """Keep the tail of a command's captured output, bounded before redaction."""
+    value = text or ""
+    if len(value) > max_chars:
+        return value[-max_chars:]
+    return value
+
+
+def _render_failure_evidence(
+    return_code: int,
+    command: str,
+    stdout: str | None,
+    stderr: str | None,
+    redact: Callable[[str], str],
+) -> str:
+    """Redact and serialize full command output on the artifact writer thread."""
+    evidence = CommandFailureEvidence(
+        return_code=return_code,
+        command=command,
+        stdout=redact(stdout or ""),
+        stderr=redact(stderr or ""),
+    )
+    return json.dumps(asdict(evidence))
+
 
 SERVER_TIMEOUT_GRACE = 15.0
 SERVER_TIMEOUT_KILL_DELAY = 5.0
@@ -365,12 +417,15 @@ class BaseInstalledAgent(BaseAgent, ABC):
         validate_task_environment(
             merged_env or {}, protected_values=self._protected_values
         )
+        redact_diagnostic = functools.partial(
+            _redact_diagnostic_text, protected_values=self._protected_values
+        )
 
         self.logger.debug(
-            f"Running command: {command}",
+            f"Running command: {redact_diagnostic(command)}",
             extra={
                 "user": str(user),
-                "env": merged_env or {},
+                "env_keys": sorted(merged_env or {}),
             },
         )
 
@@ -382,40 +437,81 @@ class BaseInstalledAgent(BaseAgent, ABC):
             timeout_sec=timeout_sec,
         )
         if result.return_code != 0:
-            self.logger.debug(
-                "Command failed",
-                extra={
-                    "return_code": result.return_code,
-                    "stdout": self._truncate_output(result.stdout),
-                    "stderr": self._truncate_output(result.stderr),
-                },
+            await self._raise_command_failure_error(
+                command=command, result=result, redact_diagnostic=redact_diagnostic
             )
-            message = (
-                f"Command failed (exit {result.return_code}): {command}\n"
-                f"stdout: {self._truncate_output(result.stdout)}\n"
-                f"stderr: {self._truncate_output(result.stderr)}"
-            )
-            # A return code of 128 + N (N in 1..64) is the shell's convention for
-            # "terminated by signal N" — distinct from an ordinary non-zero exit.
-            # Classify it so a signal kill (e.g. the agent's own kill -HUP hitting
-            # its process group -> exit 129; an OOM -> exit 137) is not dropped as
-            # a generic non-zero exit.
-            if 128 < result.return_code <= 128 + 64:
-                raise AgentKilledBySignalError(
-                    message,
-                    signal_number=result.return_code - 128,
-                    result=result,
-                )
-            raise NonZeroAgentExitCodeError(message, result=result)
 
         self.logger.debug(
             "Command outputs captured",
             extra={
-                "stdout": self._truncate_output(result.stdout),
-                "stderr": self._truncate_output(result.stderr),
+                "stdout": self._truncate_output(
+                    redact_diagnostic(_command_output_tail(result.stdout))
+                ),
+                "stderr": self._truncate_output(
+                    redact_diagnostic(_command_output_tail(result.stderr))
+                ),
             },
         )
         return result
+
+    async def _raise_command_failure_error(
+        self,
+        *,
+        command: str,
+        result: ExecResult,
+        redact_diagnostic: Callable[[str | None], str],
+    ) -> None:
+        """Publish redacted evidence and chain write failures under the command error."""
+        redacted_command = redact_diagnostic(command)
+        redacted_tail = redact_diagnostic(_command_output_tail(result.stdout))
+        redacted_err_tail = redact_diagnostic(_command_output_tail(result.stderr))
+        failure_path = self.logs_dir / "command-failures" / f"{uuid4().hex}.json"
+        evidence_error: Exception | None = None
+        try:
+            await write_required(
+                failure_path,
+                functools.partial(
+                    _render_failure_evidence,
+                    result.return_code,
+                    redacted_command,
+                    result.stdout,
+                    result.stderr,
+                    redact_diagnostic,
+                ),
+                description="redacted installed-agent command failure",
+            )
+        except Exception as error:
+            evidence_error = error
+        self.logger.debug(
+            "Command failed",
+            extra={
+                "return_code": result.return_code,
+                "stdout": self._truncate_output(redacted_tail),
+                "stderr": self._truncate_output(redacted_err_tail),
+            },
+        )
+        # Multi-step trials move the agent logs into the step directory.
+        failure_relpath = failure_path.relative_to(self.logs_dir).as_posix()
+        message = (
+            f"Command failed (exit {result.return_code}): {redacted_command}\n"
+            f"stdout tail: {redacted_tail[-COMMAND_ERROR_TAIL:]}\n"
+            f"stderr tail: {redacted_err_tail[-COMMAND_ERROR_TAIL:]}\n"
+            f"Full redacted output: {failure_relpath}"
+        )
+        if evidence_error is not None:
+            message += f"\nEvidence publication failed: {redact_diagnostic(str(evidence_error))}"
+        # A return code of 128 + N (N in 1..64) is the shell's convention for
+        # "terminated by signal N" — distinct from an ordinary non-zero exit.
+        # Classify it so a signal kill (e.g. the agent's own kill -HUP hitting
+        # its process group -> exit 129; an OOM -> exit 137) is not dropped as
+        # a generic non-zero exit.
+        if 128 < result.return_code <= 128 + 64:
+            raise AgentKilledBySignalError(
+                message,
+                signal_number=result.return_code - 128,
+                result=result,
+            ) from evidence_error
+        raise NonZeroAgentExitCodeError(message, result=result) from evidence_error
 
     async def exec_as_root(
         self,
