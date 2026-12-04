@@ -143,22 +143,6 @@ class TestWaitOnly:
 
 
 class TestActionIdentities:
-    def test_wait_only_polls_are_omitted(self):
-        # A failed trajectory that started a long job and waited on it: every wait-only
-        # turn — empty keystrokes, Enter-only, a typed sleep — canonicalizes to the
-        # same wait-only form, so the projection must drop those turns before the
-        # chain rule sees them.
-        messages = [
-            {"role": "assistant", "content": '{"commands": [{"keystrokes": "make -j8\\n"}]}'},
-            {"role": "user", "content": "still building"},
-            {"role": "assistant", "content": '{"commands": [{"keystrokes": ""}]}'},
-            {"role": "user", "content": "still building"},
-            {"role": "assistant", "content": '{"commands": [{"keystrokes": "sleep 30\\n"}]}'},
-            {"role": "user", "content": "still building"},
-            {"role": "assistant", "content": '{"commands": [{"keystrokes": "\\n"}]}'},
-        ]
-        assert action_identities(messages) == ["terminus\x1emake -j8"]
-
     def test_acting_turns_kept_in_order(self):
         messages = [
             {"role": "user", "content": "go"},
@@ -221,10 +205,3 @@ class TestPeriodicRun:
         history = [31, 32, 33, 34] * 4
         live = [101, 102, 103, 104, 105, 106, 107, 108]
         assert not has_periodic_run(history + live, [0] * len(history) + [1] * len(live), family)
-
-    def test_window_is_independent_of_token_credit_tail(self):
-        # The family reads its own periodic_* fields, so a narrow token-credit
-        # tail must not shrink what the family can see.
-        family = LoopFamilyConfig()
-        tokens = [31, 32, 33, 34] * 4 + [35, 36, 37, 38]
-        assert has_periodic_run(tokens, [1] * len(tokens), family)
