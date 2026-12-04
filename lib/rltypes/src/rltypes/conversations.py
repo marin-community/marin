@@ -3,7 +3,6 @@
 
 """Canonical conversation, generation, and grading models shared across RL and evaluation."""
 
-from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
@@ -133,15 +132,6 @@ class UnansweredRequest(BaseModel):
     context_rejected: bool = False
 
 
-@dataclass(frozen=True)
-class ConversationTurn:
-    """One generated assistant turn within a RolloutConversation, with its trailing observations."""
-
-    message_index: int
-    entry: RolloutMessage
-    observations: tuple[RolloutMessage, ...]
-
-
 class RolloutConversation(BaseModel):
     """One recorded conversation, keyed by its position within the rollout."""
 
@@ -151,25 +141,6 @@ class RolloutConversation(BaseModel):
     messages: list[RolloutMessage]
     unanswered_request: UnansweredRequest | None = None
 
-    @property
-    def initial_messages(self) -> tuple[RolloutMessage, ...]:
-        """Messages before the first model-generated turn."""
-        for index, entry in enumerate(self.messages):
-            if entry.generation is not None:
-                return tuple(self.messages[:index])
-        return tuple(self.messages)
-
-    def turns(self) -> tuple[ConversationTurn, ...]:
-        """Derived structured turn view: each model generation with its trailing observations."""
-        indices = [index for index, entry in enumerate(self.messages) if entry.generation is not None]
-        result = []
-        for pos, msg_index in enumerate(indices):
-            next_index = indices[pos + 1] if pos + 1 < len(indices) else len(self.messages)
-            observations = tuple(self.messages[msg_index + 1 : next_index])
-            result.append(ConversationTurn(msg_index, self.messages[msg_index], observations))
-        return tuple(result)
-
-    def prefix_through(self, turn_index: int) -> tuple[RolloutMessage, ...]:
-        """All messages up to and including the given zero-based model turn."""
-        turn = self.turns()[turn_index]
-        return tuple(self.messages[: turn.message_index + 1])
+    def generated_messages(self) -> tuple[RolloutMessage, ...]:
+        """All entries in this conversation that were produced by a model generation."""
+        return tuple(entry for entry in self.messages if entry.generation is not None)

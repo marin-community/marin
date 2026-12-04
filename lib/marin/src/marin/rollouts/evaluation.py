@@ -41,7 +41,7 @@ from finestore.store import DataStore, Transaction
 from openai import APIError, APIStatusError
 from pydantic import BaseModel, ConfigDict, Field
 from rigging.task_errors import ErrorIdentity, RetryDisposition, exception_identity
-from rltypes.conversations import RolloutConversation
+from rltypes.wire import conversation_from_evidence
 from rolloutengine.agents.mini_swe.agent import MiniSweModelFormat
 from rolloutengine.agents.pi.agent import AgentKilledBySignalError, ModelAuthenticationError, PiThinkingFormat
 from rolloutengine.agents.terminus.tmux_session import TmuxBatchProtocolError, TmuxCommandError, TmuxSessionEndedError
@@ -60,7 +60,6 @@ from rolloutengine.models import (
     RolloutLimits,
     RolloutOperation,
     TaskRolloutSpec,
-    TokenUsage,
     TraceMode,
 )
 from rolloutengine.records import model_turn_from_message, rollout_conversation
@@ -423,28 +422,10 @@ def _completed_turn(raw: Mapping[str, Any]) -> ModelTurn | None:
     conversations = raw["conversations"]
     if len(conversations) != 1:
         return None
-    first = conversations[0]
-    if "steps" in first:
-        # Legacy evidence serialized ConversationRecord directly.
-        if len(first["steps"]) != 1:
-            return None
-        turn = first["steps"][0]["turn"]
-        usage = turn["usage"]
-        return ModelTurn(
-            message=turn["message"],
-            prompt_token_ids=tuple(turn["prompt_token_ids"]),
-            response_token_ids=tuple(turn["response_token_ids"]),
-            logprobs=tuple(turn["logprobs"]) if turn["logprobs"] is not None else None,
-            stop_reason=turn["stop_reason"],
-            text=turn["text"],
-            metadata=turn["metadata"],
-            usage=TokenUsage(**usage) if usage is not None else None,
-        )
-    conversation = RolloutConversation.model_validate(first)
-    turns = conversation.turns()
-    if len(turns) != 1:
+    generated = conversation_from_evidence(conversations[0]).generated_messages()
+    if len(generated) != 1:
         return None
-    return model_turn_from_message(turns[0].entry)
+    return model_turn_from_message(generated[0])
 
 
 def _grading_retry_turn(reader: ReadView, old: Attempt | None) -> ModelTurn | None:

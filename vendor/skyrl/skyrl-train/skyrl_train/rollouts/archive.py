@@ -27,11 +27,10 @@ from rltypes.conversations import (
     RolloutConversation,
     RolloutGrade,
 )
+from rltypes.wire import rollout_json, rollout_message_from_dict
 from rolloutengine.models import ConversationRecord, RolloutStep
 from rolloutengine.records import (
     rollout_conversation,
-    rollout_json,
-    rollout_message_from_dict,
     unanswered_request_record,
 )
 from skyrl_gym.task_records import StepReward, step_reward

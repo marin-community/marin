@@ -17,6 +17,7 @@ COPY uv.lock pyproject.toml ./
 COPY lib/iris/pyproject.toml lib/iris/
 COPY lib/rigging/pyproject.toml lib/rigging/
 COPY lib/finestore/pyproject.toml lib/finestore/
+COPY lib/rltypes/pyproject.toml lib/rltypes/
 COPY lib/finelog/pyproject.toml lib/finelog/
 COPY lib/shellbox/pyproject.toml lib/shellbox/
 COPY lib/evalrecords/pyproject.toml lib/evalrecords/
@@ -32,6 +33,7 @@ COPY lib/shellbox/README.md lib/shellbox/
 COPY lib/verifyit/README.md lib/verifyit/
 COPY lib/rigging/src lib/rigging/src
 COPY lib/finestore/src lib/finestore/src
+COPY lib/rltypes/src lib/rltypes/src
 COPY lib/finelog/src lib/finelog/src
 COPY lib/finelog/config lib/finelog/config
 COPY lib/iris/hatch_build.py lib/iris/

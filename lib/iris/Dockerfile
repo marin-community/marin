@@ -163,6 +163,7 @@ COPY lib/iris/rust/pyproject.toml lib/iris/rust/Cargo.toml lib/iris/rust/Cargo.l
 COPY lib/iris/rust/pyext/Cargo.toml ./lib/iris/rust/pyext/Cargo.toml
 COPY lib/rigging/pyproject.toml ./lib/rigging/pyproject.toml
 COPY lib/finestore/pyproject.toml ./lib/finestore/pyproject.toml
+COPY lib/rltypes/pyproject.toml ./lib/rltypes/pyproject.toml
 COPY lib/finelog/pyproject.toml ./lib/finelog/pyproject.toml
 COPY lib/fray/pyproject.toml ./lib/fray/pyproject.toml
 COPY lib/haliax/pyproject.toml ./lib/haliax/pyproject.toml
@@ -179,6 +180,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # builds read them.
 COPY lib/rigging/src/ ./lib/rigging/src/
 COPY lib/finestore/src/ ./lib/finestore/src/
+COPY lib/rltypes/src/ ./lib/rltypes/src/
 COPY config/ ./config/
 COPY lib/finelog/src/ ./lib/finelog/src/
 COPY lib/finelog/config/ ./lib/finelog/config/
