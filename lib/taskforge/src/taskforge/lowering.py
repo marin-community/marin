@@ -182,7 +182,6 @@ def machine_runtime(settings: MachineSettings, requirements: EnvironmentRequirem
     """The ``MachineRuntimeSpec`` of a machine with ``requirements``.
 
     Pass requirements already resolved for the available factories with ``host_requirements``.
-    A task-declared ``startup_timeout`` raises the effective budget above the host's setting.
     """
     backend = machine_backend(requirements)
     runtime = MachineRuntimeSpec(

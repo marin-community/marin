@@ -1660,7 +1660,6 @@ async def test_episode_task_machines_honor_a_declared_startup_budget(tmp_path, r
         "harnesses": {"shell": lambda _agent, _budget: ShellHarness(command_timeout=None)},
     }
     await run_evaluation((corpus,), str(tmp_path / "results"), config, model, **arguments)
-    # The episode's environment declares 900s; the run's machine configures 60s; the created machine carries 900s.
     assert [spec.startup_timeout for spec in factory.created] == [900.0]
 
 
