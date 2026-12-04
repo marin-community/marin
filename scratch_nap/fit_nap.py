@@ -151,8 +151,14 @@ def plot_hint_curves(ladder: Ladder, cells: pd.DataFrame, out: Path) -> None:
             ax.plot(rows["H"], rows["f1"], "-o", color=color, ms=4, lw=1.8,
                     label=f"{ladder.rung_names[model]} ({ladder.rungs[model]:.1e})".replace("e+", "e"))
             ax.fill_between(rows["H"], rows["f1_lo"], rows["f1_hi"], color=color, alpha=0.18, lw=0)
-        ax.axhline(target["f1"], color=INK, ls="--", lw=1.4,
-                   label=f"{ladder.target_name} at H=0 ({ladder.target_flops:.1e})".replace("e+", "e"))
+        curve = cells[(cells["model"] == ladder.target) & cells["method"].isin(["none", name])].sort_values("H")
+        if len(curve) > 1:
+            ax.plot(curve["H"], curve["f1"], "--o", color=INK, ms=4, lw=1.8,
+                    label=f"{ladder.target_name} ({ladder.target_flops:.1e})".replace("e+", "e"))
+            ax.fill_between(curve["H"], curve["f1_lo"], curve["f1_hi"], color=INK, alpha=0.10, lw=0)
+        ax.axhline(target["f1"], color=INK, ls=":", lw=1.2,
+                   label=f"{ladder.target_name} at H=0" if len(curve) > 1 else
+                   f"{ladder.target_name} at H=0 ({ladder.target_flops:.1e})".replace("e+", "e"))
         ax.axhspan(target["f1_lo"], target["f1_hi"], color=INK, alpha=0.07, lw=0)
         ax.set_title(name.capitalize(), fontsize=10, loc="left")
         ax.set_xlabel("Hint level H (share of the target command revealed)")
@@ -216,6 +222,7 @@ def main() -> None:
     ap.add_argument("subset")
     ap.add_argument("out")
     ap.add_argument("--resamples", type=int, default=200)
+    ap.add_argument("--curves-only", action="store_true", help="redraw the hint-curve plots and cell tables; skip the fits")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -238,6 +245,8 @@ def main() -> None:
             print(f"\n===== {ladder.title}: rungs {[ladder.rung_names[m] for m in models]} =====")
             print(cells.to_string(index=False))
             plot_hint_curves(ladder, cells, out / f"next_action_hint_curves_{ladder.name}.png")
+            if args.curves_only:
+                continue
 
             def h0(model: str) -> np.ndarray:
                 rows = table[(table["model"] == model) & (table["method"] == "none")]
@@ -274,7 +283,8 @@ def main() -> None:
             fig.tight_layout()
             fig.savefig(out / f"next_action_forecasts_{ladder.name}.png", dpi=150, bbox_inches="tight")
             plt.close(fig)
-    pd.concat(results).to_csv(out / "forecasts.csv", index=False)
+    if results:
+        pd.concat(results).to_csv(out / "forecasts.csv", index=False)
 
 
 if __name__ == "__main__":

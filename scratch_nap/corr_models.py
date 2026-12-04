@@ -175,7 +175,7 @@ def main() -> None:
     axes[0].set_ylabel("Next-action token F1 (387 items)")
     axes[0].set_ylim(bottom=0)
     axes[1].legend(frameon=False, fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), title="Model (resolve rate)")
-    fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, label="SWE-bench Pro 200 resolve rate", pad=0.18,
+    fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, label="SWE-bench Pro 200 resolve rate", pad=0.27,
                  fraction=0.025)
     fig.suptitle("Next-action F1 by hint level; line colour = SWE-bench Pro 200 resolve rate", fontsize=11, x=0.01, ha="left")
     fig.savefig(out / "hint_curves_by_resolve.png", dpi=150, bbox_inches="tight")
