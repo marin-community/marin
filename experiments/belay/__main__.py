@@ -165,6 +165,7 @@ from experiments.belay.results import (
     verdict,
 )
 from experiments.belay.study import (
+    Analysis,
     Budget,
     Study,
     StudyStatus,
@@ -1110,8 +1111,10 @@ def apply_recorded_code(repo: Path, registry_id: str) -> list[str]:
 
 STUDY_CODE_RULES = """Rules for a study's analysis script (code-change --finish checks every one):
   1. The script is {script}; any other change must be model code by the code-change rules below.
-  2. Define analyze(params, out_dir): params maps each checkpoint array path (params/...) to a NumPy array; write
-     report.md (and any PNG figures it links) into out_dir. Read nothing else.
+  2. Define analyze(checkpoints, history, out_dir) (experiments/belay/study_checkpoint.py says what each holds);
+     write report.md (and any PNG figures it links) into out_dir. On a GPU step (gpus: 8) it may also restore the
+     run's model with the fast_track code (checkpoints.path(step) is each step's directory) and evaluate it on the
+     Tracks' training and validation data.
   3. It must write its report on a tiny synthetic checkpoint, on CPU (the gate runs it).
   4. ./infra/pre-commit.py must pass on it."""
 
@@ -1350,6 +1353,23 @@ def study_finished(registry_id: str, repo: Path, plan: Study, state: PageState, 
 
 
 STUDY_JOB_RESOURCES = ("--cpu", "8", "--memory", "64GB", "--disk", "50GB", "--enable-extra-resources")
+STUDY_GPU_JOB_RESOURCES = (
+    *("--gpu", "H100x8", "--cpu", "32", "--memory", "600GB", "--disk", "900GB"),
+    *("--enable-extra-resources", "--extra", "gpu"),
+)
+
+
+def analysis_step(plan: Study, checkpoint: str) -> Analysis:
+    """The spec's analysis step for the run whose checkpoints ``checkpoint`` is."""
+    run = checkpoint_run(checkpoint)
+    for step in plan.analysis:
+        if run_name(plan.experiment, step.input) == run:
+            return step
+    raise SystemExit(f"refusing: {plan.experiment}'s spec has no analysis step for {run}")
+
+
+def analysis_resources(step: Analysis) -> tuple[str, ...]:
+    return STUDY_GPU_JOB_RESOURCES if step.gpus else STUDY_JOB_RESOURCES
 
 
 def cluster_of(checkpoint: str) -> str:
@@ -1381,7 +1401,8 @@ def coreweave_fs() -> s3fs.S3FileSystem:
 
 
 def analyze(registry_id: str, script: str, checkpoint: str, *, dry_run: bool) -> None:
-    """Run the study's analysis script on a checkpoint in a CPU job on its cluster, then commit the report (report.md
+    """Run the study's analysis script on a checkpoint in a job on its cluster (CPU, or one H100 node for a GPU
+    step), then commit the report (report.md
     and its figures) to the registry branch, mark the thread ``report`` and the idea recorded. A study has no
     verdict."""
     repo = repo_root()
@@ -1407,7 +1428,8 @@ def analyze(registry_id: str, script: str, checkpoint: str, *, dry_run: bool) ->
         *("run", "--script", script, "--input", checkpoint, "--history", history, "--out", out),
     ]
     name = f"belay-analyze-{registry_id}-{datetime.datetime.now():%m%d-%H%M%S}"
-    command = remote_job_command(name, cluster, module, STUDY_JOB_RESOURCES)
+    step = analysis_step(plan, checkpoint)
+    command = remote_job_command(name, cluster, module, analysis_resources(step), timeout=round(step.hours * 3600))
     print(f"{'would run' if dry_run else 'running'}: {shlex.join(command)}")
     target = report_dir(CONFIG.registry_checkout, registry_id)
     url = report_url(registry_id, "report")
@@ -1753,10 +1775,15 @@ def iris_cli(*args: str) -> list[str]:
 
 
 def remote_job_command(
-    name: str, cluster: str, module: list[str], resources: tuple[str, ...] = PROFILE_JOB_RESOURCES
+    name: str,
+    cluster: str,
+    module: list[str],
+    resources: tuple[str, ...] = PROFILE_JOB_RESOURCES,
+    timeout: int = PROFILE_JOB_TIMEOUT,
 ) -> list[str]:
-    """``iris job run`` for a small CPU job on ``cluster``. The Iris client forwards the submitter's storage keys from
-    the environment as job secrets (files on the worker), so they never appear on a command line."""
+    """``iris job run`` for a job on ``cluster`` (a small CPU job by default). The Iris client forwards the
+    submitter's storage keys from the environment as job secrets (files on the worker), so they never appear on a
+    command line."""
     if cluster.startswith("cw-") and not all(os.environ.get(key) for key in CLUSTER_STORAGE_KEYS):
         raise SystemExit(f"refusing: export {' and '.join(CLUSTER_STORAGE_KEYS)} (your CoreWeave storage keys) first")
     return iris_cli(
@@ -1769,7 +1796,7 @@ def remote_job_command(
         "batch",
         *resources,
         "--timeout",
-        str(PROFILE_JOB_TIMEOUT),
+        str(timeout),
         "--job-name",
         name,
         "--",

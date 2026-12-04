@@ -207,7 +207,10 @@ no run may be longer than the hours.
    each saved step to its parameters (each checkpoint array path, `params/...`, to a NumPy array; a step is read when
    looked up), so a question about change over training walks every step; `history` is the run's W&B log, one dict
    per logged row (`_step` and its metrics), so statistics the run logged during training need no checkpoint; it
-   writes `report.md` and any PNG figures it links into `out_dir`. Its gates: it writes its report on a tiny synthetic
+   writes `report.md` and any PNG figures it links into `out_dir`. Analysis that runs the model (evals, ablations
+   at inference) is a GPU step: give it `gpus: 8` and an `hours` estimate in the spec's `analysis` entry; its script
+   restores the model from `checkpoints.path(step)` with the fast_track code. A CPU step is `gpus: 0` (the default).
+   Each step's `hours` must fit the budget's hours, and Iris stops the job after them. Its gates: it writes its report on a tiny synthetic
    run (checkpoints at two steps, a short history) on CPU, and pre-commit passes. Any other file in the same
    change is model code and gets the section 1b gates. Write it while the runs train, or after.
 4. When the runs finish, `B run-finished X####` marks the thread `study analysis` and prints each analysis step's
@@ -282,8 +285,8 @@ sessions run it only when a maintainer asks. Each post shows a `Reproduce:` line
 1. **Run:** `B analyze X#### --script experiments/belay/studies/X####.py --input <checkpoint>`, as `run-finished`
    printed it. `--input` is one of the study's runs' checkpoints directories (every saved step is passed) or one
    `step-N` in it.
-   - It copies the run's W&B history next to the study, runs the committed script as a CPU job on the checkpoints'
-     cluster, copies `report.md` and its figures to
+   - It copies the run's W&B history next to the study, runs the committed script on the checkpoints' cluster (a
+     CPU job, or one H100 node for a `gpus: 8` step, stopped after the step's `hours`), copies `report.md` and its figures to
      `experiments/belay/analysis/X####/` on the registry branch with the entry's status `report`, marks the thread
      `report` with the link.
    - **If it refuses** (another script, a checkpoint outside the study's prefix, a script not yet committed): fix
@@ -494,7 +497,7 @@ metric and rule. Nothing else spells out a launch.
 | Weekly branch | `<week_branch_prefix><Monday as YYYY-MM-DD>`. Demo: `marin_belay_v1_loomdemo_w2026-10-26` |
 | Weekly base | Must contain `base_branch`. Production: `marin_belay_v1_recipe`. Demo: `marin_belay_v1_loomdemo` |
 | Registry branch | Demo: `marin_belay_v1_registry_demo`. The demo never touches `marin_belay_v1_registry` |
-| Runs | Seed 0; cluster, priority and nodes per Track (`B tracks`). An approver may grant an idea a higher Iris priority (`batch` < `interactive` < `production`); its runs then launch at that band in every stage and study run, and the band used is on each trial (`priority`) and in the spec's `launched:` commands. Analysis CPU jobs stay at `batch` |
+| Runs | Seed 0; cluster, priority and nodes per Track (`B tracks`). An approver may grant an idea a higher Iris priority (`batch` < `interactive` < `production`); its runs then launch at that band in every stage and study run, and the band used is on each trial (`priority`) and in the spec's `launched:` commands. Analysis jobs stay at `batch` |
 | Budget | Two soft caps on nodes held by Belay runs, set on the admin page (default 8 each): one for speedrun runs, one for every other Track's, so speedruns never wait behind ladders. A maintainer may grant one idea more nodes at approval. Sessions read these from the page and never change them |
 | Posts | The idea's thread on the Belay page's agent log. Nothing is posted on #9514: `sync` adds 👀 to a #9514 suggestion once a maintainer approves or declines it (only when an approver turns GitHub posting on); its result is on the public Status page |
 
