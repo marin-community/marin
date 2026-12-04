@@ -1,7 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Run the production Mochi SFT recipe at eleven, three, or one rack."""
+"""Run the production Mochi SFT recipe at eleven, three, or one rack, and on published SFT mixes."""
 
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +17,7 @@ from experiments.grug.moe_hero_ep.expert_placement import ExpertPlacement
 from experiments.grug.moe_hero_ep.sft_recipe import MochiSFT
 from experiments.grug.moe_hero_ep.train import RouterBiasMode
 from experiments.post_training.mochi_assets import MOCHI_TOKENIZER_REVISION, MOCHI_TOKENIZER_URI
+from experiments.post_training.sft_mixes import V10_1
 from experiments.sft.launcher import SFTPreset
 
 # The v2 run's transport: the most capacity that fit in HBM, without shadowing.
@@ -77,7 +78,24 @@ def _short_preset(racks: int) -> SFTPreset[MochiSFT]:
 MIXTURE_262K_176NODE = _preset(MOCHI_SFT)
 MIXTURE_262K_16NODE = _short_preset(1)
 MIXTURE_262K_48NODE = _short_preset(3)
-MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE)
+# 524 updates of 176 sequences match Snowball's 360 x 256: ceil(360 x 256 / 176). Like the
+# production run, it keeps periodic checkpoints under a shared name; the export records the
+# submission's commit.
+V10_1_262K_176NODE = replace(
+    _preset(
+        replace(
+            MOCHI_SFT,
+            run_id="mochi-sft-v10-1",
+            prepared_data=V10_1,
+            updates=524,
+            replay_fraction=0.0,
+            source_revision=None,
+            version="2026.12.01",
+        )
+    ),
+    name="v10-1-262k-176node",
+)
+MOCHI_SFT_PRESETS = (MIXTURE_262K_176NODE, MIXTURE_262K_16NODE, MIXTURE_262K_48NODE, V10_1_262K_176NODE)
 _BY_NAME = {preset.name: preset for preset in MOCHI_SFT_PRESETS}
 
 
