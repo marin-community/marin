@@ -15,8 +15,16 @@ pytest.importorskip("shellsim")
 
 import shellsim
 from shellbox.backends.shellsim.machine import INTERRUPT_GRACE, ShellSimMachineFactory
-from shellbox.machine import Command, ExitReason, MachineSpec, PackageSpec, ShellStatus
-from shellbox.transfer import download_files
+from shellbox.machine import (
+    Command,
+    ExitReason,
+    MachineOutputLimitExceeded,
+    MachineResourceExhausted,
+    MachineSpec,
+    PackageSpec,
+    ShellStatus,
+)
+from shellbox.transfer import DownloadRejected, download_files
 
 UNSUPPORTED_COMMAND = "unsupported-native-command-with-a-long-name-for-output-truncation-testing"
 UNSUPPORTED_OUTPUT_LIMIT_BYTES = 64
@@ -284,21 +292,23 @@ def test_command_timeout_reuses_the_real_shellsim_machine(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "limits",
+    ("limits", "rejected"),
     [
-        {"max_files": 1, "max_bytes": 1024, "max_file_bytes": 1024},
-        {"max_files": 8, "max_bytes": 3, "max_file_bytes": 1024},
-        {"max_files": 8, "max_bytes": 1024, "max_file_bytes": 1},
+        ({"max_files": 1, "max_bytes": 1024, "max_file_bytes": 1024}, False),
+        ({"max_files": 8, "max_bytes": 3, "max_file_bytes": 1024}, False),
+        ({"max_files": 8, "max_bytes": 1024, "max_file_bytes": 1}, True),
     ],
+    ids=["file-budget", "byte-budget", "per-file-limit"],
 )
-def test_download_rejects_file_and_byte_overflow(limits):
+def test_download_rejects_file_and_byte_overflow(limits, rejected):
     async def check():
         machine = await ShellSimMachineFactory().create(MachineSpec(PackageSpec()))
         try:
             result = await machine.run(Command(("sh", "-c", "printf aa > first; printf bb > second")))
             assert result.exit_code == 0
-            with pytest.raises(RuntimeError):
+            with pytest.raises(RuntimeError) as error:
                 await download_files(machine, ("/workspace",), timeout=10, **limits)
+            assert isinstance(error.value, DownloadRejected) is rejected
         finally:
             await machine.close()
 
@@ -397,6 +407,21 @@ def test_shell_session_unsupported_command_returns_failed_update(tmp_path: Path)
 
             followup = await shell.execute("cat /workspace/numbers.txt")
             assert (followup.exit_code, followup.output) == (0, b"1\n2\n")
+        finally:
+            await machine.close()
+
+    asyncio.run(check())
+
+
+def test_output_exhaustion_keeps_strict_factory_semantics_and_has_a_specific_type():
+    async def check():
+        assert ShellSimMachineFactory().output == 128 * 1024 * 1024
+        machine = await ShellSimMachineFactory(output=64).create(MachineSpec(PackageSpec()))
+        try:
+            with pytest.raises(MachineResourceExhausted) as caught:
+                await machine.run(Command(("seq", "1000")))
+            assert isinstance(caught.value, MachineOutputLimitExceeded)
+            assert machine.simulation.terminated
         finally:
             await machine.close()
 

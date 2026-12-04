@@ -13,9 +13,9 @@ from fray.types import ResourceConfig
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig
 from levanter.utils.mesh import MeshConfig
-from marin.datakit.chat_template import MARIN_CHAT_TEMPLATE
 from marin.execution.lazy import OUT, apply
 from rigging.filesystem.storage_path import StoragePath
+from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
 from experiments.sft.launcher import DatasetSpec, HFModel, PreparedData, SFTPreset, SFTSpec, main
 
@@ -41,7 +41,9 @@ def snowball_mesh(nodes: int) -> MeshConfig:
 
 _BASE_MODEL = HFModel(
     model_ref=f"{HF_MODEL}@{HF_REVISION}",
-    model=SnowballConfig(),
+    # Keep the lossy capacity these presets were smoke-tested at; dropless grows each expert shard's dispatch
+    # buffer to every assignment and needs an H100 smoke run first.
+    model=SnowballConfig(moe_capacity_factor=1.0),
     eos_token_ids=(128001, 128009),
 )
 
@@ -145,7 +147,22 @@ MIXTURE_SPEC = replace(
     xla_flags=("--xla_gpu_shard_autotuning=false",),
 )
 MIXTURE_262K_32NODE = SFTPreset(_MIXTURE_NAME, MIXTURE_SPEC, MIXTURE_RESOURCES)
-SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE)
+VLLM_PARITY_SPEC = replace(
+    OPENTHOUGHTS_SPEC,
+    name="checkpoints/snowball-openthoughts-agent-sft-vllm-parity",
+    model=replace(
+        _BASE_MODEL,
+        model=SnowballConfig(
+            moe_capacity_factor=8.0,
+            router_dot_fp32=True,
+            fp32_activations=True,
+            router_combine_fp32=True,
+        ),
+    ),
+    field_dtype_overrides={"router_bias": "float32"},
+)
+VLLM_PARITY_32K_4NODE = SFTPreset("vllm-parity-32k-4node", VLLM_PARITY_SPEC, OPENTHOUGHTS_32K_4NODE.resources)
+SNOWBALL_SFT = (OPENTHOUGHTS_32K_4NODE, MIXTURE_262K_32NODE, VLLM_PARITY_32K_4NODE)
 
 
 if __name__ == "__main__":
