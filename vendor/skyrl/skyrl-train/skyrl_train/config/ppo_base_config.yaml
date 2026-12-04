@@ -184,6 +184,9 @@ trainer:
     loss_reduction: "token_mean"
     grpo_norm_by_std: true
     rloo_n_filter_zero_reward_groups: true
+    # RLOO's all-fail groups can carry a positive advantage through the std normalization;
+    # clamping keeps every row in an all-fail group at zero advantage instead.
+    rloo_clamp_all_fail_positive_advantage: false
     gamma: 1.0
     eps_clip_low: 0.2
     eps_clip_high: 0.2
@@ -410,6 +413,24 @@ generator:
     zero_exceptions: []
     default_error_treatment: mask
     preserve_logprobs_on_timeout: true
+
+  # LLM loop judge for failed final rows: judges VERIFIED failures with unshaped
+  # reward <= 0, applying `penalty` to eligible flagged rows with `reward_floor`
+  # as the terminal-reward floor. Config-shaped judge connection; empty falls
+  # back to VERIFYIT_JUDGE_*.
+  loop_judge:
+    enabled: false
+    penalty: 1.0
+    # Terminal-reward floor for judged failed rows; 0 disables the floor.
+    reward_floor: -2.0
+    max_concurrent: 4
+    trace_root: ""
+    # Config-shaped judge connection for the trainer-side loop judge. Empty falls back to
+    # VERIFYIT_JUDGE_*; the task worker needs one of the two when enabled.
+    judge_endpoint:
+      base_url: ""
+      api_key_env: ""
+      model: ""
 
   chat_template:
     source: "name"

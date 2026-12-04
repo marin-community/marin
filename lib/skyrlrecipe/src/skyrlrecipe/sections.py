@@ -419,6 +419,8 @@ class Algorithm(Section):
     grpo_norm_by_std: bool = field(True)
     rloo_n_filter_zero_reward_groups: bool = field(True)
     rloo_clamp_all_fail_positive_advantage: bool = field(False)
+    """RLOO's all-fail groups can carry a positive advantage through the std normalization; clamping keeps every row
+    in an all-fail group at zero advantage instead."""
     gamma: int | float = field(1.0)
     eps_clip_low: int | float = field(0.2)
     eps_clip_high: int | float = field(0.2)
@@ -629,6 +631,24 @@ class ErrorHandling(Section):
     preserve_logprobs_on_timeout: bool = field(True)
 
 
+class JudgeEndpoint(Section):
+    base_url: str = field("")
+    api_key_env: str = field("")
+    model: str = field("")
+
+
+class LoopJudge(Section):
+    enabled: bool = field(False)
+    penalty: int | float = field(1.0)
+    reward_floor: int | float = field(-2.0)
+    "Terminal-reward floor for judged failed rows; 0 disables the floor."
+    max_concurrent: int = field(4)
+    trace_root: str = field("")
+    judge_endpoint: JudgeEndpoint = Field(default_factory=JudgeEndpoint)
+    """Config-shaped judge connection for the trainer-side loop judge. Empty falls back to VERIFYIT_JUDGE_*; the task
+    worker needs one of the two when enabled."""
+
+
 class ChatTemplate(Section):
     source: Literal["name", "file"] = field("name")
     name_or_path: str | None = field(None)
@@ -676,12 +696,6 @@ class SamplingParams(Section):
     min_tokens: NonNegativeInt = unset_field()
 
 
-class JudgeEndpoint(Section):
-    base_url: str = field("")
-    api_key_env: str = field("")
-    model: str = field("")
-
-
 class Family(Section):
     periodic_max_period_tokens: int = field(512)
     "The family's own periodic-run rule, independent of the token-credit tail window above."
@@ -693,18 +707,6 @@ class Family(Section):
     near_dup_jaccard: int | float = field(0.8)
     near_dup_window: int = field(8)
     near_dup_chain: int = field(3)
-
-
-class LoopJudge(Section):
-    enabled: bool = field(False)
-    penalty: int | float = field(1.0)
-    reward_floor: int | float = field(-2.0)
-    "Terminal-reward floor for judged failed rows; 0 disables the floor."
-    max_concurrent: int = field(4)
-    trace_root: str = field("")
-    judge_endpoint: JudgeEndpoint = Field(default_factory=JudgeEndpoint)
-    """Config-shaped judge connection for the trainer-side loop judge. Empty falls back to VERIFYIT_JUDGE_*; the task
-    worker needs one of the two when enabled."""
 
 
 class Loop(Section):
@@ -852,6 +854,10 @@ class Generator(Section):
     "Deadline for every engine to acknowledge a weight-sync pause or resume."
     error_handling: ErrorHandling = Field(default_factory=ErrorHandling)
     "Terminal-error treatment by name/category; unknown failures use the configured default treatment."
+    loop_judge: LoopJudge = Field(default_factory=LoopJudge)
+    """LLM loop judge for failed final rows: judges VERIFIED failures with unshaped reward <= 0, applying `penalty`
+    to eligible flagged rows with `reward_floor` as the terminal-reward floor. Config-shaped judge connection;
+    empty falls back to VERIFYIT_JUDGE_*."""
     chat_template: ChatTemplate | None = Field(default_factory=ChatTemplate)
     chat_template_kwargs: OpenMap = field({})
     engine_init_kwargs: OpenMap = field({})
@@ -864,7 +870,6 @@ class Generator(Section):
     temperature-only sampling."""
     eval_sampling_params: EvalSamplingParams = Field(default_factory=EvalSamplingParams)
     eval_n_samples_per_prompt: int = field(1)
-    loop_judge: LoopJudge = Field(default_factory=LoopJudge)
     trajectory_reward_shaping: TrajectoryRewardShaping = Field(default_factory=TrajectoryRewardShaping)
     trajectory_retention: TrajectoryRetention = Field(default_factory=TrajectoryRetention)
     "Sampled export for static preference pairs."
