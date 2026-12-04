@@ -755,8 +755,12 @@ Repeated notifications for the same alert fingerprint and start time reuse the
 same Loom run, and thread a
 short "still firing" note under the original announcement. The Slack thread key is
 the Grafana notification group key. A replacement alert instance in the same group
-therefore keeps the thread even when the prior instance first resolves. Resolved
-notifications create no run and are noted on that same thread.
+therefore keeps the thread even when the prior instance first resolves. When
+a tracked group resolves, the bridge turns the original announcement green
+and posts a resolution reply in the thread. The announcement includes the
+latest end time if every alert in the notification supplies a usable timestamp.
+A resolution opens no Loom run. If the group starts firing again, the same
+announcement turns red and shows the new alert details.
 Ordering is deliberate: Slack first, so an alert reaches people even when Loom is
 unreachable, and that failure is reported into the thread instead of only into
 Grafana's notification history. A Slack failure is logged and still opens the
@@ -772,11 +776,11 @@ grep a fixed error-signature list. Live evidence stays out of the webhook path, 
 query latency, truncation, redaction, or an unknown cluster label cannot silently
 turn a partial snapshot into the operator's starting facts.
 
-Open threads are tracked for six hours in the bridge's memory, which is sound
-because Cloud Run runs this service at `min=max=1`. A revision rollover forgets
-them: the next notification for a still-firing alert announces afresh, and a
-resolution for an alert this revision never announced is dropped rather than
-posted bare.
+Cloud Run runs one bridge instance (`min=max=1`). The bridge tracks open threads
+in memory with a six-hour TTL. A revision rollover clears that state. If the
+bridge has forgotten a thread, a still-firing notification starts a new one. The
+bridge ignores resolutions for groups it no longer tracks, so an original
+announcement can stay red.
 
 The Loom Pulumi stack binds the exact `marin-grafana` service-account email and
 numeric subject to the `ops` profile. The Grafana stack reads the Loom URL and

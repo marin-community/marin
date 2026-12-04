@@ -37,7 +37,7 @@ def loom_config() -> LoomAlertConfig:
 
 
 class FakeSlack:
-    """Slack's chat.postMessage, enough of it to observe threading.
+    """Slack posts and edits, with timestamps that identify each message.
 
     Timestamps ascend so a root and its replies are distinguishable, and `ok:
     false` in a 200 body is the failure shape the real API uses.
@@ -45,12 +45,25 @@ class FakeSlack:
 
     def __init__(self, *, ok: bool = True) -> None:
         self.ok = ok
+        self.update_ok = True
         self.posts: list[dict] = []
+        self.edits: list[dict] = []
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         assert request.headers["Authorization"] == "Bearer xoxb-test"
         assert body["channel"] == SLACK_CHANNEL
+        if request.url.path == "/api/chat.update":
+            assert body["as_user"] is True
+            if not self.update_ok:
+                return httpx.Response(200, json={"ok": False, "error": "cant_update_message"})
+            index = int(body["ts"].removeprefix("1700000000.")) - 1
+            root = self.posts[index]
+            assert "thread_ts" not in root
+            root["text"] = body["text"]
+            self.edits.append(body)
+            return httpx.Response(200, json={"ok": True, "ts": body["ts"]})
+        assert request.url.path == "/api/chat.postMessage"
         self.posts.append(body)
         if not self.ok:
             return httpx.Response(200, json={"ok": False, "error": "channel_not_found"})
@@ -325,15 +338,46 @@ def test_a_still_firing_alert_is_noted_once_the_thread_has_gone_quiet(monkeypatc
     assert slack.reply_texts.count("Triage session: https://loom.example.com/s/session-1") == 1
 
 
-def test_a_resolution_is_noted_on_the_alert_thread_and_creates_no_run():
+def test_resolution_updates_the_original_message_once_and_creates_no_run():
+    runs: list[dict] = []
     slack = FakeSlack()
-    client = client_for(slack)
+    client = client_for(slack, runs=runs)
+    resolved = alert_payload(status="resolved")
+    resolved["alerts"][0]["endsAt"] = "2026-07-23T12:07:10Z"
+    resolved["alerts"].append({**resolved["alerts"][0], "endsAt": "2026-07-23T12:03:00Z"})
 
     asyncio.run(client.submit(alert_payload()))
-    assert asyncio.run(client.submit(alert_payload(status="resolved"))) is None
+    original = slack.roots[0]["text"]
+    assert asyncio.run(client.submit(resolved)) is None
+    assert asyncio.run(client.submit(resolved)) is None
 
-    assert len(slack.roots) == 1, "a resolution joins the alert's thread"
-    assert any("Resolved" in text for text in slack.reply_texts)
+    assert len(slack.roots) == len(slack.edits) == len(runs) == 1
+    header, _, announcement = slack.roots[0]["text"].partition("\n")
+    assert header.startswith(":large_green_circle:")
+    assert "|2026-07-23 12:07:10 UTC>" in header
+    assert announcement == original.removeprefix(":red_circle: ")
+    assert sum(text.startswith("Resolved") for text in slack.reply_texts) == 1
+
+
+def test_resolution_still_replies_when_slack_rejects_the_edit():
+    slack = FakeSlack()
+    client = client_for(slack)
+    resolved = alert_payload(status="resolved")
+    asyncio.run(client.submit(alert_payload()))
+    slack.update_ok = False
+
+    asyncio.run(client.submit(resolved))
+
+    assert slack.roots[0]["text"].startswith(":red_circle:")
+    assert sum(text.startswith("Resolved") for text in slack.reply_texts) == 1
+
+    slack.update_ok = True
+    asyncio.run(client.submit(resolved))
+
+    header = slack.roots[0]["text"].splitlines()[0]
+    assert header.startswith(":large_green_circle:")
+    assert "<!date^" not in header
+    assert sum(text.startswith("Resolved") for text in slack.reply_texts) == 1
 
 
 def test_hero_stall_repeats_keep_one_thread_until_resolution(monkeypatch):
@@ -379,6 +423,8 @@ def test_hero_retry_replacement_reuses_thread_after_old_job_resolves(monkeypatch
     )
 
     assert len(slack.roots) == 1
+    assert slack.roots[0]["text"].startswith(":red_circle:")
+    assert "cw-a: /root/hero-run-coord-1 has training_stalled" in slack.roots[0]["text"]
     assert any("Resolved" in text for text in slack.reply_texts)
     assert "Firing again after resolution." in slack.reply_texts
     assert all(reply["thread_ts"] == "1700000000.000001" for reply in slack.replies)
