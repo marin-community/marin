@@ -281,7 +281,7 @@ class FederationPeer:
             self._last_sync_ms = Timestamp.now().epoch_ms()
 
     def last_sync_ms(self) -> int:
-        """Epoch ms of the latest successful ``FederationSync`` RPC, or 0 if never synced."""
+        """Epoch ms of the latest applied ``FederationSync`` round, or 0 if never synced."""
         with self._lock:
             return self._last_sync_ms
 
