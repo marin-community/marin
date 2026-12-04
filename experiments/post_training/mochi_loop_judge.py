@@ -83,40 +83,35 @@ _ROLE_PLAN = SkyRLRolePlan(
 # task-selection step from the recipe in experiments/post_training/task_curation/
 # recipes. Both arms consume the identical selection, supplied at run time via
 # --tasks; the selection name is pinned once it is published.
-_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.5"
+_SELECTION_NAME = "mochi-loop-judge-105@2026.12.03.6"
 
 # The five-release selection (#105): one family per release, exact shares per
 # training update. 13/13/13/13/12 groups at train_batch_size 64 sum to 64; the
 # three-family fractions are exact, the last family takes the remainder.
+# POLARIS v6 replaced math_tir at its 13/64 share on 2026-12-03 (user directive);
+# the local-backend debugging math_tir carried lives in the math-tir-local-debug lane.
 FIVE_RELEASE_BATCH_MIX = BatchMix(
     {
         "calibforge": Fraction(13, 64),
         "curriculum_easy": Fraction(13, 64),
-        "math_tir": Fraction(13, 64),
+        "polaris": Fraction(13, 64),
         "reasoning_gym": Fraction(13, 64),
         "terminal_pivot": Fraction(12, 64),
     }
 )
 
-# The five releases' task machines bind at trainer load, not in the pool:
-# math_tir declares required_backend=local (the task_spec default's LOCAL
-# template serves it); curriculum_easy and calibforge need task machines for
-# their image/package environments and get the default image_verifier shape
-# (Daytona 2cpu/4096MB/10240MB, network allow) the published envelopes sized.
+# The releases' task machines bind at trainer load, not in the pool:
+# curriculum_easy and calibforge need task machines for their image/package
+# environments and get the default image_verifier shape (Daytona
+# 2cpu/4096MB/10240MB, network allow) the published envelopes sized.
 # terminal_pivot grades through the deployed remote judge (.131's endpoint).
+# math_tir ran on the local backend until 2026-12-03, when the user replaced
+# it with POLARIS v6; its local-backend debugging lives in the separate
+# math-tir-local-debug lane (see #12489), so no local session is configured.
 _TASK_SESSIONS = RecipePatch(
     environment=sections.Environment(
         task_sessions={
             "daytona": {"api_key_env": "DAYTONA_RL_API_KEY", "ttl_minutes": 60},
-            # math_tir's rows pin a private ghcr.io image; the local backend's
-            # skopeo pull needs the read-only GHCR credential as an authfile.
-            # image_preflight warms that image into each rollout node's on-disk
-            # cache before any task start, so the first math_tir task does not
-            # pay the 5.8 GiB pull inside its 600s start budget (failure #8).
-            "local": {
-                "registry_pull_token_env": "GH_GHCR_PULL",
-                "image_preflight": {"max_pull_attempts": 3, "stall_seconds": 300},
-            },
             "retry": {"max_retries": 1, "wait_multiplier": 2},
             # .131 ran 256 verifier threads and 64 concurrent genrm comparisons.
             "max_verifier_workers": 256,
