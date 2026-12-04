@@ -56,6 +56,7 @@ from taskcompendium.models import (
     grades_in_process,
     grades_with_judge,
     is_text_message,
+    upgrade_legacy_context,
 )
 from taskcompendium.pipeline.fingerprints import deduplication_key
 from taskcompendium.pipeline.models import IntendedUse, NormalizedTask, RawRow
@@ -308,37 +309,6 @@ def _grader_contract(task: TaskSpec) -> dict[str, Any]:
     return grader_config(task)["contract"]
 
 
-def _historical_context(context: dict[str, Any]) -> list[dict[str, Any]]:
-    """Convert a historical schema 0.27 ``{"events": [...]}`` context into ``ChatMessage`` dicts."""
-    messages: list[dict[str, Any]] = []
-    for event in context["events"]:
-        kind = event["type"]
-        if kind == "message":
-            messages.append({"role": event["role"], "content": event["content"]})
-        elif kind == "assistant_tool_calls":
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": event.get("content"),
-                    "tool_calls": [
-                        {
-                            "id": call["call_id"],
-                            "name": call["name"],
-                            "arguments": json.dumps(
-                                call["arguments"], separators=(",", ":"), ensure_ascii=False, allow_nan=False
-                            ),
-                        }
-                        for call in event["calls"]
-                    ],
-                }
-            )
-        elif kind == "tool_result":
-            messages.append({"role": "tool", "tool_call_id": event["call_id"], "content": event["content"]})
-        else:
-            raise ValueError(f"Unsupported historical context event: {kind!r}")
-    return messages
-
-
 def _historical_grader(grader: dict[str, Any]) -> dict[str, Any]:
     """Convert a historical schema 0.27/0.30 grader table to the current placement and judge shape."""
     grader = dict(grader)
@@ -365,7 +335,7 @@ def _historical_task_payload(payload: dict[str, Any]) -> dict[str, Any]:
     grader = payload.get("grader")
     return {
         **payload,
-        "context": _historical_context(payload["context"]),
+        "context": upgrade_legacy_context(payload["context"]),
         "grader": _historical_grader(grader) if isinstance(grader, dict) else grader,
         "schema_version": SCHEMA_VERSION,
     }
@@ -379,7 +349,7 @@ def validation_task(row: dict[str, Any], grader_environments: Mapping[str, Envir
     if original["schema_version"] != HELDOUT_SCHEMA_VERSION:
         raise ValueError("The pinned heldout TaskSpec version changed")
     if original["source"]["dataset"] == STRUCTURE_CLOSURE_DATASET:
-        upgraded_document = {**document, "task": {**original, "context": _historical_context(original["context"])}}
+        upgraded_document = {**document, "task": {**original, "context": upgrade_legacy_context(original["context"])}}
         converted = structure_closure_task(
             RawRow(
                 original["id"],

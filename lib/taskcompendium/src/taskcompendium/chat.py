@@ -14,6 +14,7 @@ from taskcompendium.models import (
     decode_json_value,
     validate_submission_trace,
     validate_task_prefix,
+    validate_tool_call,
 )
 
 TEXT_BLOCKS = frozenset({"input_text", "output_text", "text"})
@@ -59,13 +60,14 @@ def assistant_message(message: ChatMessage) -> ChatMessage:
     if message.tool_calls:
         calls: list[ToolCall] = []
         for call in message.tool_calls:
-            if not call.id:
-                raise ValueError("Tool call id must be non-empty")
-            if call.type != "function":
-                raise ValueError(f"Unsupported tool call type: {call.type!r}")
-            if not call.name:
-                raise ValueError("Tool call name must be non-empty")
-            calls.append(ToolCall(id=call.id, name=call.name, arguments=_canonical_arguments(call.arguments)))
+            normalized = ToolCall(
+                id=call.id,
+                name=call.name,
+                arguments=_canonical_arguments(call.arguments),
+                type=call.type,
+            )
+            validate_tool_call(normalized)
+            calls.append(normalized)
         return ChatMessage(role="assistant", content=content, tool_calls=tuple(calls))
     # Reasoning-only provider responses have no answer, even when finish_reason is stop.
     # An empty final submission is valid evidence; the task grader decides its score.

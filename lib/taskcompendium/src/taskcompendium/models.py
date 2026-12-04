@@ -49,6 +49,7 @@ from verifyit.spec import (
 SUBSET_LABEL = "subset_id"
 
 SCHEMA_VERSION = "0.32"
+PREVIOUS_SCHEMA_VERSION = "0.31"
 DOCKER_IMAGE_PATTERN = r"^[^\s@]+@sha256:[0-9a-f]{64}$"
 TOOL_ARGUMENTS_OBJECT_ERROR = "Tool arguments must be a JSON object"
 TEXT_MESSAGE_ROLES = frozenset({"system", "developer", "user", "assistant"})
@@ -165,15 +166,20 @@ def format_conversation(messages: tuple[ChatMessage, ...]) -> str:
     return "\n\n".join(sections)
 
 
-def _validate_tool_call(call: ToolCall) -> None:
+def validate_tool_call(call: ToolCall) -> None:
+    """Validate one task-conversation tool call: no extra fields, function type, strict JSON arguments."""
+    if call.extra or call.function_extra:
+        raise ValueError("Task conversation tool calls must not carry extra provider fields")
     if not call.id or not call.name:
         raise ValueError("Tool call identifiers and names must be nonempty")
-    if call.type not in (None, "function"):
+    if call.type != "function":
         raise ValueError(f"Unsupported tool call type: {call.type!r}")
     tool_call_arguments(call)
 
 
 def _validate_message_shape(message: ChatMessage) -> None:
+    if message.extra:
+        raise ValueError("Task conversation messages must not carry extra provider fields")
     if message.role == "tool":
         if not message.tool_call_id or not isinstance(message.content, str) or message.tool_calls is not None:
             raise ValueError("Tool messages require tool_call_id and string content")
@@ -188,10 +194,47 @@ def _validate_message_shape(message: ChatMessage) -> None:
         if message.content is not None and not isinstance(message.content, str):
             raise ValueError("Assistant tool-call content must be text or None")
         for call in message.tool_calls:
-            _validate_tool_call(call)
+            validate_tool_call(call)
         return
     if not isinstance(message.content, str):
         raise ValueError("Conversation messages require string content")
+
+
+def upgrade_legacy_context(context: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Convert a schema <=0.31 ``{"events": [...]}`` context into ``ChatMessage`` dicts."""
+    events = context.get("events")
+    if not isinstance(events, list):
+        raise ValueError("Legacy context must declare an events list")
+    messages: list[dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, Mapping):
+            raise ValueError("Legacy context event must be an object")
+        kind = event.get("type")
+        if kind == "message":
+            messages.append({"role": event["role"], "content": event["content"]})
+        elif kind == "assistant_tool_calls":
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": event.get("content"),
+                    "tool_calls": [
+                        {
+                            "id": call["call_id"],
+                            "name": call["name"],
+                            "type": "function",
+                            "arguments": json.dumps(
+                                call["arguments"], separators=(",", ":"), ensure_ascii=False, allow_nan=False
+                            ),
+                        }
+                        for call in event["calls"]
+                    ],
+                }
+            )
+        elif kind == "tool_result":
+            messages.append({"role": "tool", "tool_call_id": event["call_id"], "content": event["content"]})
+        else:
+            raise ValueError(f"Unsupported legacy context event: {kind!r}")
+    return messages
 
 
 def validate_history(messages: tuple[ChatMessage, ...]) -> None:
@@ -1052,8 +1095,15 @@ class TaskSpec(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def check_schema_version(cls, data: Any) -> Any:
-        if isinstance(data, dict) and data.get("schema_version", SCHEMA_VERSION) != SCHEMA_VERSION:
-            raise ValueError(f"Unsupported TaskSpec schema: {data['schema_version']}")
+        if not isinstance(data, dict):
+            return data
+        version = data.get("schema_version", SCHEMA_VERSION)
+        if version == PREVIOUS_SCHEMA_VERSION:
+            context = data.get("context")
+            upgraded_context = upgrade_legacy_context(context) if isinstance(context, Mapping) else context
+            return {**data, "schema_version": SCHEMA_VERSION, "context": upgraded_context}
+        if version != SCHEMA_VERSION:
+            raise ValueError(f"Unsupported TaskSpec schema: {version}")
         return data
 
     @model_validator(mode="after")

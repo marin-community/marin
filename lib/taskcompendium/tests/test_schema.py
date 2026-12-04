@@ -381,12 +381,35 @@ def test_task_validation_rejects_invalid_grading_contracts(specification, update
         TaskSpec.model_validate({**wire, **update})
 
 
-@pytest.mark.parametrize("version", ["0.26", "0.31"])
+@pytest.mark.parametrize("version", ["0.26", "0.30"])
 def test_task_json_rejects_prior_schema_version(specification, version):
     payload = json.loads(specification.model_dump_json())
     payload["schema_version"] = version
     with pytest.raises(ValidationError, match=rf"Unsupported TaskSpec schema: {version}"):
         TaskSpec.model_validate_json(json.dumps(payload))
+
+
+def test_task_json_upgrades_schema_0_31_context_events(specification):
+    payload = json.loads(specification.model_dump_json())
+    payload["schema_version"] = "0.31"
+    payload["context"] = {
+        "events": [
+            {"type": "message", "role": "user", "content": "Check status."},
+            {
+                "type": "assistant_tool_calls",
+                "content": None,
+                "calls": [{"call_id": "call-1", "name": "status", "arguments": {"id": 1}}],
+            },
+            {"type": "tool_result", "call_id": "call-1", "content": "ok"},
+        ]
+    }
+    upgraded = TaskSpec.model_validate_json(json.dumps(payload))
+    assert upgraded.schema_version == "0.32"
+    assert upgraded.context == (
+        ChatMessage(role="user", content="Check status."),
+        ChatMessage(role="assistant", tool_calls=(ToolCall(id="call-1", name="status", arguments='{"id":1}'),)),
+        ChatMessage(role="tool", tool_call_id="call-1", content="ok"),
+    )
 
 
 @pytest.mark.parametrize("judge", [JudgeSpec(), JudgeSpec(references=(" ",)), JudgeSpec(rubric="checklist")])
@@ -415,6 +438,30 @@ def test_task_context_roundtrips_tool_history_and_rejects_invalid_chat_messages(
     with pytest.raises(ValueError, match="JSON string"):
         validate_task_prefix(
             (ChatMessage(role="assistant", tool_calls=(ToolCall(id="c1", name="f", arguments={"a": 1}),)),)
+        )
+    with pytest.raises(ValueError, match="extra provider fields"):
+        validate_task_prefix((ChatMessage(role="user", content="Hi", extra={"reasoning_content": "secret"}),))
+    with pytest.raises(ValueError, match="extra provider fields"):
+        validate_task_prefix(
+            (
+                ChatMessage(
+                    role="assistant",
+                    tool_calls=(ToolCall(id="c1", name="f", arguments="{}", extra={"provider": 1}),),
+                ),
+            )
+        )
+    with pytest.raises(ValueError, match="extra provider fields"):
+        validate_task_prefix(
+            (
+                ChatMessage(
+                    role="assistant",
+                    tool_calls=(ToolCall(id="c1", name="f", arguments="{}", function_extra={"strict": True}),),
+                ),
+            )
+        )
+    with pytest.raises(ValueError, match="Unsupported tool call type"):
+        validate_task_prefix(
+            (ChatMessage(role="assistant", tool_calls=(ToolCall(id="c1", name="f", arguments="{}", type=None),)),)
         )
 
 
