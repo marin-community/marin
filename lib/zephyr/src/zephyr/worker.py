@@ -499,7 +499,6 @@ class ZephyrWorker:
                     logger.debug("[%s] Sent heartbeat #%d", self._worker_id, heartbeat_count)
                 self._report_worker_iris_status()
             except TimeoutError as exc:
-                # A stalled RPC consumes the heartbeat budget on its own.
                 logger.warning("[%s] Heartbeat timed out, shutting down: %s", self._worker_id, exc)
                 self._actor_ctx.fail(CoordinatorUnreachable("Coordinator heartbeat timed out"))
                 self._shutdown_event.set()

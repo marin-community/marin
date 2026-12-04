@@ -84,8 +84,7 @@ class _PoolCancellationError(RuntimeError):
     """The backend did not acknowledge cancellation of the old pool."""
 
 
-# Deterministic errors and unconfirmed pool cancellations must stop the retry loop.
-# The cross-region transfer budget also persists across attempts.
+# The cross-region transfer budget persists across attempts.
 _NON_RETRYABLE_ERRORS = (
     ZephyrWorkerError,
     ValueError,
@@ -401,7 +400,7 @@ class ZephyrContext:
             name=coordinator_name,
             count=1,
             resources=self.coordinator_resources,
-            # Only the driver can initialise the worker pool on a fresh coordinator.
+            # A restarted coordinator would miss the driver's start_workers call.
             actor_config=ActorConfig(max_concurrency=100, max_restarts=0, tags=PIPELINE_JOB_TAGS),
         )
         try:
