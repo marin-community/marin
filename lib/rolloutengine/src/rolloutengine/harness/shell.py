@@ -55,11 +55,7 @@ DEFAULT_SHELL_TOOL = ShellToolConfig()
 WORKSPACE_INSTRUCTION = (
     "Use the {tool_name} tool to inspect and change the workspace. Send a final response when the task is completed."
 )
-SHELL_COMPLETION_INSTRUCTION = (
-    "When you are finished, emit a reply with no tool calls. "
-    "That reply ends the episode, and the task is then graded on the workspace you leave behind, "
-    "not on the content of the summary."
-)
+SHELL_COMPLETION_INSTRUCTION = "When you are finished, emit a reply with no tool calls."
 
 
 @dataclass(frozen=True)
