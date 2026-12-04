@@ -65,7 +65,7 @@ def test_wrong_answer_scores_zero(tests_dir, workspace):
         ("complex_arithmetic", 0, "NaN"),
         ("game_of_life_halting", 0, "definitely wrong"),
         ("game_of_life_halting", 2, "False"),
-        ("propositional_logic", 1, "P \u2228 Q"),
+        ("propositional_logic", 1, "Q \u2228 \u00acQ"),
         ("puzzle24", 0, "1*2*3*4"),
     ],
 )
@@ -119,6 +119,132 @@ def test_puzzle24_requires_exact_entry_numbers_and_exact_value(candidate, expect
     assert grade_reasoning_gym.score_reasoning_gym_answer("puzzle24", entry, candidate) == expected
 
 
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        ("P \u2228 Q", 1.0),  # Entailed by the premise P, though not the recorded example (Q \u2228 P).
+        ("(Q \u2228 P)", 1.0),  # The recorded example itself.
+        ("Q", 0.0),  # Not entailed: P true with Q false satisfies the premises.
+        ("Q \u2228 \u00acQ", 0.0),  # A tautology is trivial.
+        ("P \u2227 P", 0.0),  # A restatement of the premise conjunction, which simplifies to P.
+        ("definitely wrong", 0.0),  # Prose is not a formula.
+        ("(" * 5000 + ")" * 5000, 0.0),  # Malformed formula.
+    ],
+    ids=["entailed", "example", "not_entailed", "tautology", "restatement", "prose", "malformed"],
+)
+def test_propositional_logic_scores_entailed_non_trivial_conclusions(reply, reward):
+    entry = reasoning_gym.create_dataset("propositional_logic", size=3, seed=42)[1]
+    assert grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, reply) == reward
+
+
+def test_propositional_logic_vacuous_entailment_from_contradictory_premises_stays_sound():
+    entry = {
+        "answer": None,
+        "metadata": {
+            "source_dataset": "propositional_logic",
+            "premises": ["P", "\u00acP"],
+            "variables": ["P", "Q"],
+            "example_answer": "Q",
+        },
+    }
+    grade = grade_reasoning_gym.score_reasoning_gym_answer
+    # Contradictory premises entail everything; only trivial conclusions fail.
+    assert grade("propositional_logic", entry, "Q") == 1.0
+    assert grade("propositional_logic", entry, "P \u2227 \u00acP") == 0.0  # Restates the contradiction.
+    assert grade("propositional_logic", entry, "Q \u2228 \u00acQ") == 0.0  # Tautology.
+
+
+def test_propositional_logic_missing_premises_is_an_invalid_task():
+    entry = {"answer": None, "metadata": {"source_dataset": "propositional_logic"}}
+    with pytest.raises(InvalidTask, match="premise formulas"):
+        grade_reasoning_gym.score_reasoning_gym_answer("propositional_logic", entry, "Q")
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [("4.0", 1.0), ("4", 1.0), ("04", 1.0), ("5", 0.0), ("", 0.0)],
+    ids=["decimal", "integer", "leading_zero", "wrong", "empty"],
+)
+def test_simple_geometry_scores_equal_values_across_notations(reply, reward):
+    entry = reasoning_gym.create_dataset("simple_geometry", size=3, seed=128)[0]
+    assert entry["answer"] == "4"
+    assert grade_reasoning_gym.score_reasoning_gym_answer("simple_geometry", entry, reply) == reward
+
+
+def test_numeric_equivalence_accepts_a_fraction_for_a_decimal_reference():
+    entry = {"answer": "0.5", "metadata": {"source_dataset": "number_sequence"}}
+    assert grade_reasoning_gym.score_reasoning_gym_answer("number_sequence", entry, "1/2") == 1.0
+    assert grade_reasoning_gym.score_reasoning_gym_answer("number_sequence", entry, "1/3") == 0.0
+
+
+def test_numeric_equivalence_reads_one_literal_from_a_wrapped_reply():
+    entry = {"answer": "42", "metadata": {"source_dataset": "simple_equations"}}
+    grade = grade_reasoning_gym.score_reasoning_gym_answer
+    assert grade("simple_equations", entry, "x = 42") == 1.0
+    assert grade("simple_equations", entry, "The answer is 42.") == 1.0
+    assert grade("simple_equations", entry, "42 and 43") == 0.0  # Two literals are ambiguous.
+
+
+def test_base_conversion_non_decimal_reference_keeps_the_pinned_scorer():
+    entry = {"answer": "35b", "metadata": {"source_dataset": "base_conversion"}}
+    # The hexadecimal reference is not a decimal literal, so the pinned scorer scores it.
+    assert grade_reasoning_gym.score_reasoning_gym_answer("base_conversion", entry, "35b") == 1.0
+
+
+@pytest.mark.parametrize(
+    ("reply", "reward"),
+    [
+        ("Let me see your tongue.", 1.0),
+        ("Let me see your tongue", 1.0),  # Missing trailing period.
+        ("Let me see your tongue. ", 1.0),  # Trailing space after the period.
+        ("let me see your tongue.", 21 / 22),  # One wrong character keeps per-character credit.
+        ("Let me see your tongue??", 1.0),  # Different trailing punctuation.
+        ("A completely different sentence", 0.0),
+        ("", 0.0),
+    ],
+    ids=["exact", "missing_period", "trailing_space", "case_error", "other_punctuation", "wrong", "empty"],
+)
+def test_emoji_mystery_ignores_trailing_punctuation(reply, reward):
+    entries = reasoning_gym.create_dataset("emoji_mystery", size=5, seed=417)
+    entry = entries[4]
+    assert entry["answer"] == "Let me see your tongue."
+    assert grade_reasoning_gym.score_reasoning_gym_answer("emoji_mystery", entry, reply) == pytest.approx(reward)
+
+
+@pytest.mark.parametrize(
+    ("dataset", "seed", "wrong_reply"),
+    [
+        ("tsumego", 42, "definitely wrong"),
+        ("advanced_geometry", 42, "definitely wrong"),
+        ("cryptarithm", 42, "A=0,B=1,C=2,D=3,E=4,F=5,G=6,H=7"),
+        ("gsm_symbolic", 42, "999"),
+        ("power_function", 42, "definitely wrong"),
+        ("rush_hour", 42, "definitely wrong"),
+        ("rubiks_cube", 42, "definitely wrong"),
+        ("countdown", 42, "definitely wrong"),
+        ("calendar_arithmetic", 0, "Monday"),  # Weekday tasks pay 0.1 for a wrong weekday.
+    ],
+)
+def test_wrong_answer_floor_datasets_score_wrong_replies_zero(dataset, seed, wrong_reply):
+    entries = reasoning_gym.create_dataset(dataset, size=5, seed=seed)
+    index = 0 if dataset != "calendar_arithmetic" else 1
+    entry = entries[index]
+    if dataset == "calendar_arithmetic":
+        assert entry["metadata"]["task"] == "weekday_of_date" and entry["answer"] == "Friday"
+    pinned = reasoning_gym.create_dataset(dataset, size=5, seed=seed).score_answer(wrong_reply, entry)
+    # The pinned scorer pays a floor for this wrong reply; the repair zeroes it.
+    assert 0.0 < pinned < 1.0
+    assert grade_reasoning_gym.score_reasoning_gym_answer(dataset, entry, wrong_reply) == 0.0
+
+
+def test_tsumego_wrong_move_scores_zero_not_the_format_floor():
+    entry = reasoning_gym.create_dataset("tsumego", size=3, seed=42)[0]
+    grade = grade_reasoning_gym.score_reasoning_gym_answer
+    wrong_move = "Z9"
+    assert entry["answer"] != wrong_move
+    assert grade("tsumego", entry, wrong_move) == 0.0
+
+
 def test_prose_around_the_answer_is_not_accepted_by_this_dataset(tests_dir, workspace):
     answer(workspace, "The person who savors playing the accordion is Richard.")
     assert grade(tests_dir, workspace).reward == 0.0
@@ -169,17 +295,17 @@ def test_reply_the_scorer_cannot_parse_scores_zero(dataset, index, candidate):
 
 
 def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
-    # simple_equations keeps reasoning-gym's default scorer, which awards a fraction when the gold
+    # word_sorting keeps reasoning-gym's default scorer, which awards a fraction when the gold
     # answer is buried in a longer response.
     tests_dir = tmp_path / "tests"
     tests_dir.mkdir()
-    entry = {"answer": "42", "metadata": {"source_dataset": "simple_equations"}}
+    entry = {"answer": "alpha, beta", "metadata": {"source_dataset": "word_sorting", "sorted_words": ["alpha", "beta"]}}
     (tests_dir / "entry.json").write_text(json.dumps(entry))
-    answer(workspace, "x = 42")
-    reward = grade(tests_dir, workspace, dataset="simple_equations")
+    answer(workspace, "alpha, wrong")
+    reward = grade(tests_dir, workspace, dataset="word_sorting")
     assert 0.0 < reward.reward < 1.0
-    answer(workspace, "42")
-    assert grade(tests_dir, workspace, dataset="simple_equations").reward == 1.0
+    answer(workspace, "alpha, beta")
+    assert grade(tests_dir, workspace, dataset="word_sorting").reward == 1.0
 
 
 @pytest.mark.parametrize(
@@ -198,10 +324,10 @@ def test_partial_credit_from_the_scorer_is_passed_through(tmp_path, workspace):
         (
             "word_sorting",
             {"answer": "alpha, beta", "metadata": {"sorted_words": ["alpha", "beta"]}},
-            "beta, alpha",
-            0.2,
+            "alpha, wrong",
+            0.5,
         ),
-        ("simple_equations", {"answer": "42"}, "x = 42", 1 / 3),
+        ("simple_equations", {"answer": "42"}, "x = 42", 1.0),
     ],
 )
 def test_extracted_candidate_preserves_dataset_partial_credit(dataset, entry, candidate, expected):
@@ -241,7 +367,7 @@ def test_metadata_evaluated_graph_color_scores_candidates_and_file_outputs(tests
     candidates = [
         (json.dumps(entry["metadata"]["possible_answer"]), 1.0),
         ("not json", 0.0),
-        (json.dumps({vertex: 1 for vertex in entry["metadata"]["puzzle"]["vertices"]}), 0.01),
+        (json.dumps({vertex: 1 for vertex in entry["metadata"]["puzzle"]["vertices"]}), 0.0),
     ]
     (tests_dir / "entry.json").write_text(json.dumps(entry))
     spec_path = tests_dir / "verifier.toml"
