@@ -5,8 +5,7 @@
 //! seq-monotonic), so we MERGE rather than re-sort: encode the sort-key columns of
 //! each batch into the comparable `arrow::row` byte form, keep a per-batch cursor,
 //! repeatedly pop the globally-min current row from a `BinaryHeap`, and gather all
-//! output columns via `arrow::compute::interleave` in chunks of at most 16384 rows
-//! and 1 GiB of string and binary values.
+//! output columns via `arrow::compute::interleave` in chunks.
 //!
 //! `seq` is the unique monotonic tiebreaker, so the merge is stable and
 //! order-independent regardless of input file order.
@@ -27,11 +26,9 @@ use arrow::row::{Row, RowConverter, Rows, SortField};
 /// [`crate::store::segment::segment_writer_properties_with_max_rows`]).
 const MERGE_CHUNK_ROWS: usize = 16_384;
 
-/// Value bytes a merge chunk may gather across its `Utf8` and `Binary` columns.
-/// Those types address their values with i32 offsets, so one gathered column
-/// past 2 GiB fails `interleave`; a full row-count chunk of ~130 KB
-/// `iris.profile.profile_data` blobs crosses it. Summing every such column
-/// against half the limit keeps each one under it.
+/// Byte budget shared by `Utf8` and `Binary` columns. Arrow uses i32
+/// offsets for each of these columns, so gathering 2 GiB in one column
+/// overflows `interleave`.
 const MERGE_CHUNK_VALUE_BYTES: usize = 1 << 30;
 
 /// Project `batch` onto `target_schema`, additive-null-filling any target column
@@ -199,13 +196,13 @@ impl Ord for HeapEntry<'_> {
     }
 }
 
-/// Merge `runs` into a globally sorted sequence of `RecordBatch` chunks of at
-/// most 16384 rows and [`MERGE_CHUNK_VALUE_BYTES`] of string and binary values
-/// each.
+/// Merge `runs` into globally sorted `RecordBatch` chunks.
+///
+/// Each chunk holds up to 16,384 rows and 1 GiB of values across `Utf8` and
+/// `Binary` columns. A row that exceeds the byte budget gets its own chunk.
 ///
 /// All runs must share the same schema (project via `project_to_schema` first)
-/// and the same converter ([`merge_row_converter`]). Returns one batch per
-/// chunk so a large merge doesn't materialize a single giant batch.
+/// and the same converter ([`merge_row_converter`]).
 ///
 /// The implicit `seq` sort key makes every row's key unique, so the merge is
 /// order-independent regardless of input order.
@@ -240,9 +237,6 @@ fn row_value_bytes(batch: &RecordBatch) -> Option<Vec<usize>> {
     )
 }
 
-/// [`merge_runs`] with explicit chunk limits. A chunk closes before the row
-/// that would take it past `max_value_bytes`; a single row over the limit
-/// forms a chunk of its own.
 fn merge_runs_in_chunks(
     runs: &[SortedRun],
     max_rows: usize,
@@ -259,8 +253,7 @@ fn merge_runs_in_chunks(
 
     let total: usize = non_empty.iter().map(|run| run.batch.num_rows()).sum();
     let mut cursors = vec![0usize; non_empty.len()];
-    // Per-run row sizes, indexed by physical row; None when the schema has no
-    // i32-offset column, so the byte limit never applies.
+    // Row sizes use physical indices, even when a run needs sorting.
     let value_bytes: Vec<Option<Vec<usize>>> = non_empty
         .iter()
         .map(|run| row_value_bytes(&run.batch))
