@@ -209,11 +209,7 @@ def _process(diagnostics: Mapping[str, object]) -> GraderProcess | None:
 
 
 def _verdict(grade: GradeResult) -> GradeVerdict:
-    """The grader's verdict, derived from the score when the grader reports no explicit pass/fail.
-
-    Uses the shared acceptance rule, so a grade that score-passes also archives as a pass. Graders
-    that set no score keep ``not_reported`` rather than the rule's fail.
-    """
+    """Use the full-credit rule for scored grades without an explicit verdict."""
     if grade.passed is not None:
         return GradeVerdict.PASS if grade.passed else GradeVerdict.FAIL
     if grade.status is Outcome.SUBMISSION_FAILURE:

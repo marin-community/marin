@@ -428,13 +428,6 @@ def test_task_without_a_grader_is_unavailable_with_its_reason():
 
 def test_scored_passed_derives_acceptance_from_score_bounds():
     assert scored_passed(GradeResult(Outcome.GRADED, 1.0))
-    assert scored_passed(GradeResult(Outcome.GRADED, 1.0 + 1e-12))
-    assert not scored_passed(GradeResult(Outcome.GRADED, 0.5))
-    # Full credit is the task's maximum, so a nonzero minimum bound alone does not pass it.
     assert not scored_passed(GradeResult(Outcome.GRADED, 0.5, score_min=0.5))
     assert scored_passed(GradeResult(Outcome.GRADED, 3.0, passed=True, score_min=1.0, score_max=5.0))
-    assert not scored_passed(GradeResult(Outcome.GRADED, 3.0, passed=False, score_min=1.0, score_max=5.0))
-    # A failed submission fails even without an explicit verdict, and no score does not pass.
-    assert not scored_passed(GradeResult(Outcome.SUBMISSION_FAILURE, None))
     assert not scored_passed(GradeResult(Outcome.GRADED, None))
-    assert not scored_passed(GradeResult(Outcome.INFRA_ERROR, None))

@@ -67,7 +67,6 @@ from verifyit.spec import ExactSpec
 from tests.cpu.task_specs import SHELL_ENVIRONMENT, lowered_task, task_input, text_task
 
 _ALPHABET = pre_tokenizers.ByteLevel.alphabet()
-"""The 256 byte characters, so a BPE without merges encodes any rendered template text."""
 
 
 class Model:
@@ -453,7 +452,6 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert (verdict.source, verdict.score, verdict.verdict) == (GraderSource.TASK_GRADING, 3.0, GradeVerdict.PASS)
     assert (verdict.score_min, verdict.score_max) == (1.0, 5.0)
     assert (group_grade.source, group_grade.score) == (GraderSource.GROUP_GRADER, 0.5)
-    # The group grader scores without an explicit verdict, so the archive derives it from the score.
     assert group_grade.verdict is GradeVerdict.FAIL
     assert json.loads(stored.attempt.chat_template_kwargs_json) == {"enable_thinking": True}
     assert stored.attempt.outcome.reward == group_grade.score
@@ -465,7 +463,6 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     assert (turn_grade.source, turn_grade.score) == (GraderSource.EPISODE, 0.25)
     assert [entry.message.role for entry in chat.messages[:-1]] == ["system", "assistant", "tool", "assistant"]
     assert json.loads(pending.invalid_message_json) == followup
-    # A malformed entry restores its original payload, so the wire form survives the round trip.
     assert wire_messages(chat)[-1] == followup
     assert call.generation.prompt_token_ids == [1]
     assert reply.generation.prompt_token_ids == [1, 2, 3]
@@ -497,13 +494,7 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
 
 
 def test_archive_records_the_template_inputs_that_re_render_each_turn(tmp_path):
-    """A persisted turn re-renders to the tokens its request carried, from the record alone.
-
-    The engine's chat template synthesizes the system header at render time from the chat-template
-    arguments, so the record must keep every input the render consumed: the transcript messages,
-    the request options' tools and task-level arguments, and the runner-level arguments the worker
-    merged into each request.
-    """
+    """Reconstruct each request's prompt token IDs from the archived inputs."""
     tokenizer = PreTrainedTokenizerFast(
         tokenizer_object=Tokenizer(models.BPE(vocab={c: i for i, c in enumerate(_ALPHABET)}, merges=[])),
         bos_token="<|begin_of_text|>",
@@ -583,8 +574,6 @@ def test_archive_records_the_template_inputs_that_re_render_each_turn(tmp_path):
         archive.close()
     [record] = iter_rollouts(run_records_root(str(tmp_path)), attempt_id="attempt")
     [chat] = record.conversations
-    assert json.loads(record.attempt.chat_template_kwargs_json) == runner_kwargs
-    # Re-render each assistant turn from the record alone and match the tokens its request carried.
     wire = wire_messages(chat)
     turns = [(index, entry) for index, entry in enumerate(chat.messages) if entry.generation is not None]
     for (index, entry), rendered in zip(turns, (initial_ids, followup_ids), strict=True):

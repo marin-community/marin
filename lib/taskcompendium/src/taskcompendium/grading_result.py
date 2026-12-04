@@ -59,10 +59,11 @@ FULL_CREDIT_TOLERANCE = 1e-9
 
 
 def scored_passed(grade: GradeResult) -> bool:
-    """The acceptance rule for a grade whose grader reported no explicit pass/fail.
+    """Apply the full-credit acceptance rule.
 
-    A failed submission fails, an explicit grader verdict wins, and otherwise a score at the task's
-    full credit passes within ``FULL_CREDIT_TOLERANCE``. Graders that report no score fail.
+    Submission failures take precedence over explicit verdicts. In the absence
+    of a verdict, compare the score with the maximum and treat a missing score
+    as zero.
     """
     if grade.status is Outcome.SUBMISSION_FAILURE:
         return False
