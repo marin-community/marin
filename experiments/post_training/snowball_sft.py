@@ -6,18 +6,21 @@
 import hashlib
 import json
 import math
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
 
 import yaml
 from fray.types import ResourceConfig
 from levanter.checkpoint import CheckpointerConfig
+from levanter.data.text.datasets import LmDataConfig
 from levanter.grug._moe.common import MoEExpertMlpPspecs
+from levanter.main.train_lm import TrainLmConfig
 from levanter.models.snowball import SnowballConfig
 from levanter.optim.config import AdamConfig
 from levanter.utils.mesh import MeshConfig
-from marin.execution.lazy import OUT, apply
+from marin.execution.lazy import OUT, StepContext, apply
+from marin.training.training import TrainLmOnPodConfig
 from rigging.filesystem.storage_path import StoragePath
 from rolloutengine.chat_template import MARIN_CHAT_TEMPLATE
 
@@ -191,11 +194,47 @@ EXP7_INITIALIZER = prepare_checkpoint_step(
     token_renames={},
     row_init=AnchorRowInit(EXP7_ANCHORS),
 )
+
+
+@dataclass(frozen=True)
+class _Exp7Model(PreparedModel):
+    """The seeded initializer on the mix tokenizer, with Experiment 6's loss and optimizer-memory settings."""
+
+    def tokenizer_cache_key(self) -> str:
+        return SFT_MIX_TOKENIZER
+
+    def resolve_tokenizer(self, ctx: StepContext) -> str:
+        return SFT_MIX_TOKENIZER
+
+    def build_train_config(
+        self,
+        ctx: StepContext,
+        spec: SFTSpec,
+        data_config: LmDataConfig,
+        resources: ResourceConfig,
+        num_train_steps: int,
+    ) -> TrainLmOnPodConfig:
+        pod = super().build_train_config(ctx, spec, data_config, resources, num_train_steps)
+        train = pod.train_config
+        assert isinstance(train, TrainLmConfig)
+        return replace(
+            pod,
+            train_config=replace(
+                train,
+                z_loss_weight=1e-4,
+                # Weight each accumulated microbatch by its loss-weighted token count.
+                token_weighted_accumulation=True,
+                # Keep optimizer state in pinned host memory between steps.
+                trainer=replace(train.trainer, offload_opt_state=True),
+            ),
+        )
+
+
 EXP7_SPEC = replace(
     MIXTURE_SPEC,
     name="checkpoints/snowball/exp7-262k-32node",
     version="2026.12.04",
-    model=PreparedModel(
+    model=_Exp7Model(
         EXP7_INITIALIZER,
         model=SnowballConfig(
             max_seq_len=MIXTURE_SEQ_LEN,
@@ -205,7 +244,6 @@ EXP7_SPEC = replace(
             expert_weight_sharding=MoEExpertMlpPspecs(expert=("expert", "context"), hidden=("data",)),
         ),
         eos_token_ids=_BASE_MODEL.eos_token_ids,
-        tokenizer_path=SFT_MIX_TOKENIZER,
     ),
     prepared_data=V10_1,
     # Experiment 6 cooled down over the last 15% of its wall-clock budget; this is the last 15% of updates.
@@ -231,9 +269,6 @@ EXP7_SPEC = replace(
         param_mapping={"embed": "data"},
         shared_mapping={},
     ),
-    z_loss_weight=1e-4,
-    token_weighted_accumulation=True,
-    offload_opt_state=True,
     checkpointer=CheckpointerConfig(save_interval=timedelta(hours=2), keep=None, keep_last_temporary_checkpoints=3),
     num_train_steps=EXP7_UPDATES,
     hf_save_dtype="bfloat16",
