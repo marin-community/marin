@@ -37,7 +37,7 @@ from rigging.log_setup import configure_logging
 from experiments.amd.june_67b_a2b.checkpoint_policy import snowball_checkpointer
 from experiments.amd.june_67b_a2b.launch_env import check_launch_env
 from experiments.amd.june_67b_a2b.rehearsal import PHASE_0_CACHE, build_data
-from experiments.amd.june_67b_a2b.run_config import preset
+from experiments.amd.june_67b_a2b.run_config import POOLED_TRANSPORT_CAPACITY_FACTOR, preset
 from experiments.amd.june_67b_a2b.train import GrugRunConfig, GrugTrainerConfig, _run_grug_local
 from experiments.june_tpu_67b_a2b.moe.heuristic_muonh import MoeMuonHHeuristic
 from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
@@ -71,10 +71,18 @@ def batch_size(nodes: int) -> int:
     return nodes * GPUS_PER_NODE * SEQUENCES_PER_DEVICE
 
 
-def build_model() -> tuple[GrugModelConfig, str]:
-    """June's production model at SEQ_LEN and its mixed-precision policy."""
+def build_model(capacity_factor: float, transport_capacity_factor: float) -> tuple[GrugModelConfig, str]:
+    """June's production model at SEQ_LEN and its mixed-precision policy, at the given expert capacities."""
     model, mp = preset("full", SEQ_LEN)
-    return dataclasses.replace(model, attention_implementation=ATTENTION), mp
+    return (
+        dataclasses.replace(
+            model,
+            attention_implementation=ATTENTION,
+            capacity_factor=capacity_factor,
+            pooled_transport_capacity_factor=transport_capacity_factor,
+        ),
+        mp,
+    )
 
 
 def build_optimizer(batch: int, horizon_steps: int) -> GrugMoeMuonHConfig:
@@ -85,7 +93,7 @@ def build_optimizer(batch: int, horizon_steps: int) -> GrugMoeMuonHConfig:
 def soak_config(args: argparse.Namespace) -> GrugRunConfig:
     batch = batch_size(args.nodes)
     checkpoint_dir = os.path.join(args.output_root, args.run_id)
-    model, mp = build_model()
+    model, mp = build_model(args.capacity_factor, args.transport_capacity_factor)
     trainer = TrainerConfig(
         id=args.run_id,
         seed=SEED,
@@ -139,6 +147,7 @@ def soak_config(args: argparse.Namespace) -> GrugRunConfig:
             replica_axis_size=args.nodes,
             microbatches=args.microbatches,
             zero1=True,
+            z_loss_weight=args.z_loss_weight,
             diagnose_numerics=True,
             step_timeout=STEP_TIMEOUT,
             save_checkpoints=not args.benchmark,
@@ -175,6 +184,16 @@ def main() -> None:
     parser.add_argument("--log-dir", default="logs")
     parser.add_argument("--profile-steps", type=int, default=0, help="Profile this many steps (0 disables).")
     parser.add_argument("--profile-start", type=int, default=10, help="First profiled step.")
+    parser.add_argument("--z-loss-weight", type=float, default=0.0, help="Weight of the logit z-loss (June used 1e-4).")
+    parser.add_argument(
+        "--capacity-factor", type=float, default=1.0, help="Expert-shard capacity, a multiple of Tlocal * K assignments."
+    )
+    parser.add_argument(
+        "--transport-capacity-factor",
+        type=float,
+        default=POOLED_TRANSPORT_CAPACITY_FACTOR,
+        help="Per-destination send capacity, a multiple of the expected hit rows.",
+    )
     parser.add_argument("--benchmark", action="store_true", help="No checkpoint saves and no evals, for step timing.")
     args = parser.parse_args()
 

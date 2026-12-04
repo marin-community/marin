@@ -886,6 +886,7 @@ def summarize_loss_metrics(
         MOE_DROPPED_ASSIGNMENTS_METRIC: router_metrics["capacity_overflow_per_layer"],
         MOE_SKIPPED_PADDING_ASSIGNMENTS_METRIC: router_metrics["skipped_assignments_per_layer"],
         "train/router/router_z_loss": jnp.mean(router_z_loss),
+        "train/router/dropped_assignments": jnp.sum(router_metrics["capacity_overflow_per_layer"]),
     }
     for i in range(router_z_loss.shape[0]):
         metrics[f"train/router/layer_{i}/router_z_loss"] = router_z_loss[i]
