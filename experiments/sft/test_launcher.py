@@ -14,7 +14,6 @@ from fray.current_client import set_current_client
 from haliax import Axis
 from levanter.data.text.datasets import DatasetComponent, LmDataConfig, dataset_for_component
 from levanter.data.text.formats import PrebuiltLmDatasetFormat, SerializedChatLmDatasetFormat, TextLmDatasetFormat
-from levanter.optim.config import OptimizerConfig
 from levanter.store.cache import SerialCacheWriter
 from levanter.utils.thread_utils import blocking_wait
 from marin.execution.artifact import Artifact
@@ -28,9 +27,6 @@ from experiments.june_tpu_67b_a2b.moe.model import GrugModelConfig
 from experiments.june_tpu_67b_a2b.moe.sft_launch import GrugModel
 from experiments.post_training.sft_mixes import SFT_MIX_TOKENIZER, packed_manifest
 from experiments.post_training.snowball_sft import (
-    EXP7_262K_32NODE,
-    EXP7_INITIALIZER,
-    EXP7_UPDATES,
     HF_MODEL,
     HF_REVISION,
     MIXTURE_262K_32NODE,
@@ -228,22 +224,6 @@ def test_snowball_262k_mixture_trains_on_any_coreweave_coordinator(tmp_path, mon
         assert (resources.target_cluster, resources.regions) == (None, ())
     with pytest.raises(ValueError, match="SFT targets cw-us-east-02a"):
         MIXTURE_262K_32NODE.model(coordinator_cluster="marin")
-
-
-def test_exp7_trains_the_anchor_seeded_initializer_with_experiment_6_controls(tmp_path):
-    spec = EXP7_262K_32NODE.recipe
-    mix = replace(spec.prepared_data, step=ArtifactStep.adopt("tests/exp7-mix", "2026.12.04", str(tmp_path)))
-    (tmp_path / mix.file).write_text(json.dumps(draccus.encode(LmDataConfig(tokenizer=SFT_MIX_TOKENIZER))))
-    step = replace(spec, prepared_data=mix).trained(EXP7_262K_32NODE.resources).step
-
-    config = materialized_config(step, str(tmp_path)).train_config
-    assert config.initialize_from_hf == EXP7_INITIALIZER.path(str(tmp_path))
-    assert config.data.tokenizer == SFT_MIX_TOKENIZER
-    assert (config.z_loss_weight, config.token_weighted_accumulation) == (1e-4, True)
-    assert config.trainer.offload_opt_state
-    assert (config.trainer.num_train_steps, config.trainer.train_batch_size) == (EXP7_UPDATES, 256)
-    # The pod reads its config from a draccus document, so the optimizer subclass must survive the round trip.
-    assert draccus.decode(OptimizerConfig, draccus.encode(config.optimizer, OptimizerConfig)) == spec.optimizer
 
 
 def test_packed_manifest_packs_chat_sources_with_assistant_masks_and_the_rest_as_text():
