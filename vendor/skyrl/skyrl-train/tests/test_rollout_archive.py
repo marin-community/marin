@@ -315,6 +315,42 @@ async def test_archive_keeps_a_malformed_model_message_and_its_validation_grade(
 
 
 @pytest.mark.asyncio
+async def test_worker_masks_a_failed_wall_clock_timeout_under_the_opt_in(tmp_path):
+    class TimedOutModel(Model):
+        async def generate(self, _request):
+            output = await super().generate(_request)
+            output["responses"] = ["wrong answer"]
+            output["assistant_messages"] = [{"role": "assistant", "content": "wrong answer"}]
+            output["stop_reasons"] = ["total_turn_timeout"]
+            return output
+
+    cfg = get_default_config().generator
+    OmegaConf.update(
+        cfg, "error_handling", {"mask_exceptions": ["AgentTimeoutError"], "enable_error_classification": True}
+    )
+    worker = TaskRolloutWorker(
+        cfg,
+        WholeTaskProjection(cfg, SimpleNamespace(eos_token_id=99)),
+        TimedOutModel(),
+        {},
+        RetrySettings(),
+        archive=RolloutArchive(str(tmp_path), "attempt", "run"),
+        shutdown_timeout=5,
+    )
+    verifier = verifyit_package(ExactSpec(expected=("sample response",)))
+    task = text_task().model_copy(update={"grader": verifier.grader})
+    try:
+        batch = await worker.run(TaskRequestBatch(rows=(task_input(lowered_task(task)),)))
+    finally:
+        await worker.shutdown()
+    # The worker attaches the timeout identity before projecting, so a run
+    # that lists AgentTimeoutError masks the failed timeout end to end.
+    assert batch["error_treatments"] == ["mask"]
+    assert batch["exclude_from_baseline"] == [True]
+    assert batch["loss_masks"] == [[0]]
+
+
+@pytest.mark.asyncio
 async def test_archive_keeps_verifier_score_and_worker_rejection(tmp_path):
     class InvalidReasoningModel(Model):
         async def generate(self, request):
