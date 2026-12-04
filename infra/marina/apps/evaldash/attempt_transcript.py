@@ -1,12 +1,7 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""A curated evaluation attempt's recorded conversation as an ATIF trajectory.
-
-Curated runs keep each attempt's full exchange in an evidence blob, with the model's reasoning and
-token usage on the turn that produced each reply. The sample viewer reads trajectories, so this
-puts that evidence into the same shape as an agent run's.
-"""
+"""Render rollout conversations and legacy attempt evidence as ATIF trajectories."""
 
 import json
 from collections.abc import Mapping, Sequence

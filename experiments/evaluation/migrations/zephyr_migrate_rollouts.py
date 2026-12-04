@@ -102,7 +102,7 @@ from finestore.store import DataStore, Transaction
 from fray.client import Client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
-from marin.rollouts.evaluation import REUSED_FROM_RUN, run_identity
+from marin.rollouts.evaluation import REUSED_FROM_RUN, primary_passed, run_identity
 from rigging.filesystem.cluster_config import (
     StoreType,
     get_bucket_location,
@@ -118,7 +118,7 @@ from rltypes.rollouts import ChatMessage as RolloutChatMessage
 from rltypes.rollouts import ToolCall
 from rltypes.task_errors import ErrorCategory, ErrorIdentity, RetryDisposition
 from taskcompendium.evaluation.selection import SELECTIONS_TABLE, Selection
-from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol, MetricKind
+from taskcompendium.evaluation.spec import EVALUATION_SCHEMA_VERSION, EvaluationProtocol
 from taskcompendium.identity import canonical_sha256
 from zephyr import counters
 from zephyr.context import ZephyrContext
@@ -609,13 +609,6 @@ def _upgrade_run_descriptor(run: Mapping[str, Any]) -> tuple[dict[str, Any], boo
     return {**run, "datasets": upgraded_datasets}, changed
 
 
-def _curated_primary_passed(
-    protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None
-) -> bool | None:
-    primary_kind = next(m.kind for m in protocol.metrics if m.name == protocol.primary_metric)
-    return score == 1 if primary_kind is MetricKind.BINARY and score is not None else grade_passed
-
-
 def _build_curated_failure(
     raw_failure: Any, failure_evidence: Any, *, outcome: Outcome, is_likelihood: bool
 ) -> RolloutFailure | None:
@@ -702,7 +695,7 @@ def _curated_grades(
                 source=GraderSource.TASK_GRADING,
                 status=outcome_status,
                 score=primary_score,
-                verdict=_verdict_from_passed(_curated_primary_passed(protocol, primary_score)),
+                verdict=_verdict_from_passed(primary_passed(protocol, primary_score)),
                 reason=attempt.error or raw_blob.get("error"),
                 method="taskcompendium:likelihood",
                 metric=protocol.primary_metric,
@@ -924,7 +917,7 @@ def _convert_curated_attempt(
                 reward=primary_score,
                 reason=attempt.error or (grades[0].reason if grades else None),
             ),
-            passed=_curated_primary_passed(protocol, primary_score, grade_passed),
+            passed=primary_passed(protocol, primary_score, grade_passed),
             target_text=target_text,
             choices=choices,
             failure=_build_curated_failure(

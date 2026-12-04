@@ -390,7 +390,8 @@ def _eval_metrics(protocol: EvaluationProtocol, grade: GradeResult) -> dict[str,
     return dict(metrics)
 
 
-def _primary_passed(protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None) -> bool | None:
+def primary_passed(protocol: EvaluationProtocol, score: float | None, grade_passed: bool | None = None) -> bool | None:
+    """Use the binary primary score when present, otherwise use the grader's verdict."""
     primary_kind = next(metric.kind for metric in protocol.metrics if metric.name == protocol.primary_metric)
     if primary_kind is MetricKind.BINARY and score is not None:
         return score == 1
@@ -904,7 +905,7 @@ async def _score_likelihood(
         else None
     )
     rid = _rollout_id(dataset_id, case.item.source_row, trial, retry)
-    passed = _primary_passed(protocol, primary)
+    passed = primary_passed(protocol, primary)
     verdict = GradeVerdict.NOT_REPORTED if passed is None else (GradeVerdict.PASS if passed else GradeVerdict.FAIL)
     attempt = RolloutAttempt(
         attempt_id=attempt_id,
@@ -1150,7 +1151,7 @@ async def _score_rollout(
         usage=token_usage,
         grades=[_rollout_grade(task, protocol, grade, reuse_diagnostics=reuse_diagnostics)],
         outcome=RolloutOutcome(status=outcome, reward=primary, reason=grade.error),
-        passed=_primary_passed(protocol, primary, grade.passed),
+        passed=primary_passed(protocol, primary, grade.passed),
         failure=_rollout_failure(rollout.failure, failure_evidence),
         reused_from=rollout_json(reused_from_run) if reused_from_run is not None else None,
         artifacts=artifacts,

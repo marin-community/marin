@@ -1,18 +1,11 @@
 # Copyright The Marin Authors
 # SPDX-License-Identifier: Apache-2.0
 
-"""Read a run's per-sample eval output for the dashboard sample browser.
+"""Read evaluation samples and trajectories for the dashboard.
 
-A run's durable output is a finestore archive rooted at its ``results_path``: a ``samples`` table
-(one row per evaluated question, the shared :class:`EvalSample` contract) plus a ``blobs`` table that
-holds raw agent trajectories a sample references by a ``finestore://`` URI. This module discovers the
-tasks, pages the samples for one task, and resolves a trajectory reference, returning typed responses.
-EvalDash explicitly reads both transactional format v2 and listing-based format v1 while old eval
-runtime images remain deployed.
-
-Runs written before the archive existed still carry one ``samples_<task>_<ts>.parquet`` per (sub)task
-and a ``gs://`` trajectory URI; the reader falls back to that layout when a run has no archive, so a
-run browses correctly whether or not it has been migrated.
+EvalDash pages samples from ``rollout_attempts`` and renders transcripts from
+``rollout_conversations``. It also reads ``samples`` tables from FineStore v1
+and v2 archives and standalone ``samples_<task>_<ts>.parquet`` files.
 """
 
 from __future__ import annotations
@@ -88,9 +81,7 @@ _HARBOR_TRIAL_ID = re.compile(r"(?!\.\.?$)[A-Za-z0-9._-]+")
 
 
 class SampleTask(BaseModel):
-    """One discovered task. ``files`` is the number of parquet objects backing its samples: on the
-    archive path this is the run's whole ``samples``-table shard count (the same for every task); on
-    the legacy path it is the count of that task's per-(sub)task parquet files."""
+    """A discovered task with the archive table's shard count or the task's standalone Parquet file count."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1002,12 +993,11 @@ def _fetch_trial_artifact(
 def fetch_artifact(results_path: str | None, uri: str, *, max_bytes: int = MAX_ARTIFACT_BYTES) -> ArtifactResponse:
     """Resolve one sample-referenced artifact URI to decoded text, size-capped.
 
-    A ``finestore://`` reference resolves from the run's archive, and ``evaluation-attempt://`` from a
-    curated attempt's evidence blob, converted to a trajectory. ``sotopia-summary://`` and
-    ``harbor-verifier://`` references resolve by trial ID under the run's Harbor job tree. Legacy
-    ``gs://``/``s3://`` URIs are resolved in place, path-restricted to under ``results_path``.
-    Anything missing, out of tree, or oversized returns ``available=False`` with a reason instead of
-    raising.
+    ``rollout-conversation://`` renders an archived rollout as a trajectory.
+    ``evaluation-attempt://`` renders a legacy evidence blob. ``finestore://``
+    reads an archive blob directly. ``sotopia-summary://`` and ``harbor-verifier://``
+    resolve by trial ID in the Harbor job tree. Legacy ``gs://`` and ``s3://``
+    references must point within ``results_path``. Unavailable responses include a reason.
     """
     if not results_path:
         return _unavailable_artifact(uri, "run has no results_path")
