@@ -11,7 +11,6 @@ from taskcompendium.models import NoGrader
 from verifyit.reasoning_markup import ReasoningViolation
 
 REASONING_VIOLATIONS_DIAGNOSTIC = "reasoning_violations"
-REASONING_VIOLATION_TOKEN_METADATA_KEY = "reasoning_violation_token"
 
 
 @dataclass(frozen=True)

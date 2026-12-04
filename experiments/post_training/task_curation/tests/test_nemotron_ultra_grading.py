@@ -130,4 +130,4 @@ def test_grade_script_fails_rather_than_scoring_when_its_scorer_cannot_import(pa
     )
     result = grade(with_verifier_file(task(path), broken), reply("\\boxed{1}"), machines, CODE_GRADER_MEMORY_MB)
     assert result.status == Outcome.INFRA_ERROR
-    assert result.diagnostics is not None and result.diagnostics["exit_code"] != 0
+    assert result.process is not None and result.process.exit_code != 0

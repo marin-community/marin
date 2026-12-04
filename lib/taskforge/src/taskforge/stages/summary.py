@@ -44,13 +44,15 @@ def excerpt(value: object) -> str:
 def grade_summary(grade: GradeResult | None) -> dict[str, object]:
     if grade is None:
         return {"status": "ungraded"}
+    stdout = None if grade.process is None or grade.process.stdout is None else grade.process.stdout.text
+    stderr = None if grade.process is None or grade.process.stderr is None else grade.process.stderr.text
     return {
         "status": grade.status,
         "passed": passed(grade),
         "reward": grade.reward,
         "error": excerpt(grade.error),
-        "stdout": excerpt(grade.diagnostics.get("stdout")),
-        "stderr": excerpt(grade.diagnostics.get("stderr")),
+        "stdout": excerpt(stdout),
+        "stderr": excerpt(stderr),
     }
 
 

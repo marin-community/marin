@@ -13,7 +13,7 @@ import pytest
 from jsonschema import Draft202012Validator, ValidationError
 from lib.taskforge.tests.fake_resources import resources
 from lib.taskforge.tests.stage_fakes import CandidateEngine, Environments, RecordingHarness, SolverEngine, solver_model
-from rltypes.grading import GradeResult, GradingFailure, Outcome
+from rltypes.grading import CapturedStream, GradeResult, GraderProcess, GradingFailure, Outcome
 from rolloutengine.machines import MachineSetupError
 from rolloutengine.models import GradedRollout, Model, Rollout, RolloutInterrupted, RolloutOperation, TaskRolloutSpec
 from rolloutengine.test_support import arithmetic_task, rollout_spec
@@ -660,7 +660,11 @@ async def test_adversary_prompt_uses_manifest_for_large_resources(workpiece: Wor
 
 async def test_validate_summary_hydrates_full_evidence_before_author_resumes(workpiece: Workpiece) -> None:
     assert workpiece.submission is not None
-    grade = GradeResult(Outcome.GRADED, 1, diagnostics={"stdout": "first line\n" + "x" * 100000})
+    grade = GradeResult(
+        Outcome.GRADED,
+        1,
+        process=GraderProcess(stdout=CapturedStream(text="first line\n" + "x" * 100000, truncated=False)),
+    )
     finding = AdversaryFinding(
         "wrong answer accepted",
         Candidate("x", (inline_resource("answer.bin", b"z" * 100000),)),
@@ -877,15 +881,13 @@ def test_review_budget_precedence(workpiece: Workpiece, exhausted: bool) -> None
     ],
 )
 def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure: GradingFailure, cause: Cause) -> None:
+    stderr = "OverflowError: int too large to convert to float"
     grade = GradeResult(
         Outcome.INFRA_ERROR,
         None,
         "grader failed",
         failure=failure,
-        diagnostics={
-            "exit_code": 1,
-            "stderr": "OverflowError: int too large to convert to float",
-        },
+        process=GraderProcess(exit_code=1, stderr=CapturedStream(text=stderr, truncated=False)),
     )
     assert grade_cause(grade) is cause
     assert replayable_grade(
@@ -909,10 +911,7 @@ def test_grader_failure_classification_and_repair(workpiece: Workpiece, failure:
         )
     )
     assert final.round == 1 and final.terminal is None and final.session is not None
-    assert all(
-        text in final.session.messages[-1].content
-        for text in (finding.claim, "grader failed", grade.diagnostics["stderr"])
-    )
+    assert all(text in final.session.messages[-1].content for text in (finding.claim, "grader failed", stderr))
 
 
 # Pilot 20261108k T: generation_limit was held; the incident report did not identify its workpiece.

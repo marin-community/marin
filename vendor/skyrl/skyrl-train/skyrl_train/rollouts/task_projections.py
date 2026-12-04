@@ -18,10 +18,7 @@ from skyrl_gym.verification import (
 from rltypes.grading import GradeResult, Outcome
 from skyrl_gym.task_records import grade_skipped, skipped_grade
 from rolloutengine.models import RolloutContractError
-from skyrl_train.rollouts.training_record import (
-    REASONING_VIOLATION_TOKEN_METADATA_KEY,
-    TrainingRollout,
-)
+from skyrl_train.rollouts.training_record import TrainingRollout
 
 from skyrl_train.error_treatment import ErrorTreatment
 from skyrl_train.task_errors import TIMED_OUT_DIAGNOSTIC
@@ -38,9 +35,6 @@ from skyrl_train.trajectory_runners.trajectory_processing import (
 from skyrl_train.trajectory_runners.selected_topk import AlignedStudentTopK, align_student_topk
 from skyrl_train.trajectory_runners.types import (
     ERROR_IDENTITIES_KEY,
-    RESPONSE_POLICY_STEPS_KEY,
-    RESPONSE_SPAN_TAGS_KEY,
-    ROUTED_EXPERTS_KEY,
     TrajectoryBatch,
     TaskRequestBatch,
 )
@@ -185,8 +179,8 @@ def _rollout_rewards(rollout: TrainingRollout) -> RewardResult:
 
 
 def _student_topk(rollout: TrainingRollout) -> AlignedStudentTopK | None:
-    candidates = [step.turn.metadata.get("student_topk_indices") for step in rollout.steps]
-    scores = [step.turn.metadata.get("behavior_topk_logprobs") for step in rollout.steps]
+    candidates = [step.turn.student_topk_indices for step in rollout.steps]
+    scores = [step.turn.behavior_topk_logprobs for step in rollout.steps]
     if all(value is None for value in (*candidates, *scores)):
         return None
     if any(value is None for value in (*candidates, *scores)):
@@ -496,7 +490,7 @@ def _attach_student_topk(batch: TrajectoryBatch, rollouts: Sequence[TrainingRoll
 
 def _model_channel(
     rollout: TrainingRollout,
-    key: str,
+    attr: str,
     length: int,
     trailing_shape: tuple[int, ...],
     dtype: np.dtype | type[np.generic],
@@ -504,45 +498,45 @@ def _model_channel(
 ) -> np.ndarray:
     values = np.full((length, *trailing_shape), fill, dtype=dtype)
     for step in rollout.steps:
-        captured = step.turn.metadata.get(key)
+        captured = getattr(step.turn, attr)
         if captured is None:
             continue
         if len(captured) != len(step.turn.response_token_ids):
-            raise ValueError(f"{key} must align with generated tokens")
+            raise ValueError(f"{attr} must align with generated tokens")
         values[step.response_end + 1 - len(captured) : step.response_end + 1] = captured
     return values
 
 
 def _attach_routed_experts(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    routes = [step.turn.metadata.get(ROUTED_EXPERTS_KEY) for rollout in rollouts for step in rollout.steps]
+    routes = [step.turn.routed_experts for rollout in rollouts for step in rollout.steps]
     route_template = next((value for value in routes if value is not None and len(value)), None)
     if route_template is not None:
         batch["rollout_routed_experts"] = [
-            _model_channel(rollout, ROUTED_EXPERTS_KEY, len(response), route_template.shape[1:], route_template.dtype)
+            _model_channel(rollout, "routed_experts", len(response), route_template.shape[1:], route_template.dtype)
             for rollout, response in zip(rollouts, batch["response_ids"], strict=True)
         ]
 
 
 def _token_channels(
-    batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], key: str, dtype: type[np.generic], fill: int = 0
+    batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout], attr: str, dtype: type[np.generic], fill: int = 0
 ) -> list[np.ndarray] | None:
-    """One scalar per response token from each turn's ``key`` metadata, or None when no turn carries it."""
-    if all(step.turn.metadata.get(key) is None for rollout in rollouts for step in rollout.steps):
+    """One scalar per response token from each turn's ``attr``, or None when no turn carries it."""
+    if all(getattr(step.turn, attr) is None for rollout in rollouts for step in rollout.steps):
         return None
     return [
-        _model_channel(rollout, key, len(response), (), dtype, fill)
+        _model_channel(rollout, attr, len(response), (), dtype, fill)
         for rollout, response in zip(rollouts, batch["response_ids"], strict=True)
     ]
 
 
 def _attach_policy_steps(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    steps = _token_channels(batch, rollouts, RESPONSE_POLICY_STEPS_KEY, np.int32, fill=UNSTAMPED_POLICY_STEP)
+    steps = _token_channels(batch, rollouts, "policy_steps", np.int32, fill=UNSTAMPED_POLICY_STEP)
     if steps is not None:
         batch["rollout_policy_steps"] = steps
 
 
 def _attach_span_tags(batch: TrajectoryBatch, rollouts: Sequence[TrainingRollout]) -> None:
-    tags = _token_channels(batch, rollouts, RESPONSE_SPAN_TAGS_KEY, np.int64)
+    tags = _token_channels(batch, rollouts, "span_tags", np.int64)
     if tags is not None:
         batch["response_span_tags"] = [row.tolist() for row in tags]
 
@@ -551,7 +545,7 @@ def _violation_tokens(rollout: TrainingRollout) -> list[int]:
     """Response positions of the violations located on one marker token in the optimized conversation."""
     positions = []
     for step in rollout.steps:
-        token = step.turn.metadata.get(REASONING_VIOLATION_TOKEN_METADATA_KEY)
+        token = step.turn.reasoning_violation_token
         if token is not None:
             positions.append(step.response_end + 1 - len(step.turn.response_token_ids) + token)
     return positions

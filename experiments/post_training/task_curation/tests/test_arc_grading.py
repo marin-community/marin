@@ -60,7 +60,8 @@ def test_transform_cannot_read_the_hidden_record(machines):
     task = converted_task(RECIPES["tasktrove-arc_inductive"], ROWS["tasktrove-arc_inductive"])
     result = grade(task, WorkspaceFiles({"/app/solution.py": CONFIG_READING_TRANSFORM}), machines, arc.GRADER_MEMORY_MB)
     assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
-    assert result.diagnostics is not None and "PermissionError" in result.diagnostics["stderr"]
+    assert result.process is not None and result.process.stderr is not None
+    assert "PermissionError" in result.process.stderr.text
 
 
 def test_grade_script_fails_rather_than_scoring_when_nvarc_cannot_import(machines):
@@ -68,4 +69,4 @@ def test_grade_script_fails_rather_than_scoring_when_nvarc_cannot_import(machine
     broken = inline_resource("skyrl_gym/envs/nemotron_ultra/nvarc.py", b"import package_missing_from_the_grader_image\n")
     result = grade(with_verifier_file(task, broken), arc.tasktrove_golden(task), machines, 2048)
     assert result.status == Outcome.INFRA_ERROR
-    assert result.diagnostics is not None and result.diagnostics["exit_code"] != 0
+    assert result.process is not None and result.process.exit_code != 0

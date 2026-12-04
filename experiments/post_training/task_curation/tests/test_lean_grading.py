@@ -134,7 +134,8 @@ def test_a_reply_that_leaves_busy_loops_running_is_graded_on_its_proof(statement
 def test_a_declaration_the_kernel_never_checked_is_rejected_by_replay(lean_kernel_machines):
     result = grade(task(ONE_IS_TWO), reply(SKIPPED_KERNEL_CHECK), lean_kernel_machines, LEAN_GRADER_MEMORY_MB)
     assert (result.status, result.reward) == (Outcome.GRADED, 0.0), result
-    details = json.loads(str((result.diagnostics or {}).get("stderr", "")).strip().splitlines()[-1])
+    stderr = "" if result.process is None or result.process.stderr is None else result.process.stderr.text
+    details = json.loads(stderr.strip().splitlines()[-1])
     assert details["status"] == "rejected", details
 
 

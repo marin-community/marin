@@ -14,7 +14,6 @@ from skyrl_train.rollouts.training_record import (
     TrainingRollout,
     TrainingStep,
     TrainingTransition,
-    REASONING_VIOLATION_TOKEN_METADATA_KEY,
     reject_malformed_reasoning,
 )
 from skyrl_train.trajectory_runners.model_clients import (
@@ -215,8 +214,8 @@ def test_step_rows_count_only_their_own_turns(earlier_violation, violations, rew
             response_token_ids=(4, 4),
             logprobs=None,
             stop_reason="stop",
-            metadata={} if token is None else {REASONING_VIOLATION_TOKEN_METADATA_KEY: token},
             reasoning_violation=violation,
+            reasoning_violation_token=token,
         )
 
     def conversation(*turns):

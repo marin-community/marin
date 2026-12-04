@@ -44,7 +44,6 @@ from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.trajectory_runners.model_clients import DirectModelClient, REASONING_VIOLATIONS_KEY
 from skyrl_train.trajectory_runners.types import (
     BatchMetadata,
-    RESPONSE_POLICY_STEPS_KEY,
     TaskRequestBatch,
     TokenProvenance,
     TrajectoryID,
@@ -374,8 +373,13 @@ def test_archive_round_trips_generations_and_captured_file(tmp_path):
     )
     second = RolloutStep(
         ModelTurn(
-            answer, (1, 2, 3), (4, 5, 6), (-0.2, -0.3, -0.4), "stop", text="42",
-            metadata={RESPONSE_POLICY_STEPS_KEY: [4, 5, UNSTAMPED_POLICY_STEP]},
+            answer,
+            (1, 2, 3),
+            (4, 5, 6),
+            (-0.2, -0.3, -0.4),
+            "stop",
+            text="42",
+            policy_steps=(4, 5, UNSTAMPED_POLICY_STEP),
         ),
         Transition(done=False, observations=(followup,)),
         4,

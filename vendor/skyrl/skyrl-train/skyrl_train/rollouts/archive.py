@@ -36,7 +36,7 @@ from skyrl_train.inference_engines.base import UNSTAMPED_POLICY_STEP
 from skyrl_train.json_serialization import to_jsonable
 from skyrl_train.rollouts.training_record import TrainingRollout
 from skyrl_train.task_inputs import TaskInput
-from skyrl_train.trajectory_runners.types import BatchMetadata, RESPONSE_POLICY_STEPS_KEY, TrajectoryID
+from skyrl_train.trajectory_runners.types import BatchMetadata, TrajectoryID
 
 
 @dataclass(frozen=True)
@@ -211,7 +211,7 @@ def _turn_grades(step: RolloutStep) -> list[RolloutGrade]:
 
 
 def _turn_policy_steps(step: RolloutStep) -> list[int | None] | None:
-    policy_steps = step.turn.metadata.get(RESPONSE_POLICY_STEPS_KEY)
+    policy_steps = step.turn.policy_steps
     if policy_steps is None:
         return None
     return [None if policy_step == UNSTAMPED_POLICY_STEP else policy_step for policy_step in policy_steps]

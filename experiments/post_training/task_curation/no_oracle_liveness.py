@@ -217,8 +217,9 @@ def _grader_placement(
 
 def classify_result(task_id: str, base: str, snapshot: str, result: GradeResult) -> LivenessResult:
     """Require a completed verifier and a structured executed-test count before qualification."""
-    exit_code = result.diagnostics.get("exit_code")
-    detail = (result.error or json.dumps(result.diagnostics, default=str))[-1500:]
+    exit_code = None if result.process is None else result.process.exit_code
+    stderr = "" if result.process is None or result.process.stderr is None else result.process.stderr.text
+    detail = (result.error or stderr or json.dumps(result.diagnostics, default=str))[-1500:]
     tests_executed = (result.detail or {}).get("total", 0)
     if not isinstance(tests_executed, int) or tests_executed < 0:
         tests_executed = 0

@@ -92,7 +92,6 @@ from skyrl_train.rollouts.task_projections import (
     logprobs_requested,
 )
 from skyrl_train.rollouts.training_record import (
-    REASONING_VIOLATION_TOKEN_METADATA_KEY,
     TrainingRollout,
     reject_malformed_reasoning,
     rollout_with_verifier_failure,
@@ -198,21 +197,12 @@ async def _model_turn(
         logprobs=None if logprobs is None else tuple(logprobs[0]),
         stop_reason=output["stop_reasons"][0],
         text=output.get("responses", [message.get("content") or ""])[0],
-        metadata={
-            **{
-                name: output[name][0]
-                for name in (
-                    "student_topk_indices",
-                    "behavior_topk_logprobs",
-                    ROUTED_EXPERTS_KEY,
-                    RESPONSE_POLICY_STEPS_KEY,
-                )
-                if output.get(name) is not None
-            },
-            "generation_token_budget": (output.get("generation_token_budgets") or [None])[0],
-            REASONING_VIOLATION_TOKEN_METADATA_KEY: (output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
-        },
         reasoning_violation=(output.get(REASONING_VIOLATIONS_KEY) or [None])[0],
+        reasoning_violation_token=(output.get(REASONING_VIOLATION_TOKENS_KEY) or [None])[0],
+        policy_steps=(output.get(RESPONSE_POLICY_STEPS_KEY) or [None])[0],
+        routed_experts=(output.get(ROUTED_EXPERTS_KEY) or [None])[0],
+        student_topk_indices=(output.get("student_topk_indices") or [None])[0],
+        behavior_topk_logprobs=(output.get("behavior_topk_logprobs") or [None])[0],
     )
 
 

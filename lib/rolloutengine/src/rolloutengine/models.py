@@ -4,7 +4,7 @@
 """The core types: model requests and turns, rollout records and events, exceptions, and the task rollout spec."""
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -143,6 +143,18 @@ class ModelTurn:
     """Token counts that the transport reports. The token budget counts them instead of the token IDs."""
     reasoning_violation: ReasoningViolation | None = None
     """The malformed reasoning span that the transport found in the reply, if any."""
+    reasoning_violation_token: int | None = None
+    """Token offset within ``response_token_ids`` where ``reasoning_violation`` occurred, if located."""
+    policy_steps: Sequence[int] | None = None
+    """Per-response-token policy step from the inference engine, if tracked."""
+    routed_experts: Any = None
+    """Per-response-token MoE routed-expert array from the inference engine, if captured."""
+    student_topk_indices: Sequence[Sequence[int]] | None = None
+    """Per-response-token top-K candidate token IDs from the inference engine, if captured."""
+    behavior_topk_logprobs: Sequence[Sequence[float]] | None = None
+    """Per-response-token top-K behavior logprobs from the inference engine, if captured."""
+    span_tags: Sequence[int] | None = None
+    """Per-response-token span tags from the inference engine, if captured."""
 
     @property
     def request_tokens(self) -> int:
