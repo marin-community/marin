@@ -60,7 +60,6 @@ def boxed_math_task(
     context: ConversionContext,
     *,
     answer_field: str,
-    benchmark: str,
 ) -> TaskSpec | ImportRejection:
     """Render an exact source prompt and retain the boxed-math grading protocol."""
     answer = row.data.get(answer_field)
@@ -74,7 +73,7 @@ def boxed_math_task(
         ),
         evidence=dict(row.data),
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{benchmark}")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
@@ -86,7 +85,7 @@ def convert_amc(row: RawRow, context: ConversionContext) -> TaskSpec:
         ),
         evidence=dict(row.data),
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:AMC23")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -> TaskSpec:
@@ -132,5 +131,4 @@ def convert_olympiad(row: RawRow, context: ConversionContext, *, judged: bool) -
         ),
         evidence=dict(row.data),
     )
-    benchmark = "OlympiadBench" if judged else "OlympiadBenchDeterministic"
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", f"benchmark:{benchmark}")})
+    return task.model_copy(update={"tags": ("eval",)})

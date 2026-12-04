@@ -29,8 +29,7 @@ def convert_instructions(row: RawRow, context: ConversionContext, *, profile: In
         ),
         evidence=dict(row.data),
     )
-    benchmark = "ifeval" if profile is InstructionProfile.HARNESS else "IFBench"
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:" + benchmark)})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def instruction_item(task: TaskSpec, *, profile: InstructionProfile) -> EvaluationItem:

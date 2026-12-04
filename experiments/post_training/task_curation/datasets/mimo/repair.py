@@ -315,7 +315,7 @@ def repair_task(row: dict, binding: ImageBinding) -> tuple[TaskSpec, dict]:
                     ),
                 }
             ),
-            "tags": tuple(dict.fromkeys((*task.tags, "root-delivery", "prepared-images"))),
+            "tags": task.tags,
             "labels": {
                 **task.labels,
                 "mimo_repair_version": REPAIR_VERSION,

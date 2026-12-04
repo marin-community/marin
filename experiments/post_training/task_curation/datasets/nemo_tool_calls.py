@@ -34,7 +34,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="NeMo",
                 origin=SourceOrigin.NEMOTRON,
                 family="function-calling",
-                tags=("eval", "license:cc-by-4.0"),
+                tags=("eval",),
                 task_format=TaskFormat.TASKSPEC,
                 notes="Exact function and JSON argument matching; alternative valid calls receive zero.",
             ),

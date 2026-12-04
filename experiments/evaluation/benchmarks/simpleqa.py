@@ -49,7 +49,7 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
+            tags=("eval", "benchmark"),
             count=rows,
         ),
         config=EvaluationCorpusRecipe(
@@ -62,7 +62,7 @@ def simpleqa_source(benchmark: str, *, mini: bool) -> RlDataSource[EvaluationCor
                     SourceFormat.CSV,
                     read=partial(read_simpleqa, mini=mini),
                 ),
-                convert=partial(convert_simpleqa, benchmark=benchmark),
+                convert=partial(convert_simpleqa),
                 version="2026.11.02",
                 intended_use=IntendedUse.EVAL,
             ),
@@ -109,7 +109,7 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="judged-answer",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "llm-judge"),
+            tags=("eval", "benchmark"),
             count=SIMPLEQA_VERIFIED_ROWS,
         ),
         config=EvaluationCorpusRecipe(
@@ -123,7 +123,7 @@ def simpleqa_verified_source(*, thinking: bool) -> RlDataSource[EvaluationCorpus
                     read=read_simpleqa_verified,
                 ),
                 # Both variants grade the same task corpus.
-                convert=partial(convert_simpleqa_verified, benchmark="SimpleQAVerified"),
+                convert=partial(convert_simpleqa_verified),
                 version="2026.11.13",
                 intended_use=IntendedUse.EVAL,
             ),

@@ -94,7 +94,7 @@ def convert_swesmith_task(row: RawRow, _context: ConversionContext) -> Normalize
             for resource in task.resources.verifier
             if resource.path in (TRUSTED_PATHS, "taskcompendium/archive-provenance.json")
         ),
-        tags=("code", "swe", "swe-repo", "trusted-test-paths", "language:python"),
+        tags=("code", "swe", "swe-repo", "language:python"),
         changes=tuple(changes),
     )
 
@@ -139,24 +139,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
-                tags=(
-                    "language:python",
-                    "language:go",
-                    "language:rust",
-                    "language:java",
-                    "language:julia",
-                    "language:kotlin",
-                    "language:swift",
-                    "language:dart",
-                    "language:c",
-                    "language:scala",
-                    "language:php",
-                    "language:csharp",
-                    "language:elixir",
-                    "language:lua",
-                    "language:cpp",
-                    "language:ocaml",
-                ),
+                tags=(),
                 count=18319,
                 notes=(
                     "Patched trusted repository tests with deferred Docker builds. Python uses pytest; "
@@ -188,7 +171,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Task Trove",
                 origin=SourceOrigin.TASKTROVE,
                 family="swe-repo",
-                tags=("language:python", "deprecated"),
+                tags=("deprecated",),
                 count=12927,
                 replacement_source_id=SUPERSEDED_REPLACEMENTS["TaskTrove:laion__swesmith-oracle-filtered-v2"],
                 notes=(

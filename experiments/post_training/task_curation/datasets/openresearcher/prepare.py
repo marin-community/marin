@@ -321,7 +321,7 @@ def source(config: PreparationConfig) -> RlDataSource[ResearchDataset]:
             upstream_name="OpenResearcher TRAIN",
             build_path="Grounded offline research intake",
             family="offline-search",
-            tags=("license:mit", "corpus-license:odc-by"),
+            tags=(),
             task_format=TaskFormat.TASKSPEC,
         ),
         config=ResearchDataset(config),

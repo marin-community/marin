@@ -39,7 +39,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 build_path="Evalchemy",
                 origin=SourceOrigin.EVALCHEMY,
                 family="engineering-exam",
-                tags=("eval", "source:evalchemy", "single-turn", "benchmark"),
+                tags=("eval", "benchmark"),
                 count=515,
             ),
             config=EvaluationCorpusRecipe(

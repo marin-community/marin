@@ -12,12 +12,21 @@ from taskcompendium.runtime.docker_build import materialize_build_directories
 from taskcompendium.runtime.resources import resource_bytes
 from taskcompendium.runtime.staging import resource_files
 
+NATIVE_HARBOR_PACKAGE_FILES = frozenset({"task.toml", "instruction.md", "tests/test.sh"})
+"""The original Harbor task-directory layout a native package must keep."""
+
+
+def is_native_harbor_task(task: TaskSpec) -> bool:
+    """Check for package-delegated grading and the required Harbor verifier files."""
+    if not isinstance(task.grader, NoGrader):
+        return False
+    return NATIVE_HARBOR_PACKAGE_FILES <= {resource.path for resource in task.resources.verifier}
+
 
 def validate_native_package(task: TaskSpec) -> None:
     """Require the complete original Harbor task-directory layout inside the TaskSpec."""
     files = {resource.path: resource for resource in task.resources.verifier}
-    required = {"task.toml", "instruction.md", "tests/test.sh"}
-    if not isinstance(task.grader, NoGrader) or "harbor" not in task.tags or not required <= files.keys():
+    if not isinstance(task.grader, NoGrader) or not NATIVE_HARBOR_PACKAGE_FILES <= files.keys():
         raise ValueError(f"Incomplete native Harbor package: {task.id}")
     environment = tomllib.loads(resource_bytes(files["task.toml"]).decode()).get("environment", {})
     if not environment.get("docker_image") and "environment/Dockerfile" not in files:
@@ -26,7 +35,7 @@ def validate_native_package(task: TaskSpec) -> None:
 
 def write_native_task(task: TaskSpec, directory: Path) -> None:
     """Write a fresh original Harbor package, retaining file bytes, modes and timestamps."""
-    if not isinstance(task.grader, NoGrader) or "harbor" not in task.tags:
+    if not is_native_harbor_task(task):
         raise ValueError("Native package materialization requires an original Harbor task")
     directory.mkdir(parents=True, exist_ok=False)
     for file in resource_files((*task.resources.verifier, *task.resources.oracle), ""):

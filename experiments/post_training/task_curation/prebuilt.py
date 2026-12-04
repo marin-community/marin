@@ -45,7 +45,7 @@ from taskcompendium.grading_environment import (
     grading_environment_census,
     shared_integrity_issue,
 )
-from taskcompendium.harbor.native_package import validate_native_package
+from taskcompendium.harbor.native_package import is_native_harbor_task, validate_native_package
 from taskcompendium.identity import canonical_sha256, task_spec_json
 from taskcompendium.models import NoGrader, TaskSpec
 from taskcompendium.pipeline.audit_schema import NORMALIZED_SCHEMA
@@ -169,7 +169,7 @@ def require_runnable_grader(task: TaskSpec) -> None:
     """Reject ungraded tasks and validate native Harbor packages."""
     if not isinstance(task.grader, NoGrader):
         return
-    if "harbor" in task.tags:
+    if is_native_harbor_task(task):
         validate_native_package(task)
         return
     raise ValueError(f"Admitted task has no runnable grader: {task.id}: {task.grader.reason}")

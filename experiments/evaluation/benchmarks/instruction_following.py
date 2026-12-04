@@ -66,7 +66,7 @@ def instruction_following_evaluation(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="instruction-following",
-            tags=("eval", "source:evalchemy", "benchmark", "single-turn", "instruction-following"),
+            tags=("eval", "benchmark", "instruction-following"),
             count=population,
         ),
         config=EvaluationCorpusRecipe(

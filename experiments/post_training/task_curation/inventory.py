@@ -373,7 +373,7 @@ def _chat_panel_task(case: EvaluationCase) -> TaskSpec:
         if len(zero_shot) != 1:
             raise ValueError(f"EvalLite requires one zero-shot prompt: {task.id}")
         task = task.model_copy(update={"context": zero_shot[0]})
-    if "benchmark:mbppplus" in task.tags:
+    if task.source.dataset == "evalplus/mbppplus":
         problem = source_evidence(task)
         prompt = "Write the Python function described below. Return the code in a Python code block.\n\n" + mbpp_example(
             problem["prompt"], problem["test_list"]
@@ -726,8 +726,6 @@ def select_eval_lite(
             keys = _panel_keys(task)
             if not excluded_keys.isdisjoint(keys.exclusion):
                 counts["overlap"] += 1
-            elif "eval" not in task.tags:
-                raise ValueError(f"EvalLite source must reserve its tasks for evaluation: {task.id}")
             elif _grader_kind(task) not in LOCAL_GRADERS:
                 raise ValueError(f"EvalLite requires a local grader: {task.id}")
             elif not taken.isdisjoint(keys.exact) or not seen.isdisjoint(keys.exact):

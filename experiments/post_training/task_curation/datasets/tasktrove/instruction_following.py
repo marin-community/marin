@@ -180,7 +180,7 @@ def convert_ifeval(row: RawRow, _context: ConversionContext) -> TaskSpec | Norma
     task = ifeval_task(row, prompt=prompt.strip(), constraints=constraints)
     if isinstance(task, ImportRejection):
         return task
-    task = task.model_copy(update={"tags": ("instruction-following", "ifeval", "nemotron")})
+    task = task.model_copy(update={"tags": ("instruction-following", "ifeval")})
     return rewritten_task(task, original=instruction, reason=IFEVAL_REWRITE_REASON)
 
 
@@ -208,7 +208,7 @@ def convert_structured(row: RawRow, _context: ConversionContext) -> TaskSpec | N
     )
     if isinstance(task, ImportRejection):
         return task
-    task = task.model_copy(update={"tags": ("instruction-following", "structured-output", "json-schema", "nemotron")})
+    task = task.model_copy(update={"tags": ("instruction-following", "structured-output", "json-schema")})
     return rewritten_task(task, original=instruction, reason=STRUCTURED_REWRITE_REASON)
 
 

@@ -97,7 +97,7 @@ def math_dataset(
     recipe = CurationRecipe(
         name="evalchemy-" + name,
         source=source,
-        convert=partial(boxed_math_task, answer_field=answer_field, benchmark=benchmark),
+        convert=partial(boxed_math_task, answer_field=answer_field),
         version=scorer_revision("boxed_math"),
         intended_use=IntendedUse.EVAL,
         grader=MATH_GRADER,
@@ -112,7 +112,7 @@ def math_dataset(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="math-answer",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "math"),
+            tags=("eval", "benchmark", "math"),
             count=population,
         ),
         config=EvaluationCorpusRecipe(
@@ -154,7 +154,7 @@ def olympiad_source(*, judged: bool) -> RlDataSource[EvaluationCorpusRecipe]:
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="math-answer",
-            tags=("eval", "source:evalchemy", "single-turn", "benchmark", "math", "legacy-subset"),
+            tags=("eval", "benchmark", "math"),
             count=30,
         ),
         config=EvaluationCorpusRecipe(

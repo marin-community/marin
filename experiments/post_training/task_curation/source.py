@@ -73,6 +73,7 @@ from experiments.post_training.task_curation.config import PipelineOptions
 from experiments.post_training.task_curation.consumer_scope import CONSUMER_RUNTIME_COMMIT
 from experiments.post_training.task_curation.exclusion_registry import manual_exclusion_claims
 from experiments.post_training.task_curation.full_content_results import FullContentResultBinding
+from experiments.post_training.task_curation.tag_policy import retained_tags
 from infra.marina.apps.rl_data_catalog.server.admission import (
     population_admission_blocker,
     require_lexical_qualification,
@@ -361,6 +362,7 @@ class SourceInfo:
         if self.id and canonical_source_id(self.id) != expected_id:
             raise ValueError("Source ID differs from generated identity")
         object.__setattr__(self, "id", expected_id)
+        object.__setattr__(self, "tags", retained_tags(self.tags))
         title = source_display_name(expected_id)
         if self.title is not None and self.title != title:
             # Archived receipt copies written before the identity-derived title

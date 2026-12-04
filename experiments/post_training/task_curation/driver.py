@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import cast
 
 import click
-from finestore.rl.curation import LexicalContaminationEvidence, QualifiedSourceDeclaration, SourceDeclaration
+from finestore.rl.curation import LexicalContaminationEvidence, QualifiedSourceDeclaration, SourceDeclaration, SourceUse
 from fray.current_client import set_current_client
 from fray.local_backend import LocalClient
 from fray.types import ResourceConfig
@@ -132,7 +132,7 @@ def _selected_sources(sources: tuple[str, ...], mode: SourceProcessingMode) -> d
     return {
         name: pipeline
         for name, pipeline in catalog.items()
-        if (name in sources if sources else "eval" not in pipeline.info.tags)
+        if (name in sources if sources else pipeline.intended_use is not SourceUse.EVAL)
     }
 
 
@@ -626,7 +626,9 @@ def main(
             name: replace(source, info=replace(source.info, lexical_contamination=decontamination))
             for name, source in selected.items()
         }
-    if processing_mode != SourceProcessingMode.QUICK and any("eval" in source.info.tags for source in selected.values()):
+    if processing_mode != SourceProcessingMode.QUICK and any(
+        source.intended_use is SourceUse.EVAL for source in selected.values()
+    ):
         raise click.UsageError("Evaluation sources use --mode quick to publish their full benchmark population")
     runtime = CampaignRuntime()
     assess = assess if assess is not None else processing_mode == SourceProcessingMode.FULL

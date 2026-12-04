@@ -132,7 +132,7 @@ def test_repair_builds_the_reference_task():
     assert event.content.endswith("Return your complete answer in the assistant response.")
     assert repaired.answer_type.value == "text"
     assert "harbor" not in repaired.tags
-    assert "reference" in repaired.tags
+    assert repaired.tags == ()
 
 
 def test_repair_keeps_the_source_judge_data_as_evidence():

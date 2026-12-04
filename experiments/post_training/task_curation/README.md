@@ -19,10 +19,12 @@ conversion and pass its receipts to the driver with `--license-receipts`.
 
 Synced to preview revision 36 (2026-11-20).
 
-Do not declare oversight levels, grader types or task-shape tags (agentic,
-multi-turn and similar) on a source. A late-stage ingestion step derives them from
-the final TaskSpecs and QA records, and a contradicting declaration fails
-ingestion. Declarations carry only license, family and upstream provenance tags.
+Do not declare oversight levels, grader types, task-shape tags (agentic,
+multi-turn and similar), grader-fact tags (judge, rubric, reference), language
+labels or pipeline-history markers on a source. A late-stage ingestion step
+derives them from the final TaskSpecs and QA records, and the binding drops any
+such tag a declaration still carries. Declarations carry only what the build
+cannot compute: intended use and source-specific search terms.
 
 Every source declares the structural shape of its served payload rows through
 [TaskFormat](../../../lib/finestore/src/finestore/rl/curation.py): `HARBOR` for

@@ -54,7 +54,6 @@ def _package(
     *,
     task_toml: str | None = None,
     with_verifier_config: bool = True,
-    harbor_tag: bool = True,
     grader: NoGrader | None = None,
     test_script_mode: str = "755",
     extra_files: tuple = (),
@@ -82,7 +81,7 @@ def _package(
         answer_format=PlainText(),
         grader=grader if grader is not None else NoGrader(reason="Harbor grades the completed trial", contract={}),
         resources=ResourceGroups(verifier=tuple(verifier_files)),
-        tags=("harbor",) if harbor_tag else (),
+        tags=("harbor",),
     )
 
 
@@ -219,8 +218,6 @@ def test_build_from_the_environment_dockerfile_when_no_image_is_declared():
 
 def test_not_a_native_package_is_rejected():
     """The package contract itself refuses the row before any conversion rewrite."""
-    with pytest.raises(CohortConversionRejected, match="not a native Harbor package"):
-        _convert(_package(harbor_tag=False))
     stripped = _package()
     stripped = stripped.model_copy(
         update={

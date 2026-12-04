@@ -11,8 +11,9 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from taskcompendium.harbor.execution import native_execution_limits
+from taskcompendium.harbor.native_package import is_native_harbor_task
 from taskcompendium.identity import task_spec_sha256
-from taskcompendium.models import ExecutionRequirements, NoGrader, TaskSpec
+from taskcompendium.models import ExecutionRequirements, TaskSpec
 from taskcompendium.runtime.resources import resource_bytes
 
 
@@ -164,7 +165,7 @@ def public_task_preparation(task: TaskSpec) -> dict:
 
 def negative_control_setup_kind(task: TaskSpec) -> NegativeControlSetupKind:
     """Distinguish native Harbor payloads from executable converted TaskSpecs."""
-    if isinstance(task.grader, NoGrader) and "harbor" in task.tags:
+    if is_native_harbor_task(task):
         if task.environment_requirements.setup_commands:
             return NegativeControlSetupKind.DECLARED_SETUP
         return NegativeControlSetupKind.NATIVE_SCRIPT

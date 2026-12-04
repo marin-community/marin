@@ -31,6 +31,7 @@ from shellbox.machine import (
     UnsupportedMachineSpec,
 )
 from shellbox.survey import ProbeRequirements
+from taskcompendium.harbor.adapter import ARCHIVED_SOURCE_CONFIG
 
 from experiments.post_training.task_curation.task_tars import open_task_tar
 
@@ -123,9 +124,30 @@ def count_task_identities(tasks: Iterable[tuple[str, bytes]]) -> SnapshotIdentit
     )
 
 
+def carries_native_task_config(task: Mapping) -> bool:
+    """Check verifier and oracle resources for a delivered or archived ``task.toml``."""
+    resources = task.get("resources", {})
+    return any(
+        row["path"] == "task.toml" or row["path"] == ARCHIVED_SOURCE_CONFIG
+        for row in (*resources.get("verifier", ()), *resources.get("oracle", ()))
+    )
+
+
+def is_delivered_native_task(task: Mapping) -> bool:
+    """Check for package-delegated grading and a delivered verifier ``task.toml``.
+
+    The census derives the agent machine identity from the delivered package.
+    Export also requires ``instruction.md`` and ``tests/test.sh``.
+    """
+    if (task.get("grader") or {}).get("kind") != "none":
+        return False
+    resources = task.get("resources", {})
+    return any(row["path"] == "task.toml" for row in resources.get("verifier", ()))
+
+
 def native_task_toml(task: Mapping) -> bytes:
     # Native counting is also used in Harbor's standalone optional-dependency environment.
-    from taskcompendium.harbor.adapter import ARCHIVED_SOURCE_CONFIG, source_task_configurations  # noqa: PLC0415
+    from taskcompendium.harbor.adapter import source_task_configurations  # noqa: PLC0415
     from taskcompendium.models import TaskResource, TaskSpec  # noqa: PLC0415
     from taskcompendium.runtime.resources import resource_bytes  # noqa: PLC0415
 

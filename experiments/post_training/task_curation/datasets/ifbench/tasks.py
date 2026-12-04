@@ -95,7 +95,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="IFBench training split",
                 build_path="IFBench training intake",
                 family="instruction-following",
-                tags=("license:odc-by",),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 notes=f"Original IFEvalG scorer {SCORER_REVISION}; no released oracle; pending final-pin QA.",
             ),

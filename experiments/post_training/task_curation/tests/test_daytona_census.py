@@ -169,7 +169,6 @@ def test_native_envelope_counts_original_toml_shape_without_unbuilt_lowering():
     ]
     task = {
         "id": "native",
-        "tags": ["harbor"],
         "resources": {"verifier": [r.model_dump(mode="json") for r in resources]},
         "environment_requirements": {
             "command_semantics": "linux_process",
@@ -182,7 +181,7 @@ def test_native_envelope_counts_original_toml_shape_without_unbuilt_lowering():
                 ]
             },
         },
-        "grader": {"environment": None},
+        "grader": {"kind": "none", "reason": "package verifier", "contract": {}},
     }
     measured = measure_envelopes([(task, {"task_machine": {"cpus": 99}})])
     direct = count_native_spec_identities([("native", task)])

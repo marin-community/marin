@@ -112,6 +112,6 @@ def convert_question(
             empty_output=EmptyOutputPolicy.GRADE,
             judge=JudgeSpec(references=(answer,), question=question, exact_gate=False, temperature=0.7),
         ),
-        tags=("train", "license:mit", "corpus-license:odc-by", "environment:offline-bm25"),
+        tags=("train",),
         labels={"grounding_contract_sha256": CONTRACT_SHA256, "index_manifest_sha256": state.index_manifest_sha256},
     )

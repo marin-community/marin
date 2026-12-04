@@ -176,7 +176,6 @@ def test_repair_pins_the_image_and_declares_the_source_grader():
             "grader",
             "integrity_contract",
             "resources",
-            "tags",
             "labels",
         }
     )

@@ -34,8 +34,10 @@ from taskcompendium.pipeline.models import ImportRejection, NormalizedTask, Sour
 from taskcompendium.pipeline.sources import conversion_context, source_shards, staged_raw_file_rows
 
 from experiments.post_training.task_curation.daytona_identity import (
+    carries_native_task_config,
     count_lowered_spec_identities,
     count_native_spec_identities,
+    is_delivered_native_task,
     native_task_toml,
 )
 from experiments.post_training.task_curation.local import artifact_prefix
@@ -222,10 +224,10 @@ def measure_envelopes(documents: Iterable[tuple[dict, dict]]) -> EnvelopeCensus:
         converted += 1
         if converted % 10000 == 0:
             logger.info("Census streamed %d converted tasks", converted)
-        native = "harbor" in task.get("tags", ())
-        if native:
+        native = False
+        if carries_native_task_config(task):
             shapes = native_shapes(native_task_toml(task))
-            native = any(row["path"] == "task.toml" for row in task["resources"]["verifier"])
+            native = is_delivered_native_task(task)
         runtime = {}
         for role, slot, declared, network in (
             ("agent", "task_machine", task["environment_requirements"], "allow"),

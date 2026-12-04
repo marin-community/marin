@@ -39,7 +39,7 @@ def benchmarks() -> list[EvaluationBenchmark]:
             title=None,
             origin=SourceOrigin.EVALCHEMY,
             family="likelihood-continuation",
-            tags=("eval", "source:evalchemy", "benchmark"),
+            tags=("eval", "benchmark"),
             count=5153,
         ),
         config=EvaluationCorpusRecipe(

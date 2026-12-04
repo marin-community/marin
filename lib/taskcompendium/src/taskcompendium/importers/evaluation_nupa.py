@@ -128,7 +128,7 @@ def read_nupa_panel(path: StoragePath, context: ConversionContext) -> Iterator[d
     yield from (records[identity] for identity in identities)
 
 
-def convert_nupa(row: RawRow, context: ConversionContext, *, benchmark: str) -> TaskSpec:
+def convert_nupa(row: RawRow, context: ConversionContext) -> TaskSpec:
     task = conversation_task(
         row,
         events=(TextMessage(role="user", content=row.data["prompt"]),),
@@ -139,9 +139,7 @@ def convert_nupa(row: RawRow, context: ConversionContext, *, benchmark: str) -> 
         ),
         evidence=row.data,
     )
-    return task.model_copy(
-        update={"tags": ("eval", "source:evalchemy", "family:numeric-representation", f"benchmark:{benchmark}")}
-    )
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def nupa_item(task: TaskSpec) -> EvaluationItem:

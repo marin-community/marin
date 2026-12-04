@@ -336,7 +336,7 @@ def convert_tasktrove(row: RawRow, context: ConversionContext) -> TaskSpec | Nor
         answer_format=PlainText(),
         grader=package.grader,
         resources=ResourceGroups(verifier=package.resources),
-        tags=("reasoning", "reasoning-gym", dataset.replace("_", "-"), "nemotron"),
+        tags=("reasoning", "reasoning-gym", dataset.replace("_", "-")),
     )
     return rewritten_task(task, original=instruction, reason=REWRITE_REASON)
 
@@ -366,7 +366,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.REASONING_GYM,
                 family="reasoning-gym",
-                tags=("rlvr", "generator", "gym/reasoning_gym"),
+                tags=("rlvr", "generator"),
                 task_format=TaskFormat.TASKSPEC,
             ),
             config=CurationRecipe(

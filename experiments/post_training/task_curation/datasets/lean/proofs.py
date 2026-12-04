@@ -171,7 +171,7 @@ def proof_task(
         answer_path=DEFAULT_OUTPUT,
     )
     task = conversation_task(row, events=(TextMessage(role="user", content=prompt),), package=package, evidence=evidence)
-    return task.model_copy(update={"tags": ("lean", "proof", "kernel-replay", f"lean-v{contract.lean_version}")})
+    return task.model_copy(update={"tags": ("lean", "proof", f"lean-v{contract.lean_version}")})
 
 
 def proofnet_contract(data: Mapping[str, Any]) -> Contract | ImportRejection:
@@ -219,7 +219,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="Lean kernel replay",
                 family="math-proof",
                 task_format=TaskFormat.TASKSPEC,
-                tags=("eval", "lean", "theorem-proving", "benchmark", "license:apache-2.0"),
+                tags=("eval", "lean", "theorem-proving", "benchmark"),
                 count=367,
                 notes="Audited ProofNet statements for Lean and Mathlib v4.34; proofs are not public.",
             ),

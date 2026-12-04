@@ -113,7 +113,7 @@ def convert_rst(row: RawRow, context: ConversionContext) -> TaskSpec | ImportRej
                     for name, resource in sorted(private.items())
                 ),
             ),
-            "tags": ("root-delivery", "recursive-task-synthesis"),
+            "tags": (),
             "labels": {**task.labels, "rst_delivery_version": VERSION},
         }
     )
@@ -129,7 +129,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name="Recursive Task Synthesis validated RTS-1K",
                 build_path="Original-root TaskSpec with grading-time verifier delivery",
                 family="terminal",
-                tags=("license:cc-by-4.0", "recursive-task-synthesis"),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 notes=(
                     "984 source-validated packages retain original root actors, instructions, builds and solutions. "

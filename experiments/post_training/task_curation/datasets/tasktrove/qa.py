@@ -149,7 +149,7 @@ def convert_openqa(row: RawRow, context: ConversionContext) -> TaskSpec | Normal
     )
     prompt = TextMessage(role="user", content=replace_phrases(instruction, OPENQA_DELIVERY))
     task = conversation_task(row, events=(prompt,), package=package)
-    task = task.model_copy(update={"tags": ("qa", "openqa", "judge", "reference", "nemotron", subject)})
+    task = task.model_copy(update={"tags": ("qa", "openqa", subject)})
     return rewritten_task(task, original=instruction, reason=OPENQA_REWRITE_REASON)
 
 
@@ -243,7 +243,7 @@ def convert_knowledge_mcqa(row: RawRow, _context: ConversionContext) -> TaskSpec
     task = mcq_task(row, prompt=question, answer=answer, options=max(ord(label) - 64 for label in labels))
     if isinstance(task, ImportRejection):
         return task
-    task = task.model_copy(update={"tags": ("qa", "mcq", "nemotron")})
+    task = task.model_copy(update={"tags": ("qa", "mcq")})
     return rewritten_task(task, original=instruction, reason=MCQA_REWRITE_REASON)
 
 

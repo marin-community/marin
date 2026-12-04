@@ -186,7 +186,7 @@ def convert_facet(row: RawRow, context: ConversionContext) -> TaskSpec | ImportR
                     for name, resource in sorted(private.items())
                 ),
             ),
-            "tags": ("root-delivery", "facet", "pristine-sif"),
+            "tags": ("facet",),
             "labels": {
                 **task.labels,
                 "facet_delivery_version": VERSION,
@@ -212,7 +212,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 family="terminal",
                 build_path="Pristine SIF filesystem preserved as pinned OCI image; original-root verifier delivery",
                 task_format=TaskFormat.TASKSPEC,
-                tags=("license:apache-2.0", "facet"),
+                tags=("facet",),
                 notes="Original native task and verifier contents; pending current-pin controls and admission.",
             ),
             config=CurationRecipe(

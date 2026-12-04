@@ -38,11 +38,12 @@ position and stores additional operation inputs, summary groups, and private
 reference text when needed. Raw-generation prompts come from TaskSpec's context.
 
 TaskSpec tags and string-valued labels are projected into normalized Parquet.
-`task_rows(root, tags=("eval",), labels={...})` queries those columns without
-decoding conversations or grader resources. A protocol's `CohortPolicy` matches
-ordered `TaskGroup` declarations against those annotations, in source or
-round-robin order. Groups can require a minimum model context. Missing active
-groups and overlapping group matches fail rather than changing the cohort.
+`task_rows(root, tags=("eval",), labels={...})` queries those annotation columns
+without decoding conversations or grader resources. The corpus manifest records
+the population's intended use. A protocol's `CohortPolicy` matches ordered
+`TaskGroup` declarations against the annotations in source or round-robin order.
+Groups can require a minimum model context. Missing active groups and overlapping
+group matches fail validation.
 
 Dataset-specific declarations live beside their recipes. MRCR declares its
 bin/needle label groups there; neither the generic schema nor the selector knows

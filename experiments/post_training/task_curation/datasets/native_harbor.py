@@ -175,6 +175,5 @@ def native_task(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRe
             verifier=tuple(resource for name, resource in resources.items() if not name.startswith("solution/")),
             oracle=tuple(resource for name, resource in resources.items() if name.startswith("solution/")),
         ),
-        tags=("harbor",),
         labels={"native_archive_sha256": data["archive_sha256"], "native_import_version": VERSION},
     )

@@ -827,7 +827,7 @@ def test_the_renaissance_intake_binding_replays_the_measured_conversion(tmp_path
     )
     task = converted.task
     assert isinstance(task.grader, ScriptGrader)
-    assert task.tags == ("lean", "proof", "kernel-replay", "lean-v4.29.1")
+    assert task.tags == ("lean", "proof", "lean-v4.29.1")
     assert task.grader.environment.docker_image == _BINDING_GRADER.docker_image
     reply = renaissance_ingest.human_proof(task)
     assert "theorem card_fact := by\n  simp" in reply.event.content

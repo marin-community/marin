@@ -89,7 +89,7 @@ def convert_plan(row: RawRow, _context: ConversionContext) -> NormalizedTask | I
     )
     task = conversation_task(row, events=events, package=package).model_copy(
         update={
-            "tags": ("train", "preparation-planning", "prompt-only-judge"),
+            "tags": ("train", "preparation-planning"),
             "labels": {"source_id": SOURCE_ID, "native_batch_index": str(native["batch_index_id"])},
         }
     )

@@ -117,7 +117,7 @@ def test_convert_builds_the_mcq_task_from_the_package_bytes() -> None:
     prompt = task.context.events[0].content
     assert prompt.startswith("Which replacement maps the labels below?")
     assert "Return one option letter from A through D." in prompt
-    assert set(task.tags) >= {"qa", "mcq", "nemotron"}
+    assert set(task.tags) >= {"qa", "mcq"}
 
 
 def test_reference_reply_passes_and_an_empty_reply_scores_zero() -> None:

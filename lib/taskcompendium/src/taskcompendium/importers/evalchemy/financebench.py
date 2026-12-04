@@ -22,4 +22,4 @@ def convert_finance(row: RawRow, _context: ConversionContext) -> TaskSpec:
         spec=financebench_spec(row.data["question"], str(row.data["answer"])),
         evidence=dict(row.data),
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:FinanceBench")})
+    return task.model_copy(update={"tags": ("eval",)})

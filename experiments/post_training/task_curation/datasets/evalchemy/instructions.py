@@ -64,7 +64,7 @@ def instruction_source(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="instruction-following",
-            tags=("eval", "source:evalchemy", "benchmark", "instruction-following"),
+            tags=("eval", "benchmark", "instruction-following"),
             count=population,
             task_format=TaskFormat.TASKSPEC,
         ),

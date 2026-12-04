@@ -29,7 +29,6 @@ from taskcompendium.importers.evaluation_harness import (
     convert_choice_document,
     convert_generation_document,
     generation_item,
-    original_task_name,
     read_choice_file,
 )
 from taskcompendium.importers.evaluation_harness import (
@@ -73,7 +72,7 @@ def evaluation_source(
             upstream_name=name,
             build_path="Evalchemy",
             family=protocol.operation.value,
-            tags=("eval", "benchmark", "benchmark:" + protocol.benchmark),
+            tags=("eval", "benchmark"),
             count=protocol.expected_population,
         ),
         config=EvaluationCorpusRecipe(
@@ -125,7 +124,7 @@ def multiple_choice_evaluation(
                     if policy.pool_file
                     else {}
                 ),
-                convert=partial(convert_choice_document, benchmark=benchmark),
+                convert=partial(convert_choice_document),
                 version=EXPLICIT_TEMPLATE_VERSION,
                 intended_use=IntendedUse.EVAL,
             ),
@@ -178,7 +177,7 @@ def lm_eval_multiple_choice(
         name="evalchemy-" + name,
         source=replace(source, read=partial(read_choice_file, template=template)),
         inputs=inputs,
-        convert=partial(convert_choice_document, benchmark=name),
+        convert=partial(convert_choice_document),
         version=version,
         intended_use=IntendedUse.EVAL,
     )
@@ -190,14 +189,7 @@ def lm_eval_multiple_choice(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="likelihood-choice",
-            tags=(
-                "eval",
-                "source:evalchemy",
-                "single-turn",
-                "benchmark",
-                "family:likelihood",
-                "task:" + original_task_name(template),
-            ),
+            tags=("eval", "benchmark"),
             count=population,
         ),
         config=EvaluationCorpusRecipe(
@@ -317,7 +309,7 @@ def _compile_lm_eval_text_generation(
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="short-answer",
-            tags=("eval", "source:evalchemy", "benchmark", "family:short-answer"),
+            tags=("eval", "benchmark"),
             count=dataset.population,
         ),
         config=EvaluationCorpusRecipe(
@@ -325,7 +317,7 @@ def _compile_lm_eval_text_generation(
                 name="evalchemy-" + dataset.name,
                 source=replace(dataset.source, read=partial(read_lm_eval_generation, template=template)),
                 inputs={"fewshot": replace(dataset.source, files=(dataset.pool_file,), read=None)} if shots else {},
-                convert=partial(convert_generation_document, benchmark=dataset.name),
+                convert=partial(convert_generation_document),
                 grader=grader,
                 version=scorer_revision("harness_generation"),
                 intended_use=IntendedUse.EVAL,

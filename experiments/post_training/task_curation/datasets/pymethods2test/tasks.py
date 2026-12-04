@@ -243,7 +243,7 @@ def convert_pymethods(row: RawRow, context: ConversionContext) -> TaskSpec | Imp
                     for item in sorted(private, key=lambda item: item.path)
                 ),
             ),
-            "tags": ("root-delivery", "pymethods2test"),
+            "tags": ("pymethods2test",),
             "labels": {
                 **task.labels,
                 "pymethods2test_delivery_version": VERSION,
@@ -276,7 +276,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                     "digest-pinned prepared image; the SHARED grader and RootDeliveryContract bind at "
                     "conversion (rule C)"
                 ),
-                tags=("pymethods2test", "language:python", "root-delivery"),
+                tags=("pymethods2test",),
                 notes=NOTES,
             ),
             config=CurationRecipe(

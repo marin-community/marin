@@ -163,7 +163,7 @@ def convert_cli(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportRe
                 DeliveredVerifierFile(name="run-tests.sh", mode=0o755, sha256=hashlib.sha256(tests).hexdigest()),
             ),
         ),
-        tags=("cli-gym", "root-delivery"),
+        tags=("cli-gym",),
         labels={
             "native_import_version": VERSION,
             "upstream_parser_revision": UPSTREAM_REVISION,

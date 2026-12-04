@@ -338,7 +338,7 @@ so one slow ledger cannot hold the page. The Atlas has no Archive page; archived
 review data stays available through the source Evidence pages and the API.
 
 **Use** comes from the registered converter's explicit TRAIN or EVAL policy. A
-benchmark tag describes a source and never overrides TRAIN. Historical declarations
+source's intended use is a typed field, never a tag override. Historical declarations
 without recorded Use display Unknown.
 
 **Contamination** is computed from each source's lexical-decontamination record:
@@ -394,9 +394,9 @@ The source Evidence page carries the per-value task-count breakdown, and for
 judge-graded sources the judge profile: rubric kind (reference, checklist or
 labels), reference versus no-reference, and the exact-gate setting. The derived
 contract fields (`agentic`, turn shape, reply-only delivery, workspace-graded)
-follow the same census and replace hand-written shape tags; a declared shape tag
-that contradicts the derived shape fails ingestion, so the two can never
-disagree in the catalog.
+follow the same census and replace hand-written shape tags; declarations carry
+no grader-fact, shape or language tags at all, so the census is the only source
+of these facts in the catalog.
 
 **Oversight level** is likewise derived, never hand-declared: the curation
 pipeline reads the current-pin QA evidence and attaches the strongest level it

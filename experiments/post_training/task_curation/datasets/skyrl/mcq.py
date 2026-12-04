@@ -94,7 +94,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.GPQA,
                 family="qa-multiple-choice",
-                tags=("rlvr", "benchmark", "license:cc-by-4.0", "gym/mcq"),
+                tags=("rlvr", "benchmark"),
                 task_format=TaskFormat.TASKSPEC,
             ),
             config=CurationRecipe(
@@ -123,7 +123,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="MarinSkyRL",
                 origin=SourceOrigin.NEMOTRON,
                 family="qa-multiple-choice",
-                tags=("rlvr", "license:cc-by-4.0", "gym/mcq"),
+                tags=("rlvr",),
             ),
             config=CurationRecipe(
                 name="openscience",

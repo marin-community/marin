@@ -60,7 +60,7 @@ def convert_problem(row: RawRow, _context: ConversionContext) -> NormalizedTask 
     events = (TextMessage(role="user", content=native["problem"]),)
     task = conversation_task(row, events=events, package=package).model_copy(
         update={
-            "tags": ("train", "math", "judge", "reference", "big-math"),
+            "tags": ("train", "math", "big-math"),
             "labels": {
                 "source_id": SOURCE_ID,
                 "native_source": native["source"],

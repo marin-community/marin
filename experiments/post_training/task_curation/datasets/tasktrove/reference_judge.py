@@ -123,7 +123,7 @@ def reference_judge_task(
             # The archived conversion tagged these tasks for the native Harbor census;
             # the repair re-declares them as judged verifyit tasks. This family grades
             # against its archived standard answer, so the rubric carries a reference.
-            "tags": ("judge", "reference", "freeform"),
+            "tags": (),
         }
     )
     return rewritten_task(repaired, original=event.content, reason=REWRITE_REASON)

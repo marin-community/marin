@@ -12,7 +12,7 @@ from pathlib import Path
 from finestore.rl.difficulty import DifficultyGap, difficulty_gap_reason, require_difficulty_gaps
 from rigging.filesystem.s3_compat import configure_coreweave_s3
 from taskcompendium.harbor.adapter import declared_execution_limits, unsupported_harbor_contract, write_harbor_task
-from taskcompendium.harbor.native_package import write_native_task
+from taskcompendium.harbor.native_package import is_native_harbor_task, write_native_task
 from taskcompendium.harbor.runtime import write_source_runtime
 from taskcompendium.identity import canonical_sha256
 from taskcompendium.models import ExecutionRequirements, NoGrader, TaskSpec, judge_spec
@@ -61,7 +61,7 @@ def bundle_declared_judge_model(task: TaskSpec) -> str | None:
     before staging, so no written bundle exists yet. Returns None when the bundle
     declares no judge or its template carries no default to resolve.
     """
-    if not isinstance(task.grader, NoGrader) or "harbor" not in task.tags:
+    if not is_native_harbor_task(task):
         return None
     resource = next((file for file in task.resources.verifier if file.path == "task.toml"), None)
     if resource is None:
@@ -129,7 +129,7 @@ def prepare_source(source: DifficultySource, root: Path) -> PreparedSource:
         selected = next(item for item in source.sample.tasks if item.task_id == task.id)
         if selected.task_sha256 != contract["task_sha256"]:
             raise ValueError("Prepared task differs from the frozen sample receipt")
-        native = isinstance(task.grader, NoGrader) and "harbor" in task.tags
+        native = is_native_harbor_task(task)
         reason = None if native else unsupported_harbor_contract(task)
         if reason is not None:
             reason = source_gap_reason(DifficultyGap.EXECUTABILITY_ADMISSION_PENDING, reason)

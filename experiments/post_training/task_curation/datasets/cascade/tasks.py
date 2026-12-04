@@ -75,7 +75,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 subset=subset,
                 build_path="Cascade-2 training intake",
                 family="mixed",
-                tags=("license:odc-by",),
+                tags=(),
                 task_format=TaskFormat.TASKSPEC,
                 notes=(
                     f"Original NeMo terminal graders {SCORER_REVISION}; "

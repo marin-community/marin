@@ -1450,8 +1450,6 @@ class QualifiedSourceDeclaration(SourceDeclaration):
             )
             if measurement.safety is not self.daytona_safety:
                 raise ValueError("Daytona safety must match the actor census")
-        if self.origin is SourceOrigin.EVALCHEMY and "eval" not in self.tags:
-            raise ValueError("Evalchemy benchmarks must be marked for evaluation")
         return self
 
 

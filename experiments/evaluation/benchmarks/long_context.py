@@ -101,7 +101,7 @@ def mrcr_source(*, name: str, max_context: int) -> RlDataSource[EvaluationCorpus
             build_path="Evalchemy",
             origin=SourceOrigin.EVALCHEMY,
             family="long-context",
-            tags=("eval", "source:evalchemy", "benchmark", "long-context", "retrieval"),
+            tags=("eval", "benchmark", "long-context", "retrieval"),
             count=MRCR_SOURCE_POPULATION,
         ),
         config=EvaluationCorpusRecipe(
@@ -158,7 +158,7 @@ def sources() -> list[RlDataSource[EvaluationCorpusRecipe]]:
                 build_path="Evalchemy",
                 origin=SourceOrigin.EVALCHEMY,
                 family="long-context",
-                tags=("eval", "source:evalchemy", "benchmark", "long-context", "graph"),
+                tags=("eval", "benchmark", "long-context", "graph"),
                 count=1150,
             ),
             config=EvaluationCorpusRecipe(

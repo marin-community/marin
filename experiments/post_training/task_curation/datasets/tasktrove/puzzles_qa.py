@@ -152,7 +152,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 build_path="TaskTrove",
                 origin=SourceOrigin.TASKTROVE,
                 family="math-answer",
-                tags=("rlvr", "qa-format-repair", "converted"),
+                tags=("rlvr",),
                 count=6921,
                 notes=(
                     "QA-format repair of TaskTrove:laion__all-puzzles-v2: non-agentic one-message "

@@ -99,7 +99,7 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 family="terminal",
                 task_format=TaskFormat.HARBOR,
                 data_restriction=DataRestriction.OPEN,
-                tags=("license:cc-by-4.0",),
+                tags=(),
                 notes=(
                     f"TRAIN under {ruling['authority']}: {ruling['reason']} "
                     "The upstream config is full and its named split remains test. Verified (200) and sample (20) "

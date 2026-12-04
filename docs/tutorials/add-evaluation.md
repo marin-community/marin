@@ -126,7 +126,7 @@ def convert_mmlu_redux(row: RawRow, context: ConversionContext) -> TaskSpec:
         ),
         evidence={**row.data, "choices": choices},
     )
-    return task.model_copy(update={"tags": ("eval", "source:zeroeval", "benchmark:MMLU-Redux")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def mmlu_redux_item(task: TaskSpec) -> EvaluationItem:

@@ -393,7 +393,7 @@ def convert_instruction_following(row: RawRow, context: ConversionContext) -> No
     )
     package = verifyit_package(spec, (resource,), environment=required_grader_environment(context))
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("judge", "instruction-following")})
+    task = normalized.task.model_copy(update={"tags": ("instruction-following",)})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -434,7 +434,7 @@ def convert_abstention(row: RawRow, context: ConversionContext) -> NormalizedTas
     )
     package = verifyit_package(spec, environment=required_grader_environment(context))
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("judge", "abstention")})
+    task = normalized.task.model_copy(update={"tags": ("abstention",)})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -489,7 +489,7 @@ def convert_multichallenge(row: RawRow, context: ConversionContext) -> Normalize
     )
     package = verifyit_package(spec, (resource,), environment=required_grader_environment(context))
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("judge", "multichallenge")})
+    task = normalized.task.model_copy(update={"tags": ("multichallenge",)})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -521,7 +521,7 @@ def convert_jailbreak(row: RawRow, context: ConversionContext) -> NormalizedTask
     )
     package = verifyit_package(spec, environment=required_grader_environment(context))
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("judge", "jailbreak", str(policy))})
+    task = normalized.task.model_copy(update={"tags": ("jailbreak", str(policy))})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -578,7 +578,7 @@ def convert_genrm(row: RawRow, context: ConversionContext) -> NormalizedTask | I
     )
     package = verifyit_package(spec, environment=required_grader_environment(context))
     normalized = blend_task(row, request, package, changes=tuple(changes))
-    task = normalized.task.model_copy(update={"tags": ("judge", "preference", "genrm-absolute")})
+    task = normalized.task.model_copy(update={"tags": ("preference",)})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -599,7 +599,7 @@ def convert_lean(row: RawRow, context: ConversionContext) -> NormalizedTask | Im
         answer_path=DEFAULT_OUTPUT,
     )
     normalized = blend_task(row, request, package)
-    task = normalized.task.model_copy(update={"tags": ("lean", "proof", "compiler")})
+    task = normalized.task.model_copy(update={"tags": ("lean", "proof")})
     return NormalizedTask(task, normalized.changes)
 
 
@@ -764,7 +764,7 @@ def _semantic_tool_action(
     package = verifyit_package(spec, environment=required_grader_environment(context))
     answer_type = AnswerType.NATIVE_ACTION if request.tools else AnswerType.TEXT
     normalized = blend_task(row, request, package, answer_type)
-    update: dict[str, Any] = {"tags": ("judge", "tool-use")}
+    update: dict[str, Any] = {"tags": ("tool-use",)}
     if request.tools:
         update["answer_format"] = FinalAction(max_calls=1)
     task = normalized.task.model_copy(update=update)

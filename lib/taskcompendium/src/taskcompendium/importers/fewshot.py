@@ -212,4 +212,4 @@ def convert_generation(row: RawRow, context: ConversionContext, *, scorer: str) 
             environment=required_grader_environment(context),
         ),
         evidence=row.data,
-    ).model_copy(update={"tags": ("eval", "source:lm-eval", "checkpoint")})
+    ).model_copy(update={"tags": ("eval", "checkpoint")})

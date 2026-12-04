@@ -732,7 +732,7 @@ def test_mopd_preference_components_convert_through_the_genrm_judge(staged, path
     task = converted_task(RECIPES[pipeline_name("mopd", path)], COMPONENT_ROWS[path], inputs=staged)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
-    assert task.tags == ("judge", "preference", "genrm-absolute")
+    assert task.tags == ("preference",)
     recipe = RECIPES[pipeline_name("mopd", path)]
     assert recipe.version == "10"
     assert recipe.rubric is not None
@@ -748,7 +748,7 @@ def test_mopd_swe_components_convert_through_the_tool_action_judge(staged, path)
     spec = verifyit_spec(task.grader)
     assert isinstance(spec, JudgeSpec)
     assert task.answer_type == AnswerType.NATIVE_ACTION
-    assert task.tags == ("judge", "tool-use")
+    assert task.tags == ("tool-use",)
     recipe = RECIPES[pipeline_name("mopd", path)]
     assert recipe.version == "10"
     assert recipe.controls is not None

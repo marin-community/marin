@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 from click.testing import CliRunner
 from finestore.rl.curation import CurationCatalog
+from taskcompendium.pipeline.models import IntendedUse
 
 from experiments.post_training.glm import GLM_BULK_TOKEN_ENV
 from experiments.post_training.task_curation.count_inputs import parquet_counts
@@ -49,7 +50,11 @@ def test_cli_catalog_preserves_archived_packets_and_reuses_curation_for_new_rubr
     source = replace(
         source,
         config=resource_recipe(
-            replace(source.config, source=replace(source.config.source, repo="open-athena/math500-fixture"))
+            replace(
+                source.config,
+                source=replace(source.config.source, repo="open-athena/math500-fixture"),
+                intended_use=IntendedUse.TRAIN,
+            )
         ),
         info=replace(
             source.info,

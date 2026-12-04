@@ -79,7 +79,7 @@ def convert_precise_if(row: RawRow, context: ConversionContext) -> TaskSpec | Im
     task = conversation_task(row, events=events, package=package)
     return task.model_copy(
         update={
-            "tags": ("train", "instruction-following", "prompt-only-judge"),
+            "tags": ("train", "instruction-following"),
             "labels": {"source_id": SOURCE_ID, "native_id": native["id"]},
         }
     )

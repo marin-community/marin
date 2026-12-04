@@ -175,7 +175,7 @@ def convert_gpqa(row: RawRow, context: ConversionContext) -> TaskSpec:
         package=source_package("gpqa", {"expected": expected}, environment=required_grader_environment(context)),
         evidence=dict(row.data),
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:GPQADiamond")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def mmlu_example(example: Mapping[str, Any], *, including_answer: bool) -> str:
@@ -219,7 +219,7 @@ def convert_mmlu(row: RawRow, context: ConversionContext) -> TaskSpec:
         ),
         evidence={**row.data, "prompt_variants": variants},
     )
-    return task.model_copy(update={"tags": ("eval", "source:evalchemy", "benchmark:MMLUPro")})
+    return task.model_copy(update={"tags": ("eval",)})
 
 
 def reasoning_item(task: TaskSpec, *, benchmark: str) -> EvaluationItem:

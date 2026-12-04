@@ -220,7 +220,6 @@ def sources() -> list[RlDataSource[CurationRecipe]]:
                 upstream_name=dataset,
                 build_path="Prime Intellect verified SWE intake",
                 family="swe-repo",
-                tags=("license:cc-by-4.0",) if dataset == "Scale-SWE-Verified" else ("license:apache-2.0",),
                 task_format=TaskFormat.HARBOR,
                 notes=(
                     f"Digest-pinned source image and original scoring contract; taskset code {TASKSET_REVISION}. "

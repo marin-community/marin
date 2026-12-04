@@ -236,7 +236,7 @@ def convert_endless(row: RawRow, context: ConversionContext) -> TaskSpec | Impor
                     for item in sorted(private, key=lambda item: item.path)
                 ),
             ),
-            "tags": ("root-delivery", "endless", "pristine-sif"),
+            "tags": ("endless",),
             "labels": {
                 **task.labels,
                 "endless_delivery_version": VERSION,
@@ -325,7 +325,7 @@ def cohort_sources(
                 build_path=(
                     "Combined original-pair cohort at the upstream pin; pristine per-folder image runtimes preserved"
                 ),
-                tags=("endless", "terminal", "pristine-sif", "cohort:original-pair"),
+                tags=("endless", "terminal"),
                 notes=(
                     "The verified original-pair cohort (2,069 of the 2,079 census tasks; the ten nop-only v2 rows "
                     "never completed original oracle pairs). The declared conversion reproduces the sealed cohort's "
