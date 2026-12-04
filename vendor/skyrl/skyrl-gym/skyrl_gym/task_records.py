@@ -1,7 +1,6 @@
 """Convert model evidence and verifier results to the task execution records."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
 from typing import Any
 
 from rltypes.rollouts import ModelTurn, Transition
@@ -26,37 +25,6 @@ def episode_prompt(task: TaskSpec) -> Prompt:
         tuple(conversation_messages(task.context.events)),
         {"tools": tools} if tools else {},
     )
-
-
-@dataclass(frozen=True)
-class TaskTransition:
-    """A task episode's observations and training signals for one model turn."""
-
-    done: bool
-    observations: tuple[dict[str, Any], ...] = ()
-    reset_conversation: tuple[dict[str, Any], ...] | None = None
-    token_ids: tuple[int, ...] | None = None
-    metrics: dict[str, Any] = field(default_factory=dict)
-    reward: float | None = None
-    grade: GradeResult | None = None
-    task_grade: GradeResult | None = None
-    token_rewards: tuple[float, ...] | None = None
-    token_credit: tuple[float, ...] | None = None
-    reward_components: dict[str, float] = field(default_factory=dict)
-
-    def for_harness(self) -> Transition:
-        return Transition(
-            done=self.done,
-            observations=self.observations,
-            token_ids=self.token_ids,
-            metrics=self.metrics,
-            reward=self.reward,
-            grade=self.grade,
-            task_grade=self.task_grade,
-            token_rewards=self.token_rewards,
-            token_credit=self.token_credit,
-            reward_components=self.reward_components,
-        )
 
 
 def skipped_grade(reason: str, *, diagnostics: dict | None = None) -> GradeResult:
@@ -107,9 +75,9 @@ def grade_result(verification: VerificationResult) -> GradeResult:
 
 def graded_transition(
     turn: ModelTurn, verification: VerificationResult, reward: RewardResult, metrics: dict
-) -> TaskTransition:
+) -> Transition:
     reward.validate_for(rollout_evidence(turn))
-    return TaskTransition(
+    return Transition(
         done=True,
         reward=reward.optimization_reward,
         token_rewards=reward.token_rewards,

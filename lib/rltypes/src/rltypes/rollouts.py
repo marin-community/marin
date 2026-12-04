@@ -105,6 +105,7 @@ class Transition:
     token_rewards: tuple[float, ...] | None = None
     token_credit: tuple[float, ...] | None = None
     reward_components: dict[str, float] = field(default_factory=dict)
+    reset_conversation: tuple[dict[str, Any], ...] | None = None
 
 
 @dataclass(frozen=True)

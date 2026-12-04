@@ -4,13 +4,12 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, Transition
 from rltypes.grading import GradeResult, Outcome
 from verifyit.adapters.open_instruct_ifeval import compute_score as instruction_score
 from verifyit.modes.grade_mcq import grade_mcq_candidate
 from verifyit.spec import McqSpec
 
-from skyrl_gym.task_records import TaskTransition
 from skyrl_gym.envs.aime.verifier import AIMERewardPolicy, AIMEVerifier
 from skyrl_gym.envs.cat_count.reward import TARGET_WORD, cat_count_score
 from skyrl_gym.envs.sequence.reward import sequence_score
@@ -35,17 +34,17 @@ def ground_truth(extras: dict[str, Any]) -> Any:
     return specification["ground_truth"]
 
 
-def grade_gsm8k(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_gsm8k(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     method = config.get("reward_method", "strict")
     score = (
         0.0
         if method == "final_line" and turn.stop_reason not in COMPLETED_STOP_REASONS
         else gsm8k_score(turn.text, ground_truth(extras), method=method)
     )
-    return TaskTransition(done=True, reward=score, grade=GradeResult(Outcome.GRADED, score))
+    return Transition(done=True, reward=score, grade=GradeResult(Outcome.GRADED, score))
 
 
-def grade_aime(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_aime(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     verifier = AIMEVerifier(
         ground_truth=ground_truth(extras),
         evaluation_token_budget=int(config.get("evaluation_token_budget", 8192)),
@@ -70,10 +69,10 @@ def grade_aime(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
     return graded_transition(turn, verification, reward, metrics)
 
 
-def grade_cat_count(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_cat_count(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     count = int(extras["extra_info"]["n"])
     score = cat_count_score(turn.text, count, word=extras["extra_info"].get("word", TARGET_WORD), stop_reason=turn.stop_reason)
-    return TaskTransition(
+    return Transition(
         done=True,
         reward=score.reward,
         grade=GradeResult(Outcome.GRADED, float(score.exact), passed=score.exact),
@@ -88,11 +87,11 @@ def grade_cat_count(turn: ModelTurn, config: dict, extras: dict) -> TaskTransiti
     )
 
 
-def grade_sequence(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransition:
+def grade_sequence(turn: ModelTurn, _config: dict, extras: dict) -> Transition:
     items = [str(item) for item in extras["extra_info"]["items"]]
     count = int(extras["extra_info"].get("n", len(items)))
     score = sequence_score(turn.text, items, stop_reason=turn.stop_reason)
-    return TaskTransition(
+    return Transition(
         done=True,
         reward=score.reward,
         grade=GradeResult(Outcome.GRADED, float(score.exact), passed=score.exact),
@@ -106,14 +105,14 @@ def grade_sequence(turn: ModelTurn, _config: dict, extras: dict) -> TaskTransiti
     )
 
 
-def grade_mcq(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_mcq(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     expected = str(ground_truth(extras)).strip().upper()
     answer = extract_mcq_answer(turn.text)
     reward = grade_mcq_candidate(McqSpec(expected=expected, options=26), answer or "").reward
-    return TaskTransition(done=True, reward=reward, grade=GradeResult(Outcome.GRADED, reward))
+    return Transition(done=True, reward=reward, grade=GradeResult(Outcome.GRADED, reward))
 
 
-def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     use_verifyit = bool(config.get("verifyit_enabled", False))
     result = (
         grade_standalone_instructions(turn.text, ground_truth(extras))
@@ -127,26 +126,26 @@ def grade_ifeval(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
         if result.get("error_type")
         else VerificationResult.verified(reward, passed=result["acc"] if use_verifyit else None, diagnostics=metrics)
     )
-    return TaskTransition(done=True, reward=reward, grade=grade_result(verification), metrics=metrics)
+    return Transition(done=True, reward=reward, grade=grade_result(verification), metrics=metrics)
 
 
-def grade_nupa(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_nupa(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     try:
         expected = ground_truth(extras)
         parse_ground_truth(expected)
     except ValueError:
         logger.exception("Invalid NUPA ground truth")
-        return TaskTransition(done=True, reward=0.0, grade=GradeResult(Outcome.INFRA_ERROR, None, "Invalid NUPA task"))
+        return Transition(done=True, reward=0.0, grade=GradeResult(Outcome.INFRA_ERROR, None, "Invalid NUPA task"))
     verification = NUPAVerifier(ground_truth=expected).verify(rollout_evidence(turn))
     if verification.status != VerificationStatus.VERIFIED:
-        return TaskTransition(
+        return Transition(
             done=True,
             reward=0.0,
             grade=grade_result(verification),
             metrics={"verifier_error": verification.reason},
         )
     assert verification.score is not None
-    return TaskTransition(
+    return Transition(
         done=True,
         reward=verification.score,
         grade=grade_result(verification),
@@ -158,7 +157,7 @@ def grade_nupa(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
     )
 
 
-def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
+def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> Transition:
     use_verifyit = bool(config.get("verifyit_enabled", False))
     specification = extras.get("reward_model")
     expected = specification.get("ground_truth") if isinstance(specification, Mapping) else None
@@ -166,7 +165,7 @@ def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> TaskTran
         expected = normalize_ground_truth(expected)
     except (TypeError, ValueError):
         logger.exception("Invalid Reasoning Gym ground truth")
-        return TaskTransition(
+        return Transition(
             done=True,
             reward=0.0,
             grade=GradeResult(Outcome.INFRA_ERROR, None, "Invalid Reasoning Gym task"),
@@ -175,15 +174,15 @@ def grade_reasoning_gym(turn: ModelTurn, config: dict, extras: dict) -> TaskTran
     try:
         reward = score_response(turn.text, expected, verifyit_enabled=use_verifyit)
     except (RuntimeError, ValueError) as error:
-        return TaskTransition(
+        return Transition(
             done=True,
             reward=0.0,
             grade=GradeResult(
                 Outcome.INFRA_ERROR, None, "Verifier failed", diagnostics={"error_type": type(error).__name__}
             ),
         )
-    return TaskTransition(done=True, reward=reward, grade=GradeResult(Outcome.GRADED, reward))
+    return Transition(done=True, reward=reward, grade=GradeResult(Outcome.GRADED, reward))
 
 
-def grade_prompt_only(turn: ModelTurn, config: dict, extras: dict) -> TaskTransition:
-    return TaskTransition(done=True, reward=0.0, grade=GradeResult(Outcome.GRADED, 0.0))
+def grade_prompt_only(turn: ModelTurn, config: dict, extras: dict) -> Transition:
+    return Transition(done=True, reward=0.0, grade=GradeResult(Outcome.GRADED, 0.0))

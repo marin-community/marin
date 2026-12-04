@@ -28,7 +28,6 @@ from skyrl_gym.answer_tasks import (
 from skyrl_gym.closure_task import STRUCTURE_CLOSURE_SESSION, ClosureReplaySession
 from skyrl_gym.nemotron_tasks import NemotronTaskSession
 from skyrl_gym.sql_tasks import SQLTaskSession, SeededSQLTaskSession
-from skyrl_gym.task_records import TaskTransition
 from skyrl_gym.task_sessions import (
     AnswerTaskSession,
     CodeTaskSession,
@@ -42,7 +41,7 @@ from skyrl_gym.tool_protocol_task import ToolProtocolReplaySession
 class TaskEpisode(Protocol):
     async def prepare(self) -> Prompt: ...
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition: ...
+    async def advance(self, turn: ModelTurn) -> Transition: ...
 
     async def grade(
         self, messages: tuple[dict, ...], *, stop_reason: str, outputs: dict[str, bytes]
@@ -66,7 +65,7 @@ class _StepEpisode:
         if transition.done:
             grade = await self.episode.grade((), stop_reason=turn.stop_reason, outputs={})
             transition = replace(transition, task_grade=grade)
-        return transition.for_harness()
+        return transition
 
     async def close(self) -> None:
         await self.episode.close()
@@ -92,8 +91,8 @@ class _NemotronHarness:
                 transition = replace(transition, task_grade=grade)
             session.record(
                 observations=transition.observations if transition.done else (),
-                data=transition.for_harness().data,
                 metrics=transition.metrics,
+                transition=transition,
             )
             if transition.done:
                 return

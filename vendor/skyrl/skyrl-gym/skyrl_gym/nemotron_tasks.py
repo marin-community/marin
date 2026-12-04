@@ -9,10 +9,10 @@ from typing import Any
 
 import reasoning_gym
 import requests
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, Transition
 from rolloutengine.models import LENGTH_STOP_REASON, Prompt
 from shellbox.machine import ExitReason, Machine
-from skyrl_gym.task_records import TaskTransition, episode_prompt
+from skyrl_gym.task_records import episode_prompt
 from skyrl_gym.source_task import session_parameters
 from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import TaskRolloutSpec
@@ -138,7 +138,7 @@ class NemotronTaskSession:
         start = episode_prompt(self.task)
         return Prompt(start.messages, {**start.options, **options})
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         self.turns += 1
         action = final_answer_text(turn.text)
         message = {**turn.message, "content": action}
@@ -146,7 +146,7 @@ class NemotronTaskSession:
         if self.agent == NS_TOOLS_AGENT and turn.stop_reason == LENGTH_STOP_REASON and message.get("tool_calls"):
             grade = GradeResult(Outcome.UNAVAILABLE, None, "The model stopped within a tool call")
             self.grades.append(grade)
-            return TaskTransition(done=True, reward=0.0, grade=grade)
+            return Transition(done=True, reward=0.0, grade=grade)
         try:
             transition = await self._advance(action, message, diagnostics, turn.stop_reason)
         except (requests.RequestException, RuntimeError, ValueError, OSError) as error:
@@ -158,7 +158,7 @@ class NemotronTaskSession:
                 "error_message": str(error),
                 "grading_action": action,
             }
-            transition = TaskTransition(
+            transition = Transition(
                 done=True,
                 reward=0.0,
                 grade=GradeResult(Outcome.INFRA_ERROR, None, "Verifier failed", diagnostics=details),
@@ -177,7 +177,7 @@ class NemotronTaskSession:
             assert self.python is not None
             if self.python.failure is not None:
                 diagnostics["candidate_failure"] = self.python.failure.reason.value
-                return TaskTransition(
+                return Transition(
                     done=True,
                     reward=0.0,
                     grade=GradeResult(Outcome.GRADED, 0.0, passed=False, diagnostics=diagnostics),
@@ -185,7 +185,7 @@ class NemotronTaskSession:
                     metrics=diagnostics,
                 )
             if observations is not None and self.turns < self.max_turns:
-                return TaskTransition(
+                return Transition(
                     done=False,
                     observations=tuple(observations),
                     reward=0.0,
@@ -197,7 +197,7 @@ class NemotronTaskSession:
             assert self.ipi_session is not None
             observations = execute_tool_calls(self.ipi_session, message)
             if observations is not None and self.turns < self.max_turns and stop_reason != LENGTH_STOP_REASON:
-                return TaskTransition(
+                return Transition(
                     done=False,
                     observations=tuple(observations),
                     reward=0.0,
@@ -206,7 +206,7 @@ class NemotronTaskSession:
                 )
         if self.grading == GradingMode.SKIP and self.agent != LEAN_AGENT:
             diagnostics["graded"] = 0.0
-            return TaskTransition(
+            return Transition(
                 done=True,
                 reward=0.0,
                 grade=skipped_grade("Grading is skipped", diagnostics=diagnostics),
@@ -226,7 +226,7 @@ class NemotronTaskSession:
             reward = attempt.reward
             diagnostics.update(attempt.diagnostics)
             if attempt.correction is not None and self.turns < self.max_turns:
-                return TaskTransition(
+                return Transition(
                     done=False,
                     reward=0.0,
                     grade=GradeResult(Outcome.UNAVAILABLE, None, "A correction will replace the failed Lean attempt"),
@@ -245,7 +245,7 @@ class NemotronTaskSession:
         if diagnostics.get("error_type") in {"schema_error", "verification_error"} or any(
             diagnostics.get("instruction_errors", [])
         ):
-            return TaskTransition(
+            return Transition(
                 done=True,
                 reward=0.0,
                 grade=GradeResult(Outcome.INFRA_ERROR, None, "Verifier configuration failed", diagnostics=diagnostics),
@@ -255,7 +255,7 @@ class NemotronTaskSession:
         verification = VerificationResult.verified(
             reward, passed=reward >= 1.0, diagnostics={**diagnostics, "grading_action": action}
         )
-        return TaskTransition(done=True, reward=reward, grade=grade_result(verification), metrics=diagnostics)
+        return Transition(done=True, reward=reward, grade=grade_result(verification), metrics=diagnostics)
 
     async def _python_calls(self, message):
         calls = message.get("tool_calls") or []

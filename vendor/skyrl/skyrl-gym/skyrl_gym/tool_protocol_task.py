@@ -4,14 +4,14 @@ from dataclasses import replace
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, Transition
 from rolloutengine.models import Prompt
 from rolloutengine.models import TaskRolloutSpec
 from verifyit.tool_call_markup import TOOL_CLOSE, ToolCallStatus, classify_tool_call_continuation
 from shellbox.machine import Machine
 from rltypes.grading import GradeResult, Outcome
 
-from skyrl_gym.task_records import TaskTransition, episode_prompt
+from skyrl_gym.task_records import episode_prompt
 from skyrl_gym.source_task import session_parameters
 
 
@@ -37,7 +37,7 @@ class ToolProtocolReplaySession:
             options={"stop": [TOOL_CLOSE], "include_stop_str_in_output": True, "skip_special_tokens": False},
         )
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         status = classify_tool_call_continuation(turn.text)
         passed = status is ToolCallStatus.VALID
         self.result = GradeResult(
@@ -46,7 +46,7 @@ class ToolProtocolReplaySession:
             passed=passed,
             diagnostics={"protocol_status": status.value, "stop_reason": turn.stop_reason},
         )
-        return TaskTransition(
+        return Transition(
             done=True, reward=float(passed), grade=self.result, metrics={f"tool_protocol/{status.value}": 1.0}
         )
 

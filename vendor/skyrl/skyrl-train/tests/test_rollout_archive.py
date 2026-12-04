@@ -23,7 +23,6 @@ from rltypes.rollouts import ConversationRecord, ModelRequest, ModelTurn, Rollou
 from rolloutengine.models import Prompt, RolloutContractError
 from shellbox.backends.shellsim.machine import ShellSimMachineFactory
 from shellbox.machine import PackageSpec
-from skyrl_gym.task_records import TaskTransition
 from skyrl_train.config.utils import get_default_config
 from skyrl_train.evaluate import _WholeTrajectoryAccumulator, _collect_evaluation_rollouts, _persist_evaluation
 from skyrl_train.evaluation_pool import EvaluationPool
@@ -183,7 +182,7 @@ async def test_worker_archives_the_partial_rollout_before_propagating_a_fatal_mo
             return Prompt(({"role": "user", "content": "Question"},), {}, (1,))
 
         async def advance(self, _turn):
-            return TaskTransition(
+            return Transition(
                 False, observations=({"role": "user", "content": "Follow-up"},), token_ids=pinned_prompt
             )
 

@@ -9,10 +9,10 @@ from concurrent.futures import Executor
 from functools import partial
 from typing import Any
 
-from rltypes.rollouts import ModelTurn
+from rltypes.rollouts import ModelTurn, Transition
 from rolloutengine.models import Prompt
 from shellbox.machine import ExitReason, Machine
-from skyrl_gym.task_records import TaskTransition, episode_prompt
+from skyrl_gym.task_records import episode_prompt
 from skyrl_gym.source_task import session_parameters
 from rltypes.grading import GradeResult, Outcome
 from rolloutengine.models import TaskRolloutSpec
@@ -31,7 +31,7 @@ from skyrl_gym.python_execution import PythonKernel
 from skyrl_gym.task_records import terminal_grade
 from skyrl_gym.tools.search import SearchClient
 
-AnswerGrader = Callable[[ModelTurn, dict[str, Any], dict[str, Any]], TaskTransition]
+AnswerGrader = Callable[[ModelTurn, dict[str, Any], dict[str, Any]], Transition]
 logger = logging.getLogger(__name__)
 SEARCH_CODE_TIMEOUT = 10.0
 
@@ -97,7 +97,7 @@ class AnswerTaskSession:
         template_kwargs = self.extras.get("chat_template_kwargs", {})
         return Prompt(prompt.messages, {**prompt.options, "chat_template_kwargs": template_kwargs})
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         transition = await self.blocking.run(self.grader, turn, self.config, self.extras)
         assert transition.done and transition.grade is not None
         self.result = transition.grade
@@ -126,7 +126,7 @@ class MathTaskSession:
     async def prepare(self) -> Prompt:
         return episode_prompt(self.task)
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         reward = math_score(turn.text, self.expected, method="strict", format_score=0.2 / self.max_turns)
         correct = reward == 1.0
         grade = GradeResult(Outcome.GRADED, float(correct), passed=correct)
@@ -142,7 +142,7 @@ class MathTaskSession:
                 else "Now provide only the final numeric answer in the exact format: '#### ANSWER'."
             )
             observations = ({"role": "user", "content": prompt},)
-        return TaskTransition(
+        return Transition(
             done=done, observations=observations, reward=reward, grade=grade, metrics={"steps": len(self.grades)}
         )
 
@@ -173,7 +173,7 @@ class SearchTaskSession:
     async def prepare(self) -> Prompt:
         return episode_prompt(self.task)
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         for tag in ("</search>", "</answer>"):
             if tag in turn.text and turn.text.split(tag, 1)[1]:
                 raise ValueError(f"The model response must end at {tag}")
@@ -187,13 +187,13 @@ class SearchTaskSession:
         )
         self.grades.append(grade)
         if done:
-            return TaskTransition(done=True, reward=reward, grade=grade)
+            return Transition(done=True, reward=reward, grade=grade)
         match = re.search(r"<search>(.*?)</search>", turn.text, re.DOTALL)
         query = match.group(1) if match else None
         output = await self.blocking.run(self.tool.search, query)
         observation = "\n<information>" + output + "</information>\n"
         self.transcript.append(observation)
-        return TaskTransition(
+        return Transition(
             done=False,
             observations=({"role": "user", "content": observation},),
             reward=0.0,
@@ -237,11 +237,11 @@ class CodeTaskSession:
     async def prepare(self) -> Prompt:
         return episode_prompt(self.task)
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         code = extract_code_from_model(turn.text)
         if not self.tests:
             self.result = GradeResult(Outcome.INFRA_ERROR, None, "Invalid LCB task")
-            return TaskTransition(
+            return Transition(
                 done=True,
                 reward=0.0,
                 grade=self.result,
@@ -258,9 +258,9 @@ class CodeTaskSession:
                 "Code verification unavailable",
                 diagnostics={"error_type": type(error).__name__, "error_message": str(error)},
             )
-            return TaskTransition(done=True, reward=0.0, grade=self.result)
+            return Transition(done=True, reward=0.0, grade=self.result)
         self.result = GradeResult(Outcome.GRADED, reward)
-        return TaskTransition(done=True, reward=reward, grade=self.result, metrics={"parsed_code": code, **details})
+        return Transition(done=True, reward=reward, grade=self.result, metrics={"parsed_code": code, **details})
 
     async def grade(
         self, messages: tuple[dict[str, Any], ...], *, stop_reason: str, outputs: dict[str, bytes]
@@ -294,7 +294,7 @@ class SearchCodeTaskSession:
         await self.python.start()
         return episode_prompt(self.task)
 
-    async def advance(self, turn: ModelTurn) -> TaskTransition:
+    async def advance(self, turn: ModelTurn) -> Transition:
         self.transcript.append(turn.text)
         done = len(self.grades) + 1 >= self.max_turns or ("<solution>" in turn.text and "</solution>" in turn.text)
         reward = math_score("\n".join(self.transcript), self.expected) if done else 0.0
@@ -305,7 +305,7 @@ class SearchCodeTaskSession:
         )
         self.grades.append(grade)
         if done:
-            return TaskTransition(done=True, reward=reward, grade=grade)
+            return Transition(done=True, reward=reward, grade=grade)
         match = re.search(r"<tool>(.*?)</tool>", turn.text, re.DOTALL)
         tool = re.search(r"<(\w+)>(.*?)</\1>", match.group(1), re.DOTALL) if match else None
         if tool is None:
@@ -325,7 +325,7 @@ class SearchCodeTaskSession:
         else:
             output = f"Unknown tool: {tool.group(1)}"
         self.transcript.append(output)
-        return TaskTransition(
+        return Transition(
             done=False,
             observations=({"role": "user", "content": output},) if output else (),
             reward=0.0,
