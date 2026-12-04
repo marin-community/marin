@@ -671,10 +671,11 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
     looked = {"role": "assistant", "content": "", "tool_calls": [call]}
     listing = {"role": "tool", "tool_call_id": "call-1", "content": "a.py"}
     rejected = {"role": "assistant", "content": "It is fixed."}
-    correction = {"role": "user", "content": "Every response must call a tool."}
+    correction = {"role": "user", "content": "Tool call error:\n\nEvery response must call a tool."}
     # The harness sends the history back with the reply's reasoning attached, and leaves a rejected reply out.
     sent_back = [*task, {**looked, "reasoning": "Look first."}, listing]
     evidence = {
+        "item": {"operation": {"kind": "agent_episode", "harness": {"kind": "mini-swe-agent"}}},
         "conversations": [
             conversation([*task, looked], "Look first."),
             conversation([*sent_back, rejected], "Done, I think."),
@@ -682,7 +683,7 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
             conversation(
                 [{"role": "user", "content": "Summarize the fix."}, {"role": "assistant", "content": "Done."}], ""
             ),
-        ]
+        ],
     }
 
     steps = attempt_trajectory(evidence)["steps"]
@@ -695,6 +696,10 @@ def test_attempt_trajectory_shows_history_once_when_each_request_starts_a_conver
         "",
     ]
     assert steps[2]["observation"]["results"] == [{"source_call_id": "call-1", "content": "a.py"}]
+    assert [step.get("annotations", {}).get("not_run") for step in steps[2:4]] == [
+        None,
+        "this reply has no valid tool call",
+    ]
 
 
 def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_terminal_output() -> None:
@@ -732,6 +737,7 @@ def test_attempt_trajectory_reads_terminus_replies_as_commands_and_their_termina
     assert ran["observation"]["results"] == [{"content": screen["content"]}]
     # The harness could not read this reply and ran none of it, so it keeps its text.
     assert (unread["message"], unread["tool_calls"]) == (broken["content"], [])
+    assert unread["annotations"] == {"not_run": "the harness could not parse this reply"}
     assert unread["observation"]["results"] == [{"content": rejection["content"]}]
     assert finished["message"] == "**Before the JSON**\n\n<tool_call>\n\n**Analysis**\n\nDone."
     assert finished["annotations"]["task_complete"] == "true"

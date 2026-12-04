@@ -30,6 +30,8 @@ export interface TranscriptStep {
   outputs: string[]
   usage: [string, number][]
   annotations: [string, string][]
+  /** Why the harness ran nothing from this reply; null when it ran. */
+  notRun: string | null
 }
 
 export interface Transcript {
@@ -49,6 +51,8 @@ export interface ToolArgument {
   tone: 'removed' | 'added' | null
 }
 
+/** The annotation a converter puts on a reply whose commands or tool calls the harness never ran. */
+const NOT_RUN = 'not_run'
 const INLINE_ARGUMENT_CHARS = 80
 const SUMMARY_CHARS = 60
 
@@ -113,7 +117,8 @@ export function transcriptFromTrajectory(trajectory: Trajectory): Transcript {
           .filter((result) => !result.source_call_id || !callIds.has(result.source_call_id))
           .map(observationText),
         usage: scalarCounts(step.metrics),
-        annotations: Object.entries(step.annotations ?? {}),
+        annotations: Object.entries(step.annotations ?? {}).filter(([name]) => name !== NOT_RUN),
+        notRun: step.annotations?.[NOT_RUN] ?? null,
       }
     }),
   }
@@ -165,6 +170,16 @@ export function wrappedOutput(text: string): Record<string, unknown> | null {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null
   const fields = parsed as Record<string, unknown>
   return Object.values(fields).some((value) => typeof value === 'string' && value.includes('\n')) ? fields : null
+}
+
+const ESCAPES: Record<string, string> = { n: '\n', t: '\t', '"': '"', '\\': '\\', '/': '/' }
+
+/**
+ * Text with JSON string escapes written out, so a script inside a reply that is not valid JSON reads
+ * as lines. This is a reading aid: the raw view keeps the reply as recorded.
+ */
+export function escapesWrittenOut(text: string): string {
+  return text.replace(/\\([nt"\\/])/g, (_, escaped: string) => ESCAPES[escaped])
 }
 
 /** Whether a message is JSON or similar markup, which is shown as written and not as prose. */

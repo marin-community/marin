@@ -9,6 +9,7 @@ import {
   stepSummary,
   toolArguments,
   transcriptFromTrajectory,
+  escapesWrittenOut,
   wrappedOutput,
   writtenAsData,
 } from '../src/utils/transcript.ts'
@@ -134,4 +135,9 @@ test('a reply written as JSON is not read as prose', () => {
 test('a numbered list keeps the numbers it was written with', () => {
   const [list] = blocks('3. third\n4. fourth\n7. seventh')
   assert.deepEqual(list.numbers, [3, 4, 7])
+})
+
+test('string escapes in an unreadable reply are written out for reading', () => {
+  const reply = String.raw`{"keystrokes": "echo \"hi\"\nsed 's/\\n/x/' a\tb`
+  assert.equal(escapesWrittenOut(reply), '{"keystrokes": "echo "hi"\nsed \'s/\\n/x/\' a\tb')
 })

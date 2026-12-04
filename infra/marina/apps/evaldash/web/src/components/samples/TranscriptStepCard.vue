@@ -8,7 +8,13 @@ import Prose from '@marina/Prose.vue'
 import ExpandableText from '@/components/samples/ExpandableText.vue'
 import JsonTree from '@/components/samples/JsonTree.vue'
 import TextOutput from '@/components/samples/TextOutput.vue'
-import { formatElapsed, toolArguments, writtenAsData, type TranscriptStep } from '@/utils/transcript'
+import {
+  escapesWrittenOut,
+  formatElapsed,
+  toolArguments,
+  writtenAsData,
+  type TranscriptStep,
+} from '@/utils/transcript'
 
 const props = defineProps<{ step: TranscriptStep; open: boolean; focused: boolean }>()
 defineEmits<{ focus: [] }>()
@@ -34,7 +40,9 @@ const SOURCE_BORDER: Record<string, string> = {
   agent: 'border-l-status-success',
   system: 'border-l-text-muted',
 }
-const borderClass = computed(() => SOURCE_BORDER[props.step.source] ?? 'border-l-surface-border')
+const borderClass = computed(() =>
+  props.step.notRun ? 'border-l-status-danger' : (SOURCE_BORDER[props.step.source] ?? 'border-l-surface-border'),
+)
 </script>
 
 <template>
@@ -64,13 +72,19 @@ const borderClass = computed(() => SOURCE_BORDER[props.step.source] ?? 'border-l
         class="font-mono normal-case tabular-nums"
       >{{ name }} {{ value }}</span>
       <button
-        v-if="step.raw && !writtenAsData(step.message)"
+        v-if="step.raw"
         class="ml-auto normal-case text-accent hover:text-accent-hover hover:underline"
         :aria-pressed="raw"
         title="Show the message exactly as recorded"
         @click="raw = !raw"
       >{{ raw ? 'Rendered' : 'Raw' }}</button>
     </header>
+
+    <p
+      v-if="step.notRun"
+      role="alert"
+      class="rounded border border-status-danger-border bg-status-danger-bg px-3 py-2 text-sm text-status-danger"
+    ><strong>Not run:</strong> {{ step.notRun }}. Nothing in it was executed.</p>
 
     <details v-if="step.reasoning" :open="reasoningOpen" @toggle="reasoningOpen = ($event.target as HTMLDetailsElement).open">
       <summary class="cursor-pointer text-xs text-text-muted hover:text-text-secondary">
@@ -79,7 +93,11 @@ const borderClass = computed(() => SOURCE_BORDER[props.step.source] ?? 'border-l
       <div class="mt-1 border-l-2 border-surface-border pl-3 text-[13px] text-text-secondary whitespace-pre-wrap [overflow-wrap:anywhere]">{{ step.reasoning }}</div>
     </details>
 
-    <ExpandableText v-if="raw || (step.message && writtenAsData(step.message))" :text="step.raw" :open="open" />
+    <ExpandableText v-if="raw" :text="step.raw" :open="open" />
+    <div v-else-if="step.message && writtenAsData(step.message)">
+      <p class="mb-1 text-[11px] text-text-muted">Shown with string escapes written out for reading. Raw has the exact text.</p>
+      <ExpandableText :text="escapesWrittenOut(step.message)" :open="open" />
+    </div>
     <div v-else-if="step.message">
       <div :class="longMessage && !messageOpen ? 'max-h-72 overflow-hidden' : ''" class="text-sm">
         <Prose :text="step.message" />

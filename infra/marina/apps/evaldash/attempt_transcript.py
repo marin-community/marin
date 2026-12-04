@@ -16,8 +16,15 @@ from typing import Any
 ATIF_SCHEMA_VERSION = "ATIF-v1.2"
 TERMINUS_HARNESS = "terminus-2"
 TERMINUS_COMMAND_TOOL = "bash_command"
-# Terminus opens its next prompt with this when it could not read a reply, and runs none of it.
-TERMINUS_REJECTION = "Previous response had parsing errors:"
+MINI_SWE_HARNESS = "mini-swe-agent"
+# How each harness opens its next prompt when it ran nothing from a reply, with the reason shown for it.
+REPLY_NOT_RUN = {
+    TERMINUS_HARNESS: (
+        ("Previous response had parsing errors:", "the harness could not parse this reply"),
+        ("ERROR!! NONE of the actions you just requested were performed", "this reply ran past the output limit"),
+    ),
+    MINI_SWE_HARNESS: (("Tool call error:", "this reply has no valid tool call"),),
+}
 _SENT_KEYS = ("role", "content", "tool_calls", "tool_call_id")
 
 
@@ -40,14 +47,20 @@ def _tool_calls(message: Mapping[str, Any]) -> list[dict[str, Any]]:
     return calls
 
 
-def _terminus_reply(content: object, answer: object) -> dict[str, Any] | None:
+def _not_run(harness: object, answer: object) -> str | None:
+    """Why the harness ran nothing from a reply, read from the prompt it sent next, or None if it ran."""
+    if not isinstance(answer, str):
+        return None
+    return next((reason for opening, reason in REPLY_NOT_RUN.get(harness, ()) if answer.startswith(opening)), None)
+
+
+def _terminus_reply(content: object) -> dict[str, Any] | None:
     """A Terminus reply as its analysis, plan and commands, or None when it is shown as written.
 
     Terminus asks for one JSON object per reply and types each command's keystrokes into a terminal.
-    ``answer`` is the prompt the harness sent next. A reply the harness rejected ran no commands, and
-    one with no readable command list is not interpreted here, so both keep their text.
+    A reply with no readable command list is not interpreted here and keeps its text.
     """
-    if not isinstance(content, str) or (isinstance(answer, str) and answer.startswith(TERMINUS_REJECTION)):
+    if not isinstance(content, str):
         return None
     start = content.find("{")
     if start < 0:
@@ -138,6 +151,14 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
             if index < restated:
                 continue
             role = message.get("role")
+            not_run = _not_run(harness, message.get("content")) if role == "user" else None
+            if not_run and steps and steps[-1]["source"] == "agent":
+                # The reply keeps its text: nothing read out of it reached the terminal.
+                refused = steps[-1]
+                if "extra" in refused:
+                    refused.update(message=refused.pop("extra")["raw_message"], tool_calls=[])
+                    refused.get("annotations", {}).pop("task_complete", None)
+                refused.setdefault("annotations", {})["not_run"] = not_run
             # A tool result or terminal output is shown on the step it answers, and anything else on a new one.
             shown[digests[index]] = len(steps) + 1
             if role == "tool" and steps and steps[-1]["source"] == "agent":
@@ -179,8 +200,7 @@ def attempt_trajectory(evidence: Mapping[str, Any]) -> dict[str, Any]:
                 if turn.get("stop_reason"):
                     step.setdefault("annotations", {})["stop_reason"] = turn["stop_reason"]
                 if harness == TERMINUS_HARNESS:
-                    answer = messages[index + 1].get("content") if index + 1 < len(messages) else None
-                    reply = _terminus_reply(message.get("content"), answer) or {}
+                    reply = _terminus_reply(message.get("content")) or {}
                     step.setdefault("annotations", {}).update(reply.pop("annotations", {}))
                     step.update(reply)
             steps.append(step)
