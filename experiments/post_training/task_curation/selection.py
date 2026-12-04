@@ -102,6 +102,7 @@ AAII_CATEGORIES = MappingProxyType(
         "competitive_coding": "coding",
         "curriculum_easy": "coding",
         "math_tir": "scientific_reasoning",
+        "polaris": "scientific_reasoning",
         "reasoning_gym": "scientific_reasoning",
         "stem": "scientific_reasoning",
         "terminal_pivot": "agents",

@@ -1,0 +1,110 @@
+# Copyright The Marin Authors
+# SPDX-License-Identifier: Apache-2.0
+
+import json
+from collections import Counter
+
+import pyarrow.parquet as pq
+from finestore.rl.strata import TaskStrata
+from taskcompendium.identity import canonical_sha256
+from taskcompendium.models import (
+    AnswerType,
+    ConversationInput,
+    EnvironmentRequirements,
+    NoGrader,
+    PlainText,
+    Source,
+    TaskSpec,
+    TextMessage,
+)
+from zephyr.writers import write_parquet_file
+
+from experiments.post_training.structure_closure.panel import (
+    FAMILIES,
+    PanelTask,
+    ProtocolPanel,
+    family_panel,
+    family_rows,
+    freeze_panel,
+    publish_panel,
+    replace_panel_family,
+)
+from experiments.post_training.task_curation.selection import TASK_SCHEMA, TASK_SPEC_COLUMN
+
+
+def test_frozen_panel_is_order_independent_nested_and_preserves_canonical_tasks(tmp_path):
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    (parent / "summary.json").write_text(
+        json.dumps({"recipe": {"name": "mochi-loop-judge-105", "version": "2026.12.03.4"}})
+    )
+    rows = []
+    originals = {}
+    for family in FAMILIES:
+        for index in range(70):
+            identifier = f"{family}-{index}"
+            task = TaskSpec(
+                id=identifier,
+                source=Source(dataset=family, revision="fixture", row=identifier, importer_revision="1"),
+                context=ConversationInput(events=(TextMessage(role="user", content=f"Solve {identifier}"),)),
+                environment_requirements=EnvironmentRequirements(),
+                answer_type=AnswerType.TEXT,
+                answer_format=PlainText(),
+                grader=NoGrader(reason="Protocol fixture"),
+            )
+            originals[identifier] = task.model_dump(mode="json")
+            rows.append({TASK_SPEC_COLUMN: task.model_dump_json(), **TaskStrata(family=family).model_dump()})
+    write_parquet_file(iter(rows), str(parent / "train.parquet"), schema=TASK_SCHEMA)
+    first = freeze_panel(str(parent), str(tmp_path / "first"), seed=20261203)
+    write_parquet_file(iter(reversed(rows)), str(parent / "train.parquet"), schema=TASK_SCHEMA)
+    second = freeze_panel(str(parent), str(tmp_path / "second"), seed=20261203)
+    assert first == second
+    full = pq.read_table(tmp_path / "first/protocol_full.parquet").to_pylist()
+    monitor = pq.read_table(tmp_path / "first/protocol_monitor.parquet").to_pylist()
+    local = pq.read_table(tmp_path / "first/local_full.parquet").to_pylist()
+    assert Counter(row["family"] for row in full) == dict.fromkeys(FAMILIES, 64)
+    assert Counter(row["family"] for row in monitor) == dict.fromkeys(FAMILIES, 16)
+    assert {row["family"] for row in local} == {"math_tir", "reasoning_gym", "curriculum_easy"}
+    tasks = {task["id"]: task for task in (json.loads(row[TASK_SPEC_COLUMN]) for row in full)}
+    monitor_ids = {json.loads(row[TASK_SPEC_COLUMN])["id"] for row in monitor}
+    assert monitor_ids < tasks.keys()
+    assert tasks == {identifier: originals[identifier] for identifier in tasks}
+    assert {row["task_id"]: row["task_digest"] for row in first["tasks"]} == {
+        identifier: canonical_sha256(task) for identifier, task in tasks.items()
+    }
+    assert {row["task_id"] for row in first["tasks"] if row["monitor"]} == monitor_ids
+
+    parent_rows = tuple(
+        row for family in FAMILIES for row in family_rows(tmp_path / "first/protocol_full.parquet", family)
+    )
+    parent_panel = ProtocolPanel(parent_rows, tuple(row for row in parent_rows if row.task.id in monitor_ids))
+    replacement = family_panel(
+        (
+            PanelTask(parent_rows[0].task.model_copy(update={"id": f"polaris-{index}"}), TaskStrata(family="polaris"))
+            for index in range(70)
+        ),
+        full_count=64,
+        monitor_count=16,
+        seed=20261203,
+    )
+    updated = replace_panel_family(parent_panel, replacement, removed_family="math_tir")
+    new_receipt = publish_panel(
+        updated,
+        str(tmp_path / "polaris-panel"),
+        parent={"root": str(tmp_path / "first")},
+        seed=20261203,
+        local_success_families=frozenset(("curriculum_easy", "polaris", "reasoning_gym")),
+    )
+    kept = {row["task_id"]: row for row in first["tasks"] if row["family"] != "math_tir"}
+    assert len(kept) == 256
+    assert {row["task_id"]: row for row in new_receipt["tasks"] if row["family"] != "polaris"} == kept
+    assert new_receipt["full_family_counts"] == {
+        "calibforge": 64,
+        "curriculum_easy": 64,
+        "polaris": 64,
+        "reasoning_gym": 64,
+        "terminal_pivot": 64,
+    }
+    assert {row.task.id: row.task for row in updated.full if row.strata.family != "polaris"} == {
+        row.task.id: row.task for row in parent_panel.full if row.strata.family != "math_tir"
+    }

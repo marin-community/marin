@@ -1,0 +1,118 @@
+{
+  "admitted_graders": [
+    "in_process",
+    "package",
+    "image",
+    "remote_judge"
+  ],
+  "exclusions": [
+    {
+      "format": "task_spec",
+      "rows": 320,
+      "uri": "s3://marin-us-east-02a/marin/rl-data/protocol-panel/mochi-closure-115/2026.12.04.1/protocol_full.parquet",
+      "version": "2026.12.04.1"
+    }
+  ],
+  "family_limits": {
+    "calibforge": null,
+    "curriculum_easy": null,
+    "polaris": null,
+    "reasoning_gym": null,
+    "terminal_pivot": null
+  },
+  "heldout": [],
+  "name": "mochi-loop-judge-105",
+  "released": [
+    {
+      "agentic": true,
+      "family": "reasoning_gym",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 2088,
+      "sha256": "4fc228648f7fe75584e8901677e38e15f4b707f97a3762827ca4e10511c3ed36",
+      "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1@9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "plan",
+          "lexical"
+        ],
+        "sha256": "84a3c8b8749e9e70a5e3acda650f51660d1c19263925809e49a868790d9d6ce8",
+        "uri": "hf://datasets/open-athena/nemotron-ultra-rlvr1-reasoning-gym-grader-v10-20261202-v1@9abb4a0126f95fd32d7b15bf7ecc4a6132dd6b61/manifest.json"
+      },
+      "version": "2026.12.02.1"
+    },
+    {
+      "agentic": true,
+      "family": "terminal_pivot",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 28828,
+      "sha256": "924e706ac55a94d76e479a55a2483de3508b756f91181e1ed7c0f321e797cb12",
+      "uri": "hf://datasets/open-athena/atlas-terminal-pivot-v2-20261202@c5ffb1864569af80886a8feefedbfd5c6d761020/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "results",
+          "e2e_check"
+        ],
+        "sha256": "d73a4c8e68b08948257d528e9e74e422b83e51a3621119c2d8b198981523f51a",
+        "uri": "hf://datasets/open-athena/atlas-terminal-pivot-v2-20261202@c5ffb1864569af80886a8feefedbfd5c6d761020/judge-calibration.json"
+      },
+      "version": "2026.12.02.1"
+    },
+    {
+      "agentic": true,
+      "family": "curriculum_easy",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 480,
+      "sha256": "f8a35c3b33a23c2e7f92d57128c98cd3658437c4bac957004c57c481aa69e932",
+      "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2@f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "plan",
+          "lexical"
+        ],
+        "sha256": "4f54f5df10f20b2894ea40a9e3f6f9dd651fc4f9b7078e6a7623e200cbb77a4f",
+        "uri": "hf://datasets/open-athena/task-trove-dcagent-exp-rpt-curriculum-easy-4940c584-retained-20261202-v2@f61abc3d9ce9ef53f4eaeda9e9cd4399e877a2cc/manifest.json"
+      },
+      "version": "2026.12.02.2"
+    },
+    {
+      "agentic": true,
+      "family": "calibforge",
+      "format": "lowered",
+      "license": "other",
+      "rows": 1357,
+      "sha256": "ca929a83c42fe49eb123ff4cdecc2dd374cd0b6988e85d1e0fb5283de75f5de7",
+      "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261203@c342859c19d83844dfe1be8b52700f287e76898f/tasks.parquet",
+      "validation_receipt": {
+        "checks": [],
+        "sha256": "f04b00eec4fa61d52ca52a56b1c5e372735aa74dbc2d4061012a286e1068da6a",
+        "uri": "hf://datasets/open-athena/calibforge-v2-rebuilt-taskcompendium-20261203@c342859c19d83844dfe1be8b52700f287e76898f/README.md"
+      },
+      "version": "2026.12.03.1"
+    },
+    {
+      "agentic": false,
+      "family": "polaris",
+      "format": "task_spec",
+      "license": "Apache-2.0",
+      "rows": 51855,
+      "sha256": "4edf0cfa203e8105affe43b389aafadf1b56b697dd5853cd4b4f35679cf597f8",
+      "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v6-20261202-v1@55da95e9f21a6ee29b117695c13cbbbc0ef87484/tasks.parquet",
+      "validation_receipt": {
+        "checks": [
+          "conversion",
+          "row_set_diff"
+        ],
+        "sha256": "907a18e5e55388748c3dd90720d6477051f59db412facbb9ea17a778c4abf434",
+        "uri": "hf://datasets/open-athena/polaris-project-polaris-dataset-53k-contracts-v6-20261202-v1@55da95e9f21a6ee29b117695c13cbbbc0ef87484/manifest.json"
+      },
+      "version": "2026.12.02.1"
+    }
+  ],
+  "seed": 20261203,
+  "sources": {},
+  "validation_per_family": 1,
+  "version": "2026.12.03.6"
+}
