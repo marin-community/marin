@@ -42,6 +42,7 @@ from verifyit.spec import EmptyOutputPolicy, ExactSpec, JudgeSpec
 from zephyr.context import ZephyrContext
 from zephyr.readers import load_parquet
 
+from experiments.post_training.glm import together_model_routes
 from experiments.post_training.task_curation import pipeline as pipeline_module
 from experiments.post_training.task_curation.campaign import CampaignRuntime, PipelineResult, error_chain
 from experiments.post_training.task_curation.config import InputOverrides, PipelineOptions, RecipeSettings
@@ -684,3 +685,42 @@ def test_harbor_hub_input_override_bypasses_acquisition_and_tracks_content(tmp_p
     second = source_step(recipe, local_options)
     if mode != SourceProcessingMode.QUICK:
         assert first.name != second.name
+
+
+def test_together_routes_translate_pinned_judge_names_for_the_together_endpoint():
+    """Only the Together endpoint carries the provider-name translation.
+
+    A spec pinning the relay-local ``glm-5.3`` reaches Together under its served
+    identity ``zai-org/GLM-5.3``; the relay and any other endpoint resolve their
+    own pins natively and keep no routes, so an unmapped pin surfaces the
+    provider's own error instead of a silent re-route.
+    """
+    assert together_model_routes("https://api.together.ai/v1") == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert together_model_routes("https://api.together.xyz/v1") == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert together_model_routes("https://api.together.xyz/") == {"glm-5.3": "zai-org/GLM-5.3"}
+    assert together_model_routes("http://127.0.0.1:8080/v1") == {}
+    assert together_model_routes("https://relay.invalid/v1") == {}
+
+
+def test_the_campaign_judge_connection_routes_the_together_endpoint(config, tmp_path):
+    """The judge connection built for a Together base URL carries the pinned-name routes.
+
+    The b1r abstention campaign points ``--base-url`` at Together while its judge
+    specs pin the relay-local ``glm-5.3``; the connection now resolves the pin to
+    the identity Together serves instead of failing every judged control with a
+    provider 404.
+    """
+    recipe = math500()
+    assert recipe.controls is not None
+    for base_url, routes in (
+        ("https://api.together.ai/v1", {"glm-5.3": "zai-org/GLM-5.3"}),
+        ("https://relay.invalid/v1", {}),
+    ):
+        settings = RecipeSettings(
+            config=config, base_url=base_url, api_key="fixture-key", review_cache=str(tmp_path / "review-cache")
+        )
+        source_config = pipeline_module._source_config(settings, config.mode, recipe.controls, recipe.rubric)
+        configured = pipeline_module._execution_config(settings, source_config, recipe.rubric, recipe.controls)
+        assert configured.judge_connection is not None
+        assert configured.judge_connection.base_url == base_url
+        assert configured.judge_connection.model_routes == routes
