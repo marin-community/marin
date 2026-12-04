@@ -16,7 +16,7 @@ from scripts.press_office.public import REPOS, PublicGitHub
 
 MAIN = "refs/remotes/origin/main"
 MAX_LOGBOOK_COMMITS = 8
-ISSUE_INTERVAL = timedelta(days=1)
+MAX_ISSUE_WINDOW_HOURS = 24
 INITIAL_LOOKBACK = timedelta(days=1)
 RECENT_PROPOSALS = 24
 
@@ -29,16 +29,18 @@ def refresh(root: Path, repo: str) -> str:
 
 
 def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Callable[[str], str | None]) -> dict:
-    """Discover an input batch and return the result and new cursor for Loom to commit."""
-    if config.get("mode") == "register":
-        return {"on": []}
+    """Discover an input batch and advance the cursor after a successful judgment."""
     params, state = config["params"], config.get("state") or {}
+    commit_limit = params.get("max_logbook_commits", MAX_LOGBOOK_COMMITS)
+    window_hours = params.get("issue_window_hours", MAX_ISSUE_WINDOW_HOURS)
+    if not 1 <= commit_limit <= MAX_LOGBOOK_COMMITS or not 1 <= window_hours <= MAX_ISSUE_WINDOW_HOURS:
+        raise ValueError("watch batch limits exceed the Press Office input bounds")
     logbooks, website = Path(params["logbooks"]), Path(params["website"])
     logbooks_tip = refresh(logbooks, REPOS[1])
     website_tip = refresh(website, REPOS[2])
 
     start = datetime.fromisoformat(state["issues_through"]) if "issues_through" in state else now - INITIAL_LOOKBACK
-    end = min(start + ISSUE_INTERVAL, now)
+    end = min(start + timedelta(hours=window_hours), now)
     window = IssueWindow(start, end) if start < end else None
     base = state.get("logbooks_head")
     if base is None:
@@ -47,13 +49,13 @@ def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Calla
         if not base:
             base = git(logbooks, "rev-list", "--first-parent", "--max-parents=0", logbooks_tip).strip()
     commits = git(logbooks, "rev-list", "--first-parent", "--reverse", f"{base}..{logbooks_tip}").splitlines()
-    head = commits[:MAX_LOGBOOK_COMMITS][-1] if commits else base
+    head = commits[:commit_limit][-1] if commits else base
     snapshot = collect(Collection(logbooks, base, head, website, website_tip), client, window=window)
     tasks = candidates(snapshot)
     if config.get("dry_run"):
         return {
             "outcome": "noop",
-            "summary": f"Discovered {len(tasks)} tasks for editorial review.",
+            "summary": f"Tasks found for editorial review ({len(tasks)}).",
             "actions": [{"would": "evaluate", "task": task} for task in tasks],
         }
 
@@ -63,10 +65,11 @@ def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Calla
         published = {story["url"] for story in snapshot["stories"] if story["published_note"]}
         output = judge(prompt_for(tasks, snapshot["stories"], recent))
         proposals = [item for item in recommendations(output, tasks, published) if item not in recent]
+    missing = [{"action": "unavailable-evidence", "url": url} for url in snapshot["unavailable_evidence"]]
     return {
-        "outcome": "ok" if proposals else "noop",
-        "summary": f"Reviewed {len(tasks)} tasks and proposed {len(proposals)} Research Notes or updates.",
-        "actions": proposals,
+        "outcome": "ok" if proposals or missing else "noop",
+        "summary": f"Press Office review ({len(tasks)} tasks, {len(proposals)} proposals).",
+        "actions": [*proposals, *missing],
         "state": {
             "logbooks_head": head,
             "issues_through": (end if window else start).isoformat(),

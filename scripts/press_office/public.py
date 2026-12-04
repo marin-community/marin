@@ -14,6 +14,8 @@ from pathlib import Path
 REPOS = ("marin-community/marin", "marin-community/marin-logbooks", "marin-community/marin-community.github.io")
 URL_RE = re.compile(r"https?://[^\s<>\])\"']+")
 PIN_RE = re.compile(r"/blob/[0-9a-f]{40}/")
+LOGBOOK_ISSUE = re.compile(r"https://github.com/marin-community/marin-logbooks/issues/(\d+)$")
+MARIN_ISSUE = re.compile(r"https://github.com/marin-community/marin/issues/(\d+)$")
 MAX_BYTES = 1_500_000
 
 

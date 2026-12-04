@@ -11,7 +11,9 @@ governs selection, writing, and review. An editor decides what to draft and publ
 
 The disabled `press-office` watch runs every six hours when enabled. Install
 the reviewed Marin checkout at `/opt/marin-press-office` and provision Git
-mirrors writable by the script runner.
+mirrors writable by the script runner. These paths are inside the Loom daemon
+container. Bind-mount the checkout read-only at the configured program path
+and the mirror directory read-write at `/srv/public`.
 
 ```sh
 git clone --bare --single-branch --branch main https://github.com/marin-community/marin-logbooks.git /srv/public/marin-logbooks.git
@@ -34,8 +36,9 @@ evidence summary, source links, and the target URL for a revision.
 
 Loom stores the cursor with the result after a successful round. A failed
 read, oversized batch, or invalid judgment leaves the cursor available for
-retry. If a range exceeds the input bounds, use the manual collector to
-review smaller pinned ranges before moving the watch state.
+retry. To retry an oversized batch, lower `max_logbook_commits` or
+`issue_window_hours` in the watch parameters. An unavailable pinned notebook
+appears in the run history for editorial follow-up.
 
 Copy `scripts/press_office/loom-watch.example.json`, set the mirror paths, and run
 `uv run --no-project python -m scripts.press_office watch --config round.json`
@@ -87,8 +90,9 @@ previous snapshot intact.
 ## Editorial decisions and replay
 
 Start with `scripts/press_office/decisions.example.json`. Entries in
-`findings` are keyed by the Logbooks issue URL, Marin issue URL, or
-revision-free source ID, in that order. Supply a stable `finding_id`,
+`findings` maps each task to a list of decisions. Key a task by its Logbooks
+issue URL, Marin issue URL, or revision-free source ID, in that order. For each
+finding, supply a stable `finding_id`,
 `question`, `takeaway`, `baseline`,
 `outcome`, full `measured_revision`, `caveats`, `refs`, and a `topic` of
 `engineering`, `modeling`, or `data`. Use verified references, including a
@@ -100,8 +104,8 @@ Use `coverage` entries with `finding_id`, `kind` (`human-report`, `draft`, or
 `published`), and an allowlisted `url`. A report already covering the finding
 suppresses a new packet. For corrections set `correction_of` to the published
 URL and verify the corrected evidence. The queue proposes an update at that
-URL. The prototype admits one finding per canonical task and holds any claim
-without reviewed evidence.
+URL. Related posts in a report may cover other findings from the same task.
+Record coverage against the specific `finding_id` after comparing the claims.
 
 Task index records take priority over closed Marin issues with the
 `experiment` label. Closure for consolidation is not evidence of a result.

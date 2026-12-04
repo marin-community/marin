@@ -9,7 +9,6 @@ from scripts.press_office import collect, discord, intake, watch
 
 NETWORK_ENV = ("PATH", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "LANG", "LC_ALL")
 SHADOW_ENV = {
-    "MARIN_PRESS_SHADOW": "1",
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_CONFIG_GLOBAL": "/dev/null",
     "GIT_TERMINAL_PROMPT": "0",

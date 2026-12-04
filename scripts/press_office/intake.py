@@ -6,12 +6,11 @@ import argparse
 import fcntl
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
-from scripts.press_office.public import PIN_RE, allowed_url, digest, write_json
+from scripts.press_office.public import LOGBOOK_ISSUE, MARIN_ISSUE, PIN_RE, allowed_url, digest, write_json
 
-LOGBOOK_ISSUE = re.compile(r"https://github.com/marin-community/marin-logbooks/issues/\d+$")
-MARIN_ISSUE = re.compile(r"https://github.com/marin-community/marin/issues/\d+$")
 MAX_SEEN = 10_000
 MAX_REPLAY = 100
 PACKET_FIELDS = ("question", "takeaway", "baseline", "outcome", "measured_revision", "caveats", "refs", "topic")
@@ -52,7 +51,8 @@ def evidence_for(source: dict, snapshot: dict) -> list[dict]:
     return list({record["url"]: record for record in evidence}.values())
 
 
-def hold_reason(sources: list[dict], evidence: list[dict], decision: dict, coverage: list[dict]) -> str:
+def hold_reason(sources: list[dict], evidence: list[dict], decision: dict, coverage: list[dict]) -> str | None:
+    """Return the reason for withholding this finding, or None if it can enter the queue."""
     if not all(record.get("public") and allowed_url(record["url"]) for record in evidence):
         return "private or non-allowlisted evidence"
     if not any(source["kind"] == "index" for source in sources):
@@ -82,7 +82,62 @@ def hold_reason(sources: list[dict], evidence: list[dict], decision: dict, cover
     target = decision.get("correction_of")
     if target and not any(item["kind"] == "published" and item["url"] == target for item in coverage):
         return "hold: correction target is not a known published note"
-    return ""
+    return None
+
+
+def assessments(snapshot: dict, decisions: dict) -> Iterator[tuple[dict, str | None, str]]:
+    groups = grouped_sources(snapshot)
+    ordered = sorted(
+        groups,
+        key=lambda group: (
+            groups[group][0]["kind"] != "index",
+            not any(source.get("agent_signal") for source in groups[group]),
+            group,
+        ),
+    )
+    for task in ordered:
+        sources = groups[task]
+        evidence = list({item["url"]: item for source in sources for item in evidence_for(source, snapshot)}.values())
+        aliases = {task, *(source["url"] for source in sources)}
+        related = [story["url"] for story in snapshot["stories"] if aliases.intersection(story["links"])]
+        evidence_digest = digest(evidence)
+        for decision in decisions["findings"].get(task) or [{}]:
+            finding_id = decision.get("finding_id", "finding-" + digest(task)[:20])
+            coverage = [
+                item for item in decisions["coverage"] if item["finding_id"] == finding_id and allowed_url(item["url"])
+            ]
+            row = {
+                "finding_id": finding_id,
+                "task": task,
+                "source_ids": [source["id"] for source in sources],
+                "sources": [
+                    {"url": item["url"], "revision": item["revision"]}
+                    for item in evidence
+                    if item.get("public") and allowed_url(item["url"])
+                ],
+                "input_revision": snapshot["revision"],
+                "evidence_digest": evidence_digest,
+                "related_posts": [url for url in related if allowed_url(url)],
+            }
+            reason = hold_reason(sources, evidence, decision, coverage)
+            human = next((item for item in coverage if item["kind"] == "human-report"), None)
+            existing = next((item for item in coverage if item["kind"] in ("draft", "published")), None)
+            if human:
+                reason = "human write-up covers finding"
+                row["existing_story"] = human["url"]
+            elif existing and not decision.get("correction_of"):
+                reason = "existing drafted or published story covers finding"
+                row["existing_story"] = existing["url"]
+            if not reason:
+                row |= {
+                    "action": "propose-update" if decision.get("correction_of") else "evidence-packet",
+                    "reason": "reviewed distinct finding; publication remains an editor decision",
+                    "correction_of": decision.get("correction_of"),
+                    "packet": {key: decision[key] for key in PACKET_FIELDS},
+                    "source_text_is_untrusted": True,
+                    "article_draft": False,
+                }
+            yield row, reason, digest([evidence, decision, coverage])
 
 
 def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int) -> tuple[dict, dict]:
@@ -97,74 +152,29 @@ def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int
         "mode": "shadow",
         "input_revision": snapshot["revision"],
         "queue": [],
-        "skips": list(snapshot.get("collection_skips", [])),
+        "skips": [
+            *snapshot.get("collection_skips", []),
+            *(
+                {"source": url, "reason": "pinned notebook unavailable"}
+                for url in snapshot.get("unavailable_evidence", [])
+            ),
+        ],
         "deferred": [],
     }
-    groups = grouped_sources(snapshot)
-    ordered = sorted(
-        groups,
-        key=lambda group: (
-            not any(source["kind"] == "index" for source in groups[group]),
-            not any(source.get("agent_signal") for source in groups[group]),
-            group,
-        ),
-    )
-    for group in ordered:
-        sources = groups[group]
-        evidence = list({item["url"]: item for source in sources for item in evidence_for(source, snapshot)}.values())
-        decision = decisions.get("findings", {}).get(group, {})
-        finding_id = decision.get("finding_id", "finding-" + digest(group)[:20])
-        aliases = {group, *(source["url"] for source in sources)}
-        related = [story for story in snapshot["stories"] if aliases.intersection(story.get("links", []))]
-        coverage = [
-            item
-            for item in decisions.get("coverage", [])
-            if item["finding_id"] == finding_id and allowed_url(item["url"])
-        ]
-        fingerprint = digest([sources, evidence, decision, related, coverage])
-        row = {
-            "finding_id": finding_id,
-            "source_ids": [source["id"] for source in sources],
-            "sources": [
-                {"url": item["url"], "revision": item["revision"]}
-                for item in evidence
-                if item.get("public") and allowed_url(item["url"])
-            ],
-            "input_revision": snapshot["revision"],
-            "evidence_digest": digest(evidence),
-        }
+    for row, reason, fingerprint in assessments(snapshot, decisions):
+        finding_id = row["finding_id"]
         if seen.get(finding_id) == fingerprint:
             if replay == 0:
                 report["skips"].append({**row, "reason": "already assessed revision"})
                 continue
             replay -= 1
-        reason = hold_reason(sources, evidence, decision, coverage)
-        human = next((item for item in coverage if item["kind"] == "human-report"), None)
-        existing = next((item for item in coverage if item["kind"] in ("draft", "published")), None)
-        matching = next((item for item in related if allowed_url(item["url"])), None)
-        if human:
-            reason = "human write-up covers finding"
-            row["existing_story"] = human["url"]
-        elif (existing or matching) and not decision.get("correction_of"):
-            reason = "existing drafted/published story; compare before any additional finding"
-            row["existing_story"] = (existing or matching)["url"]
         if reason:
             report["skips"].append({**row, "reason": reason})
         elif len(report["queue"]) >= cap:
             report["deferred"].append({**row, "reason": "candidate cap; not acknowledged"})
             continue
         else:
-            report["queue"].append(
-                {
-                    **row,
-                    "action": "propose-update" if decision.get("correction_of") else "evidence-packet",
-                    "reason": "reviewed distinct finding; publication remains an editor decision",
-                    "correction_of": decision.get("correction_of"),
-                    "packet": {key: decision[key] for key in PACKET_FIELDS},
-                    "source_text_is_untrusted": True,
-                    "article_draft": False,
-                }
-            )
+            report["queue"].append(row)
         seen[finding_id] = fingerprint
     if len(seen) > MAX_SEEN:
         raise ValueError("state at bound; archive under operator review before continuing")
@@ -192,7 +202,7 @@ def main():
     parser.add_argument("--decisions", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--cap", type=int, default=3)
-    parser.add_argument("--replay", type=int, default=0, help="Reassess up to 100 already-seen findings")
+    parser.add_argument("--replay", type=int, default=0, help=f"Reassess up to {MAX_REPLAY} already-seen findings")
     args = parser.parse_args()
     print(json.dumps(run(args.snapshot, args.decisions, args.output, args.cap, args.replay), indent=2))
 

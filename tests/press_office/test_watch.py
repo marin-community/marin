@@ -4,7 +4,9 @@
 import json
 import subprocess
 from datetime import UTC, datetime
+from http import HTTPStatus
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -15,6 +17,7 @@ from scripts.press_office.watch import review_round
 MARIN_ISSUE = f"https://github.com/{REPOS[0]}/issues/101"
 RECORD = "index/101-replay.md"
 NOTE = "https://marin.community/research-notes/replay/"
+NOTEBOOK = f"https://github.com/{REPOS[1]}/blob/{'a' * 40}/logbooks/101-replay/notebook.md"
 START = datetime(2026, 11, 30, tzinfo=UTC)
 NOW = datetime(2026, 12, 1, tzinfo=UTC)
 
@@ -63,6 +66,8 @@ class PublicIssues:
             "closed_at": "2026-11-30T12:00:00Z",
             "comments": 0,
         }
+        if repo == REPOS[1] and path.startswith("contents/logbooks/101-replay/notebook.md?"):
+            raise HTTPError(NOTEBOOK, HTTPStatus.NOT_FOUND, "Not Found", None, None)
         assert repo == REPOS[0]
         if path.startswith("issues?"):
             since = datetime.fromisoformat(parse_qs(urlsplit(path).query)["since"][0])
@@ -74,7 +79,7 @@ class PublicIssues:
 def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
     logbooks, logbooks_mirror = public_mirror(tmp_path / "logbooks", REPOS[1])
     website, website_mirror = public_mirror(tmp_path / "website", REPOS[2])
-    original = f"# Replay\n\n[Experiment]({MARIN_ISSUE}) measured 10 ms.\n"
+    original = f"# Replay\n\n[Experiment]({MARIN_ISSUE}) measured 10 ms. [Notebook]({NOTEBOOK}).\n"
     commit(logbooks, RECORD, original)
     base = commit(logbooks, "index/102-mechanical.md", "# Other result\n")
     commit(logbooks, RECORD, original.replace("10 ms", "9 ms") + "The intervention also used less memory.\n")
@@ -124,10 +129,12 @@ def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
     with pytest.raises(ValueError, match="invalid Research Note"):
         review_round(config, NOW, PublicIssues(), lambda prompt: editor(prompt, NOTE.replace("replay", "unknown")))
     report = review_round(config, NOW, PublicIssues(), editor)
-    assert [(action["action"], action["note_url"]) for action in report["actions"]] == [
+    *proposals, followup = report["actions"]
+    assert [(action["action"], action["note_url"]) for action in proposals] == [
         ("update", NOTE),
         ("draft", None),
     ]
+    assert followup == {"action": "unavailable-evidence", "url": NOTEBOOK}
     assert report["state"]["logbooks_head"] == head
     assert report["state"]["issues_through"] == NOW.isoformat()
     repeat = review_round(config | {"state": report["state"]}, NOW, PublicIssues(), unexpected_judge)

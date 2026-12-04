@@ -15,12 +15,14 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
-from scripts.press_office.public import REPOS, PublicGitHub, digest, links, sanitize, write_json
+from scripts.press_office.public import LOGBOOK_ISSUE, REPOS, PublicGitHub, digest, links, sanitize, write_json
 
 MAX_INPUTS = 100
 MAX_COMMENTS = 100
 MAX_ISSUES = 12
 ISSUE_PAGE_SIZE = 100
+MAX_NOTEBOOKS = 12
+MAX_WEBSITE_POSTS = 200
 NOTEBOOK_URL = re.compile(
     r"https://github.com/(marin-community/(?:marin-logbooks|marin))/blob/" r"([0-9a-f]{40})/([\w./-]+\.md)(?:#.*)?"
 )
@@ -41,7 +43,7 @@ def verify_origin(root: Path, repo: str) -> None:
         raise ValueError("checkout must have the expected public origin")
 
 
-def checkout(root: Path, revision: str) -> None:
+def verify_commit(root: Path, revision: str) -> None:
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("supply a full pinned commit SHA")
     git(root, "cat-file", "-e", f"{revision}^{{commit}}")
@@ -90,7 +92,7 @@ def changed(root: Path, base: str, head: str, prefix: str) -> list[str]:
     files = git(root, "diff", "--name-only", "-z", "--diff-filter=AM", base, head, "--", prefix).rstrip("\0").split("\0")
     files = [path for path in files if path]
     if len(files) > MAX_INPUTS:
-        raise ValueError("file range exceeds 100 inputs; narrow the range")
+        raise ValueError(f"file range exceeds {MAX_INPUTS} inputs; narrow the range")
     return files
 
 
@@ -104,7 +106,7 @@ def issue_source(client: PublicGitHub, repo: str, number: int) -> dict:
     issue = client.get(repo, f"issues/{number}")
     if issue["comments"] > MAX_COMMENTS:
         raise ValueError(f"incomplete issue thread: {repo}#{number}")
-    comments = client.get(repo, f"issues/{number}/comments?per_page=100") if issue["comments"] else []
+    comments = client.get(repo, f"issues/{number}/comments?per_page={MAX_COMMENTS}") if issue["comments"] else []
     if len(comments) != issue["comments"]:
         raise ValueError(f"incomplete issue thread: {repo}#{number}")
     text = issue["body"] or ""
@@ -158,9 +160,9 @@ def collect(
         client.verify(repo)
     verify_origin(args.logbooks, REPOS[1])
     verify_origin(args.website, REPOS[2])
-    checkout(args.logbooks, args.logbooks_base)
-    checkout(args.logbooks, args.logbooks_head)
-    checkout(args.website, args.website_head)
+    verify_commit(args.logbooks, args.logbooks_base)
+    verify_commit(args.logbooks, args.logbooks_head)
+    verify_commit(args.website, args.website_head)
 
     sources, skipped = [], []
     for path in changed(args.logbooks, args.logbooks_base, args.logbooks_head, "index/"):
@@ -190,33 +192,47 @@ def collect(
         raise ValueError("input budget exceeded; narrow the window")
     sources.extend(issue_source(client, REPOS[0], number) for number in numbers)
 
+    evidence, unavailable = linked_evidence(client, sources)
+    return {
+        "schema": 1,
+        "revision": {
+            "logbooks": args.logbooks_head,
+            "logbooks_base": args.logbooks_base,
+            "website": args.website_head,
+        },
+        "window": issue_selection,
+        "sources": sources,
+        "evidence": evidence,
+        "unavailable_evidence": unavailable,
+        "stories": website_stories(args.website, args.website_head),
+        "collection_skips": skipped,
+    }
+
+
+def linked_evidence(client: PublicGitHub, sources: list[dict]) -> tuple[dict, list[str]]:
+    """Resolve coordinating issue threads and pinned notebooks, including previous revisions."""
     evidence = {}
     for source in sources:
         for url in source["links"]:
-            match = re.fullmatch(r"https://github.com/marin-community/marin-logbooks/issues/(\d+)", url)
+            match = LOGBOOK_ISSUE.fullmatch(url)
             if match and url not in evidence:
                 evidence[url] = issue_source(client, REPOS[1], int(match[1]))
-    notebooks = sorted(
-        {
-            url
-            for source in [*sources, *evidence.values()]
-            for url in [*source["links"], *source.get("previous_links", [])]
-            if NOTEBOOK_URL.fullmatch(url) and any(part in url for part in ("/logbooks/", "/notebook/", "/notebook.md"))
-        }
-    )
-    if len(notebooks) > 12:
+    notebooks = {}
+    for source in [*sources, *evidence.values()]:
+        for url in [*source["links"], *source.get("previous_links", [])]:
+            match = NOTEBOOK_URL.fullmatch(url)
+            if match and any(part in match[3] for part in ("logbooks/", "/notebook/", "/notebook.md")):
+                notebooks[url] = match.groups()
+    if len(notebooks) > MAX_NOTEBOOKS:
         raise ValueError("notebook link budget exceeded; narrow the range")
-    for url in notebooks:
-        match = NOTEBOOK_URL.fullmatch(url)
-        if not match:
-            continue
-        repo, revision, path = match.groups()
+    unavailable = []
+    for url, (repo, revision, path) in sorted(notebooks.items()):
         try:
             record = client.get(repo, f"contents/{quote(path)}?ref={revision}")
         except HTTPError as error:
             if error.code != HTTPStatus.NOT_FOUND:
                 raise
-            skipped.append({"source": url, "reason": "pinned notebook unavailable"})
+            unavailable.append(url)
             continue
         text = base64.b64decode(record["content"]).decode()
         evidence[url] = {
@@ -227,16 +243,20 @@ def collect(
             "public": True,
             "links": links(text),
         }
+    return evidence, unavailable
 
+
+def website_stories(root: Path, revision: str) -> list[dict]:
+    """Read publication and coverage metadata from a pinned website tree."""
     stories = []
     today = datetime.now(UTC).date().isoformat()
     for directory in ("_research_notes", "_posts"):
-        for path in git(args.website, "ls-tree", "-r", "--name-only", args.website_head, "--", directory).splitlines():
+        for path in git(root, "ls-tree", "-r", "--name-only", revision, "--", directory).splitlines():
             if not path.endswith((".md", ".markdown")):
                 continue
-            if len(stories) >= 200:
-                raise ValueError("website coverage scan exceeds 200 files")
-            text = blob(args.website, args.website_head, path)
+            if len(stories) >= MAX_WEBSITE_POSTS:
+                raise ValueError(f"website coverage scan exceeds {MAX_WEBSITE_POSTS} files")
+            text = blob(root, revision, path)
             slug = Path(path).stem
             canonical_url = f"https://marin.community/research-notes/{slug}/"
             if directory == "_posts":
@@ -257,24 +277,12 @@ def collect(
                     "url": canonical_url,
                     "status": "website-source",
                     "published_note": published_note,
-                    "source_url": f"https://github.com/{REPOS[2]}/blob/{args.website_head}/{quote(path)}",
+                    "source_url": f"https://github.com/{REPOS[2]}/blob/{revision}/{quote(path)}",
                     "text": sanitize(text),
                     "links": links(text),
                 }
             )
-    return {
-        "schema": 1,
-        "revision": {
-            "logbooks": args.logbooks_head,
-            "logbooks_base": args.logbooks_base,
-            "website": args.website_head,
-        },
-        "window": issue_selection,
-        "sources": sources,
-        "evidence": evidence,
-        "stories": stories,
-        "collection_skips": skipped,
-    }
+    return stories
 
 
 def main():

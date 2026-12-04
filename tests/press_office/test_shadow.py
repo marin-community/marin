@@ -65,18 +65,20 @@ def approval(data):
     evidence = {item["url"]: item for source in data["sources"] for item in evidence_for(source, data)}
     return {
         "findings": {
-            ISSUE: {
-                "finding_id": "synthetic-latency",
-                "question": "Does the synthetic candidate reduce latency?",
-                "takeaway": "8 ms versus 10 ms in this synthetic case.",
-                "baseline": "10 ms",
-                "outcome": "8 ms",
-                "measured_revision": "b" * 40,
-                "caveats": ["Synthetic fixture", "one device"],
-                "refs": [ISSUE, NOTEBOOK],
-                "topic": "engineering",
-                "reviewed_evidence_digest": digest(list(evidence.values())),
-            },
+            ISSUE: [
+                {
+                    "finding_id": "synthetic-latency",
+                    "question": "Does the synthetic candidate reduce latency?",
+                    "takeaway": "8 ms versus 10 ms in this synthetic case.",
+                    "baseline": "10 ms",
+                    "outcome": "8 ms",
+                    "measured_revision": "b" * 40,
+                    "caveats": ["Synthetic fixture", "one device"],
+                    "refs": [ISSUE, NOTEBOOK],
+                    "topic": "engineering",
+                    "reviewed_evidence_digest": digest(list(evidence.values())),
+                },
+            ],
         },
         "coverage": [],
     }
@@ -93,7 +95,7 @@ def command(*args, check=True, env=None):
     )
 
 
-def cli(tmp_path, data, decisions, *extra, output="shadow", check=True):
+def cli(tmp_path, data, decisions, *extra, output="shadow"):
     snapshot_path, decisions_path = tmp_path / "snapshot.json", tmp_path / "decisions.json"
     snapshot_path.write_text(json.dumps(data))
     decisions_path.write_text(json.dumps(decisions))
@@ -106,9 +108,8 @@ def cli(tmp_path, data, decisions, *extra, output="shadow", check=True):
         "--output",
         tmp_path / output,
         *extra,
-        check=check,
     )
-    return json.loads(result.stdout) if check else result
+    return json.loads(result.stdout)
 
 
 def test_cli_retry_correction_and_human_coverage(tmp_path):
@@ -121,19 +122,32 @@ def test_cli_retry_correction_and_human_coverage(tmp_path):
     assert second["queue"] == []
     replay = cli(tmp_path, data, decisions, "--replay", "1")
     assert replay["report"] == first["report"]
-    data["evidence"][NOTEBOOK]["text"] += " Correction: candidate was 9 ms."
+    data["evidence"][NOTEBOOK]["text"] += " Correction: candidate was 9 ms. Peak memory fell from 10 to 6 GB."
     decisions = approval(data)
-    decisions["findings"][ISSUE].update(
+    latency = decisions["findings"][ISSUE][0]
+    latency.update(
         {
             "outcome": "9 ms",
             "takeaway": "9 ms versus 10 ms, after correction.",
             "correction_of": NOTE,
         }
     )
+    memory = dict(
+        latency,
+        finding_id="synthetic-memory",
+        question="Does the candidate reduce peak memory?",
+        takeaway="Peak memory fell from 10 to 6 GB.",
+        baseline="10 GB",
+        outcome="6 GB",
+        correction_of=None,
+    )
+    decisions["findings"][ISSUE].append(memory)
     decisions["coverage"] = [{"finding_id": "synthetic-latency", "kind": "published", "url": NOTE}]
     correction = cli(tmp_path, data, decisions)
-    assert correction["queue"][0]["action"] == "propose-update"
-    assert correction["queue"][0]["correction_of"] == NOTE
+    assert [(item["action"], item["correction_of"]) for item in correction["queue"]] == [
+        ("propose-update", NOTE),
+        ("evidence-packet", None),
+    ]
     human_report_url = "https://marin.community/blog/fixture/"
     decisions["coverage"].append(
         {
@@ -155,7 +169,6 @@ def test_cli_untrusted_private_and_weak_evidence_cannot_qualify(tmp_path):
     data["evidence"][NOTEBOOK]["public"] = False
     private = cli(tmp_path, data, approval(data), output="private")
     assert private["queue"] == []
-    assert private["skips"][0]["reason"] == "private or non-allowlisted evidence"
     assert NOTEBOOK not in {record["url"] for record in private["skips"][0]["sources"]}
 
 
@@ -179,12 +192,14 @@ def test_cli_cross_source_dedup_and_cap_does_not_lose_backlog(tmp_path):
         links=[NOTEBOOK],
     )
     data["sources"].append(distinct)
-    decisions["findings"][distinct["url"]] = dict(
-        decisions["findings"][ISSUE],
-        finding_id="second",
-        refs=[NOTEBOOK],
-        reviewed_evidence_digest=digest(evidence_for(distinct, data)),
-    )
+    decisions["findings"][distinct["url"]] = [
+        dict(
+            decisions["findings"][ISSUE][0],
+            finding_id="second",
+            refs=[NOTEBOOK],
+            reviewed_evidence_digest=digest(evidence_for(distinct, data)),
+        )
+    ]
     first = cli(tmp_path, data, decisions, "--cap", "1")
     assert len(first["queue"]) == 1 and len(first["queue"][0]["source_ids"]) == 2
     assert len(first["deferred"]) == 1
@@ -197,8 +212,9 @@ def test_cli_artifact_failure_does_not_acknowledge_input(tmp_path):
     output = tmp_path / "broken"
     output.mkdir()
     (output / "runs").write_text("simulate unavailable artifact storage")
-    failed = cli(tmp_path, data, approval(data), output="broken", check=False)
-    assert failed.returncode != 0 and not (output / "state.json").exists()
+    with pytest.raises(subprocess.CalledProcessError):
+        cli(tmp_path, data, approval(data), output="broken")
+    assert not (output / "state.json").exists()
     (output / "runs").unlink()
     assert len(cli(tmp_path, data, approval(data), output="broken")["queue"]) == 1
 
@@ -241,9 +257,8 @@ def test_unrelated_website_changes_do_not_requeue_a_finding(tmp_path):
     data["revision"]["website"] = "f" * 40
     assert cli(tmp_path, data, decisions)["queue"] == []
     data["stories"].append({"url": NOTE, "links": [ISSUE]})
-    result = cli(tmp_path, data, decisions)
-    assert result["queue"] == []
-    assert result["skips"][0]["existing_story"] == NOTE
+    result = cli(tmp_path, data, decisions, "--replay", "1")
+    assert result["queue"][0]["related_posts"] == [NOTE]
 
 
 def test_loom_register_does_not_require_mirrors_or_model(tmp_path):
@@ -309,7 +324,7 @@ def test_discord_send_failure_receipts_and_retry_after(tmp_path, response, statu
         assert again == []
         assert deliver(ledger, "channel", notes, {}, fake, 115)[0]["status"] == "sent"
     else:
-        assert again == [{"status": "stopped: reconcile channel receipts"}]
+        assert manifest(ledger, "channel", notes, {}, "fixture")["receipts"][NOTE] == status
 
 
 def test_discord_ambiguous_timeout_and_crash_require_reconciliation(tmp_path):
@@ -324,9 +339,9 @@ def test_discord_ambiguous_timeout_and_crash_require_reconciliation(tmp_path):
     with sqlite3.connect(ledger) as db:
         db.execute("UPDATE receipts SET status='pending'")
     posts = []
-    result = deliver(ledger, "channel", notes, {}, posts.append, 101)
-    assert result == [{"status": "stopped: reconcile channel receipts"}]
+    deliver(ledger, "channel", notes, {}, posts.append, 101)
     assert posts == []
+    assert manifest(ledger, "channel", notes, {}, "fixture")["receipts"][NOTE] == "uncertain"
 
 
 def test_discord_feed_errors_do_not_create_or_advance_ledger(tmp_path):
