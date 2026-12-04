@@ -96,7 +96,7 @@ def validate_supersession(record: FamilySupersession) -> None:
     upstream = admission.policy.upstream
     predecessor = (record.predecessor_repository, record.predecessor_revision)
     if (
-        admission.policy.mode not in (IngestMode.REPAIR, IngestMode.INGEST)
+        admission.policy.mode not in (IngestMode.REPAIR, IngestMode.INGEST, IngestMode.IMPROVE)
         or {admission.source_id, admission.policy.source_id, admission.retained.source_id, old.source_id}
         != {record.source_id}
         or (upstream.repository, upstream.revision) != predecessor
