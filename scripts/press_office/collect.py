@@ -15,9 +15,18 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 
-from scripts.press_office.public import LOGBOOK_ISSUE, REPOS, PublicGitHub, digest, links, sanitize, write_json
+from scripts.press_office.public import (
+    LOGBOOK_ISSUE,
+    MAX_INPUTS,
+    REPOS,
+    SNAPSHOT_SCHEMA,
+    PublicGitHub,
+    digest,
+    links,
+    sanitize,
+    write_json,
+)
 
-MAX_INPUTS = 100
 MAX_COMMENTS = 100
 MAX_ISSUES = 12
 ISSUE_PAGE_SIZE = 100
@@ -194,7 +203,7 @@ def collect(
 
     evidence, unavailable = linked_evidence(client, sources)
     return {
-        "schema": 1,
+        "schema": SNAPSHOT_SCHEMA,
         "revision": {
             "logbooks": args.logbooks_head,
             "logbooks_base": args.logbooks_base,

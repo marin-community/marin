@@ -125,7 +125,7 @@ def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
         pytest.fail("the round has no new input to judge")
 
     preview = review_round(config | {"dry_run": True}, NOW, PublicIssues(), unexpected_judge)
-    assert "state" not in preview and preview["actions"] == [{"would": "evaluate", "task": MARIN_ISSUE}]
+    assert "state" not in preview and preview["actions"] == [{"would": "evaluate", "note": MARIN_ISSUE}]
     with pytest.raises(ValueError, match="invalid Research Note"):
         review_round(config, NOW, PublicIssues(), lambda prompt: editor(prompt, NOTE.replace("replay", "unknown")))
     report = review_round(config, NOW, PublicIssues(), editor)
@@ -134,7 +134,8 @@ def test_round_discovers_groups_and_retries_before_advancing(tmp_path):
         ("update", NOTE),
         ("draft", None),
     ]
-    assert followup == {"action": "unavailable-evidence", "url": NOTEBOOK}
+    assert proposals[0]["title"] in proposals[0]["note"]
+    assert followup["action"] == "unavailable-evidence" and followup["note"] == NOTEBOOK
     assert report["state"]["logbooks_head"] == head
     assert report["state"]["issues_through"] == NOW.isoformat()
     repeat = review_round(config | {"state": report["state"]}, NOW, PublicIssues(), unexpected_judge)

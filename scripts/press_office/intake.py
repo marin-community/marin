@@ -7,9 +7,19 @@ import fcntl
 import json
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.press_office.public import LOGBOOK_ISSUE, MARIN_ISSUE, PIN_RE, allowed_url, digest, write_json
+from scripts.press_office.public import (
+    LOGBOOK_ISSUE,
+    MARIN_ISSUE,
+    MAX_INPUTS,
+    PIN_RE,
+    SNAPSHOT_SCHEMA,
+    allowed_url,
+    digest,
+    write_json,
+)
 
 MAX_SEEN = 10_000
 MAX_REPLAY = 100
@@ -85,7 +95,14 @@ def hold_reason(sources: list[dict], evidence: list[dict], decision: dict, cover
     return None
 
 
-def assessments(snapshot: dict, decisions: dict) -> Iterator[tuple[dict, str | None, str]]:
+@dataclass(frozen=True)
+class Assessment:
+    row: dict
+    hold: str | None
+    fingerprint: str
+
+
+def assessments(snapshot: dict, decisions: dict) -> Iterator[Assessment]:
     groups = grouped_sources(snapshot)
     ordered = sorted(
         groups,
@@ -137,14 +154,14 @@ def assessments(snapshot: dict, decisions: dict) -> Iterator[tuple[dict, str | N
                     "source_text_is_untrusted": True,
                     "article_draft": False,
                 }
-            yield row, reason, digest([evidence, decision, coverage])
+            yield Assessment(row, reason, digest([evidence, decision, coverage]))
 
 
 def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int) -> tuple[dict, dict]:
     """Return a report and proposed next state without performing I/O."""
-    if snapshot["schema"] != 1 or not 1 <= cap <= 10 or not 0 <= replay <= MAX_REPLAY:
+    if snapshot["schema"] != SNAPSHOT_SCHEMA or not 1 <= cap <= 10 or not 0 <= replay <= MAX_REPLAY:
         raise ValueError("unsupported snapshot or run bounds")
-    if len(snapshot["sources"]) > MAX_REPLAY:
+    if len(snapshot["sources"]) > MAX_INPUTS:
         raise ValueError("too many source records")
     seen = dict(state.get("seen", {}))
     report = {
@@ -161,21 +178,22 @@ def evaluate(snapshot: dict, decisions: dict, state: dict, cap: int, replay: int
         ],
         "deferred": [],
     }
-    for row, reason, fingerprint in assessments(snapshot, decisions):
+    for assessment in assessments(snapshot, decisions):
+        row = assessment.row
         finding_id = row["finding_id"]
-        if seen.get(finding_id) == fingerprint:
+        if seen.get(finding_id) == assessment.fingerprint:
             if replay == 0:
                 report["skips"].append({**row, "reason": "already assessed revision"})
                 continue
             replay -= 1
-        if reason:
-            report["skips"].append({**row, "reason": reason})
+        if assessment.hold:
+            report["skips"].append({**row, "reason": assessment.hold})
         elif len(report["queue"]) >= cap:
             report["deferred"].append({**row, "reason": "candidate cap; not acknowledged"})
             continue
         else:
             report["queue"].append(row)
-        seen[finding_id] = fingerprint
+        seen[finding_id] = assessment.fingerprint
     if len(seen) > MAX_SEEN:
         raise ValueError("state at bound; archive under operator review before continuing")
     return report, {"schema": 1, "seen": seen, "last_input_revision": snapshot["revision"]}

@@ -56,7 +56,7 @@ def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Calla
         return {
             "outcome": "noop",
             "summary": f"Tasks found for editorial review ({len(tasks)}).",
-            "actions": [{"would": "evaluate", "task": task} for task in tasks],
+            "actions": [{"would": "evaluate", "note": task} for task in tasks],
         }
 
     recent = state.get("recent_proposals", [])
@@ -65,11 +65,14 @@ def review_round(config: dict, now: datetime, client: PublicGitHub, judge: Calla
         published = {story["url"] for story in snapshot["stories"] if story["published_note"]}
         output = judge(prompt_for(tasks, snapshot["stories"], recent))
         proposals = [item for item in recommendations(output, tasks, published) if item not in recent]
-    missing = [{"action": "unavailable-evidence", "url": url} for url in snapshot["unavailable_evidence"]]
+    actions = [{**item, "note": f"{item['title']} — {item['summary']}"} for item in proposals]
+    actions.extend(
+        {"action": "unavailable-evidence", "note": url, "url": url} for url in snapshot["unavailable_evidence"]
+    )
     return {
-        "outcome": "ok" if proposals or missing else "noop",
+        "outcome": "ok" if actions else "noop",
         "summary": f"Press Office review ({len(tasks)} tasks, {len(proposals)} proposals).",
-        "actions": [*proposals, *missing],
+        "actions": actions,
         "state": {
             "logbooks_head": head,
             "issues_through": (end if window else start).isoformat(),
