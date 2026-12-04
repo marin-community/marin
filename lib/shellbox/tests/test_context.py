@@ -4,6 +4,7 @@
 """Deployment shutdown retains ownership of late machine starts."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 from shellbox.backends.docker.machine import DockerMachine, DockerMachineFactory
@@ -14,6 +15,8 @@ from shellbox.machine import (
     Backend,
     CommandSemantics,
     DockerImage,
+    HostImage,
+    MachineCapability,
     MachineSpec,
     NetworkPolicy,
     PackageSpec,
@@ -99,6 +102,14 @@ def test_offline_backend_cannot_satisfy_an_explicit_network_requirement():
     spec = machine_spec(requirements.model_copy(update={"network": NetworkPolicy.ALLOW}), runtime)
     with pytest.raises(UnsupportedMachineSpec):
         deployment.check(spec)
+
+
+def test_local_relay_requires_a_private_network_namespace():
+    deployment = ShellboxConfig(order=(Backend.LOCAL,)).context()
+    spec = MachineSpec(HostImage(), capabilities=MachineCapability.ISOLATED_LOOPBACK)
+    deployment.check(spec)
+    with pytest.raises(UnsupportedMachineSpec):
+        deployment.check(replace(spec, network=NetworkPolicy.ALLOW))
 
 
 @pytest.mark.asyncio

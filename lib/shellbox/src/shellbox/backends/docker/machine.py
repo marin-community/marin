@@ -334,7 +334,9 @@ class DockerMachineFactory(MachineFactory):
         reference = source.reference if isinstance(source, (DockerImage, RegistryImage)) else None
         return matches_execution_requirements(
             spec,
-            capabilities=LINUX_PROCESS_CAPABILITIES | MachineCapability.CUSTOM_USER,
+            capabilities=LINUX_PROCESS_CAPABILITIES
+            | MachineCapability.CUSTOM_USER
+            | MachineCapability.ISOLATED_LOOPBACK,
             image_reference=reference,
         )
 

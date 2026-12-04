@@ -3,7 +3,7 @@
 
 from taskcompendium.grading_result import GradeResult, Outcome
 
-from experiments.post_training.task_curation.no_oracle_liveness import classify_result
+from experiments.post_training.task_curation.verify_empty_submissions import classify_result
 
 
 def test_crashed_or_unexecuted_verifier_cannot_qualify_a_zero_reward():

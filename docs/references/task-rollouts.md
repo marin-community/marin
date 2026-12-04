@@ -95,6 +95,8 @@ Preflight and allocation use the same backend matching rules for the request's s
 host environment variables and any package lock. Setting `execution_user` requires
 `MachineCapability.CUSTOM_USER` and supplies the username separately.
 A staged resource with a declared modification time requires `MachineCapability.FILE_MTIME`.
+Host-backed model and judge relays require private guest loopback. Local machines
+provide private loopback when their network policy denies external access.
 
 Factories return a boolean match. Shellbox advances when a matching factory refuses startup. Once a machine starts,
 task setup and grading run there. A task that requires network access declares the

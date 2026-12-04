@@ -68,6 +68,7 @@ class MachineCapability(Flag):
     RETAINED_COMMAND_CANCELLATION = auto()
     PERSISTENT_PROCESS = auto()
     FILE_MTIME = auto()
+    ISOLATED_LOOPBACK = auto()
 
     @classmethod
     def from_names(cls, names: tuple[str, ...]) -> "MachineCapability":
@@ -94,7 +95,10 @@ LINUX_PROCESS_CAPABILITIES = (
 )
 
 _TASK_CAPABILITIES = MappingProxyType(
-    {bit.name.lower(): bit for bit in LINUX_PROCESS_CAPABILITIES | SHELL_SIMULATOR_CAPABILITIES}
+    {
+        bit.name.lower(): bit
+        for bit in LINUX_PROCESS_CAPABILITIES | SHELL_SIMULATOR_CAPABILITIES | MachineCapability.ISOLATED_LOOPBACK
+    }
 )
 
 

@@ -28,7 +28,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel
 from shellbox.context import ShellboxContext
-from shellbox.http_service import forward_http_posts
+from shellbox.http_service import HTTP_SERVICE_CAPABILITIES, forward_http_posts
 from shellbox.machine import Command, ExitReason, Machine, MachineCapability, MachineSpec, Result
 from shellbox.requirements import apply_machine_requirements, resource_capabilities
 from shellbox.users import setup_user, with_user
@@ -492,7 +492,7 @@ def required_verifier_capabilities(task: TaskSpec) -> MachineCapability:
     capabilities = resource_capabilities(task.resources.all + task.resources.worker + task.resources.verifier)
     grader = task.grader
     if isinstance(grader, ScriptGrader) and grader.judge is not None:
-        capabilities |= MachineCapability.PYTHON | MachineCapability.PERSISTENT_PROCESS
+        capabilities |= HTTP_SERVICE_CAPABILITIES
     return capabilities
 
 

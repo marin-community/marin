@@ -1153,6 +1153,8 @@ def matches_local_environment(spec: MachineSpec) -> bool:
         origin = source.source if isinstance(source, PreparedImage) else source
         reference = origin.reference if isinstance(origin, RegistryImage) else None
         capabilities = LINUX_PROCESS_CAPABILITIES | MachineCapability.RETAINED_COMMAND_CANCELLATION
+        if spec.network is NetworkPolicy.DENY:
+            capabilities |= MachineCapability.ISOLATED_LOOPBACK
         user = spec.required_command_user
         if user is not None:
             if isinstance(source, HostImage | PackageSpec):

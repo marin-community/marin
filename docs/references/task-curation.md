@@ -416,10 +416,9 @@ converted dataset points at that repository and its pinned revision, with the up
 source recorded as provenance.
 
 For a quota measurement, construct each task's machine request using the execution
-path and count distinct names from
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec`. Check the
-requirements through a Daytona deployment's Shellbox context and count refusals
-separately. This measurement makes no Daytona API calls. `oracle_validation` records how
+path and count distinct names with the
+[offline Daytona snapshot procedure](https://github.com/marin-community/marin/blob/main/.agents/ops/daytona.md#making-a-dataset-daytona-safe).
+`oracle_validation` records how
 execution was qualified; see
 [Sources without oracle solutions](#sources-without-oracle-solutions). A
 `SourceReference` groups a
@@ -712,7 +711,7 @@ the runtime never executes must not count as evidence. Container DNS may need an
 explicit resolver (`--docker-dns 1.1.1.1`); package installation runs for real,
 because the rebuilt setup installs the task's declared dependencies verbatim.
 
-**Empty-submission grading (sandbox).** `no_oracle_liveness` samples tasks by
+**Empty-submission grading (sandbox).** `verify_empty_submissions` samples tasks by
 base and calls `grade_empty_in_sandbox` on a fresh grading machine. The task
 machine's setup commands do not run in this path; the grader's declared setup
 commands do. A `negative_verdict` requires exit code zero, a reward below one,
@@ -739,7 +738,8 @@ The report's `summary` prints the offline rates. Run the empty-submission
 sample over lowered tasks with:
 
 ```bash
-uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
+uv run python -m experiments.post_training.task_curation.verify_empty_submissions \
+    --deployment /path/to/shellbox.json \
     --lowered /path/to/lowered-tasks.parquet \
     --manifest /path/to/manifest.json \
     --output /path/to/liveness.jsonl \
@@ -749,8 +749,11 @@ uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
 Pass the resulting JSONL to the offline command with `--liveness /path/to/liveness.jsonl`
 to combine the receipts. That command rejects duplicate and unknown task IDs.
 
-This phase needs a Daytona credential for image-graded tasks. The JSONL file
-records each sample's verdict, verifier exit status, and executed-test count.
+The deployment file contains a Shellbox backend order and options. Use
+`{"order":["local"],"options":{"local":{"image_mode":"host_only"}}}` for host-only
+grading. Add an image backend to the order to grade image-based tasks. Daytona
+options include the name of the configured API key secret. The JSONL file records
+each sample's verdict, verifier exit status, and executed-test count.
 
 ## Conversion modes
 

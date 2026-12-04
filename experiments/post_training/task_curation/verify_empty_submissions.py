@@ -12,9 +12,10 @@ structured executed-test count in the grader result. Numeric reward files withou
 test execution evidence report ``unverified_execution``. The published runtime
 shape and grader environment are used without lock substitution.
 
-Run it with the RL Daytona credential installed::
+Run it with an explicit Shellbox deployment::
 
-    uv run python -m experiments.post_training.task_curation.no_oracle_liveness \
+    uv run python -m experiments.post_training.task_curation.verify_empty_submissions \
+        --deployment /path/to/shellbox.json \
         --lowered /path/to/lowered-tasks.parquet \
         --manifest /path/to/manifest.json \
         --output /path/to/liveness.jsonl \
@@ -33,10 +34,9 @@ from enum import StrEnum
 from pathlib import Path
 
 import pyarrow.parquet as pq
-from rigging.secrets import get_secret
 from shellbox.context import ShellboxContext
 from shellbox.deployment import ShellboxConfig
-from shellbox.machine import DEFAULT_MACHINE_WORKDIR, Backend, NetworkPolicy
+from shellbox.machine import DEFAULT_MACHINE_WORKDIR, NetworkPolicy
 from shellbox.requirements import machine_spec
 from taskcompendium.grading_result import GradeResult, Outcome
 from taskcompendium.models import grader_environment
@@ -171,12 +171,8 @@ async def run(
     bases: dict[str, str],
     task_ids: list[str],
     output: Path,
-    cgroup_parent: Path | None = None,
+    deployment: ShellboxConfig,
 ) -> None:
-    options: dict[Backend, dict] = {Backend.LOCAL: {"cgroup_parent": cgroup_parent, "image_mode": "host_only"}}
-    if get_secret("DAYTONA_RL_API_KEY"):
-        options[Backend.DAYTONA] = {"api_key_env": "DAYTONA_RL_API_KEY"}
-    deployment = ShellboxConfig(order=tuple(options), options=options)
     async with deployment.context() as machines:
         with output.open("a") as handle:
             for index, task_id in enumerate(task_ids, start=1):
@@ -188,18 +184,15 @@ async def run(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--deployment", type=Path, required=True, help="Shellbox deployment JSON")
     parser.add_argument("--lowered", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, help="rebuild manifest naming each task's base")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--sample-per-base", type=int, default=20)
     parser.add_argument("--limit", type=int, default=0, help="cap the sample for a pilot run")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument(
-        "--cgroup-parent",
-        type=Path,
-        help="cgroup v2 directory for the local placement when the worker's own cgroup cannot host processes",
-    )
     args = parser.parse_args()
+    deployment = ShellboxConfig.model_validate_json(args.deployment.read_text())
     specs = load_specs(args.lowered)
     if args.manifest is not None:
         bases = manifest_bases(args.manifest)
@@ -210,7 +203,7 @@ def main() -> None:
     if args.limit:
         task_ids = task_ids[: args.limit]
     print(f"sampled {len(task_ids)} of {len(specs)} tasks", flush=True)
-    asyncio.run(run(specs, bases, task_ids, args.output, args.cgroup_parent))
+    asyncio.run(run(specs, bases, task_ids, args.output, deployment))
 
 
 if __name__ == "__main__":

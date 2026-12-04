@@ -21,7 +21,7 @@ HARNESS_SOURCES = {
 PINNED = {
     "shell": ("2026.12.02.1", "ca487f778fb34175f97fffd85ebb157d3e8b7b4a1547db6fa86308daf5da0374"),
     "terminus-2": ("2026.12.02.1", "2bbc9681d0233db7af35fb61f6546d020edb0d5c6abe3157da25c9dbc16f8891"),
-    "pi": ("2026.12.03.2", "c93dcf73d741582ae2aa01eacc53522a217d21aca20f5317b24ac20a051254e6"),
+    "pi": ("2026.12.03.3", "bf11a66c0ad60c03f2c0fe9c539a85d28c8156e345903a4747cd21dddd0b3151"),
     "mini-swe-agent": ("2026.12.02.1", "045dff132ecce64067c5e35d75c5e0450138b54b9510d12b0f2822b5cf0cadf9"),
 }
 

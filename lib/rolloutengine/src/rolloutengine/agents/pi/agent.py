@@ -25,7 +25,7 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from shellbox.machine import MachineCapability
+from shellbox.http_service import HTTP_SERVICE_CAPABILITIES
 from taskcompendium.models import ProviderRequirement, TaskSpec, TextMessage
 
 from rolloutengine.agents.environment import ExecResult, MachineEnvironment
@@ -390,7 +390,7 @@ class PiHarness(Harness):
     applies ``AgentHarness.check``. The task context must be one user instruction.
     """
 
-    required_machine_capabilities = MachineCapability.PERSISTENT_PROCESS | MachineCapability.PYTHON
+    required_machine_capabilities = HTTP_SERVICE_CAPABILITIES
 
     harness: AgentHarness
 

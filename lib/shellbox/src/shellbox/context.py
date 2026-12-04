@@ -61,7 +61,10 @@ class ShellboxContext:
     def check(self, spec: MachineSpec) -> None:
         """Check the request without starting a machine."""
         if next(self._matching_factories(spec), None) is None:
-            raise UnsupportedMachineSpec(f"Could not find a suitable machine for {type(spec.source).__name__}")
+            raise UnsupportedMachineSpec(
+                f"No Shellbox backend matches {type(spec.source).__name__} "
+                f"with {spec.capabilities} and network={spec.network}"
+            )
 
     def allocate_machine(
         self,

@@ -411,11 +411,29 @@ re-measurement; none changes a task's own instruction, files or grader.
    express the recipe and the image is available to the RL org, build it, pin the
    resulting digest, and count each distinct image as one identity.
 
-For each pinned environment, build the `MachineSpec` using the execution path
-and derive its name with
-`shellbox.backends.daytona.snapshot.snapshot_request_for_spec`. Count the distinct
-names and check each request through the Daytona deployment's Shellbox context.
-Record the resulting count, the ten-snapshot
+Build the machine requests using the execution path and pass them to a
+Daytona-only Shellbox context for admission. Use the same image staging helper
+as the factory so inline Docker contexts produce the same snapshot names.
+
+```python
+from dataclasses import replace
+
+from shellbox.backends.daytona.snapshot import snapshot_request_for_spec
+from shellbox.image import stage_image
+from shellbox.machine import UnsupportedMachineSpec
+
+names = set()
+refused = 0
+for request in requests:
+    try:
+        context.check(request)
+        with stage_image(request.source) as source:
+            names.add(snapshot_request_for_spec(replace(request, source=source)).name)
+    except UnsupportedMachineSpec:
+        refused += 1
+```
+
+Record the number of names and refusals, the ten-snapshot
 threshold and the basis on the source; the verdict
 (`finestore.rl.curation.daytona_verdict`) is derived from them. Nothing in this
 procedure creates or deletes a snapshot; cleanup stays with the operator

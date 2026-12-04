@@ -136,9 +136,8 @@ def _rollout_spec(
     if cohort.verifier_timeout_cap is not None:
         timeout = min(timeout, cohort.verifier_timeout_cap)
     verifier_machine = None
-    if grader_environment(task.grader) is not None:
-        verifier = config.verifier_environment
-        verifier_machine = _machine(verifier, NetworkPolicy.ALLOW if verifier.allow_internet else NetworkPolicy.DENY)
+    if (verifier := grader_environment(task.grader)) is not None:
+        verifier_machine = _machine(config.verifier_environment, verifier.network or NetworkPolicy.DENY)
     return TaskRolloutSpec(
         task=task,
         harness=TERMINUS_HARNESS,
