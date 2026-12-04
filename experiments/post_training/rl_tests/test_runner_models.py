@@ -13,7 +13,7 @@ import click
 import pytest
 import yaml
 from click.testing import CliRunner
-from fray.types import ANY_REGION
+from fray.types import ANY_REGION, JobTags
 from iris.cluster.types import JobName
 from marin.execution.artifact import Artifact
 from marin.execution.lazy import ArtifactStep, apply, artifact_identity, materialized_config
@@ -409,6 +409,7 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
     monkeypatch.setattr(rl_compose, "artifact_prefix", lambda _cluster: durable)
     fake_s3(monkeypatch)
     monkeypatch.setattr(rl, "_status", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(rl, "_launch_issue", lambda *_args: None)
     monkeypatch.setattr(sys, "argv", [module, *argv])
     monkeypatch.delitem(sys.modules, module)
     submitted = []
@@ -422,8 +423,9 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
 
     monkeypatch.setattr(rl, "_follow_detached", follow_detached)
 
-    def submit(entry_module, handles, _max_concurrent, env, *, argv):
+    def submit(entry_module, handles, _max_concurrent, env, *, argv, tags, description):
         assert entry_module == module
+        assert tags == JobTags() and description is None
         assert env["MARIN_PREFIX"] == prefix
         (run,) = handles
         preset = (MOCHI if model == "mochi" else SNOWBALL).by_name["train-long"]
@@ -517,9 +519,10 @@ def test_sft_composition_reenters_its_own_module(selection, monkeypatch, model, 
         ("snowball", "train-long", ("--checkpoint-every", "3"), "fall on checkpoint steps", None),
         ("snowball", "train-long", ("--sft", "unknown", "--init", "model@1"), "--sft requires a fresh candidate", None),
         ("snowball", "train-long", ("--sft", "unknown", "--resume", "run@1"), "--sft requires a fresh candidate", None),
-        ("snowball", "learning-medium", ("--checkpoints", "latest"), "gated presets do not accept", None),
-        ("snowball", "learning-medium", ("--checkpoint-every", "1"), "gated presets do not accept", None),
-        ("snowball", "learning-medium", ("--export", "none"), "gated presets do not accept", None),
+        ("snowball", "learning-medium", ("--checkpoints", "latest"), "owns its checkpoint policy", None),
+        ("snowball", "learning-medium", ("--checkpoint-every", "1"), "owns its checkpoint policy", None),
+        ("snowball", "learning-medium", ("--export", "none"), "owns its checkpoint policy", None),
+        ("mochi", "train-long-agentic-curriculum", ("--checkpoint-every", "6"), "owns its checkpoint policy", None),
         ("snowball", "learning-medium", ("--sft", "unknown"), "uses default-model controls", None),
         ("snowball", "learning-medium", ("--control", "test-batch", "--micro210"), "controls use only", None),
         ("snowball", "train-long", ("--micro210", "--export", "none"), "selects no export", None),

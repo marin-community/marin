@@ -2026,7 +2026,9 @@ async def test_message_trace_runs_chat_models():
     assert record.rollout.conversations[-1].messages[-1] == replies[-1]
     assert json.loads(model.requests[1].messages[-1]["content"])["exit_code"] == 0
     assert [request.continuation for request in model.requests] == [None, None]
-    assert len(record.rollout.conversations[-1].steps) == 2
+    conversation = record.rollout.conversations[-1]
+    assert len(conversation.steps) == 2
+    assert [conversation.messages[step.message_index] for step in conversation.steps] == replies
     assert (
         record.rollout.conversations[-1].prompt_token_ids,
         record.rollout.conversations[-1].response_token_ids,

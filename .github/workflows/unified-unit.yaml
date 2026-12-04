@@ -582,7 +582,12 @@ jobs:
             skyrl-train/tests/cpu/test_grug_log_scaling.py \
             skyrl-train/tests/cpu/test_reference_likelihood.py \
             skyrl-train/tests/cpu/test_batch_assembly.py \
-            skyrl-train/tests/cpu/test_prompt_quarantine.py
+            skyrl-train/tests/cpu/test_prompt_quarantine.py \
+            skyrl-train/tests/cpu/test_loop_detection.py \
+            skyrl-train/tests/cpu/test_loop_penalty_shaping.py \
+            skyrl-train/tests/cpu/test_loop_judge.py \
+            skyrl-train/tests/cpu/test_rloo_all_fail_clamp.py \
+            skyrl-train/tests/cpu/test_rollout_phase_breakdown.py
 
   unit_tests:
     name: unit-tests

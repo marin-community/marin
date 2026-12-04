@@ -119,7 +119,7 @@ async def test_native_worker_recovers_without_spending_a_turn(agent_harnesses, w
     )
     try:
         (result,) = await worker.generate(request)
-        batch = worker.training_batch(request, [result])
+        batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
     assert result.failure is None
@@ -168,7 +168,7 @@ async def test_native_worker_keeps_a_workspace_verdict_without_sampled_tokens(ag
     )
     try:
         (result,) = await worker.generate(request)
-        batch = worker.training_batch(request, [result])
+        batch = await worker.training_batch(request, [result])
     finally:
         await worker.shutdown()
 
