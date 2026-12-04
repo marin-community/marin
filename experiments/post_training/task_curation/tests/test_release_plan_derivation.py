@@ -1024,6 +1024,26 @@ def test_snapshot_publication_witness_runs_the_real_check_path(tmp_path, frozen_
     current declarations and checks prior drift against the digest-verified pin
     — and it refuses drifted priors, the failure the release would hit later.
     """
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.org",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Fixture",
+        ],
+        cwd=checkout,
+        check=True,
+    )
+    monkeypatch.setattr(preflight_slices_module, "REPO_ROOT", checkout)
     layer = _source_layer(tmp_path, (RETAINED_ID, TARGET_ID))
     monkeypatch.setattr(snapshot_publication_stage, "all_sources", lambda: layer)
     # The fixture layer runs real repo sources; the lifecycle admission check is stubbed
@@ -1036,7 +1056,7 @@ def test_snapshot_publication_witness_runs_the_real_check_path(tmp_path, frozen_
             # revision the deriving checkout actually contains.
             "source_revision": (
                 subprocess.run(
-                    ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=True
+                    ["git", "rev-parse", "HEAD"], cwd=checkout, capture_output=True, text=True, check=True
                 ).stdout.strip()
             ),
             "targets": (TARGET_ID,),
@@ -1049,6 +1069,12 @@ def test_snapshot_publication_witness_runs_the_real_check_path(tmp_path, frozen_
     evidence = _snapshot_publication_witness(plan, SliceSelection(source=RETAINED_ID))
     assert evidence["source_count"] == 2
     assert evidence["witness"] == "check-only against the prior release's sealed state"
+
+    pending_file = checkout / "uncommitted.txt"
+    pending_file.write_text("pending change")
+    with pytest.raises(ValueError, match="publishing checkout is dirty"):
+        _snapshot_publication_witness(plan, SliceSelection(source=RETAINED_ID))
+    pending_file.unlink()
 
     drifted = _declaration_dump(layer)
     drifted[RETAINED_ID] = {**drifted[RETAINED_ID], "dataset_revision": "2"}

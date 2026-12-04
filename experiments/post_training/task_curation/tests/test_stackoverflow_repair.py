@@ -47,6 +47,7 @@ def test_binding_declares_the_math_family_controls():
     assert INGEST_CONVERTER.grader is GRADER_PACKAGES
 
 
+@pytest.mark.data_integration
 def test_binding_converts_a_pinned_row_through_the_family_conversion(pinned_row) -> None:
     result = INGEST_CONVERTER.convert(pinned_row, ConversionContext({}, FIXTURE_GRADER_ENVIRONMENT))
     task = result.task
@@ -58,6 +59,7 @@ def test_binding_converts_a_pinned_row_through_the_family_conversion(pinned_row)
         assert submission is not None, "an oracle-bearing task must yield a reference control"
 
 
+@pytest.mark.data_integration
 def test_a_family_rejection_propagates_instead_of_crashing(pinned_row, monkeypatch) -> None:
     """A row the family converter rules out is a recorded rejection, not a crash:
     the openmathreasoning binding's first in-flight prepare died retargeting an

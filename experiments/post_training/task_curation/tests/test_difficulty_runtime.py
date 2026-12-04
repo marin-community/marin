@@ -304,6 +304,7 @@ def test_campaign_qualifies_only_required_judge_routes(
         assert config.judge is serving["judge"] is serving["judge_provider_limits"] is None
 
 
+@pytest.mark.usefixtures("serving_model_config")
 @pytest.mark.parametrize("solver", [Solver.SMALL, Solver.SNOWBALL])
 def test_solver_endpoint_passes_the_declared_band_and_release_to_serving_children(monkeypatch, solver):
     captured = []

@@ -2150,7 +2150,8 @@ def test_missing_native_copy_fails_before_any_create_or_ownership_request(tmp_pa
 async def test_daytona_build_context_roundtrip_preserves_empty_copy_directory(tmp_path):
     source = tmp_path / "source"
     source.mkdir()
-    (source / "task_file").mkdir(mode=0o750)
+    (source / "task_file").mkdir()
+    (source / "task_file").chmod(0o750)
     dockerfile = source / "Dockerfile"
     original = b"FROM ubuntu:22.04\nCOPY ./task_file /app/task_file\n"
     dockerfile.write_bytes(original)

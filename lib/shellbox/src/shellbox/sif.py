@@ -13,7 +13,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from shellbox.image import OCI_TAG
@@ -22,6 +22,7 @@ LAYER_MEDIA_TYPE = "application/vnd.oci.image.layer.v1.tar+gzip"
 CONFIG_MEDIA_TYPE = "application/vnd.oci.image.config.v1+json"
 MANIFEST_MEDIA_TYPE = "application/vnd.oci.image.manifest.v1+json"
 ENVIRONMENT_SEPARATOR = b"\x00SIF_ENVIRONMENT_AFTER\x00"
+ROOTLESS_OCI_XATTR = "user.rootlesscontainers"
 
 
 @dataclass(frozen=True)
@@ -323,6 +324,19 @@ def oci_from_filesystem(root: Path, runtime: OciRuntime, output: Path, tools: Oc
         check=True,
         capture_output=True,
     )
-    require_equal_filesystems(original, filesystem_entries(unpacked / "rootfs"))
+    restored = filesystem_entries(unpacked / "rootfs")
+    if os.geteuid() != 0:
+        # umoci adds ownership bookkeeping outside the image layer. Ignore only
+        # annotations absent from the source; compare actual uid/gid and all source xattrs.
+        annotated_source_paths = {entry.path for entry in original if ROOTLESS_OCI_XATTR in entry.xattrs}
+        restored = tuple(
+            (
+                replace(entry, xattrs={key: value for key, value in entry.xattrs.items() if key != ROOTLESS_OCI_XATTR})
+                if entry.path not in annotated_source_paths
+                else entry
+            )
+            for entry in restored
+        )
+    require_equal_filesystems(original, restored)
     tree_sha = hashlib.sha256(_json_bytes([asdict(entry) for entry in original])).hexdigest()
     return OciFilesystem(layout, str(manifest["digest"]), str(config["digest"]), diff_id, tree_sha, original)

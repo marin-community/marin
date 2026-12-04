@@ -68,6 +68,7 @@ def test_binding_declares_the_campaign_shape():
     assert loaded.convert is INGEST_CONVERTER.convert
 
 
+@pytest.mark.data_integration
 def test_repair_converts_real_rows_through_the_campaign_contract(archived_rows):
     for row in archived_rows:
         result = INGEST_CONVERTER.convert(row, repair_context())
@@ -83,6 +84,7 @@ def test_repair_converts_real_rows_through_the_campaign_contract(archived_rows):
         assert "environment/Dockerfile" in oracle_paths
 
 
+@pytest.mark.data_integration
 def test_repair_records_the_ingestion_identity_change(archived_rows):
     """The campaign conversion derives the same identity the raw row carries: no change to record."""
     row = archived_rows[0]
@@ -95,6 +97,7 @@ def test_repair_records_the_ingestion_identity_change(archived_rows):
         assert change.reason
 
 
+@pytest.mark.data_integration
 def test_rows_carry_solutions_and_the_golden_control_answers_them(archived_rows):
     """The rows carry their expected grids; the golden control writes the literal transform."""
     row = archived_rows[0]

@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
 from marin.inference.config import EffectiveServing
 from marin.inference.openai_chat import OpenAIChatClient
 from marin.inference.types import OpenAIEndpoint, RunningModel
@@ -68,6 +69,7 @@ def test_v3_retries_truncation_with_the_doubled_generation_budget(review_server)
     assert budgets == [8192, 16384]
 
 
+@pytest.mark.usefixtures("serving_model_config")
 def test_v3_serves_and_reviews_its_literal_pin_after_shared_presets_change(review_server, monkeypatch):
     spec = local_reviewer(ReviewerVersion.V3)
     identity = spec.identity

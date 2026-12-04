@@ -80,6 +80,19 @@ def offline_registry(request, monkeypatch):
     monkeypatch.setattr(inventory, "configured_restriction", open_tier)
 
 
+@pytest.fixture
+def serving_model_config(tmp_path, monkeypatch):
+    """Local model metadata for serving configuration and lifecycle tests."""
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"max_position_embeddings": 1048576}))
+
+    def download(model, filename, *, revision):
+        assert filename == "config.json"
+        return str(config)
+
+    monkeypatch.setattr("marin.evaluation.serving_config.hf_hub_download", download)
+
+
 @pytest.fixture(scope="session")
 def machines() -> LocalGraderMachines:
     """Docker machines running the local grader image; requesting tests skip without Docker or the image."""
