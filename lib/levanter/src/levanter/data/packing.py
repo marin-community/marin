@@ -444,6 +444,7 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
         pad_with_zeros: bool = True,
         slice_strategy: Literal["left", "right", "raise", "drop"] = "raise",
         lookahead_window: int | None = None,
+        documents: np.ndarray | None = None,
     ):
         """
         Args:
@@ -455,6 +456,7 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
             lookahead_window: Optional bounded first-fit lookahead window, passed through to
                 [pack_documents][]. None (default) keeps the sequential packer; with a
                 lookahead, packs may be non-contiguous lists of document indices.
+            documents: Optional increasing indices of the only documents to pack. None packs every document.
         """
         super().__init__()
 
@@ -482,14 +484,25 @@ class GreedyPrepackedDataset(AsyncDataset[tuple[T, T]]):
         # Convert offsets to lengths
         self._lengths = jax.tree.map(diff_offsets, self._offsets)
 
+        lengths = self._lengths
+        if documents is not None:
+            documents = np.asarray(documents, dtype=np.int64)
+            if documents.ndim != 1 or np.any(np.diff(documents) <= 0):
+                raise ValueError("documents must be strictly increasing document indices")
+            lengths = jax.tree.map(lambda leaf_lengths: leaf_lengths[documents], lengths)
+
         # Build pack indices
-        self._pack_indices = pack_documents(
-            self._lengths,
+        pack_indices = pack_documents(
+            lengths,
             max_length,
             max_segments_per_example,
             slice_strategy=slice_strategy,
             lookahead_window=lookahead_window,
         )
+        if documents is not None:
+            # Packs index the subset; map them back to cache document indices.
+            pack_indices = [documents[np.fromiter(pack, dtype=np.int64)].tolist() for pack in pack_indices]
+        self._pack_indices = pack_indices
 
     def is_finite(self) -> bool:
         return True
