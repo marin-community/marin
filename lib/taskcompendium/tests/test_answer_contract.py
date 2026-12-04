@@ -71,7 +71,6 @@ def test_plain_text_fails_when_the_text_demands_a_boxed_answer():
     [
         ("Put your answer inside \\boxed{}.", StatedFormat(), CheckStatus.PASS),
         ("Put your answer inside \\boxed{}.", Boxed(), CheckStatus.PASS),
-        ("Put your answer inside \\boxed{}.", PlainText(), CheckStatus.FAIL),
         ("Answer as a JSON object.", JsonAnswer(), CheckStatus.PASS),
         ("Answer as a JSON object.", PlainText(), CheckStatus.FAIL),
         ("What is the capital of France?", PlainText(), CheckStatus.PASS),

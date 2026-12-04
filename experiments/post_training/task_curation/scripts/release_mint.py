@@ -37,6 +37,7 @@ import json
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from typing import NamedTuple
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -53,7 +54,7 @@ DIFF_DETAIL_LIMIT = 400
 
 
 def normalize_files(normalize_dir: str) -> list[StoragePath]:
-    """The normalize shards, refusing anything that is not a plain parquet part."""
+    """The normalize shards: files named ``part-*``; anything else in the directory is ignored."""
     files = [child for child in StoragePath(normalize_dir).ls() if child.name.startswith("part-")]
     if not files:
         raise ValueError(f"The normalize output is empty: {normalize_dir}")
@@ -69,20 +70,28 @@ def normalized_rows(normalize_dir: str) -> Iterator[dict]:
                 yield from batch.to_pylist()
 
 
-def locator_of(task: dict) -> tuple[str, str, str]:
+class UpstreamLocator(NamedTuple):
+    """A task's upstream provenance: dataset, revision and row locator."""
+
+    dataset: str
+    revision: str
+    row: str
+
+
+def locator_of(task: dict) -> UpstreamLocator:
     source = task["source"]
-    return (source["dataset"], source["revision"], source["row"])
+    return UpstreamLocator(source["dataset"], source["revision"], source["row"])
 
 
-def parent_index(parent_repo: str, parent_revision: str) -> dict[tuple[str, str, str], dict]:
+def parent_index(parent_repo: str, parent_revision: str) -> dict[UpstreamLocator, dict]:
     """Read the pinned parent release once and index its rows by upstream locator."""
     path = hf_hub_download(parent_repo, "tasks.parquet", repo_type="dataset", revision=parent_revision)
-    index: dict[tuple[str, str, str], dict] = {}
+    index: dict[UpstreamLocator, dict] = {}
     for row in pq.read_table(path, columns=["task_spec", "path", "runtime", "task_sha256"]).to_pylist():
         task = json.loads(row["task_spec"])
         locator = locator_of(task)
         if locator in index:
-            raise ValueError(f"The parent release repeats its upstream locator: {locator[2]}")
+            raise ValueError(f"The parent release repeats its upstream locator: {locator.row}")
         index[locator] = row
     return index
 
@@ -166,7 +175,7 @@ class MintResult:
     manifest: dict
 
 
-def project_rows(inputs: MintInputs, parent: dict[tuple[str, str, str], dict], args: argparse.Namespace) -> MintResult:
+def project_rows(inputs: MintInputs, parent: dict[UpstreamLocator, dict], args: argparse.Namespace) -> MintResult:
     """Project each converted row into the release envelope, taking parent path and runtime."""
     rows, lineage, unmatched, seen = [], [], [], set()
     field_counts: Counter = Counter()
@@ -181,8 +190,8 @@ def project_rows(inputs: MintInputs, parent: dict[tuple[str, str, str], dict], a
         digest = hashlib.sha256(encoded.encode()).hexdigest()
         entry = parent.get(locator)
         if entry is None:
-            unmatched.append(locator[2])
-            path, runtime = locator[2], "{}"
+            unmatched.append(locator.row)
+            path, runtime = locator.row, "{}"
         else:
             parent_task = json.loads(entry["task_spec"])
             path, runtime = entry["path"], entry["runtime"]
@@ -192,7 +201,7 @@ def project_rows(inputs: MintInputs, parent: dict[tuple[str, str, str], dict], a
                 field_examples.setdefault(field, example)
             lineage.append(
                 {
-                    "source_row": locator[2],
+                    "source_row": locator.row,
                     "parent_task_id": parent_task["id"],
                     "parent_task_sha256": entry["task_sha256"],
                     "task_sha256": digest,
@@ -217,7 +226,7 @@ def project_rows(inputs: MintInputs, parent: dict[tuple[str, str, str], dict], a
         "row_set_diff": {
             "parent_rows": len(parent),
             "released_rows": len(rows),
-            "parent_only": sorted(locator[2] for locator in parent if locator not in seen),
+            "parent_only": sorted(locator.row for locator in parent if locator not in seen),
             "converted_without_parent": sorted(unmatched),
         },
         "changed_fields": dict(field_counts),

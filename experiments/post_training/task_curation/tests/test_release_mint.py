@@ -14,6 +14,7 @@ from taskcompendium.models import Source
 from taskcompendium.pipeline.conversion import task_id
 
 from experiments.post_training.task_curation.scripts.release_mint import (
+    UpstreamLocator,
     load_mint_inputs,
     project_rows,
     retained_drop_locators,
@@ -134,13 +135,13 @@ def test_mint_excludes_retained_drops_and_reports_rejected_overlap(tmp_path):
     assert inputs.retained_overlap == [rejected]
 
     parent = {
-        (DATASET, REVISION, kept): {
+        UpstreamLocator(DATASET, REVISION, kept): {
             "task_spec": json.dumps({**task_of(kept), "id": "parent-kept"}, sort_keys=True),
             "path": "parent-path",
             "runtime": '{"seed": 7}',
             "task_sha256": "0" * 64,
         },
-        (DATASET, REVISION, contaminated): {
+        UpstreamLocator(DATASET, REVISION, contaminated): {
             "task_spec": json.dumps({**task_of(contaminated), "id": "parent-drop"}, sort_keys=True),
             "path": "parent-path",
             "runtime": '{"seed": 7}',
@@ -177,6 +178,4 @@ def test_unresolved_retained_drop_fails(tmp_path):
     """A drop the conversion's locators cannot produce fails instead of passing silently."""
     drops = write_drops(tmp_path, ["file.jsonl:99"])
     with pytest.raises(ValueError, match="task ids this conversion does not produce"):
-        retained_drop_locators(
-            drops, RECIPE_NAME, DATASET, REVISION, RETAINED_IMPORTER, {"file.jsonl:1"}
-        )
+        retained_drop_locators(drops, RECIPE_NAME, DATASET, REVISION, RETAINED_IMPORTER, {"file.jsonl:1"})

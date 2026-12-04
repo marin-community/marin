@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass, replace
 from functools import partial
 from typing import Any, Protocol
 
+from rigging.timing import ExponentialBackoff
 from zephyr import counters
 
 from taskcompendium.identity import canonical_sha256
@@ -44,9 +45,12 @@ MAX_RETRY_BACKOFF_SECONDS = 120.0
 
 
 def sleep_retry_backoff(retry_backoff_seconds: float, attempt: int) -> None:
-    """Sleep before retry ``attempt`` (1-based); the backoff doubles and is capped."""
+    """Sleep before retry ``attempt`` (1-based), sharing rigging's capped doubling backoff."""
     if retry_backoff_seconds > 0:
-        time.sleep(min(retry_backoff_seconds * 2 ** (attempt - 1), MAX_RETRY_BACKOFF_SECONDS))
+        backoff = ExponentialBackoff(
+            initial=retry_backoff_seconds, maximum=MAX_RETRY_BACKOFF_SECONDS, factor=2.0, jitter=0
+        )
+        time.sleep(backoff.interval(attempt - 1))
 
 
 DEFAULT_REVIEW_RETRY_MAX_TOKENS = 8192

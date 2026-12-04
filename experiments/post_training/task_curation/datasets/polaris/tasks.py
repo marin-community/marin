@@ -130,7 +130,12 @@ def convert(row: RawRow, _context: ConversionContext) -> TaskSpec | ImportReject
 
 
 def _is_word(reference: str) -> bool:
-    """A reference that names one word or person, not a symbolic or numeric value."""
+    """A reference of letter text alone, including multi-word phrases like 'D. E. Knuth'.
+
+    A spaced 'and'/'or' inside such a phrase ('I and II') is a Roman-numeral statement list
+    the exact-text contract carries whole; the several-values split sees only symbolic
+    references, which never match this pattern.
+    """
     return bool(WORD_REFERENCE.fullmatch(reference)) and len(WORD_LETTERS.findall(reference)) >= 3
 
 
@@ -164,13 +169,7 @@ def _choice_task(
 
 
 def _several_task(row: RawRow, *, prompt: str, reference: str, evidence: dict[str, Any]) -> TaskSpec | ImportRejection:
-    """Grade several independent values as one unordered set, boxed by contract.
-
-    The math comparator's set comparison accepts any member order, numeric equivalents and
-    prose joins, so the model answers exactly as the problem is phrased while a reordered
-    answer stays correct and a wrong value still scores zero. References the set parser cannot
-    carry are prose statements, which drop as source defects.
-    """
+    """Grade several independent values as one unordered set, boxed by contract."""
     return math_answer_task(
         row,
         prompt=prompt,
